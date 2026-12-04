@@ -9,8 +9,7 @@ use designopt_regions::{
 };
 use ndarray::{Array2, Axis, Slice, array};
 
-/// Finite strided queries match public scalar cut scores under both aggregate score policies.
-/// Excluded backing coordinates contain NaN. Only the selected view belongs to the query.
+/// Strided queries over NaN backing coordinates match the scalar cut scores under both aggregate score policies.
 #[test]
 fn planar_batch_scores_match_scalar_queries_for_strided_points() {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0]).unwrap();
@@ -62,8 +61,7 @@ fn planar_batch_scores_match_scalar_queries_for_strided_points() {
     }
 }
 
-/// Maximum scales and minimum subnormal queries retain exact scores and zero-normal semantics.
-/// The positive subnormal deficit remains an outside label. A lost product stays unavailable.
+/// Extreme scales and subnormal queries keep exact scores, outside subnormal labels, and unavailable lost products.
 #[test]
 fn planar_queries_preserve_subnormal_and_zero_normal_behavior() {
     let minimum = f64::from_bits(1);
@@ -112,8 +110,7 @@ fn planar_queries_preserve_subnormal_and_zero_normal_behavior() {
     );
 }
 
-/// Batch validation precedes projections, which retain point order and then cut order.
-/// Empty batches and empty cut groups keep their public labels, scores, and dimension checks.
+/// Batch validation precedes ordered projections, and empty batches and cut groups keep their labels, scores, and checks.
 #[test]
 fn planar_batch_validation_and_first_projection_errors_stay_ordered() {
     let minimum = f64::from_bits(1);

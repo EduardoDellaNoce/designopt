@@ -323,10 +323,7 @@ fn physical_callback_failure_is_not_replaced_by_a_numerical_merit() -> Result<()
     Ok(())
 }
 
-/// Skipping the constraint rows of ruled-out candidates keeps the polled path and saves rows.
-///
-/// Protects `skip_ruled_out_constraints`: the same selected designs, status, and objective work,
-/// fewer constraint rows, and poll records without residuals for the skipped candidates.
+/// Skipping the constraint rows of ruled-out candidates keeps the polled path and saves constraint rows.
 #[test]
 fn ruled_out_candidates_skip_only_their_constraint_rows() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;

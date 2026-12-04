@@ -1,8 +1,5 @@
 //! The lesson executables of this crate and a scratch folder for the tests that run them as child processes.
-//!
-//! The test files include this file with `#[path = "fixtures/lesson_binaries.rs"] mod lesson_binaries;`.
-//! The list of lessons comes from the files of `src/bin` at run time, so a new lesson joins every test that
-//! uses it without a manual list.
+//! The lesson list comes from `src/bin` at run time, so a new lesson joins these tests without a manual list.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,9 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct ScratchFolder(pub PathBuf);
 
 impl ScratchFolder {
-    /// Return a new, not yet created path that no other test or process uses.
-    ///
-    /// Input: `label`, a short name of the test that becomes part of the folder name.
+    /// Return a new, not yet created path, named after the test `label`, that no other test uses.
     pub fn new(label: &str) -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -29,8 +24,7 @@ impl ScratchFolder {
         )))
     }
 
-    /// Return the names of the entries that the folder holds, in name order: empty when a child process wrote
-    /// nothing into it.
+    /// Return the entry names of the folder in name order.
     pub fn entries(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(&self.0)
             .unwrap()
@@ -48,13 +42,9 @@ impl Drop for ScratchFolder {
     }
 }
 
-/// Return the name and the executable path of every lesson, one for each file stem of `src/bin/*.rs`, in name
-/// order.
-///
-/// Cargo builds every binary of the package for the integration tests and puts the executables in one folder:
-/// the folder of `CARGO_BIN_EXE_tutorial_01_system_mapping`. Each name there carries the executable suffix of
-/// the platform (`.exe` on Windows). The function panics with a message that names a missing executable.
+/// Return the name and executable path of every lesson of `src/bin`, in name order; panic on a missing one.
 pub fn lesson_executables() -> Vec<(String, PathBuf)> {
+    // Cargo builds every binary of the package for the integration tests into one folder.
     let folder = Path::new(env!("CARGO_BIN_EXE_tutorial_01_system_mapping"))
         .parent()
         .expect("the lesson executable tutorial_01_system_mapping has a parent folder");

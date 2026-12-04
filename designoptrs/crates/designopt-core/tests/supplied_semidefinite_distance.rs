@@ -23,8 +23,7 @@ fn supplied_invalid_mahalanobis_matrices_reject_without_replacement() {
     }
 }
 
-/// One global spacing tolerance permits small absolute asymmetry, including an opposite entry of zero.
-/// The induced 1-norm condition can differ from the eigenvalue ratio of a positive-definite matrix.
+/// One global spacing tolerance permits small asymmetry, and the condition check uses the induced 1-norm.
 #[test]
 fn supplied_symmetry_and_condition_checks_follow_the_global_matrix_contract() {
     let spacing = 1.0_f64.next_up() - 1.0;
@@ -64,8 +63,7 @@ fn supplied_symmetry_and_condition_checks_follow_the_global_matrix_contract() {
     ));
 }
 
-/// Uniform scaling preserves conditioning when an unscaled inverse would overflow.
-/// Empty matrices define zero-coordinate distance without a positive-definiteness test.
+/// Uniform scaling keeps a matrix whose unscaled inverse overflows, and an empty matrix gives zero-coordinate distance.
 #[test]
 fn supplied_condition_checks_preserve_scaled_range_and_empty_geometry() {
     let metric = PreparedDistanceMetric::new(

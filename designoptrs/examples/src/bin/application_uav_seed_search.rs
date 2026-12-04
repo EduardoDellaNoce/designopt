@@ -1,7 +1,14 @@
 //! Independently qualify and repair stored quadrotor product starts with the component catalogues.
-//! From designoptrs, run `cargo run --release -p designopt-examples --bin application_uav_seed_search`.
-//! The example uses the bundled quadrotor catalogue of the `applications` module. `--catalogue-folder DIRECTORY`
-//! reads the five component facet files of DIRECTORY instead.
+//!
+//! Each quadrotor variant has a stored start design. The lesson checks whether it is valid: it meets every
+//! performance requirement and lies inside every component catalogue. When it does not, a local repair
+//! search runs ([`designopt_examples::uav_seed_search`]). Each line prints whether the variant has an
+//! accepted design and its final deficits: a value at or below zero satisfies a requirement. A variant
+//! without an accepted design shows an incomplete local search, not proof that no valid design exists.
+//!
+//! From `designoptrs`, run `cargo run --release -p designopt-examples --bin application_uav_seed_search`.
+//! The example uses the bundled quadrotor catalogue of [`designopt_examples::applications`].
+//! `--catalogue-folder DIRECTORY` reads the five component facet files of DIRECTORY instead.
 //!
 //! A plain run saves `Console Output.txt` into a new run folder
 //! `RESULTS/application_uav_seed_search/YYYY-MM-DD_HH-MM-SS` below the current folder. The example draws no figure.
@@ -20,10 +27,9 @@ use designopt_examples::uav_seed_search::{
 use designopt_examples::{Capabilities, RunOptions, say};
 use ndarray::{Axis, Slice};
 
-/// Check each product's stored start, apply at most 60 local BFGS SQP iterations when it fails, and report independent qualification.
-/// A missing seed is an incomplete local search, not proof of infeasibility. All model units follow the component guide.
-/// The catalogues are read before the run folder is created, so an invalid folder creates no run folder.
-/// `--help` prints the options and starts no run.
+/// Check each product's stored start, repair it with a local search when it fails, and report the
+/// qualification. The catalogues are read before the run folder is created, so an invalid folder creates
+/// no run folder. `--help` prints the options and starts no run.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -71,7 +77,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Some(folder) => load_quadrotor_catalogues(folder, &Default::default())?.catalogues,
         None => bundled_quadrotor_catalogues()?,
     };
-    // The DesignOptPy counterpart displays INFO records, so the library progress records appear live here too.
+    // The library progress records appear live.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     match &folder {

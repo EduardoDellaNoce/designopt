@@ -1,16 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the product-family lessons against their exact references and invariants.
-
-The lessons construct their data, so most expected values follow from hand calculations: exact
-set-cover minima, box intersections, interval bounds, and lower-corner costs. Results that depend
-on a numerical solver are checked by invariants instead: every reported design is verified inside
-its regions, and every cost is recomputed.
-
-Every call opts out of the default outputs explicitly: ``results_folder=None`` or a temporary
-folder, and ``show_figures=False``. The autouse fixture of ``conftest.py`` closes kept figures.
-"""
+"""Check the product-family lessons against exact references and solver-result invariants."""
 
 from __future__ import annotations
 
@@ -50,51 +41,18 @@ _CLIQUE_CASES = dict(CLIQUE_POLICY_CASES)
 
 
 def _masks(rows: BoolArray) -> list[str]:
-    """Return the rows of a Boolean matrix as text masks such as ``"101"``.
-
-    Parameters
-    ----------
-    rows : BoolArray
-        Matrix with one pattern per row.
-
-    Returns
-    -------
-    list[str]
-        One mask per row, in row order.
-    """
+    """Return the rows of a Boolean matrix as text masks such as ``"101"``."""
     return ["".join("1" if value else "0" for value in row) for row in rows]
 
 
 def _new_figure(before: set[int]) -> Figure:
-    """Return the one pyplot figure that a lesson call kept open.
-
-    Parameters
-    ----------
-    before : set[int]
-        Figure numbers that existed before the call.
-
-    Returns
-    -------
-    Figure
-        The only new figure.
-    """
+    """Return the one pyplot figure that a lesson call kept open; ``before`` lists older numbers."""
     (number,) = set(plt.get_fignums()) - before
     return plt.figure(number)
 
 
 def _gids(figure: Figure) -> list[str]:
-    """Return the artist identifiers (``gid``) of every data artist of every axes of a figure.
-
-    Parameters
-    ----------
-    figure : Figure
-        Figure to inspect.
-
-    Returns
-    -------
-    list[str]
-        The identifiers of the axes children that have one, in drawing order.
-    """
+    """Return the artist identifiers (``gid``) of the axes children, in drawing order."""
     return [
         gid
         for axes in figure.axes
@@ -104,27 +62,14 @@ def _gids(figure: Figure) -> list[str]:
 
 
 def test_clique_policy_comparison_reproduces_reference_counts() -> None:
-    """Every policy gives the reference group counts and counters on two site families.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The site regions accept only their sites, and the search checks only retained samples, so
-    every count is deterministic. ``separated-medium`` (9 products, one of 3 sites each) needs 3
-    groups; ``pairwise-without-joint`` (6 products, every pair of the first three shares a site,
-    no site is shared by all three) needs 2. Pure backtracking commits its first clique around
-    a fixed seed and needs one group more on the second family. The tuples are (selected
-    method, groups, subset results, searches, cache hits, search misses). The same cases are in
-    the cross-implementation reference vector ``G066-clique-policy-cases.json``.
-
-    Regression: a policy, a counter, or the exact reference changes.
-    """
+    """Every clique policy gives the reference group counts and counters on two site families."""
+    # The site regions accept only their sites, and the search checks only retained samples, so
+    # every count is deterministic. separated-medium (9 products, one of 3 sites each) needs 3
+    # groups. pairwise-without-joint (6 products, every pair of the first three shares a site, no
+    # site is shared by all three) needs 2. Pure backtracking commits its first clique around a
+    # fixed seed and needs one group more on the second family. The same cases are in the
+    # cross-implementation reference vector G066-clique-policy-cases.json.
+    # (selected method, groups, subset results, searches, cache hits, search misses)
     expected = {
         ("separated-medium", "auto"): ("depth-level", 3, 12, 66, 0, 54),
         ("separated-medium", "repeat-search"): ("repeat-search", 3, 12, 463, 0, 451),
@@ -154,23 +99,10 @@ def test_clique_policy_comparison_reproduces_reference_counts() -> None:
 
 
 def test_clique_policy_budget_stop_keeps_only_verified_groups() -> None:
-    """A budget stop of pure backtracking keeps its one verified group and claims nothing more.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    On ``separated-medium``, the 36 pair searches come first. The first clique, products 0, 3,
-    and 6 (site 0), is verified within 45 searches; the budget then stops the search before a
-    new search, so six products stay unassigned.
-
-    Regression: a budget stop claims coverage or loses the verified group.
-    """
+    """A pure-backtracking budget stop keeps its one verified group and claims no more coverage."""
+    # The 36 pair searches come first. The first clique, products 0, 3, and 6 (site 0), is
+    # verified within 45 searches. The budget then stops before a new search, so six products
+    # stay unassigned.
     (record,) = compare_clique_policies(
         [("separated-medium", _CLIQUE_CASES["separated-medium"])],
         methods=("pure-backtracking",),
@@ -184,25 +116,8 @@ def test_clique_policy_budget_stop_keeps_only_verified_groups() -> None:
 
 
 def test_clique_policy_csv_has_the_shared_header_and_one_row_per_record(tmp_path: Path) -> None:
-    """The evidence file has the shared header, lowercase Booleans, and six-decimal seconds.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary folder that receives the file.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    DesignOptRs writes the same file, so its format is a shared contract. The full lesson run
-    takes several seconds, so the test writes two hand-made records directly.
-
-    Regression: the shared file format drifts.
-    """
+    """The evidence file keeps the format shared with DesignOptRs."""
+    # The full lesson run takes several seconds, so the test writes two hand-made records.
     first = CliquePolicyRecord(
         case="shared-small",
         variants=4,
@@ -257,53 +172,17 @@ def test_site_helpers_reject_a_bad_allowed_matrix_with_the_input_rule_message(
     helper: Callable[[BoolArray], int | tuple[AnalyticalRegion, ...]],
     allowed: BoolArray,
 ) -> None:
-    """Both site helpers reject a malformed Boolean ``allowed`` input with one shared message.
-
-    Parameters
-    ----------
-    helper : Callable[[BoolArray], int | tuple[AnalyticalRegion, ...]]
-        :func:`site_regions` or :func:`exact_minimum_groups`.
-    allowed : BoolArray
-        Boolean input that breaks the input rule: not a matrix, a matrix without a site column,
-        or a matrix with a product that accepts no site.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The input rule of the site families has one message, which DesignOptRs shares.
-
-    Regression: a malformed input raises a different message, or an exception other than
-    ``ValueError``.
-    """
+    """Both site helpers reject a malformed ``allowed`` matrix with the shared message."""
+    # DesignOptRs shares this message of the site-family input rule.
     with pytest.raises(ValueError, match=r"^every product must accept at least one site$"):
         helper(allowed)
 
 
 def test_circle_sharing_reports_certified_bounds_and_verified_designs() -> None:
-    """Three circles: the bound proofs hold, and every costed design is verified and recomputed.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Circles 1 and 2 have disjoint boxes (``[0.2, 0.4]^2`` and ``[0.5, 0.9]^2``), so the common
-    bounds of all three products are empty and the pair ``110`` is certified infeasible. The
-    all-inclusive bounds are the envelope of the three boxes, ``(0.1, 0.2)`` to ``(0.9, 0.9)``.
-    The validation completes, because the triple is pruned. The solver results depend on SLSQP,
-    so the test checks invariants: each group design lies in the circles of its members, and
-    the reported cost equals the recomputed cost.
-
-    Regression: an unverified design or a wrong bound proof.
-    """
+    """Three circles: the bound proofs hold, and every costed design is verified and recomputed."""
+    # Circles 1 and 2 have disjoint boxes ([0.2, 0.4]^2 and [0.5, 0.9]^2), so the common bounds
+    # are empty and the pair 110 is certified infeasible. The all-inclusive bounds are the
+    # envelope of the three boxes. The validation completes, because the triple is pruned.
     result = product_family_component_sharing.run(
         number_variants=3, results_folder=None, show_figures=False
     )
@@ -313,6 +192,8 @@ def test_circle_sharing_reports_certified_bounds_and_verified_designs() -> None:
     assert result.commonality.failed_patterns.tolist() == [[True, True, False]]
     assert result.commonality.stop_reason == "completed"
     assert result.optimization is not None
+    # The solver results depend on SLSQP, so the test checks invariants: each group design lies
+    # in the circles of its members, and the reported cost equals the recomputed cost.
     costed = [
         candidate
         for candidate in result.optimization.candidates
@@ -331,24 +212,10 @@ def test_circle_sharing_reports_certified_bounds_and_verified_designs() -> None:
 
 
 def test_circle_sharing_reports_a_budget_stop() -> None:
-    """Five circles: eight checks stop the validation, and the disjoint pair 1-4 stays unresolved.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Circles 1 and 4 are disjoint, but their boxes touch along ``x_2 = 0.4``, so the common
-    bounds prove nothing and the search ends as a miss. The budget of 8 checks ends before the
-    pair ``10001``.
-
-    Regression: a budget stop or an unresolved disjoint pair is reported as complete or
-    certified.
-    """
+    """Five circles: eight checks stop the validation, and the disjoint pair stays unresolved."""
+    # Circles 1 and 4 are disjoint, but their boxes touch along x_2 = 0.4, so the common bounds
+    # prove nothing and the search ends as a miss. The budget of 8 checks ends before the pair
+    # 10001.
     result = product_family_component_sharing.run(
         number_variants=5, evaluation_budget=8, results_folder=None, show_figures=False
     )
@@ -360,22 +227,7 @@ def test_circle_sharing_reports_a_budget_stop() -> None:
 
 
 def test_circle_sharing_figure_draws_one_marker_set_per_costed_assignment() -> None:
-    """The kept figure has one circle per product and one marker set per costed assignment.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The common bounds of three products are empty, so no ``common-bounds`` rectangle exists.
-    The autouse fixture of ``conftest.py`` closes the kept figure.
-
-    Regression: the figure omits assignments or draws empty bounds.
-    """
+    """The figure has one circle per product and one marker set per costed assignment."""
     before = set(plt.get_fignums())
     result = product_family_component_sharing.run(
         number_variants=3, results_folder=None, show_figures=False, keep_figures=True
@@ -393,34 +245,20 @@ def test_circle_sharing_figure_draws_one_marker_set_per_costed_assignment() -> N
     assert [gid for gid in gids if gid.startswith("assignment-designs-")] == [
         f"assignment-designs-{number}" for number in range(costed)
     ]
+    # The common bounds of three products are empty, so no common-bounds rectangle exists.
     assert "common-bounds" not in gids
     assert "inclusive-bounds" in gids
 
 
 def test_shared_intervals_group_minimally_and_overlay_the_first_feasible_patterns() -> None:
-    """The overlay limit selects the first feasible patterns and changes no result.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The greedy stabbing rule takes the largest lower endpoint 8, which products 3, 4, and 6
-    contain, then 4 (products 1 and 5), then 2 (product 2). The 63 patterns hold 23 nonempty
-    intersections. With ``maximum_plot_patterns=2``, the figure has one bar per product and the
-    overlays 0 and 1 only. The autouse fixture of ``conftest.py`` closes the kept figure. The
-    grouping and the patterns are also the reference vector ``G068-shared-intervals.json``.
-
-    Regression: the overlay limit changes the results or is not applied.
-    """
+    """The overlay limit selects the first feasible patterns and changes no result."""
     before = set(plt.get_fignums())
     result = product_family_shared_intervals.run(
         maximum_plot_patterns=2, results_folder=None, show_figures=False, keep_figures=True
     )
+    # The greedy stabbing rule takes the largest lower endpoint 8 (products 3, 4, and 6), then 4
+    # (products 1 and 5), then 2 (product 2). The 63 patterns hold 23 nonempty intersections.
+    # The grouping and the patterns are also the reference vector G068-shared-intervals.json.
     assert result.grouping.assignment.groups == (0, 1, 2, 2, 0, 2)
     np.testing.assert_array_equal(result.grouping.bounds, [[4.0, 2.0, 8.0], [6.0, 3.0, 8.0]])
     assert int(np.sum(result.feasible)) == 23
@@ -435,28 +273,11 @@ def test_shared_intervals_group_minimally_and_overlay_the_first_feasible_pattern
 
 
 def test_box_family_reaches_the_lower_corner_costs() -> None:
-    """Three box products: the patterns, the assignments, and the analytic minimum costs hold.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The ``x_2`` intervals of the three products are disjoint, so component 1 has only the
-    singletons and one assignment. Component 2 (``x_3``) has five patterns and three
-    assignments. Every box lies in the nonnegative orthant, so the cost of an assignment is
-    smallest at the lower corners of its group boxes. The default budget of 4 processes all
-    four assignments.
-
-    Regression: wrong packing, budget sharing, or verification.
-    """
+    """Three box products give the reference patterns, assignments, and analytic minimum costs."""
     result = product_family_box_optimization.run(
         number_variants=3, results_folder=None, show_figures=False
     )
+    # The x_2 intervals are disjoint, so component 1 has only the singletons and one assignment.
     first, second = result.commonality
     assert sorted(_masks(first.patterns)) == ["001", "010", "100"]
     assert _masks(second.patterns) == ["101", "110", "001", "010", "100"]
@@ -466,6 +287,8 @@ def test_box_family_reaches_the_lower_corner_costs() -> None:
         [(0, 1, 2)],
         [(0, 0, 1), (0, 1, 0), (0, 1, 2)],
     ]
+    # Every box lies in the nonnegative orthant, so the cost of an assignment is smallest at the
+    # lower corners of its group boxes. The default budget of 4 processes all four assignments.
     for component, schemes, bounds in zip(
         result.optimization.components, result.assignments, result.assignment_bounds, strict=True
     ):
@@ -483,24 +306,7 @@ def test_box_family_reaches_the_lower_corner_costs() -> None:
 
 
 def test_restricted_assignments_equal_exhaustive_filtering() -> None:
-    """The pruned assignment search equals the exhaustive filter on every random trial.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two trials for each of 2 to 5 products give eight records. The Bell numbers ``B(2..5)`` are
-    2, 5, 15, and 52. The joint enumeration has no assignment for the three-product type,
-    because its allowed groups ``110`` and ``011`` overlap, and ``(0, 0)`` and ``(0, 1)`` for the
-    two-product type.
-
-    Regression: pruning drops or adds an allowed assignment.
-    """
+    """The pruned assignment search equals the exhaustive filter on every random trial."""
     check = product_family_restricted_assignments.run(
         maximum_variants=5, trials=2, rng=7, results_folder=None
     )
@@ -511,32 +317,20 @@ def test_restricted_assignments_equal_exhaustive_filtering() -> None:
     for record in check.records:
         assert record.equivalent
         assert record.bell_number == bell[record.variants]
+    # The three-product type has no joint assignment, because its allowed groups 110 and 011
+    # overlap.
     assert tuple(
         tuple(scheme.groups for scheme in schemes) for schemes in check.component_assignments
     ) == ((), ((0, 0), (0, 1)))
 
 
 def test_commonality_frontier_matches_interval_references() -> None:
-    """The expansion cases and both interval frontiers equal their hand-calculated references.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The midpoint rule proposes the midpoint of the common bounds, which is inside every member
-    interval of a nonempty intersection. Mixed family ``[0, 4]``, ``[1, 3]``, ``[3.5, 5]``:
-    the pair ``011`` has the empty intersection ``[3.5, 3]`` and prunes the triple. Disjoint
-    family ``[0, 1]``, ``[2, 3]``, ``[4, 5]``: every pair fails, and no triple is generated.
-    The same cases are in the reference vectors ``G069-cardinality-expansion.json`` and
-    ``G069-commonality-frontier.json``.
-
-    Regression: witness, pruning, or level-stop behavior changes.
-    """
+    """The expansion cases and both interval frontiers equal their hand-calculated references."""
+    # The midpoint rule proposes the midpoint of the common bounds, which is inside every member
+    # interval of a nonempty intersection. The mixed family is [0, 4], [1, 3], [3.5, 5]: the pair
+    # 011 has the empty intersection [3.5, 3] and prunes the triple. The disjoint family is
+    # [0, 1], [2, 3], [4, 5]: every pair fails, and no triple is generated. The same cases are in
+    # G069-cardinality-expansion.json and G069-commonality-frontier.json.
     result = run_commonality_frontier(results_folder=None)
     outputs = {name: _masks(grown) for name, _, grown in result.expansions}
     assert outputs["example"] == ["1101", "1011", "0111"]
@@ -617,32 +411,7 @@ def test_lesson_inputs_are_checked_before_a_run_folder_exists(
     error: type[Exception],
     tmp_path: Path,
 ) -> None:
-    """An invalid lesson input raises its error type and creates no run folder.
-
-    Parameters
-    ----------
-    lesson : Callable[..., object]
-        The ``run`` function of one product-family or mapping lesson.
-    inputs : dict[str, object]
-        One invalid keyword input.
-    error : type[Exception]
-        Expected exception type: ``TypeError`` for a wrong kind, ``ValueError`` for a value
-        outside the domain.
-    tmp_path : Path
-        Pytest temporary folder, the parent of the run folder.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each lesson checks its inputs before it opens the run folder, so a rejected call leaves the
-    parent folder empty. Lessons with figures also receive ``show_figures=False``.
-
-    Regression: a bad input creates a run folder or is accepted.
-    """
+    """An invalid lesson input raises its error type and creates no run folder."""
     options: dict[str, object] = dict(inputs)
     if lesson.__module__.rsplit(".", 1)[-1] in _FIGURE_LESSONS:
         options["show_figures"] = False

@@ -25,13 +25,7 @@ class PointDerivativeControls(unittest.TestCase):
     """Check that the new option keys reach the native solvers and that the new result keys are present."""
 
     def test_derivative_controls_reach_the_gradient_method_and_records_are_kept(self) -> None:
-        """General stencil offsets, absolute steps, row chunks, and derivative records reach the native solver.
-
-        With `retain_derivative_records`, each retained iteration holds the finite-difference record of its
-        gradient, and the five-point stencil evaluates more rows per gradient than the default three-point one.
-        Regression: one of the derivative keys or `objective_relative_tolerance` is rejected as unknown, or the
-        records and `constraint_violation` are missing.
-        """
+        """Stencil offsets, absolute steps, row chunks, and derivative records reach the native gradient method."""
         bounds = DesignBox([-3.0, -3.0], [3.0, 3.0])
         base: LocalOptions = {"retain_history": True, "max_iterations": 3}
         default = optimize_gradient("quasi-newton", bowl, [0.0, 0.0], bounds, options=base)
@@ -47,15 +41,12 @@ class PointDerivativeControls(unittest.TestCase):
         self.assertIsNone(default["history"][0]["gradient_record"])
         # Without constraint callbacks the design is box-feasible, so the measured violation is zero.
         self.assertEqual(result["constraint_violation"], 0.0)
+        # The five-point stencil evaluates more rows per gradient than the default three-point stencil.
         self.assertGreater(result["counts"]["objective_batches"], default["counts"]["objective_batches"])
         np.testing.assert_allclose(result["point"], default["point"], atol=1e-3)
 
     def test_constrained_derivative_controls_are_common_record_keys(self) -> None:
-        """The constrained derivative and retention controls belong to the `common` record, where the runtime reads them.
-
-        Regression: the typed records declare these keys at the top level of `ConstrainedOptions`, where
-        `optimize_constrained` rejects them as unknown method options.
-        """
+        """The constrained derivative and retention controls are keys of the `common` record."""
         common: ConstrainedCommonOptions = {
             "objective_relative_tolerance": 1e-9, "gradient_relative_points": [-1.0, 0.0, 1.0],
             "jacobian_relative_points": [-1.0, 0.0, 1.0], "typical_x": 1.0, "use_relative_step_size": True,
@@ -77,11 +68,7 @@ class PointDerivativeControls(unittest.TestCase):
             run({"retain_inner_results": True})  # type: ignore[typeddict-unknown-key]
 
     def test_solver_results_report_the_new_evidence_keys(self) -> None:
-        """Least squares, Nelder-Mead, and the simplex report their new evidence keys.
-
-        Regression: `final_damping`, the Nelder-Mead initial simplex, the simplex tableau, or the tested
-        infeasibility candidates do not reach Python.
-        """
+        """Least squares, Nelder-Mead, and the simplex method report their evidence keys."""
         least = optimize_least_squares("levenberg-marquardt", lambda x: np.array([x[0] - 1.0, x[1] + 2.0]), [0.0, 0.0])
         self.assertIn("final_damping", least)
         simplex = nelder_mead(bowl, [0.0, 0.0], DesignBox([-3.0, -3.0], [3.0, 3.0]),
@@ -96,11 +83,7 @@ class PointDerivativeControls(unittest.TestCase):
         self.assertEqual(solved["infeasibility_candidates"], [])
 
     def test_threshold_lazy_sampling_and_recovery_weight_reach_the_native_options(self) -> None:
-        """A reachable objective threshold stops differential evolution early, and the other two keys are accepted.
-
-        Regression: `objective_threshold`, `lazy_sampling`, or `equality_residual_weight` is rejected as unknown,
-        or the threshold does not stop the population run.
-        """
+        """A reachable objective threshold stops differential evolution early, and the two other keys are accepted."""
         bounds = DesignBox([-3.0, -3.0], [3.0, 3.0])
         full = optimize_population("differential-evolution", bowl, bounds, seed=3,
                                    options={"population": {"max_iterations": 30}})

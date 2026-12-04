@@ -1,4 +1,4 @@
-//! Literal GP review regression fixtures. Included only by the owning private module.
+//! Stop decisions of the native Gaussian-process covariance solver. Included only by the owning private module.
 
 use super::*;
 

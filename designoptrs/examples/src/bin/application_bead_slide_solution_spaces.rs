@@ -1,9 +1,13 @@
 //! Compare box, planar-trimming, and corner-removal solution spaces of the heights of a bead-slide curve.
-//! From designoptrs, run `cargo run --release -p designopt-examples --bin application_bead_slide_solution_spaces`.
 //!
-//! The study minimizes the travel time of a frictionless bead over the heights of a PCHIP curve, solves
-//! the analytical reference, the cycloid, and searches a box solution space and two component solution
-//! spaces around the numerical minimum-time curve (see the module `bead_slide_solution_spaces`).
+//! The study minimizes the travel time of a frictionless bead over the heights of a curve, solves the
+//! analytical reference, the cycloid, and searches a box solution space and two component solution
+//! spaces around the numerical minimum-time curve ([`designopt_examples::bead_slide_solution_spaces`]).
+//! A component region can follow the shape of the good designs, so its measure can exceed the box
+//! measure; the printed ratios to the box show this gain. The regions come from finite samples and
+//! certify nothing.
+//!
+//! From `designoptrs`, run `cargo run --release -p designopt-examples --bin application_bead_slide_solution_spaces`.
 //! A call without options runs the full study of `BeadSlideStudyOptions::default()`: 15 heights,
 //! 200 iterations per phase, and 100 samples per iteration. It is a long run.
 //! For a fast first run with 20 iterations and 50 samples, add `-- --fast-first-run`.
@@ -18,9 +22,8 @@
 //! the index, `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of
 //! the run folder. `--help` lists the options.
 //! The other settings keep their study values; change them in `BeadSlideStudyOptions` in code.
-//!
-//! The searches use `ChaCha8Rng::seed_from_u64(seed)`. Native seeds do not reproduce the NumPy random
-//! numbers of DesignOptPy, so the regions and the printed measures differ from the DesignOptPy study.
+//! The searches use `ChaCha8Rng::seed_from_u64(seed)`, so the regions and the printed measures depend
+//! on the seed.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -62,15 +65,16 @@ const METHOD_COLORS: [[u8; 3]; 3] = [BLUE, PURPLE, CYAN];
 struct Arguments {
     options: BeadSlideStudyOptions,
     run: RunOptions,
-    /// Save the metric views of each search. Default true; a run without a folder saves no figure.
+    /// Save the metric views of each search. Default: true; a run without a folder saves no figure.
     case_figures: bool,
 }
 
-/// Read the options from the command line. `--fast-first-run` sets the small budgets wherever it
-/// appears; `--seed S` replaces the seed. The run options `--no-show`, `--no-save`, and
-/// `--output DIRECTORY` go to [`RunOptions`]. `--help` prints the options and returns `None`.
-/// Return an input error for an unknown option, a missing value, or a seed that does not parse.
-/// Reading creates no file.
+/// Read the options from the command line. Reading creates no file.
+///
+/// `--fast-first-run` sets the small budgets wherever it appears; `--seed S` replaces the seed. The run
+/// options `--no-show`, `--no-save`, and `--output DIRECTORY` go to [`RunOptions`]. `--help` prints the
+/// options and returns `None`. Return an input error for an unknown option, a missing value, or a seed
+/// that does not parse.
 fn arguments() -> Result<Option<Arguments>> {
     // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
     let inputs: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -279,9 +283,9 @@ fn joined_series(
 /// corner intervals (row 2), from `region_slice` with the step 0.001, in a landscape figure. Two heights give the
 /// box outline (dashed) and the outlines of the two regions from `region_outline_2d` with the step 0.01. Three
 /// heights give a 3D scene with the box edges and the two regions as translucent surfaces from `region_slice` with
-/// the step 0.05. Two and three heights share one scale (meters), so they take a 480 x 480 square figure: a title
-/// band inside the square names the component, and the view below it gives the measures. The steps are those of the
-/// DesignOptPy figures. The regions are drawn from classified grids, so their boundaries are approximate.
+/// the step 0.05. Two and three heights share one scale (metres), so they take a 480 x 480 square figure: a title
+/// band inside the square names the component, and the view below it gives the measures. The regions are drawn
+/// from classified grids, so their boundaries are approximate.
 fn component_figure<'a>(study: &'a BeadSlideStudy, index: usize) -> Result<SvgPlot> {
     let group = &study.component_indices[index];
     let candidate = &study.box_result.candidate_box;
@@ -590,11 +594,10 @@ fn main() -> Result<()> {
         started.elapsed().as_secs_f64()
     );
     // The results file is the last result file. A `--no-save` run builds and checks it and writes nothing.
-    // `settings` holds the study settings after the defaults under the DesignOptPy keys; an unset travel-time
+    // `settings` holds the study settings after the defaults; an unset travel-time
     // limit or minimum-time budget is the unavailable tag. `results` holds numbers, text, and Booleans only; the
     // study record keeps the mapping, the solver results, and the regions. A box `final_measure` that is not
-    // finite and an unavailable component measure are the unavailable tag. The cycloid evidence counts are
-    // bisection steps, where DesignOptPy counts Brent steps, so their values differ; keys and kinds agree.
+    // finite and an unavailable component measure are the unavailable tag.
     let evidence = &study.cycloid_evidence;
     let measures = |values: &Option<Vec<f64>>| {
         values

@@ -3,17 +3,43 @@
 
 """Analyze a planar three-bar truss and check its bar forces against hand statics.
 
-``run`` solves the supported three-bar structure with the stiffness solver.
-``three_bar_member_forces`` derives the same bar forces from joint equilibrium by hand, so the
-two answers can be compared. ``run_tube_designs`` evaluates sampled two-bar tube designs, and
-``meets_strength_limits`` marks the designs whose stress and buckling ratios are at most one.
-``run`` prints the displacements, the stresses, the computed and hand-derived bar forces side
-by side, and the number of sampled tube designs that meet both limits. The example draws no
-figure.
+Problem. The bottom bar joins the supports at (0, 0) m and (1, 0) m. Two inclined bars join
+the supports to the apex at (0.5, 0.75) m. Every bar has a ``1e-4 m²`` area and a 210
+gigapascal (GPa) Young's modulus. A 10 kilonewton (kN) load acts downward at the apex. The
+left support is fixed. The right support is a roller: it moves horizontally, and its vertical
+displacement is fixed. In ``prescribed_displacements``, NaN (not a number) marks a free degree
+of freedom.
 
-By default, :func:`run` records its console output in a new ``RESULTS/truss_analysis/<timestamp>``
-folder below the current folder. Direct execution calls :func:`run` with this default. To write
-no file, call ``run(results_folder=None)`` or run the script with ``--no-save``.
+Steps:
+
+1. :func:`run` solves the truss with the stiffness solver.
+2. :func:`three_bar_member_forces` derives the same bar forces from joint equilibrium by hand,
+   so the two answers can be compared.
+3. :func:`run_tube_designs` evaluates sampled two-bar tube designs, and
+   :func:`meets_strength_limits` marks the designs whose stress and buckling ratios are at
+   most one.
+
+Theory. The assembled bar stiffness equations determine nodal motion and support reactions. Bar
+forces act along each bar. The three-bar structure is statically determinate: equilibrium alone
+fixes the bar forces, so a hand calculation gives them. For a tube, the outer radius and the
+wall fraction determine the area and the second moment of area. Area controls axial stiffness,
+stress, and mass. The second moment of area controls the ideal Euler buckling load. The buckling
+ratio compares the compressive axial force with this load. A stress-to-yield or buckling ratio
+of one means that the bar reaches its yield strength or its Euler load, so ``ratio <= 1`` is
+each strength requirement.
+
+Limits. The model assumes pin joints, axial bar action, linear elasticity, and small
+displacements. Bending and large changes in geometry require a different structural model.
+Joint restraint, imperfections, and large deflection can change real buckling resistance.
+
+Output. :func:`run` prints the displacements, the stresses, the computed and hand-derived bar
+forces side by side, and the number of sampled tube designs that meet both limits. Positive
+force and stress mean tension. The example draws no figure.
+
+By default, :func:`run` records its console output in a new
+``RESULTS/truss_analysis/<timestamp>`` folder below the current folder. Direct execution calls
+:func:`run` with this default. To write no file, call ``run(results_folder=None)`` or run the
+script with ``--no-save``.
 """
 
 from __future__ import annotations
@@ -37,13 +63,12 @@ from designoptpy.truss import (
 
 
 def run(*, results_folder: str | Path | None = "RESULTS") -> TrussResult:
-    """Solve a planar three-bar truss, compare it with hand statics, and check sampled tubes.
+    """Solve the three-bar truss, compare it with hand statics, and check sampled tubes.
 
-    The function solves the three-bar truss with the stiffness solver and prints its
-    displacements, its stresses, and its bar forces next to the hand-statics forces of
-    :func:`three_bar_member_forces`. It then evaluates the 200 tube designs of
-    :func:`run_tube_designs` and prints how many meet the limits of
-    :func:`meets_strength_limits`.
+    The function prints the displacements, the stresses, and the bar forces next to the
+    forces of :func:`three_bar_member_forces`. It then evaluates the 200 tube designs of
+    :func:`run_tube_designs` and prints how many meet :func:`meets_strength_limits`. The
+    module docstring defines the truss.
 
     Parameters
     ----------
@@ -52,29 +77,14 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> TrussResult:
         output. A relative path is relative to the current folder. The console prints the run
         folder first. None writes no file.
 
-    The bottom bar joins the supports at (0, 0) m and (1, 0) m. Two inclined bars join the
-    supports to the apex at (0.5, 0.75) m. Every bar has a ``1e-4 m²`` area and a 210
-    gigapascal (GPa) Young's modulus. A 10 kilonewton (kN) load acts downward at the apex.
-    Fix the left support. Let the right support (a roller) move horizontally while its
-    vertical displacement stays fixed. In ``prescribed_displacements``, NaN (not a number)
-    marks a free degree of freedom.
-
     Returns
     -------
     TrussResult
         Nodal displacements in metres and support reactions in newtons, one row per node.
         Bar axial forces in newtons, strains, and stresses in pascals follow the bar order
         bottom, left, right. Positive force and stress mean tension; negative values mean
-        compression. The tube count is printed only; call :func:`run_tube_designs` and
-        :func:`meets_strength_limits` to inspect the tube designs.
-
-    Notes
-    -----
-    The assembled bar stiffness equations determine nodal motion and support reactions. Bar
-    forces act along each bar. The structure is statically determinate: equilibrium alone
-    fixes the bar forces, so :func:`three_bar_member_forces` gives them by hand. The model
-    assumes pin joints, axial bar action, linear elasticity, and small displacements.
-    Bending and large changes in geometry require a different structural model.
+        compression. The result holds no tube design; call :func:`run_tube_designs` and
+        :func:`meets_strength_limits` to inspect them.
     """
     with (
         nullcontext()
@@ -152,12 +162,15 @@ def run_tube_designs(*, number_samples: int = 200) -> MappingResult:
     ``[0.05, 0.30]``. These ranges give a positive area and a wall thinner than the radius.
     It uses a 210 gigapascal (GPa) Young's modulus, a 7800 kg/m³ density, and a 250 megapascal
     (MPa) yield strength. The structure is :func:`~designoptpy.truss.two_bar_definition`, two
-    bars under a 60 kilonewton (kN) downward load.
+    bars under a 60 kilonewton (kN) downward load. Under this load, most sampled tubes exceed
+    at least one strength limit: a small area gives a high stress, and the Euler load falls
+    quickly as the radius decreases.
 
     Parameters
     ----------
     number_samples : int, default=200
-        Positive number of six-variable designs. A private generator uses seed 7.
+        Positive number of six-variable designs. A private generator with seed 7 draws them,
+        so the samples repeat and no global random state changes.
 
     Returns
     -------
@@ -173,19 +186,6 @@ def run_tube_designs(*, number_samples: int = 200) -> MappingResult:
     ------
     ValueError
         If the sample count is not a positive integer or a truss response cannot be evaluated.
-
-    Notes
-    -----
-    The outer radius and wall fraction determine each tube's area and second moment of area.
-    Area controls axial stiffness and mass. The second moment of area controls buckling
-    resistance. Stress-to-yield and buckling ratios no greater than one satisfy those strength
-    requirements. Under this load, most sampled tubes exceed at least one limit: a small area
-    gives a high stress, and the Euler load falls quickly as the radius decreases.
-    :func:`meets_strength_limits` counts the designs that meet both limits. The stiffness
-    solve assumes axial, linearly elastic bars with small displacements. The buckling ratio
-    compares compressive axial force with the model's ideal Euler limit. Joint restraint,
-    imperfections, and large deflection can change real buckling resistance. A seed sets the
-    random generator's initial state. Sampling uses no global random state.
     """
     if (
         isinstance(number_samples, bool)
@@ -229,11 +229,10 @@ def meets_strength_limits(evaluation: MappingResult) -> BoolArray:
 
     Notes
     -----
-    A ratio of one means the bar reaches its yield strength or its Euler buckling load, so
-    ``ratio <= 1`` is each strength requirement. A design that the model rejected has
-    ``+inf`` in every performance column and in its structural-rejection column, and
-    therefore fails. Displacement and mass have no limit here. Both ratio groups must be
-    present, because a check over zero columns would pass every design.
+    A design that the model rejected has ``+inf`` in every performance column and in its
+    structural-rejection column, and therefore fails. Displacement and mass have no limit
+    here. Both ratio groups must be present, because a check over zero columns would pass
+    every design.
     """
     names = evaluation.metadata
     performance = evaluation.performance

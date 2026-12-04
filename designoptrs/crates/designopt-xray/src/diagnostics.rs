@@ -1,6 +1,4 @@
-//! Archive retained solution space optimization (SSO) arrays with their exact floating-point bit patterns.
-//! Metadata preserves unavailable fields, producing inputs, counts, and history gaps.
-//! These archives support numerical inspection. They contain no executable model and cannot resume model execution.
+//! The diagnostic archive of a box solution space optimization (SSO) run.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,8 +14,17 @@ use std::path::Path;
 
 const DIAGNOSTIC_SCHEMA: &str = "designopt-xray-optimization-v1";
 
-/// Read a bounded X-Ray diagnostic archive into typed metadata and exact numerical arrays.
-/// Require the X-Ray diagnostic schema marker. Do not restore models, change a session, or claim exact continuation.
+/// Read an X-Ray diagnostic archive into typed metadata and bit-exact numerical arrays.
+///
+/// A diagnostic archive holds the retained arrays of one box solution space optimization (SSO) run: samples,
+/// deficits, labels, and box snapshots, with the exact bit pattern of each float. The metadata keeps unavailable
+/// fields as missing values, the producing inputs, the work counts, and the gaps of the history. The archive is for
+/// numerical inspection: it holds no executable model, and it cannot restore a session or continue a run.
+///
+/// # Errors
+///
+/// The errors of the archive reader under `limits`, and `InvalidInput` for an archive without the X-Ray diagnostic
+/// schema marker.
 pub fn read_diagnostic_archive(
     path: impl AsRef<Path>,
     limits: &ArchiveLimits,
@@ -35,10 +42,16 @@ pub fn read_diagnostic_archive(
 }
 
 impl XRaySession {
-    /// Copy actual retained native SSO diagnostics into a typed, row-major archive record.
-    /// Preserve missing optional arrays as `MetadataValue::Missing`; empty retained arrays keep their explicit shapes.
-    /// Historical evidence remains exportable and is marked historical. Producing and accepted configurations remain separate.
-    /// Return an error when no live native diagnostics remain, including after portable-JSON-only restoration.
+    /// Copy the retained diagnostics of the optimization into an archive record with row-major arrays.
+    ///
+    /// A missing optional array becomes `MetadataValue::Missing`; an empty retained array keeps its shape. Evidence
+    /// that is not current is exported too, with `evidence_is_current` false. The producing and the accepted
+    /// configurations stay separate entries.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when no optimization is retained, or when its detailed diagnostics are unavailable, for
+    /// example after a read of a portable JSON session, which does not hold them.
     pub fn diagnostic_archive(&self) -> Result<RunArchive> {
         let result = self.optimization_result.as_ref().ok_or_else(|| {
             XRayError::InvalidInput("no optimization evidence is retained".into())
@@ -237,21 +250,27 @@ impl XRaySession {
         Ok(archive.run)
     }
 
-    /// Encode retained native diagnostics as an archive with bit-exact floating-point arrays.
-    /// Preserve actual input provenance and unavailable fields. The result contains no executable model code.
-    /// This is `diagnostic_archive_bytes_with_compression` with `ArchiveCompression::Deflated`.
+    /// Encode [`diagnostic_archive`](Self::diagnostic_archive) as ZIP bytes with deflated entries.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`diagnostic_archive`](Self::diagnostic_archive) and of the encoder.
     pub fn diagnostic_archive_bytes(&self) -> Result<Vec<u8>> {
         self.diagnostic_archive_bytes_with_compression(ArchiveCompression::Deflated)
     }
 
-    /// Encode retained native diagnostics as `diagnostic_archive_bytes` does, with the selected
-    /// ZIP compression for every entry.
+    /// Encode [`diagnostic_archive`](Self::diagnostic_archive) as ZIP bytes with the selected compression for
+    /// every entry.
     ///
-    /// Input: `compression`. `Deflated` gives the smallest file. `Stored` writes the array bytes
+    /// `Deflated` gives the smallest file. `Stored` writes the array bytes
     /// without compression, which is faster and gives a larger file; uniformly sampled coordinates
-    /// compress little, while labels and infinite deficits compress well. Output: the archive
-    /// bytes. The decoded arrays and metadata are bit-identical for both methods. A reader with a
-    /// `max_file_bytes` limit can reject a stored archive whose deflated form fits that limit.
+    /// compress little, while labels and infinite deficits compress well. The decoded arrays and
+    /// metadata are bit-identical for both methods. A reader with a `max_file_bytes` limit can
+    /// reject a stored archive whose deflated form fits that limit.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`diagnostic_archive`](Self::diagnostic_archive) and of the encoder.
     pub fn diagnostic_archive_bytes_with_compression(
         &self,
         compression: ArchiveCompression,
@@ -264,15 +283,23 @@ impl XRaySession {
         )?)
     }
 
-    /// Write a diagnostic archive exclusively to a new path. Refuse existing files and remove incomplete writes.
-    /// This can export historical evidence, which remains explicitly marked and tied to its producing configuration.
-    /// This is `export_diagnostics_with_compression` with `ArchiveCompression::Deflated`.
+    /// Write [`diagnostic_archive_bytes`](Self::diagnostic_archive_bytes) to a new file.
+    ///
+    /// The write never replaces an existing file, and an incomplete write is removed.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the encoding, and `Io` for an existing path or a failed write.
     pub fn export_diagnostics(&self, path: impl AsRef<Path>) -> Result<()> {
         self.export_diagnostics_with_compression(path, ArchiveCompression::Deflated)
     }
 
-    /// Write a diagnostic archive as `export_diagnostics` does, with the selected ZIP compression.
-    /// Inputs: the new path and the compression of `diagnostic_archive_bytes_with_compression`.
+    /// Write a diagnostic archive as [`export_diagnostics`](Self::export_diagnostics) does, with the compression
+    /// of [`diagnostic_archive_bytes_with_compression`](Self::diagnostic_archive_bytes_with_compression).
+    ///
+    /// # Errors
+    ///
+    /// As [`export_diagnostics`](Self::export_diagnostics).
     pub fn export_diagnostics_with_compression(
         &self,
         path: impl AsRef<Path>,

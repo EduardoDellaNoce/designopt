@@ -34,15 +34,13 @@
 //! the band (at least 20 designs, twice the 10 quadratic coefficients): a weighted least-squares fit with weight
 //! one inside the band and zero outside, a local fit. The second stage then samples near the corrected
 //! boundaries. A rate of an empty class is unavailable (`nan`), not zero. Limits: training does not certify
-//! accuracy, and a larger validation set makes the error estimate precise, not the model better. The native
-//! network search is random and differs from the DesignOptPy search, and native seeds do not reproduce
-//! DesignOptPy (NumPy) draws, so the numbers differ from the DesignOptPy lesson.
+//! accuracy, and a larger validation set makes the error estimate precise, not the model better. The network
+//! search is random, so its numbers change with the seed.
 //!
 //! Measured with the default run (seed 4) on one development computer: stage 1 evaluated 36 designs, fewer than
 //! 20 of them lie in the band 0.1, so the refit uses the 20 designs nearest to a limit (largest absolute deficit
 //! 0.163). Stage 2 added 26 designs, so the final model fits 46 designs. The validation error rate fell from 0.0737
-//! (first stage; false-positive rate 0.1003) to 0.0130 (final model; false-positive rate 0.0157). The run-time
-//! tables of the crate README give the saved run as a multiple of `tutorial_02_box_solution_space` in each build.
+//! (first stage; false-positive rate 0.1003) to 0.0130 (final model; false-positive rate 0.0157).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -101,8 +99,7 @@ enum SurrogateModelName {
 }
 
 impl SurrogateModelName {
-    /// Return the command-line spelling of the model class, which equals the DesignOptPy value:
-    /// `quadratic` or `feedforward-network`.
+    /// Return the command-line spelling of the model class: `quadratic` or `feedforward-network`.
     fn name(self) -> &'static str {
         match self {
             Self::Quadratic => "quadratic",
@@ -262,7 +259,7 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
 ///
 /// Input: finite designs, one per row with three columns. Output: one column of Euclidean norms `|x|`,
 /// nonnegative: the single performance measure. Each norm is the square root of the left-to-right sum of
-/// squares, the calculation of the DesignOptPy lesson (`numpy.linalg.norm`).
+/// squares.
 fn distance_from_center(designs: ArrayView2<'_, f64>) -> Array2<f64> {
     Array2::from_shape_fn((designs.nrows(), 1), |(row, _)| {
         designs
@@ -347,9 +344,9 @@ fn validate_labels<M: SurrogateModel>(
 
 /// Return one label validation as an object of the `results` part of `Results.json`.
 ///
-/// Input: the validation of one model. Output: the keys of DesignOptPy: `sample_count`, `error_rate` (a float),
-/// `false_positive_rate` and `false_negative_rate` (floats, or the unavailable tag for the NaN rate of an empty
-/// class), and `false_positive_count` and `false_negative_count` (the `true` entries of the two masks, integers).
+/// Input: the validation of one model. Output: the keys `sample_count`, `error_rate` (a float), `false_positive_rate`
+/// and `false_negative_rate` (floats, or the unavailable tag for the NaN rate of an empty class), and
+/// `false_positive_count` and `false_negative_count` (the `true` entries of the two masks, integers).
 fn validation_record(record: &LabelValidation) -> Value {
     let rate = |value: f64| optional_number(Some(value).filter(|rate| !rate.is_nan()));
     let count = |mask: &Array1<bool>| mask.iter().filter(|wrong| **wrong).count();
@@ -363,7 +360,7 @@ fn validation_record(record: &LabelValidation) -> Value {
     })
 }
 
-/// Return `value` with four decimals, or `nan` for an unavailable rate, the text of the DesignOptPy `%.4f`.
+/// Return `value` with four decimals (the `%.4f` text of C), or `nan` for an unavailable rate.
 fn fixed4(value: f64) -> String {
     if value.is_nan() {
         "nan".into()
@@ -648,8 +645,8 @@ where
         started.elapsed().as_secs_f64()
     );
     // Step 6: the results file of a saved run. A NaN rate of an empty class is written as unavailable. Without a
-    // refit, the first-stage model is the final model, so both validation objects hold the same record, as in
-    // DesignOptPy. The validation designs and predictions stay in memory.
+    // refit, the first-stage model is the final model, so both validation objects hold the same record. The
+    // validation designs and predictions stay in memory.
     if out.folder().is_some() {
         let boundary_refit = selection.as_ref().map_or_else(unavailable, |chosen| {
             json!({
@@ -772,7 +769,7 @@ fn training_figure(
         }
         entries.push(("not in the final fit", NEUTRAL_COLOR));
     }
-    // The point entries come first, as in the DesignOptPy legend.
+    // The point entries come first in the legend.
     let spheres = std::mem::take(&mut scene.legend);
     scene.legend = entries
         .into_iter()
@@ -984,7 +981,7 @@ fn main() -> Result<()> {
     let Some((settings, mut run)) = arguments()? else {
         return Ok(());
     };
-    // The DesignOptPy lesson displays INFO records, so the active-learning records appear live here too.
+    // Show INFO records, so the active-learning records appear live in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     match settings.surrogate_model {

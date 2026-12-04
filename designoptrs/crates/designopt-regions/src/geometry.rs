@@ -1,7 +1,4 @@
-//! Compare actual bounded geometry with complete work and arithmetic signals.
-//!
-//! Convex comparisons use vertex-to-set linear programs in normalized domain coordinates.
-//! Corner comparisons use canonical exposed coordinate faces, including isolated boundary pieces.
+//! Geometry comparisons: change, containment, and canonical descriptions of regions.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -339,11 +336,12 @@ pub enum GeometryMetric {
     BoxEndpoints,
     /// Symmetric maximum nearest-set distance using the largest absolute coordinate difference.
     ConvexHausdorff,
-    /// Source canonical rounded exposed-face comparison. This is a representation surrogate, not Hausdorff distance.
+    /// Largest difference of the canonical rounded exposed-face rows, or one when the face rows do not
+    /// correspond. This is a representation surrogate, not a Hausdorff distance.
     CornerExposedFaces,
-    /// Source convention: zero for two empty convex sets and one when only one set is empty.
+    /// Convention: zero for two empty convex sets and one when only one set is empty.
     EmptySetConvention,
-    /// A provider-defined metric. Inspect provider_metric and its work/tolerance evidence.
+    /// A provider-defined metric. Inspect `provider_metric` and its work and tolerance evidence.
     ProviderDefined,
 }
 
@@ -392,14 +390,33 @@ struct ComparisonWork {
     cells: usize,
 }
 
-/// Compare matching-domain geometry. Return a complete scalar or a typed geometry error.
-/// Boxes use normalized endpoints. Convex sets use symmetric L-infinity Hausdorff distance under the solver
-/// tolerances `policy.linear_program_tolerance` (default 1e-9).
-/// Corner sets compare rounded exposed-face arrays. Empty convex comparisons use the documented finite source convention.
-/// Mixed corner/convex comparisons are invalid. Limits never select a cheaper proof.
-/// Decimal rounding defines comparison resolution. Exact model-conversion guards precede the rounded comparison.
-/// Provider comparisons use the same authoritative dispatch as geometry_change_evidence.
-/// Incomplete evidence preserves its unavailable status. Original callback failures propagate unchanged.
+/// Return the normalized change between two regions of the same domain, a finite nonnegative scalar.
+///
+/// Each region enters the comparison as its [`describe_geometry`] description, in coordinates normalized
+/// to the domain and rounded to [`GeometryWorkPolicy::precision_digits`]. The rounding sets the comparison
+/// resolution, so equal sets compare as zero. The [`GeometryMetric`] depends on the descriptions:
+///
+/// - Two box descriptions (boxes, pending hulls, uncut planar regions) compare their rounded endpoints
+///   directly, without enumerating corners.
+/// - Convex descriptions use the symmetric L-infinity Hausdorff distance. Each directed distance solves
+///   one linear program per source vertex: the nearest convex combination of the target vertices. The
+///   selected point is rebuilt in rational arithmetic, so a small nonzero residual does not round to
+///   zero. The programs use Bland's pivot rule, which prevents cycling on the degenerate programs that
+///   these distances produce but can need more pivots. Exact model-conversion checks run before the
+///   rounded comparison. Two empty sets give zero, and one empty set gives one.
+/// - Corner-removal regions compare their canonical exposed coordinate faces, including isolated
+///   boundary pieces.
+/// - A custom region uses its provider's comparison.
+///
+/// Work limits report [`GeometryStatus::WorkLimit`]; they never select a cheaper proof.
+/// [`geometry_change_evidence`] returns the same comparison with its work counts.
+///
+/// # Errors
+///
+/// `InvalidInput` for different domains, an invalid policy, or a corner region compared with convex
+/// geometry. Unavailable geometry with the status of an incomplete comparison, for example
+/// [`GeometryStatus::MembershipTolerance`] for a positive configured membership tolerance of a vertex
+/// comparison. Callback failures propagate unchanged.
 pub fn geometry_change(
     prior: &Region,
     current: &Region,
@@ -417,8 +434,13 @@ pub fn geometry_change(
     }
 }
 
-/// Compare bounded sets and retain actual work even when a geometry calculation cannot complete.
-/// Invalid inputs return errors. Geometry failures return None change with their exact status and incomplete evidence.
+/// Compare two regions as [`geometry_change`] does, and keep the actual work also when the comparison cannot complete.
+///
+/// A geometry failure returns `change` `None` with its status and `complete` false.
+///
+/// # Errors
+///
+/// Invalid inputs and callback failures.
 pub fn geometry_change_evidence(
     prior: &Region,
     current: &Region,
@@ -500,13 +522,19 @@ pub fn geometry_change_evidence(
     })
 }
 
-/// Check complete convex or same-kind corner containment in matching domains.
-/// Box descriptions compare rounded normalized endpoints. Other convex descriptions solve their distance programs
-/// under `policy.linear_program_tolerance` (default 1e-9) and accept a proposed vertex whose distance to the
-/// container is at most that tolerance.
-/// Exact model-conversion guards still reject arithmetic that cannot represent the nominal equations reliably.
-/// Corner containment checks every partition piece exactly. Decimal precision controls canonical boundary descriptions.
-/// Different domains return false. Empty convex proposals are contained; nonempty proposals are not contained in empty sets.
+/// Return whether `proposed` lies inside `container`, proved for the whole set.
+///
+/// Box descriptions compare rounded normalized endpoints. Other convex descriptions solve the distance
+/// programs of [`geometry_change`] and accept a proposed vertex whose distance to the container is at
+/// most [`GeometryWorkPolicy::linear_program_tolerance`]. Exact model-conversion checks still reject
+/// arithmetic that cannot represent the nominal equations reliably. Corner containment checks every
+/// partition piece exactly. Different domains return false. An empty convex proposal is contained; a
+/// nonempty proposal is not contained in an empty set.
+///
+/// # Errors
+///
+/// `InvalidInput` for an invalid policy or a corner region compared with convex geometry. Unavailable
+/// geometry when the proof cannot complete. Callback failures propagate unchanged.
 pub fn geometry_is_subset(
     proposed: &Region,
     container: &Region,
@@ -600,8 +628,7 @@ impl GeometryDescriptionKind {
 ///
 /// Coordinates are normalized to the declared domain, `(x - lower) / width`, and rounded to
 /// `GeometryWorkPolicy::precision_digits` decimal places with ties to even. Vertex and face rows are unique and
-/// sorted in increasing lexicographic order. DesignOptPy `GeometryDescription` has the same fields; its `status`
-/// is `"complete"` where this record has `None`.
+/// sorted in increasing lexicographic order.
 #[derive(Debug, Clone, Serialize)]
 pub struct GeometryDescription {
     /// Kind of the description, also when the description is incomplete.
@@ -619,16 +646,16 @@ pub struct GeometryDescription {
     /// True when the description was built within the work and arithmetic limits.
     pub complete: bool,
     /// None when complete. Otherwise the status of the unavailable-geometry error that stopped the description.
-    /// The values that DesignOptPy shares are `WorkLimit`, `ArithmeticUnavailable`, `MembershipTolerance`, and
-    /// `HullConsistency`; the native steps can also report another `GeometryStatus`.
     pub status: Option<GeometryStatus>,
 }
 
 /// Return the canonical normalized description of `region` that the geometry comparisons use.
 ///
-/// Inputs: a native region and the work policy, whose `precision_digits` sets the rounding.
-/// Output: a `GeometryDescription`. The description follows the steps of `geometry_change` in their order, with
-/// the same private helpers, so the record is exactly what the comparisons compare:
+/// One normalized format lets one metric compare different representations. A box enters a comparison
+/// with convex geometry as its corners, and a convex set is the convex hull of its vertices, so redundant
+/// points can be dropped without changing the set. Rounding to `policy.precision_digits` gives every path
+/// one resolution, so rows that differ only by floating-point error become one row. The description
+/// follows the steps of [`geometry_change`], so the record is exactly what the comparisons compare:
 ///
 /// - a bounding box, an unfitted hull, and a planar region without cuts give `Box`: the fitted box, the pending
 ///   box, or the envelope; an uninitialized region gives its domain, the unit box;
@@ -641,18 +668,12 @@ pub struct GeometryDescription {
 ///
 /// Every unavailable-geometry error of these steps (`RegionError::GeometryUnavailable`) gives an incomplete record:
 /// `complete` false, `bounds` and `boundary` None, the kind of the attempted description, and the error status.
+/// Defining coordinates that normalization cannot keep apart, or unrepresentable plane equations, give
+/// an incomplete record with `ArithmeticUnavailable`.
 ///
-/// Errors: an invalid policy, and a dynamic region (`InvalidInput("dynamic regions have no native geometry
-/// description")`), are input errors. Every other error of the steps propagates unchanged.
+/// # Errors
 ///
-/// Theory: one normalized format lets one metric compare different representations. A box enters a comparison
-/// with convex geometry as its corners, and a convex set is the convex hull of its vertices, so redundant points
-/// can be dropped without changing the set. Rounding gives every path one resolution, so rows that differ only by
-/// floating-point error become one row, and equal sets compare as zero.
-///
-/// Numeric domain: finite normalized coordinates. Defining coordinates that normalization cannot keep apart, or
-/// unrepresentable plane equations, give an incomplete record with `ArithmeticUnavailable`.
-/// DesignOptPy `describe_geometry` returns the same record.
+/// `InvalidInput` for an invalid policy or a dynamic region. Every other error of the steps propagates unchanged.
 pub fn describe_geometry(
     region: &Region,
     policy: &GeometryWorkPolicy,
@@ -1695,9 +1716,15 @@ fn check_coordinate_resolution(first: &Region, second: &Region) -> RegionResult<
     Ok(())
 }
 
-/// Return canonical rounded exposed-face rows for a finite corner-removal region.
-/// Each row contains axis, plane coordinate, and other-axis lower then upper limits in unit-domain coordinates.
-/// Include isolated faces, edges, and points. Check complete partition work before allocation.
+/// Return the canonical rounded exposed-face rows of a corner-removal region.
+///
+/// Each row holds the zero-based face axis, the plane coordinate, then the lower and the upper limits of
+/// the other coordinates, in unit-domain coordinates. The rows include isolated faces, edges, and points.
+///
+/// # Errors
+///
+/// `WorkLimit` when the partition exceeds [`GeometryWorkPolicy::maximum_cells`], checked before
+/// allocation. `ArithmeticUnavailable` when normalization cannot keep distinct coordinates apart.
 pub fn corner_boundary_faces(
     region: &CornerRemovalRegion,
     policy: &GeometryWorkPolicy,
@@ -1939,7 +1966,7 @@ fn corner_piece_inside(region: &CornerRemovalRegion, axes: &[Vec<f64>], pieces: 
     })
 }
 
-/// Normalize sorted partition knots and reject lost distinct coordinates before source decimal rounding.
+/// Normalize sorted partition knots and reject lost distinct coordinates before decimal rounding.
 fn normalize_axes(domain: &DesignBox, axes: &[Vec<f64>]) -> RegionResult<Vec<Vec<f64>>> {
     let mut result = Vec::new();
     for (j, axis) in axes.iter().enumerate() {
@@ -1966,7 +1993,7 @@ fn face_row(axis: usize, plane: f64, lower: &[f64], upper: &[f64]) -> Vec<f64> {
     row
 }
 
-/// Round face coordinates to twelve decimal places, with ties to even, and keep unique lexicographically sorted rows.
+/// Round face coordinates to `digits` decimal places, with ties to even, and keep unique lexicographically sorted rows.
 fn canonical_faces(mut rows: Vec<Vec<f64>>, digits: u32) -> Vec<Vec<f64>> {
     for row in &mut rows {
         for value in row {

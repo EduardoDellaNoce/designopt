@@ -16,24 +16,7 @@ fn max_abs(values: impl Iterator<Item = f64>) -> f64 {
     values.map(f64::abs).fold(0.0, f64::max)
 }
 
-/// Each augmented-Lagrangian record keeps its starting design, its starting multipliers, and the progress
-/// measure that explains the next penalty.
-///
-/// The problem is `min (x1 - 2)^2 + (x2 - 1)^2` subject to `x1 + x2 - 1 = 0` and `x1 - 0.2 <= 0` on `[-3, 3]^2`,
-/// from `[0, 0]`. For every record the test checks:
-///
-/// - the progress measure equals `max(max|h|, max|max(c, -lambda_start / p)|)` from the record's residuals,
-///   starting multipliers, and penalty, within the absolute tolerance
-///   `8 eps (1 + max|c| + max|h| + max(lambda_start) / p)`. The solver forms the inequality term as
-///   `|(max(lambda_start + p c, 0) - lambda_start) / p|`, which cancels when `lambda_start` is much larger than
-///   `p |c|`, so a relative tolerance can fail;
-/// - record 1 starts at the initial design with zero multipliers, and record `k > 1` starts at the endpoint and
-///   the updated multipliers of record `k - 1` (exact);
-/// - the penalty of record `k + 1` is `min(p_k * penalty_growth, maximum_penalty)` when
-///   `progress_measure(k) > required_progress * progress_measure(k - 1)`, else `p_k`, with
-///   `progress_measure(0) = +inf` (recorded values, exact comparison).
-///
-/// Regression: the outer records omit the evidence that explains a penalty increase.
+/// Each augmented-Lagrangian record keeps the start design, start multipliers, and progress measure that explain the next penalty.
 #[test]
 fn augmented_lagrangian_records_explain_each_penalty_decision() -> Result<()> {
     let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0])?;
@@ -56,6 +39,7 @@ fn augmented_lagrangian_records_explain_each_penalty_decision() -> Result<()> {
     )?;
     let history = &result.history;
     assert!(history.len() >= 2, "{result:#?}");
+    // The progress measure before record 1 is `+inf`, so record 1 never raises the penalty.
     let mut previous_measure = f64::INFINITY;
     for (index, record) in history.iter().enumerate() {
         assert_eq!(record.iteration, index + 1);
@@ -72,6 +56,8 @@ fn augmented_lagrangian_records_explain_each_penalty_decision() -> Result<()> {
                 .zip(start.iter())
                 .map(|(&value, &multiplier)| value.max(-multiplier / penalty)),
         ));
+        // The solver forms the inequality term as `|(max(lambda + p c, 0) - lambda) / p|`.
+        // This term cancels when `lambda >> p |c|`, so the tolerance is absolute and scales with `lambda / p`.
         let largest_start = start.iter().copied().fold(0.0, f64::max);
         let tolerance = 8.0
             * f64::EPSILON

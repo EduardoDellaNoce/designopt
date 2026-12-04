@@ -23,13 +23,7 @@ class RegionDescriptionBehavior(unittest.TestCase):
     """Check the normalized descriptions and the slice evidence of native regions."""
 
     def test_descriptions_and_slice_hulls_report_geometry_or_an_explicit_status(self) -> None:
-        """Protect describe_geometry and CandidateRegion.convex_hull_evidence.
-
-        A box describes its normalized endpoints, and the triangle its sorted vertices. The triangle has area
-        0.5, and its slice at x = 0.5 is a segment of length 0.5 in the free coordinate. A cap on the plane
-        choices gives work-limit without arrays, and a box has no slice evidence. Regression: the records lose a
-        field, a limit becomes an exception, or a status reads as complete.
-        """
+        """describe_geometry and convex_hull_evidence report the geometry or an explicit work-limit status."""
         domain = DesignBox([0.0, 0.0], [2.0, 4.0])
         box = CandidateRegion.box_region(domain, DesignBox([0.5, 1.0], [1.5, 3.0]))
         described = describe_geometry(box)
@@ -53,6 +47,7 @@ class RegionDescriptionBehavior(unittest.TestCase):
         vertices = evidence["vertices"]
         assert vertices is not None
         self.assertEqual(vertices.shape, (3, 2))
+        # The triangle has area 0.5, and its slice at x = 0.5 is a segment of length 0.5.
         segment = triangle.convex_hull_evidence(1e-9, [0.5, np.nan])
         self.assertAlmostEqual(segment["measure"] or 0.0, 0.5, places=12)
         assert segment["vertices"] is not None
@@ -69,14 +64,7 @@ class PointHullBehavior(unittest.TestCase):
     """Check the facets, normals, and both membership tests of a plain point hull."""
 
     def test_point_hulls_give_facets_normals_and_two_membership_tests(self) -> None:
-        """Protect the point-hull functions and the custom variant scorer of the facet test.
-
-        The unit square with its center has four facets and area 1, and the center is no vertex. The inward
-        normals point to the center and the offsets are nonnegative. Both membership tests label the center inside
-        and an outside point outside; the program test also decides a segment of lower dimension. A custom good
-        scorer replaces the inside scores without changing labels, and collinear points are degenerate.
-        Regression: a record field is lost, the normals point outward, or a scorer changes a label.
-        """
+        """The point-hull functions give facets and inward normals, and a custom scorer keeps the membership labels."""
         points = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]])
         hull = compute_convex_hull(points)
         self.assertEqual(hull["facet_indices"].shape, (4, 2))
@@ -112,15 +100,7 @@ class PointHullBehavior(unittest.TestCase):
         self.assertEqual(getattr(caught.exception, "geometry_status", None), "degenerate")
 
     def test_inward_hull_vertex_references_keep_the_normals_and_the_measure(self) -> None:
-        """Protect the face_point_preference keyword of find_convex_hull_facet_normal_inside.
-
-        With "vertex", each facet point is the first indexed vertex of its facet, and the normals, the facet
-        indices, and the measure equal those of the default "center". An unknown name raises before any hull
-        work, so collinear points (a degenerate hull) still give the name error. Names follow the choice-name
-        rule, so "vertices" is unknown while "Vertex" would name "vertex".
-        Regression: the keyword is missing or ignored (the binding passes a fixed center), the vertex choice
-        changes the normals, or an invalid name reaches the hull construction.
-        """
+        """face_point_preference="vertex" keeps the normals and the measure, and an unknown name raises first."""
         points = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]])
         center = find_convex_hull_facet_normal_inside(points)
         vertex = find_convex_hull_facet_normal_inside(points, face_point_preference="vertex")
@@ -130,6 +110,7 @@ class PointHullBehavior(unittest.TestCase):
         np.testing.assert_array_equal(vertex["inward_normals"], center["inward_normals"])
         self.assertEqual(vertex["measure"], center["measure"])
         self.assertTrue(np.all(vertex["facet_offsets"] >= 0.0))
+        # Collinear points would give a degenerate hull, so the name error must come before any hull work.
         with self.assertRaisesRegex(ValueError, "^face_point_preference must be center or vertex$"):
             find_convex_hull_facet_normal_inside(
                 [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], face_point_preference="vertices")  # type: ignore[arg-type]

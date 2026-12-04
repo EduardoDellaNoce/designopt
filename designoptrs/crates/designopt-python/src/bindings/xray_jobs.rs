@@ -1,4 +1,4 @@
-//! Construct explicit worker-owned Python collaborators and retain native job provenance and original failures.
+//! Bind the X-Ray factory registry and the background worker.
 
 use super::xray::{
     XRayErrors, callback_error, new_errors, progress_to_python, take_error, xray_error,
@@ -17,14 +17,15 @@ use pyo3::types::{PyDict, PyType};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Retain an explicit worker factory and an optional live provider of copied native input declarations.
+/// Keep one worker factory, its version, and an optional live provider of copied input
+/// declarations.
 struct FactoryEntry {
     version: String,
     factory: Py<PyAny>,
     inputs: Option<InputDeclaration>,
 }
 
-/// Register one selected evaluator without constructing its numerical model on the submitting thread.
+/// Register one selected evaluator; its model is not constructed on the submitting thread.
 fn add_evaluator(
     py: Python<'_>,
     registry: &mut EvaluatorRegistry,
@@ -74,8 +75,8 @@ fn add_evaluator(
                     match result {
                         Ok(callback) => Some(callback),
                         Err(error) => {
-                            // The native plain factory cannot return Result. Keep the
-                            // original failure; the adapter and poll never claim success.
+                            // The native plain factory cannot return Result. Keep the original
+                            // failure; the adapter and poll never claim success.
                             let _ = callback_error::<()>(&factory_errors, error);
                             None
                         }
@@ -90,7 +91,8 @@ fn add_evaluator(
     }
 }
 
-/// Register one selected sampler, copying its native policy and captured inputs into worker factory arguments.
+/// Register one selected sampler; the factory receives the copied sampling policy and the captured
+/// inputs.
 fn add_sampler(
     py: Python<'_>,
     registry: &mut ProjectionSamplerRegistry,
@@ -160,7 +162,8 @@ fn add_sampler(
     }
 }
 
-/// Require an explicit callable at each executable boundary; data-only declarations never become executable code.
+/// Require a callable at each executable boundary; a data-only declaration never becomes executable
+/// code.
 fn require_callable(value: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
     if !value.is_callable() {
         return Err(PyTypeError::new_err(format!("{name} must be callable")));
@@ -168,11 +171,15 @@ fn require_callable(value: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
     Ok(())
 }
 
-/// Own explicit Python factories whose returned collaborators are constructed and used on a native worker.
+/// Python factories that construct X-Ray evaluators and samplers on a background worker.
 ///
-/// Factories opt into worker execution. They must construct independent models
-/// there. They must not return or capture a native unsendable Surrogate instance.
-/// Input-aware factories receive the exact copied native submission snapshot.
+/// A factory runs on the worker thread and must construct an independent model there. It must not
+/// return or capture a `Surrogate`, because that native object cannot move between threads. An
+/// input-aware factory receives the exact copied input snapshot of the submission. The built-in
+/// "uniform" and "latin-hypercube" samplers need no registration. `XRayEvaluatorRegistry[T]`
+/// returns the class itself, so type hints can name a metadata type.
+///
+/// The constructor takes no parameters and returns an empty registry.
 #[pyclass(name = "XRayEvaluatorRegistry", unsendable, module = "designoptrs")]
 pub(super) struct PyXRayEvaluatorRegistry {
     evaluators: BTreeMap<String, FactoryEntry>,
@@ -180,7 +187,8 @@ pub(super) struct PyXRayEvaluatorRegistry {
 }
 
 impl PyXRayEvaluatorRegistry {
-    /// Build only selected native entries, so unrelated input providers cannot add work or fail a submitted job.
+    /// Build only the selected entries, so an unrelated input provider cannot add work or fail a
+    /// submitted job.
     fn build(
         &self,
         py: Python<'_>,
@@ -211,7 +219,8 @@ impl PyXRayEvaluatorRegistry {
         Ok(registry)
     }
 
-    /// Atomically bind native live observers to the original session before returning a copied job domain.
+    /// Bind the live input observers to the original session in one step, then return a copied job
+    /// domain.
     fn bind(&self, py: Python<'_>, session: &Py<PyXRaySession>) -> PyResult<XRayDomain> {
         let (mut domain, errors) = {
             let session = session.borrow(py);
@@ -255,7 +264,7 @@ impl PyXRayEvaluatorRegistry {
 
 #[pymethods]
 impl PyXRayEvaluatorRegistry {
-    /// Support type-only metadata parameterization while retaining one native runtime class.
+    /// Return the class itself for `XRayEvaluatorRegistry[T]`.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -264,7 +273,7 @@ impl PyXRayEvaluatorRegistry {
         class.clone().into_any().unbind()
     }
 
-    /// Create an empty explicit worker-factory registry; native uniform and Latin-hypercube samplers remain available.
+    /// Create an empty registry.
     #[new]
     fn new() -> Self {
         Self {
@@ -273,7 +282,18 @@ impl PyXRayEvaluatorRegistry {
         }
     }
 
-    /// Register a unique evaluator factory; optional inputs()->XRayInputSnapshot selects factory(snapshot) instead of factory().
+    /// Register an evaluator factory under a unique ID.
+    ///
+    /// Parameters:
+    /// - `id` (str): the evaluator ID that a domain configuration names.
+    /// - `version` (str): the evaluator version.
+    /// - `factory` (callable): `factory() -> evaluator`, or `factory(snapshot) -> evaluator` with
+    ///   `inputs`. The evaluator has the protocol of `compute_xray_projections`.
+    /// - `inputs` (callable or None): `inputs() -> XRayInputSnapshot`, the declared inputs of the
+    ///   model. Default None.
+    ///
+    /// Raises `TypeError` for an argument that is not callable, and `ValueError` for a blank or
+    /// repeated ID or a blank version.
     #[pyo3(signature = (id, version, factory, *, inputs=None))]
     fn register_evaluator_factory(
         &mut self,
@@ -305,7 +325,17 @@ impl PyXRayEvaluatorRegistry {
         Ok(())
     }
 
-    /// Register a custom sampler `factory(policy[,snapshot])`; its returned sampler receives copied native callback arguments.
+    /// Register a custom sampler factory under a unique ID.
+    ///
+    /// Parameters:
+    /// - `id`, `version` (str): the sampler ID that a domain configuration names, and its version.
+    /// - `factory` (callable): `factory(policy) -> sampler`, or `factory(policy, snapshot) ->
+    ///   sampler` with `inputs`. `policy` is the sampling policy of the configuration as a
+    ///   dictionary. The sampler has the protocol described on `XRaySamplingOutcome`.
+    /// - `inputs` (callable or None): `inputs() -> XRayInputSnapshot`. Default None.
+    ///
+    /// Raises `TypeError` for an argument that is not callable, and `ValueError` for a blank,
+    /// built-in, or repeated ID or a blank version.
     #[pyo3(signature = (id, version, factory, *, inputs=None))]
     fn register_sampler_factory(
         &mut self,
@@ -344,7 +374,7 @@ impl PyXRayEvaluatorRegistry {
         Ok(())
     }
 
-    /// Return registered evaluator IDs and versions in deterministic name order without constructing models.
+    /// The registered evaluator `(id, version)` pairs, in name order. No model is constructed.
     #[getter]
     fn models(&self) -> Vec<(String, String)> {
         self.evaluators
@@ -353,7 +383,8 @@ impl PyXRayEvaluatorRegistry {
             .collect()
     }
 
-    /// Return registered custom sampler IDs and versions plus the two reserved native sampling policies.
+    /// The registered sampler `(id, version)` pairs and the built-in "uniform" and
+    /// "latin-hypercube" policies, in name order.
     #[getter]
     fn sampler_policies(&self) -> Vec<(String, String)> {
         let mut policies = vec![
@@ -369,18 +400,25 @@ impl PyXRayEvaluatorRegistry {
         policies
     }
 
-    /// Bind selected live declarations to the original session without constructing models or starting numerical work.
+    /// Bind the selected live input declarations to the session; no model is constructed and no
+    /// numerical work starts.
+    ///
+    /// Raises `RuntimeError` when the session configuration changes during the binding.
     fn bind_session(&self, py: Python<'_>, session: Py<PyXRaySession>) -> PyResult<()> {
         self.bind(py, &session).map(|_| ())
     }
 }
 
-/// Own one native background calculation and its separate channel for original Python exceptions.
+/// Run one X-Ray calculation in the background, with its own channel for the original Python
+/// exceptions.
 ///
-/// Workers use explicit registered factories. Cancellation is cooperative. A
-/// model call that does not return can keep this worker busy indefinitely.
-/// Poll returns a checked native candidate. Only a separate session commit can
-/// install that candidate after checking the original live configuration.
+/// The worker uses the factories of an `XRayEvaluatorRegistry`. `poll` returns a checked candidate
+/// result; only `XRaySession.commit` installs it, after it checks the live configuration.
+/// Cancellation is cooperative: a model call that does not return can keep the worker busy
+/// indefinitely. `XRayWorker[T]` returns the class itself, so type hints can name a metadata type.
+///
+/// The constructor takes no parameters and returns an idle worker; it starts no thread and
+/// constructs no model.
 #[pyclass(name = "XRayWorker", unsendable, module = "designoptrs")]
 pub(super) struct PyXRayWorker {
     inner: XRayWorker,
@@ -390,7 +428,7 @@ pub(super) struct PyXRayWorker {
 
 #[pymethods]
 impl PyXRayWorker {
-    /// Support type-only metadata parameterization while retaining one native runtime class.
+    /// Return the class itself for `XRayWorker[T]`.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -399,7 +437,7 @@ impl PyXRayWorker {
         class.clone().into_any().unbind()
     }
 
-    /// Create an idle native worker without starting threads or constructing model instances.
+    /// Create an idle worker.
     #[new]
     fn new() -> Self {
         Self {
@@ -409,7 +447,20 @@ impl PyXRayWorker {
         }
     }
 
-    /// Start a projection or optimization job using explicit worker-owned factories and exact captured native declarations.
+    /// Start a background job on a copy of the session domain.
+    ///
+    /// Parameters:
+    /// - `kind` (str): "projections" or "optimization".
+    /// - `session` (`XRaySession`): the session whose domain the job copies. A model domain first
+    ///   binds the registry inputs to it.
+    /// - `registry` (`XRayEvaluatorRegistry`): the factories of the configured evaluator and
+    ///   sampler. A stored domain uses none.
+    /// - `seed` (int): seed of the job. Default 0.
+    ///
+    /// Raises:
+    /// - `ValueError` for an unknown kind or an invalid work plan.
+    /// - `RuntimeError` when a previous job still owns the worker.
+    /// - The first exception of an input provider or a factory, unchanged.
     #[pyo3(signature = (kind, session, registry, *, seed=0))]
     fn start(
         &mut self,
@@ -469,8 +520,8 @@ impl PyXRayWorker {
             )
         };
         let errors = new_errors();
-        // Preserve live shared observers while moving their failures into this
-        // job's channel. Input-aware native factories freeze the copied values.
+        // Keep the live shared observers but send their failures to the channel of this job.
+        // Input-aware native factories freeze the copied values.
         if let Some(inputs) = evaluator_inputs {
             let result = domain.set_evaluator_input_provider(Some(inputs(&errors)));
             take_error(&errors)?;
@@ -487,20 +538,21 @@ impl PyXRayWorker {
             take_error(&errors)?;
             return Err(xray_error(error));
         }
-        // A fast worker may already have failed. Poll owns every asynchronous
-        // failure; start must not consume a running job's exception channel.
+        // A fast worker may already have failed. Poll owns every asynchronous failure; start must
+        // not consume the exception channel of a running job.
         self.errors = Some(errors);
         self.completion_progress = None;
         Ok(())
     }
 
-    /// Return whether an unfinished or unread native job still owns this worker, including cooperative cancellation.
+    /// True while an unfinished or unread job owns this worker, also during a cooperative
+    /// cancellation.
     #[getter]
     fn is_busy(&self) -> bool {
         self.inner.is_busy()
     }
 
-    /// Return the active native operation, or None when no job owns this worker.
+    /// The kind of the active job: "projections", "optimization", or "relabel"; None when idle.
     #[getter]
     fn kind(&self) -> Option<&'static str> {
         self.inner.kind().map(|kind| match kind {
@@ -510,7 +562,8 @@ impl PyXRayWorker {
         })
     }
 
-    /// Return actual completed progress, or None when idle; unknown sampler predictor work remains None.
+    /// The completed progress of the active job as the dictionary of `compute_xray_projections`, or
+    /// None when idle. Unknown sampler prediction work stays None.
     #[getter]
     fn progress<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         self.inner
@@ -521,7 +574,8 @@ impl PyXRayWorker {
             .transpose()
     }
 
-    /// Return native completion-time work after poll, including a failed job; None means no report or an independent progress error.
+    /// The progress at completion after `poll`, also for a failed job; None when there is no report
+    /// or the report failed.
     #[getter]
     fn completion_progress<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         self.completion_progress
@@ -530,18 +584,25 @@ impl PyXRayWorker {
             .transpose()
     }
 
-    /// Request native cooperative cancellation without blocking or claiming that a current Python model call has stopped.
+    /// Request a cooperative cancellation. It does not block and does not stop a running Python
+    /// model call.
     fn cancel(&self) {
         self.inner.cancel();
     }
 
-    /// Read one complete native result without waiting; return None while busy or idle and preserve original worker PyErr.
+    /// Return the complete result without waiting, or None while the job runs or the worker is
+    /// idle.
+    ///
+    /// Returns a `CheckedXRayResult`, or None.
+    ///
+    /// Raises the first original exception of a Python callback before any native failure, then the
+    /// native failure of the job.
     fn poll(&mut self) -> PyResult<Option<PyCheckedXRayResult>> {
         let Some(completion) = self.inner.poll_completion() else {
             return Ok(None);
         };
-        // The native worker freezes this report at completion. Its failure is
-        // independent of the job result and must not replace the original PyErr.
+        // The native worker freezes this report at completion. Its failure is independent of the
+        // job result and must not replace the original Python exception.
         self.completion_progress = completion.progress.ok();
         if let Some(errors) = self.errors.take() {
             take_error(&errors)?;
@@ -553,7 +614,7 @@ impl PyXRayWorker {
     }
 }
 
-/// Register complete explicit-factory and native-worker classes after the session module has been registered.
+/// Register the registry and worker classes; the session classes must be registered first.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyXRayEvaluatorRegistry>()?;
     module.add_class::<PyXRayWorker>()?;

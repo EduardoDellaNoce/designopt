@@ -6,28 +6,19 @@
 The point-optimization lessons of this folder import this module. It is not a lesson of its
 own: it has no main block, so a direct run does nothing.
 
-Behavior:
+The workflow of a lesson:
 
-- A :class:`PointLesson` holds one problem with known analytical minima: the
-  ``OptimizationProblem``, the minima as rows of ``reference_points``, and the objective value
-  at the minima.
-- :func:`point_run` copies one solver result into a :class:`PointRun`, plain data: the returned
-  design and objective, the status, the iteration count, the success verdict of the solver, and
-  the recorded path of the best design.
-- :func:`summarize_point_result` evaluates the original objective and constraints once more at
-  the returned design, outside every solver count. It reports the largest constraint or bound
-  excess, a feasibility verdict at one shared tolerance, the distance to the nearest analytical
-  minimum, and the objective error. A nonfinite design or objective is reported as
-  ``"invalid_numerical_result"`` (:data:`INVALID_NUMERICAL_RESULT`), with ``None`` for the
-  unavailable values.
-- :func:`print_point_lesson` prints one table row per run.
-- :func:`plot_point_lesson` draws two figures of a two-variable lesson: the search path of every
-  run on the objective contours, with the constraint boundaries and the analytical minima, and
-  the objective error of the best design over the iterations.
-- :func:`swarm_order_two_terms` gives the two sides of the order-2 stability test of a particle
-  swarm.
-- :func:`point_run_record` copies one checked run into a plain mapping for the results file
-  ``Results.json`` of a saved lesson run.
+1. A :class:`PointLesson` holds one problem with known analytical minima.
+2. :func:`point_run` copies one solver result into a :class:`PointRun`, plain data.
+3. :func:`summarize_point_result` checks the returned design independently and returns a
+   :class:`PointRunSummary`.
+4. :func:`print_point_lesson` prints one table row per run, and :func:`plot_point_lesson` draws
+   the search paths and the objective errors of a two-variable lesson.
+5. :func:`point_run_record` copies one checked run into a plain mapping for the results file
+   ``Results.json`` of a saved lesson run.
+
+:func:`swarm_order_two_terms` gives the two sides of the order-2 stability test of a particle
+swarm, for the swarm lessons.
 
 Theory:
 
@@ -53,6 +44,36 @@ Theory:
 
 "Feasible" in these lessons refers to the constraints and bounds of the optimization problem
 only.
+
+Particle swarm stability. A particle moves by
+``v[t+1] = w v[t] + c1 R1 (p - x[t]) + c2 R2 (g - x[t])`` and ``x[t+1] = x[t] + v[t+1]``, with
+the inertia weight ``w``, the cognitive and social coefficients ``c1`` and ``c2``, and
+independent uniform draws ``R1, R2`` in ``[0, 1]``. The stagnation assumption keeps the personal
+best ``p`` and the swarm best ``g`` fixed and ignores velocity clipping and bounds. For a fixed
+center ``a``, the offset ``y = x - a`` then follows
+``y[t+1] = (1 + w - phi[t]) y[t] - w y[t-1] + c1 R1 (p - a) + c2 R2 (g - a)``, with the random
+attraction ``phi = c1 R1 + c2 R2`` of mean ``E = (c1 + c2) / 2`` and variance
+``V = (c1**2 + c2**2) / 12``.
+
+The last term is a random forcing. When ``p = g``, the center ``a = p`` removes it. Otherwise,
+with both coefficients positive, no fixed center removes it, and the weighted attractor
+``a = (c1 p + c2 g) / (c1 + c2)`` gives it a zero mean. The forcing adds constant terms and
+first-moment terms to the recursions of the moments of ``y``. It does not change their
+eigenvalues, so the same tests hold with and without it. The settled spread of the particle is
+zero when a center removes the forcing and positive otherwise.
+
+The first moment settles at one fixed point from every start exactly when
+``0 < E < 2 (1 + w)`` and ``|w| < 1`` (order-1 stability). The first and second moments together
+settle exactly when ``(1 + w) (1 - w**2) > (1 + w) V + (1 - w) (1 + w - E)**2`` for
+``-1 < w < 1`` (order-2 stability, Poli 2009). The order-2 test is the stronger one. When it
+fails, contraction is not guaranteed. For ``c1 = c2 = c`` the order-2 test reduces to
+``c < 12 (1 - w**2) / (7 - 5 w)``. A test of the sum ``c1 + c2 < 24 (1 - w**2) / (7 - 5 w)`` is
+not correct for ``c1 != c2``: ``w = 0.7298``, ``c1 = 0``, ``c2 = 3.3`` passes it, but the
+order-2 test fails (``0.8085 < 1.5715``), and the spectral radius of the second-moment recursion
+is 1.31, so the spread grows.
+
+Reference: R. Poli, "Mean and variance of the sampling distribution of particle swarm optimizers
+during stagnation", IEEE Transactions on Evolutionary Computation 13(4), 712-721, 2009.
 """
 
 from __future__ import annotations
@@ -194,14 +215,6 @@ class PointLesson(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Check the problem, the analytical minima, and their objective, then freeze the arrays.
 
-        The method has no explicit inputs. It reads the fields documented on
-        :class:`PointLesson`.
-
-        Returns
-        -------
-        None
-            The method validates and normalizes this record in place.
-
         Raises
         ------
         TypeError
@@ -281,15 +294,7 @@ class PointRun(ImmutableArrayRecord):
     result: OptimizationResult | None = field(default=None, metadata={"immutable": "opaque"})
 
     def __post_init__(self) -> None:
-        """Check the shapes of the run data, then freeze the arrays.
-
-        The method has no explicit inputs. It reads the fields documented on :class:`PointRun`.
-        It checks no finiteness.
-
-        Returns
-        -------
-        None
-            The method normalizes this record in place.
+        """Check the shapes, but not the finiteness, of the run data, then freeze the arrays.
 
         Raises
         ------
@@ -345,12 +350,8 @@ def point_run(method: str, result: OptimizationResult) -> PointRun:
     Returns
     -------
     PointRun
-        ``point`` from ``result.point``; ``objective_value`` from ``result.objective_value``
-        (NaN when it is None or NaN); ``status`` from ``result.status.value``; ``n_iterations``
-        and ``solver_success`` from ``result.n_iterations`` and ``result.success``;
-        ``iterations`` 0 followed by the ``iteration`` of each retained record; ``path`` from
-        ``result.point_history`` and ``path_objectives`` from ``result.objective_history``; and
-        the result itself.
+        The run. ``objective_value`` is NaN when ``result.objective_value`` is None. The path
+        comes from ``result.point_history`` and ``result.objective_history``.
 
     Raises
     ------
@@ -360,10 +361,9 @@ def point_run(method: str, result: OptimizationResult) -> PointRun:
 
     Notes
     -----
-    The two history properties stack the start (for a population method, the best initial
-    member) and the design and objective of each retained record. For the gradient,
-    constrained, programming, and population methods of the lessons, the recorded objective is
-    the raw objective of the recorded design.
+    For the gradient, constrained, programming, and population methods of the lessons, the
+    recorded objective is the raw objective of the recorded design, so the error figure
+    compares like with like.
     """
     # A Pareto archive (MultiobjectiveOptimizationResult) is not an OptimizationResult.
     if not isinstance(result, OptimizationResult):
@@ -391,6 +391,10 @@ def point_run(method: str, result: OptimizationResult) -> PointRun:
 class PointRunSummary(ImmutableArrayRecord):
     """Store the independent check of one run.
 
+    A result is numerically valid when its design, its returned objective, and its recomputed
+    objective are all finite. A check reports an invalid result with the termination reason
+    :data:`INVALID_NUMERICAL_RESULT` and ``None`` for the unavailable values.
+
     Attributes
     ----------
     run : PointRun
@@ -401,8 +405,8 @@ class PointRunSummary(ImmutableArrayRecord):
     termination_reason : str
         ``run.status`` for a numerically valid result, else :data:`INVALID_NUMERICAL_RESULT`.
     constraint_violation : float | None
-        Largest raw constraint, bound, or integer excess at the design (tolerance zero),
-        ``>= 0``. None for a numerically invalid result.
+        Constraint violation at the design (see the module docstring), ``>= 0``. None for a
+        numerically invalid result.
     feasible : bool | None
         ``constraint_violation <= feasibility_tolerance``. None for a numerically invalid
         result.
@@ -445,23 +449,9 @@ def summarize_point_result(
     Returns
     -------
     PointRunSummary
-        The check. The rules, in order:
-
-        1. A nonfinite coordinate of ``run.point`` runs no callback. The recomputed objective is
-           NaN, the termination reason is :data:`INVALID_NUMERICAL_RESULT`, and the violation,
-           the verdict, the distance, and the error are None.
-        2. Otherwise the objective and the constraints are evaluated at the design. The excess
-           is ``max(0, largest residual excess, max(lower - x), max(x - upper), largest integer
-           excess)``.
-        3. The result is numerically valid when ``run.objective_value`` and the recomputed
-           objective are both finite. A valid result keeps ``run.status`` as the termination
-           reason and reports the excess and the verdict ``excess <= feasibility_tolerance``
-           (a built-in ``bool``). An invalid result gets :data:`INVALID_NUMERICAL_RESULT` and
-           None for both.
-        4. The distance is the smallest Euclidean distance to a row of
-           ``lesson.reference_points``. The error is ``|recomputed - reference_objective|``
-           when the recomputed objective is finite, else None.
-        5. ``useful_completion`` is ``feasible is True and run.solver_success``.
+        The check. A nonfinite coordinate of ``run.point`` runs no callback: the recomputed
+        objective is NaN, and the violation, the verdict, the distance, and the error are
+        None.
 
     Raises
     ------
@@ -477,8 +467,7 @@ def summarize_point_result(
     The check does not replace the solver's verdict; it tests it. The verdict here uses one
     shared tolerance for every residual and the exact bounds. A solver can use per-source
     tolerances, so the two verdicts can differ near the tolerance. For example, the penalty run
-    of the constrained Rosenbrock lesson violates ``x1 <= 0.5`` by about ``9.5e-7``. The
-    solver-side value of the same excess is ``OptimizationResult.constraint_violation``.
+    of the constrained Rosenbrock lesson violates ``x1 <= 0.5`` by about ``9.5e-7``.
     """
     if isinstance(feasibility_tolerance, (bool, np.bool_)) or not isinstance(
         feasibility_tolerance, (int, float, np.integer, np.floating)
@@ -543,18 +532,10 @@ def print_point_lesson(lesson: PointLesson, summaries: Sequence[PointRunSummary]
     summaries : Sequence[PointRunSummary]
         Checks in method order.
 
-    Returns
-    -------
-    None
-        The function prints with ``flush=True`` and returns nothing.
-
     Notes
     -----
-    The columns are the method, the completed iterations, the termination reason, the design
-    (five significant digits per coordinate), the recomputed objective, the distance to the
-    nearest analytical minimum (``n/a`` when unavailable), and the verdict (``True``,
-    ``False``, or ``unavailable``). The verdict is formatted as text, because a width on a
-    Boolean formats its integer value: ``f"{True:>11}"`` gives ``"          1"``.
+    The verdict column (``True``, ``False``, or ``unavailable``) is formatted as text, because
+    a width on a Boolean formats its integer value: ``f"{True:>11}"`` gives ``"          1"``.
     """
     print(lesson.name, flush=True)
     print(
@@ -597,15 +578,14 @@ def _plot_run(axes: Axes, x: FloatArray, y: FloatArray, index: int, label: str, 
     Returns
     -------
     Line2D
-        The drawn line: the item color of the run (a light item color is drawn darker as a
-        line, with a darker marker edge), the marker ``_MARKERS[index % 5]`` of size 5, the line
-        width 1.5, and a solid line, dashed from the fifth run.
+        The drawn line.
 
     Notes
     -----
     The fifth and later runs repeat the four item colors, so their dashed line and their marker
     shape keep them apart. Cyan and yellow are light, so a thin line in these colors would fade
-    on white; the history lines of the point views draw them darker in the same way.
+    on white; the line and marker edge of a light color are therefore drawn darker, as in the
+    history lines of the point views.
     """
     color = item_color(index)
     light = is_light_color(color)
@@ -667,9 +647,7 @@ def plot_point_lesson(
     The contours call the objective on the 201 by 201 grid of
     ``plot_point_optimization_contour_2d``. A constrained lesson also evaluates its constraints
     once on a 201 by 201 grid (40 401 rows). These evaluations are outside every solver count.
-    Every inequality and every equality gets its own boundary line, with the colors and line
-    styles of ``plot_constraint_boundaries_2d``. A figure that fails to draw is closed before
-    the error propagates.
+    A figure that fails to draw is closed before the error propagates.
     """
     problem = lesson.problem
     bounds = problem.bounds
@@ -811,6 +789,8 @@ def swarm_order_two_terms(
 ) -> tuple[float, float] | None:
     """Return the two sides of the order-2 stability test of a particle swarm.
 
+    The module docstring derives the test under the stagnation assumption.
+
     Parameters
     ----------
     inertia : float
@@ -839,48 +819,16 @@ def swarm_order_two_terms(
 
     Notes
     -----
-    A particle moves by ``v[t+1] = w v[t] + c1 R1 (p - x[t]) + c2 R2 (g - x[t])`` and
-    ``x[t+1] = x[t] + v[t+1]``, with independent uniform draws ``R1, R2`` in ``[0, 1]``. The
-    stagnation assumption keeps the personal best ``p`` and the swarm best ``g`` fixed and
-    ignores velocity clipping and bounds. For a fixed center ``a``, the offset ``y = x - a``
-    then follows
-    ``y[t+1] = (1 + w - phi[t]) y[t] - w y[t-1] + c1 R1 (p - a) + c2 R2 (g - a)``
-    with the random attraction ``phi = c1 R1 + c2 R2``. Its mean ``E`` and variance ``V`` are
-    the values above. The last term is a random forcing. When ``p = g``, the center ``a = p``
-    removes it, and the recurrence is homogeneous. When ``p`` differs from ``g`` and both
-    coefficients are positive, no fixed center removes it. The weighted attractor
-    ``a = (c1 p + c2 g) / (c1 + c2)`` then gives the forcing a zero mean.
+    The code evaluates ``left`` as ``(1 - w) * (1 + w)**2``, the form of the second term of
+    ``right`` at ``E = 0``. Zero coefficients then give two equal floats, and the test reports
+    them outside the region, as it must: without attraction, the particle comes to rest at a
+    position that depends on its start. With ``(1 + w) * (1 - w**2)``, rounding puts ``left``
+    above ``right`` for some inertia values, for example ``w = 0.001``.
 
-    The forcing adds constant terms and first-moment terms to the recursions of the moments of
-    ``y``. It does not change their eigenvalues, so the same tests hold with and without it.
-    The first moment of ``y`` settles at one fixed point from every start exactly when
-    ``0 < E < 2 (1 + w)`` and ``|w| < 1``. The first and second moments together settle at one
-    fixed point from every start exactly when ``left > right`` for ``-1 < w < 1`` (Poli 2009).
-    The order-2 test is the stronger one. The settled spread of the particle is zero when a
-    center removes the forcing and positive otherwise.
-
-    When ``left <= right``, the moments do not settle at one fixed point from every start, so
-    contraction is not guaranteed. The equality case is an example: ``c1 = c2 = 0`` gives
-    ``left = right``, the particle feels no attraction, and it comes to rest at a position that
-    depends on its start. The code evaluates ``left`` as ``(1 - w) * (1 + w)**2``, the form of
-    the second term of ``right`` at ``E = 0``. Zero coefficients then give two equal floats,
-    and the test reports them outside the region. With ``(1 + w) * (1 - w**2)``, rounding puts
-    ``left`` above ``right`` for some inertia values, for example ``w = 0.001``.
-
-    For ``c1 = c2 = c`` the test reduces to ``c < 12 (1 - w**2) / (7 - 5 w)``. A test of the sum
-    ``c1 + c2 < 24 (1 - w**2) / (7 - 5 w)`` is not correct for ``c1 != c2``: ``w = 0.7298``,
-    ``c1 = 0``, ``c2 = 3.3`` passes it, but ``left = 0.8085 < right = 1.5715``, and the spectral
-    radius of the second-moment recursion is 1.31, so the spread grows.
-
-    The supported coefficient magnitude is at most ``1e150``. The squares ``c1**2`` and
-    ``c2**2``, and so both terms, then stay finite. A coefficient above about ``1.3e154`` has a
-    square above the largest float. The bound excludes no stable swarm: ``left > right`` needs
-    ``0 < E < 2 (1 + w) < 4``, so a coefficient of 8 or more is always outside the region.
-
-    References
-    ----------
-    R. Poli, "Mean and variance of the sampling distribution of particle swarm optimizers during
-    stagnation", IEEE Transactions on Evolutionary Computation 13(4), 712-721, 2009.
+    The coefficient bound ``1e150`` keeps the squares, and so both terms, finite; a coefficient
+    above about ``1.3e154`` has a square above the largest float. The bound excludes no stable
+    swarm: ``left > right`` needs ``0 < E < 2 (1 + w) < 4``, so a coefficient of 8 or more is
+    always outside the region.
     """
     w = finite_real(inertia, "inertia")
     c1 = finite_real(cognitive, "cognitive")
@@ -914,13 +862,10 @@ def point_run_record(summary: PointRunSummary) -> dict[str, RunResultsValue]:
     Returns
     -------
     dict[str, RunResultsValue]
-        A new mapping with thirteen keys. From ``summary.run``: ``method`` (text), ``status``
-        (text), ``solver_success`` (Boolean), ``n_iterations`` (count), ``point`` (the
-        returned design as a list of floats), and ``objective_value`` (float, NaN when the
-        solver returned none). From the summary: ``recomputed_objective`` (float, NaN when no
-        callback ran), ``termination_reason`` (text), ``constraint_violation`` (float or
-        None), ``feasible`` (Boolean or None), ``useful_completion`` (Boolean),
-        ``reference_distance`` (float or None), and ``objective_error`` (float or None).
+        A new mapping with thirteen keys, named as the fields: ``method``, ``status``,
+        ``solver_success``, ``n_iterations``, ``point`` (a list of floats), and
+        ``objective_value`` of ``summary.run``, and the seven check fields of
+        :class:`PointRunSummary`.
 
     Notes
     -----

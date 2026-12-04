@@ -15,7 +15,7 @@ Steps of :func:`run`:
 
 1. A mapping evaluator divides each signed margin by its normalization factor. For an upper
    limit, the deficit is ``(response - upper)/factor``; for a lower limit it is
-   ``(lower - response)/factor``. The default factors are ``[5.3e5 J, 313.92 m/s^2, 1.7e6 N]``.
+   ``(lower - response)/factor``.
 2. ``number_samples`` designs fill the force box as a Latin hypercube. A Latin hypercube
    divides each coordinate range into ``number_samples`` equal intervals and places one
    coordinate value in each interval.
@@ -133,27 +133,7 @@ class CrashScoreLandscapeResult(ImmutableArrayRecord):
 
 
 def _finite_vector(value: ArrayLike, size: int, name: str) -> FloatArray:
-    """Return a finite real vector of a given length, or raise an error that names the keyword.
-
-    Parameters
-    ----------
-    value : array_like
-        Candidate vector.
-    size : int
-        Required number of entries.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    FloatArray, shape (size,)
-        The entries as a new float64 vector.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a real vector with ``size`` finite entries.
-    """
+    """Return a new float64 vector of ``size`` finite entries, or raise a ValueError naming it."""
     vector = as_vector(value, name=name)
     if vector.shape != (size,) or not np.all(np.isfinite(vector)):
         raise ValueError(f"{name} must be a finite vector with {size} entries")
@@ -161,25 +141,7 @@ def _finite_vector(value: ArrayLike, size: int, name: str) -> FloatArray:
 
 
 def _flag(value: object, name: str) -> bool:
-    """Return a Boolean keyword, or raise ``TypeError`` that names it.
-
-    Parameters
-    ----------
-    value : object
-        Candidate truth value.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    bool
-        The value itself.
-
-    Raises
-    ------
-    TypeError
-        If the value is not a Python Boolean.
-    """
+    """Return a Python Boolean keyword unchanged, or raise a TypeError that names it."""
     if not isinstance(value, bool):
         raise TypeError(f"{name} must be a bool")
     return value
@@ -214,8 +176,9 @@ def run(
         and ``(1e6, 1e6)``. Finite, with ``0 <= lower < upper`` in both coordinates, because
         the model rejects negative forces.
     maximum_acceleration : float, default=32*9.81
-        Positive finite peak-acceleration limit, in metres per second squared. It must
-        permit a force that absorbs the kinetic energy, or the good region is empty.
+        Positive finite peak-acceleration limit, in metres per second squared. The permitted
+        force ``m * maximum_acceleration`` must exceed ``E / (d1 + d2)``, with the kinetic
+        energy ``E = m * v0**2 / 2``. Otherwise the good region has no positive area.
     normalization_factors : array_like of shape (3,), default=(5.3e5, 313.92, 1.7e6)
         Positive finite divisors of the energy [J], acceleration [m/s^2], and order [N]
         margins.
@@ -228,10 +191,9 @@ def run(
         advances, and None draws fresh operating-system entropy.
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/crash_score_landscape/<timestamp>`` run folder. A
-        relative path starts at the current folder. The run folder holds
-        ``Console Output.txt``, ``performance_score.png``, and last ``Results.json`` with the
-        settings and the summary of the best sampled design (not the per-row arrays). None
-        writes no file.
+        relative path starts at the current folder. The module docstring lists the files.
+        ``Results.json`` holds no per-row array; the returned record holds them. None writes
+        no file.
     show_figures : bool, default=True
         Show the figure after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the window, and then closes the figure.

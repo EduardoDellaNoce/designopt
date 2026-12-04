@@ -10,12 +10,6 @@ use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepes
 use ndarray::{ArrayView1, array};
 
 /// Steepest descent with three retained iterations converts to three chained gradient steps.
-///
-/// Fixture: steepest descent on the Rosenbrock function from `[-1.2, 1]` in `[-2, 2]^2` with three iterations and
-/// retained derivatives (the defaults). Expected: three steps with the iteration numbers 1, 2, 3; the first step
-/// starts at the initial design, and step `k` starts at the design where step `k - 1` ended (exact comparison).
-///
-/// Regression: a shifted or duplicated step in the converted replay.
 #[test]
 fn steepest_descent_steps_convert_to_one_gradient_step_per_record() {
     let mut rosenbrock = |x: ArrayView1<'_, f64>| -> Result<f64> {

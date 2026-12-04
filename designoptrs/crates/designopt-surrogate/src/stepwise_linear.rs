@@ -1,12 +1,4 @@
-//! Independent hierarchical stepwise regression using partial F-tests.
-//!
-//! Start with an intercept. Add significant terms before considering removals.
-//! Fit on raw coordinates by weighted minimum-norm least squares. Interactions require both main effects.
-//!
-//! Each step scores every eligible candidate term by a partial F-test and then decides one move.
-//! The default screening fits every trial model by singular value decomposition (SVD).
-//! Projection screening scores the candidates from a QR basis of the current design and refits the best
-//! candidate by SVD, or the next ranked ones while a refit is untestable; see [`StepwiseScreening`].
+//! Stepwise linear regression with partial F-tests: [`StepwiseLinearSurrogate`].
 
 use crate::linalg::least_squares;
 use crate::protocol::{unfitted, validate_query};
@@ -20,11 +12,13 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-/// Largest candidate model. Interactions are products of two distinct input columns.
+/// Largest candidate model of a [`StepwiseLinearSurrogate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StepwiseUpper {
+    /// Intercept and one term per coordinate.
     Linear,
+    /// The linear terms and the products of two distinct coordinates.
     Interactions,
 }
 
@@ -77,13 +71,17 @@ pub enum StepwiseScreening {
     Projection,
 }
 
-/// Strict entry/removal thresholds. Require `0 < p_enter < p_remove < 1`.
+/// Options of [`StepwiseLinearSurrogate`]. The thresholds satisfy `0 < p_enter < p_remove < 1`.
 #[derive(Debug, Clone)]
 pub struct StepwiseLinearOptions {
+    /// Add a term only when its p-value is strictly below this value. Default: `0.05`. A larger value adds more
+    /// terms.
     pub p_enter: f64,
+    /// Remove a term only when its p-value is strictly above this value. Default: `0.10`.
     pub p_remove: f64,
+    /// Largest candidate model. Default: [`StepwiseUpper::Interactions`].
     pub upper: StepwiseUpper,
-    /// Retain accepted add/remove terms and their partial F-test p-values.
+    /// Keep each accepted move and its p-value. Default: `false`.
     pub retain_history: bool,
     /// Threads for the trial scores of one step. Default: one, the serial scores on the calling thread.
     ///
@@ -101,6 +99,7 @@ pub struct StepwiseLinearOptions {
 }
 
 impl Default for StepwiseLinearOptions {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             p_enter: 0.05,
@@ -113,27 +112,33 @@ impl Default for StepwiseLinearOptions {
     }
 }
 
-/// One accepted change to the ordered selected terms.
+/// Kind of an accepted stepwise move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StepwiseAction {
+    /// A term entered the model.
     Add,
+    /// A term left the model.
     Remove,
 }
 
-/// Accepted partial F-test evidence. A term contains one or two zero-based coordinate indices.
-/// The p-value comes from the SVD fit of the accepted model, with either screening.
+/// One accepted stepwise move.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StepwiseTrial {
+    /// Kind of the move.
     pub action: StepwiseAction,
+    /// Zero-based coordinate indices of the term: one for a linear term, two for an interaction.
     pub term: Vec<usize>,
+    /// p-value of the partial F-test, from the SVD fit of the new model with either screening.
     pub p_value: f64,
 }
 
-/// Selection and numerical evidence for one independently fitted output.
+/// Selection report of one output of a [`StepwiseLinearSurrogate`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StepwiseOutputDiagnostics {
+    /// Final terms in coefficient order, without the intercept.
     pub selected_terms: Vec<Vec<usize>>,
+    /// Accepted additions and removals.
     pub accepted_moves: usize,
     /// SVD least-squares fits: the intercept fit, every trial that was fit by SVD, and with
     /// [`StepwiseScreening::Projection`] each refit of a ranked scored candidate, testable or not.
@@ -146,18 +151,24 @@ pub struct StepwiseOutputDiagnostics {
     pub rank: usize,
     /// Weighted squared residual of the final SVD fit.
     pub squared_error: f64,
+    /// Accepted moves in order, with [`StepwiseLinearOptions::retain_history`].
     pub history: Option<Vec<StepwiseTrial>>,
 }
 
-/// Actual scalar least-squares fits, screening projections, finite-row counts, and elapsed time from a complete fit.
-/// The two work counts are the sums of the per-output counts.
+/// Fit report of a [`StepwiseLinearSurrogate`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StepwiseLinearDiagnostics {
+    /// Training rows used by the fit.
     pub accepted_rows: usize,
+    /// Training rows dropped for a value that is not finite.
     pub discarded_rows: usize,
+    /// Sum of [`StepwiseOutputDiagnostics::least_squares_fits`] over the outputs.
     pub least_squares_fits: usize,
+    /// Sum of [`StepwiseOutputDiagnostics::screening_projections`] over the outputs.
     pub screening_projections: usize,
+    /// Report of each output.
     pub outputs: Vec<StepwiseOutputDiagnostics>,
+    /// Wall-clock time of the fit, in seconds.
     pub elapsed_seconds: f64,
 }
 
@@ -198,21 +209,35 @@ struct Trial {
     fit: Option<LeastSquaresFit>,
 }
 
-/// Per-output hierarchical stepwise regression on finite sample-major designs and responses.
-/// Partial F-tests compare nested weighted least-squares models. The intercept always remains.
-/// Positive-weight observations determine residual degrees of freedom. Rank-deficient additions are skipped.
-/// `options.screening` chooses SVD refits or projection scores for the candidates of each step.
-/// Greedy significant-term selection need not identify the globally best model. Uncertainty is unavailable.
+/// Linear model whose terms are chosen per output by stepwise partial F-tests.
+///
+/// Each output starts with the intercept only. Each step first tries to add a term, and tries to remove one only
+/// when no term enters. The model is hierarchical: an interaction can enter only when both its linear terms are
+/// in, and a linear term cannot leave while an interaction uses it. The intercept always stays. Each model is a
+/// weighted minimum-norm least-squares fit on the raw coordinates, by singular value decomposition (SVD).
+///
+/// A partial F-test compares two nested models:
+/// `F = ((SSE_small - SSE_large) / q) / (SSE_large / (n - rank_large))`, where SSE is the weighted squared error,
+/// `q` the rank increase, and `n` the count of rows with positive weight. A test without positive `q` or residual
+/// degrees of freedom is untestable and changes nothing, so a rank-deficient addition is skipped. The first term
+/// with the smallest p-value enters; when none qualifies, the first term with the largest p-value leaves. A return
+/// to an earlier term set, or a failed p-value calculation, gives an error instead of a cycle.
+/// [`StepwiseScreening`] chooses how each step scores its candidates.
+///
+/// Stepwise selection is greedy: it does not guarantee the best subset of terms. The prediction has no standard
+/// deviation.
 #[derive(Debug, Clone, Default)]
 pub struct StepwiseLinearSurrogate {
+    /// Fit options. They are read at each fit.
     pub options: StepwiseLinearOptions,
     data: Option<TrainingData>,
     fitted: Vec<StepwiseFit>,
+    /// Report of the last fit. `None` before a fit.
     pub diagnostics: Option<StepwiseLinearDiagnostics>,
 }
 
 impl StepwiseLinearSurrogate {
-    /// Construct an unfitted selector. Validate thresholds at fitting before numerical work.
+    /// Create an unfitted model. The fit checks the options before any numerical work.
     pub fn new(options: StepwiseLinearOptions) -> Self {
         Self {
             options,
@@ -220,18 +245,20 @@ impl StepwiseLinearSurrogate {
         }
     }
 
-    /// Return selected terms in coefficient order, or None before fitting or for an invalid output.
-    /// Each term contains zero-based columns; the constant intercept is not listed.
+    /// Return the selected terms of one output in coefficient order, without the intercept. Each term holds
+    /// zero-based coordinate indices. `None` before a fit or for an output index out of range.
     pub fn selected_terms(&self, output: usize) -> Option<&[Vec<usize>]> {
         self.fitted.get(output).map(|fit| fit.terms.as_slice())
     }
 
-    /// Return the intercept and ordered term coefficients of one output, or None when unavailable.
+    /// Return the coefficients of one output: the intercept, then one per selected term. `None` before a fit or for
+    /// an output index out of range.
     pub fn coefficients(&self, output: usize) -> Option<&Array1<f64>> {
         self.fitted.get(output).map(|fit| &fit.coefficients)
     }
 
-    /// Return one-based display names such as x1 and x1:x2 for the fitted term order.
+    /// Return the names of the selected terms of one output, with one-based indices, such as `x1` and `x1:x2`.
+    /// `None` before a fit or for an output index out of range.
     pub fn term_names(&self, output: usize) -> Option<Vec<String>> {
         self.selected_terms(output).map(|terms| {
             terms
@@ -248,7 +275,12 @@ impl StepwiseLinearSurrogate {
 }
 
 impl PredictionModel for StepwiseLinearSurrogate {
-    /// Evaluate retained raw-coordinate terms for finite aligned query rows. Reject feature and mean overflow.
+    /// Evaluate the selected terms of each output. No standard deviation.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before a fit or for an invalid query. [`DesignOptError::Numerical`] if a
+    /// term product overflows.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let data = self.data.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, data.samples.ncols())?;
@@ -262,17 +294,22 @@ impl PredictionModel for StepwiseLinearSurrogate {
 }
 
 impl TrainableModel for StepwiseLinearSurrogate {
-    /// Fit one independent significant-term model per finite response column.
+    /// Fit each output without row weights, as `fit_weighted` does.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Scale each raw design/response row by sqrt(weight), then compare nested models by partial F-tests.
-    /// Zero-weight rows do not supply residual degrees of freedom. Errors preserve the last complete fitted state.
-    /// Each step scores every eligible trial model first, on `options.workers` threads, and then compares the
-    /// probabilities in candidate order. Ties keep the first candidate, and the first error in candidate order returns.
-    /// With `options.screening` set to Projection, the scored candidates are refit by SVD in ranked order until
-    /// one refit is testable, and that refit p-value decides the move.
+    /// Select and fit the terms of each output, with each row scaled by the square root of its weight.
+    ///
+    /// Only the ratios of the weights matter. Rows with zero weight add no residual degrees of freedom. Each step
+    /// scores all candidates first, on `options.workers` threads, and then compares them in candidate order, so a
+    /// tie keeps the first candidate and the first error in candidate order is returned.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if the thresholds do not satisfy `0 < p_enter < p_remove < 1`, or for
+    /// invalid data. [`DesignOptError::Numerical`] if a term product or residual overflows, a p-value calculation
+    /// fails, or a move returns to an earlier term set. A failed fit keeps the previous fitted state.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -482,12 +519,12 @@ impl TrainableModel for StepwiseLinearSurrogate {
         self.diagnostics = Some(diagnostics);
         Ok(())
     }
-    /// Return true: `fit_weighted` applies supplied observation weights.
+    /// Return `true`: the fit applies row weights.
     fn supports_sample_weights(&self) -> bool {
         true
     }
 
-    /// Return a predictor count only when every fitted output has the same number of selected nonconstant terms.
+    /// Return the count of selected terms, without the intercept, when every output has the same count.
     fn n_predictors(&self) -> Option<usize> {
         self.fitted
             .first()
@@ -497,6 +534,7 @@ impl TrainableModel for StepwiseLinearSurrogate {
 }
 
 impl SurrogateModel for StepwiseLinearSurrogate {
+    /// Return the accepted training data of the last fit.
     fn training_data(&self) -> Option<&TrainingData> {
         self.data.as_ref()
     }

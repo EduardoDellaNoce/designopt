@@ -3,22 +3,77 @@
 
 """Plot truss geometry, deformation, element responses, supports, and loads with Matplotlib.
 
-The functions create element line collections and optional endpoint markers on supplied
-axes. They map areas to line widths and scalar responses to colors. A third function marks
-the supports and draws the nodal loads as arrows, and a fourth ranks the element responses
-as a sorted bar chart with the same colors. Each function validates
-its inputs and builds its line collections before it adds anything to the axes. An invalid
-input therefore leaves the caller's axes unchanged.
+The functions draw on axes that the caller supplies: ordinary axes for two-column node
+coordinates, ``Axes3D`` for three columns.
 
-The structure figure (:func:`plot_truss_structure`) combines these parts for a truss
-definition with movable nodes: an initial truss, an optimized truss, many sampled trusses
-(:func:`plot_truss_samples`), their magnified deformed copies, a support wall
-(:func:`plot_truss_wall`), the applied loads, and a legend.
+- :func:`plot_truss_deformation` draws a truss and, optionally, its magnified deformed copy.
+- :func:`plot_truss_element_response` colors each element by a scalar response.
+- :func:`plot_truss_response_ranking` shows the element responses as a sorted bar chart.
+- :func:`plot_truss_supports_and_loads` marks the supports and draws the loads as arrows.
+- :func:`plot_truss_wall` draws an illustrative support wall.
+- :func:`plot_truss_samples` draws one truss per movable-node design, for example the samples
+  of a solution space.
+- :func:`plot_truss_structure` combines these parts into the structure figure of a truss with
+  movable nodes.
 
-The functions keep the font and sizes of the caller's axes and use the color roles of
-:mod:`designoptpy.core.plotting.style`: Tol blue for the main geometry, light grey for a
-reference geometry, and colormaps without green or red, because green and red
-mean good and bad designs in every DesignOptPy figure.
+The functions draw supplied data; they solve nothing. Displacements and responses come from
+the caller, for example from :func:`~designoptpy.truss.analysis.analyze_truss`.
+
+Unchanged axes on failure. Each function validates its inputs before it adds anything to the
+axes. Matplotlib checks some caller options, such as text
+keywords, only when it creates the artist. If such a check fails, the function removes every
+artist and figure axes that it added, restores the data and view limits, and raises the error
+again. An invalid input therefore leaves the caller's axes unchanged. One limit remains: a
+colorbar placed with ``ax=`` changes the layout of its parent axes, and an invalid colorbar
+keyword value that Matplotlib rejects after that placement can leave this change.
+
+Display magnification. A deformed copy shows ``x + s * u`` for the node coordinates ``x``,
+the displacements ``u``, and the deformation scale ``s``. The magnification makes small
+displacements visible; it does not change the solved response.
+
+Line widths. The cross-section areas map linearly to line widths in points. Without a minimum
+width, the map passes through zero area at zero width and the largest area at the maximum
+width. A minimum width maps the smallest area to that width instead. Equal areas all get the
+maximum width.
+
+Artist options. Option mappings hold Matplotlib collection and marker options. Later mappings
+override earlier ones, and a direct keyword overrides a mapping. The line-style aliases of
+Matplotlib's ``plot`` are accepted: ``color``, ``linewidth``, ``lw``, ``linestyle``, ``ls``,
+``ms``, ``mfc``, ``mec``, and ``mew``. A ``linewidths`` option replaces the area scaling.
+Marker options (``marker``, ``markersize``, ``markerfacecolor``, ``markeredgecolor``,
+``markeredgewidth``, and ``markevery``) draw endpoint markers as a companion scatter. The
+endpoints are ordered element by element, start node first. ``markevery`` accepts a positive
+stride, a Boolean mask with one value per endpoint, or endpoint indices. The default endpoint
+markers are opaque circles of :data:`DEFAULT_MARKER_SIZE`. A truss with more than
+:data:`DENSE_ELEMENT_COUNT` elements has no default markers, so it stays legible. Without a
+marker face color, each marker repeats the color of its element. The returned objects are the
+line collections.
+
+Color scales. A response plot uses one of two scales. The diverging scale of a signed quantity
+is symmetric about zero, from ``-max(|response|)`` to ``+max(|response|)``, with
+:data:`~designoptpy.core.plotting.style.SIGNED_COLORMAP`. Zero then has the same neutral grey
+in every plot, and equal magnitudes of opposite sign have equally strong colors. The
+sequential scale of a one-sign quantity uses
+:data:`~designoptpy.core.plotting.style.MAGNITUDE_COLORMAP`. With zero included, it runs
+from zero to the extreme response, so a pale element carries a small magnitude; for responses
+that are all zero or negative, the colormap is reversed, so that pale stays next to zero.
+Without zero, it runs from the observed minimum to the observed maximum, and pale is the
+smallest value. A scale of zero width is widened by a few rounding units around its value.
+
+Frame and aspect. On two-dimensional axes, the data limits include a frame margin of
+:data:`FRAME_MARGIN_FRACTION` times the largest coordinate span on every side. The margin has
+the same length in x and y, because both coordinates have one unit; Matplotlib's relative
+margins alone leave almost no room in the short direction of a flat truss. The functions keep
+the aspect ratio of the axes. Call ``axes.set_aspect("equal")`` to show the true proportions,
+also on three-dimensional axes.
+
+Colors and drawing order. The functions keep the font and sizes of the caller's axes and use
+the color roles of :mod:`designoptpy.core.plotting.style`. Tol blue marks the main geometry,
+light grey a reference geometry, and dark grey the inputs of the analysis (supports and
+loads). The colormaps have no green or red, because green and red mean good and bad
+designs in every DesignOptPy figure. From back to front, the layers are the 2-D wall
+(:data:`WALL_ZORDER`), the undeformed reference (:data:`REFERENCE_ZORDER`), supports and
+loads (:data:`SUPPORT_ZORDER`), the result lines, and the text labels.
 """
 
 from __future__ import annotations
@@ -252,19 +307,20 @@ _MARKER_OPTION_NAMES = frozenset(
 
 
 class TrussDeformationOptions(TypedDict, total=False):
-    """Keyword arguments of plot_truss_deformation for one truss of a structure figure.
+    """Keyword arguments of :func:`plot_truss_deformation` for one truss of a structure figure.
 
-    Every key is optional and has the meaning, the domain, and the default of the keyword of
-    the same name of :func:`plot_truss_deformation`. :func:`plot_truss_structure` and
-    :func:`plot_truss_samples` merge a caller mapping over their own defaults (see Notes). A
-    mapping with another key raises ``TypeError`` before anything is drawn.
+    Every key is optional and has the meaning and domain of the keyword of the same name of
+    :func:`plot_truss_deformation`. :func:`plot_truss_structure` and :func:`plot_truss_samples`
+    merge a caller mapping over their own defaults. A key that is absent from both takes the
+    default of :func:`plot_truss_deformation`. A mapping with another key raises ``TypeError``
+    before anything is drawn.
 
     Attributes
     ----------
     deformation_scale : float
-        Finite magnification of the displacements.
+        Finite display magnification of the displacements.
     minimum_linewidth : float or None
-        Finite nonnegative width, in points, of the smallest area; None maps zero area to zero
+        Finite nonnegative width, in points, of the smallest area. None maps zero area to zero
         width.
     maximum_linewidth : float
         Finite nonnegative width, in points, of the largest area.
@@ -273,14 +329,14 @@ class TrussDeformationOptions(TypedDict, total=False):
     show_bar_numbers : bool
         Write the one-based element numbers at the midpoints of the drawn result.
     bar_number_options : mapping or None
-        Keyword arguments for ``axes.text`` of the bar numbers.
+        Keyword arguments of ``axes.text`` for the bar numbers.
 
     Notes
     -----
-    Merging a caller mapping over the defaults: a top-level key replaces its default. For
-    ``truss_options``, the caller mapping is merged over the default mapping, so the other
-    default keys stay. A caller key wins also through an alias, for example ``color`` over a
-    default ``colors``, because aliases are resolved in order, defaults first.
+    A top-level caller key replaces its default. A caller ``truss_options`` mapping is merged
+    over the default one, so the other default keys stay. A caller key wins also through an
+    alias, for example ``color`` over a default ``colors``, because aliases are resolved in
+    order, defaults first.
     """
 
     deformation_scale: float
@@ -322,84 +378,61 @@ def plot_truss_deformation(
     show_bar_numbers: bool = False,
     bar_number_options: ArtistOptions | None = None,
 ) -> tuple[TrussLineCollection, TrussLineCollection | None]:
-    """Plot an undeformed truss and its optionally scaled deformed geometry.
+    """Plot a truss and, optionally, its magnified deformed geometry.
+
+    Without displacements, the elements are solid Tol blue lines. With displacements, the
+    deformed geometry is the solid Tol blue result. The undeformed geometry then becomes a light
+    grey (``PHASE_COLOR``) reference: :data:`REFERENCE_WIDTH_FACTOR` times the area-scaled widths,
+    joints of :data:`REFERENCE_MARKER_FACTOR` times the marker size, and dashed lines. A truss
+    with more than :data:`DENSE_ELEMENT_COUNT` elements gets a solid reference, because short
+    dashes break up into speckle. Color, lightness, width, and line style tell the two geometries
+    apart, also in grayscale. Mark supports and loads with :func:`plot_truss_supports_and_loads`.
 
     Parameters
     ----------
     axes : matplotlib.axes.Axes
         Two- or three-dimensional destination matching the node coordinates.
     node_positions : array_like of shape (n_nodes, 2 or 3)
-        Undeformed finite node coordinates.
+        Finite undeformed node coordinates.
     connectivity : array_like of shape (n_elements, 2)
-        Node pairs using indices starting at zero for the first node.
-    node_displacements : array_like, optional
-        Displacements matching ``node_positions``. Omission plots no deformed copy.
+        Zero-based node index pairs, at least one element.
+    node_displacements : array_like of shape (n_nodes, 2 or 3) or None, default=None
+        Finite nodal displacements. None draws no deformed copy.
     cross_section_areas : array_like, default=1.0
-        Finite nonnegative scalar or one value per element used for linewidth scaling.
+        Finite nonnegative scalar or one value per element. It sets the line widths (see the
+        module docstring).
     deformation_scale : float, default=1.0
-        Finite multiplier applied to displacements.
+        Finite display magnification of the displacements.
     minimum_linewidth : float or None, default=None
-        Finite nonnegative width, in points, of the smallest area. None or NaN maps zero area
-        to zero width.
+        Finite nonnegative width, in points, of the smallest area. None or NaN maps zero area to
+        zero width.
     maximum_linewidth : float, default=1.0
         Finite nonnegative width, in points, of the largest area.
-    truss_options, undeformed_options, deformed_options : mapping, optional
-        Shared and geometry-specific collection/marker options.
+    truss_options : mapping or None, default=None
+        Collection and marker options of both geometries (see the module docstring).
+    undeformed_options, deformed_options : mapping or None, default=None
+        Options of one geometry. They override ``truss_options``.
     show_bar_numbers : bool, default=False
-        Label one-based element indices at the midpoints of the drawn result: the deformed
-        geometry when displacements are supplied, otherwise the undeformed geometry.
-    bar_number_options : mapping, optional
-        Keyword arguments forwarded to ``axes.text``.
+        Write the one-based element numbers at the midpoints of the drawn result: the deformed
+        geometry when displacements are given, else the undeformed geometry. The numbers are
+        small neutral grey text on a tight opaque white box, above all lines. The box hides the
+        bar under a number of any width, so no line crosses a number.
+    bar_number_options : mapping or None, default=None
+        Keyword arguments of ``axes.text`` that override the defaults of the bar numbers.
 
     Returns
     -------
     undeformed : LineCollection or Line3DCollection
         Undeformed element collection.
-    deformed : LineCollection, Line3DCollection, or None
-        Deformed collection when displacements were supplied.
+    deformed : LineCollection or Line3DCollection or None
+        Deformed element collection, or None without displacements.
 
     Raises
     ------
     ValueError
-        If geometry, display options, or scaled displaced coordinates are invalid or not
-        finite. These checks run before anything is added to ``axes``.
-
-    Notes
-    -----
-    Deformed coordinates are the undeformed coordinates plus scaled nodal displacements.
-    Display scaling magnifies motion for inspection; it does not change the solved response.
-
-    ``cross_section_areas`` may be scalar or contain one value per element. With no
-    ``minimum_linewidth``, widths are scaled from an area/width origin of zero to the largest
-    area and ``maximum_linewidth``. Supplying a minimum instead maps the smallest element area
-    to that width. Equal areas always use ``maximum_linewidth``.
-
-    Default look: without displacements, the elements are solid Tol blue lines. With
-    displacements, the deformed geometry is the solid Tol blue result. The undeformed geometry
-    becomes a light grey (``PHASE_COLOR``) reference at ``REFERENCE_WIDTH_FACTOR`` (0.5) times
-    the area-scaled widths, with joints of ``REFERENCE_MARKER_FACTOR`` (0.7) times the marker
-    size, dashed for at most ``DENSE_ELEMENT_COUNT`` (60) elements and solid
-    for denser trusses, where short dashes would break up into speckle. Color, lightness, width,
-    and line style tell the two apart, also in grayscale. Endpoint markers are opaque circles of
-    ``DEFAULT_MARKER_SIZE`` (4 points) for at most ``DENSE_ELEMENT_COUNT`` elements; denser
-    trusses have no default markers. Bar numbers are small neutral grey text on a tight, opaque
-    rounded white box (padding 0.1 times the font size), which hides the bar under a number of
-    any width and leaves short gaps in the bars.
-    With displacements, they sit at the midpoints of the deformed bars, above all lines, so
-    no deformed line crosses a number; the bar order is the same in both geometries.
-
-    The function keeps the aspect ratio of ``axes``. Call ``axes.set_aspect("equal")`` to show
-    the true proportions of the truss, also on three-dimensional axes. On two-dimensional axes,
-    the data limits include a frame margin of ``FRAME_MARGIN_FRACTION`` (3 %) of the largest
-    coordinate span on every side, so thick bars at the outer nodes stay clear of the frame.
-    Mark supports and loads with :func:`plot_truss_supports_and_loads`.
-
-    ``truss_options`` contains shared Matplotlib collection properties; undeformed and deformed
-    options override them independently. Line-style aliases such as ``color``, ``lw``, and
-    ``ls`` are accepted. Marker properties (``marker``, ``markersize``, ``markevery``, and
-    their aliases) draw endpoint markers as companion scatter objects; ``markevery`` accepts a
-    positive stride, an endpoint mask, or endpoint indices. The returned objects are the line
-    collections.
+        If the geometry or a display option is invalid, the axes type does not match the
+        coordinates, or the displaced coordinates are not finite. These checks run before
+        anything is added to ``axes``.
     """
     scale = float(deformation_scale)
     if not np.isfinite(scale):
@@ -476,126 +509,95 @@ def plot_truss_element_response(
     value_orientation: Literal["horizontal", "along"] = "horizontal",
     **collection_options: object,
 ) -> TrussLineCollection:
-    """Color two- or three-dimensional truss elements by scalar response.
+    """Color the elements of a two- or three-dimensional truss by a scalar response.
 
     Parameters
     ----------
     axes : matplotlib.axes.Axes
-        Two- or three-dimensional destination.
+        Two- or three-dimensional destination matching the node coordinates.
     node_positions, connectivity : array_like
-        Finite node coordinates and element node pairs starting at index zero for the first
-        node.
-    element_response : array_like
-        One finite scalar per element used for mapping values onto a color scale.
+        Finite node coordinates of shape ``(n_nodes, 2 or 3)`` and zero-based node index pairs of
+        shape ``(n_elements, 2)``.
+    element_response : array_like of shape (n_elements,)
+        Finite response of each element, such as the axial force.
     cross_section_areas : array_like, default=1.0
-        Finite nonnegative scalar or per-element values used for linewidths.
+        As in :func:`plot_truss_deformation`.
     minimum_linewidth : float or None, default=None
-        Finite nonnegative width, in points, of the smallest area. None or NaN maps zero area
-        to zero width.
+        As in :func:`plot_truss_deformation`.
     maximum_linewidth : float, default=1.0
-        Finite nonnegative width, in points, of the largest area.
-    plot_options : mapping, optional
-        Dictionary-like Matplotlib line-group and marker options.
+        As in :func:`plot_truss_deformation`.
+    plot_options : mapping or None, default=None
+        Collection and marker options (see the module docstring).
     show_colorbar : bool, default=True
-        Add a colorbar for the response scale.
-    colorbar_options : mapping, optional
-        Keyword arguments for :meth:`matplotlib.figure.Figure.colorbar`, such as ``label``,
-        ``location``, ``shrink``, ``pad``, or ``cax``. See Notes for the defaults.
+        Add a colorbar of the response scale (see Notes).
+    colorbar_options : mapping or None, default=None
+        Keyword arguments of :meth:`matplotlib.figure.Figure.colorbar`, such as ``label``,
+        ``location``, ``shrink``, ``pad``, or ``cax``.
     negative_linestyle : str or tuple or None, default="--"
         Matplotlib line style of the elements with a negative response; for axial forces with
-        tension positive, compression is dashed. A response within ``ZERO_RESPONSE_TOLERANCE``
-        (``1e-6``) times the largest magnitude counts as zero and stays solid, so rounding
-        noise of a zero-force member gets no sign. All other elements stay solid. The style is
-        a second cue for the sign, because both ends of the diverging colormap are dark and
-        look alike in grayscale. None draws every element solid. A ``linestyles`` option
-        replaces this choice.
+        tension positive, compression is dashed. The style is a second cue for the sign, because
+        both ends of the diverging colormap are dark and look alike in grayscale. A response
+        within :data:`ZERO_RESPONSE_TOLERANCE` times the largest magnitude counts as zero and
+        stays solid. None draws every element solid. A ``linestyles`` option replaces this choice.
     include_zero : bool, default=True
-        For a sequential (one-sign) scale, extend the color scale to zero, so the color of
-        each element is proportional to its magnitude. False uses the observed minimum and
-        maximum, for quantities with a meaningful offset.
+        For the sequential scale, extend the scale to zero, so the color of each element is
+        proportional to its magnitude. False uses the observed minimum and maximum, for
+        quantities with a meaningful offset.
     signed_scale : bool or None, default=None
-        Whether the color scale is the diverging scale of a signed quantity, symmetric about
-        zero. None selects it when the responses have both signs. True selects it always, for
-        a signed quantity such as an axial force whose values happen to have one sign: zero
-        stays neutral grey and compression stays blue, as in plots with both signs. False
-        selects the sequential scale always.
+        True selects the diverging scale and False the sequential scale (see the module
+        docstring). None selects the diverging scale when the responses have both signs. Use True
+        for a signed quantity, such as an axial force, whose values happen to have one sign: zero
+        then stays neutral grey and compression stays blue, as in plots with both signs. A
+        ``cmap`` or ``norm`` option replaces the default scale.
     show_values : bool, default=False
-        Write each signed response value at its element midpoint. The text gives a second cue
-        for the sign that survives grayscale printing. Use it for small trusses.
-    value_options : mapping, optional
-        Keyword arguments for ``axes.text`` that override the defaults of the value labels.
+        Write each signed response at its element midpoint, a sign cue that survives grayscale
+        printing. Use it for small trusses. The labels share one number of decimals, which gives
+        the largest magnitude three significant digits. They are mathematical text on an opaque
+        rounded white box, which covers the bar under the text and keeps dash ends away from a
+        minus sign.
+    value_options : mapping or None, default=None
+        Keyword arguments of ``axes.text`` that override the defaults of the value labels.
     value_orientation : {"horizontal", "along"}, default="horizontal"
         Direction of the value labels on two-dimensional axes. ``"horizontal"`` is fastest to
-        read. ``"along"`` turns each label to the direction of its bar (kept upright), so
-        labels of neighboring inclined bars do not collide in a narrow figure, such as one
-        column of a paper. A ``rotation`` entry in ``value_options`` replaces this choice.
+        read. ``"along"`` turns each label to the direction of its bar, kept upright, so labels of
+        neighboring inclined bars do not collide in a narrow figure, such as one column of a
+        paper. A ``rotation`` entry in ``value_options`` replaces this choice.
     **collection_options : object
-        Direct options taking precedence over ``plot_options``.
+        Direct options. They override ``plot_options``.
 
     Returns
     -------
     LineCollection or Line3DCollection
-        Response-colored collection added to ``axes``.
+        The response-colored collection added to ``axes``.
 
     Raises
     ------
     ValueError
-        If geometry, responses, axes dimension, or display-option values are invalid. These
-        checks run before anything is added to ``axes``.
+        If the geometry, the responses, the axes type, or a display option is invalid. This
+        check and the TypeError check run before anything is added to ``axes``.
     TypeError
-        If ``colorbar_options`` holds a keyword that
-        :meth:`matplotlib.figure.Figure.colorbar` does not accept. This check also runs
-        before anything is added to ``axes``.
+        If ``show_colorbar`` is True and ``colorbar_options`` holds a keyword that
+        :meth:`matplotlib.figure.Figure.colorbar` does not accept.
 
     Notes
     -----
-    Default color scale: when the responses have both signs (or ``signed_scale=True``), the
-    scale is symmetric about zero, from ``-max(|response|)`` to ``+max(|response|)``, and uses
-    the diverging :data:`~designoptpy.core.plotting.style.SIGNED_COLORMAP`. Zero then has the
-    same neutral grey in every plot, and equal magnitudes of opposite sign have equally strong
-    colors. Otherwise, the
-    responses have one sign (or ``signed_scale=False``) and use the sequential
-    :data:`~designoptpy.core.plotting.style.MAGNITUDE_COLORMAP`. The scale runs from zero to
-    the extreme response (``include_zero=True``), so a pale element carries a small response.
-    For responses that are all zero or negative, the colormap is reversed, so the pale end is
-    again the small magnitude next to zero. With ``include_zero=False``, the scale runs from
-    the observed minimum to the observed maximum, and pale is the smallest value.
-    A scale of zero width, for all-zero responses or equal responses without zero, is widened
-    by a few rounding units around that value. A ``cmap`` or ``norm`` option replaces the
-    default.
+    The endpoint markers default to neutral dark grey joints (``NEUTRAL_COLOR``), so a node that
+    joins elements of different response has one defined color. Pass ``markerfacecolor=None`` to
+    color each marker by the response of its element.
 
-    Endpoint markers default to neutral dark grey joints (``NEUTRAL_COLOR``), so a node that
-    joins elements of different response has one defined color. They are circles of
-    ``DEFAULT_MARKER_SIZE`` (4 points) for at most ``DENSE_ELEMENT_COUNT`` (60) elements;
-    denser trusses have no default markers. Pass ``markerfacecolor=None`` to color each
-    endpoint marker by the response of its element instead.
-
-    Colorbar: on two-dimensional axes, the default colorbar is a thin bar to the right of the
-    axes box with the same height as the box, but at least ``COLORBAR_MINIMUM_LENGTH`` (1.6
-    inches); a longer bar is centered on the box. A tall truss therefore gets no colorbar
-    taller than its drawing. A flat truss, with a height below ``FLAT_TRUSS_RATIO`` (0.35)
-    times its width, gets a horizontal colorbar above the axes instead (Matplotlib placement
-    ``location="top"``, ``shrink=0.6``, ``aspect=30``): an equal-aspect flat truss leaves
-    little height for a vertical scale but free width above it. With constrained layout and
-    ``axes.set_aspect("equal")``, give the figure a height that suits the truss; otherwise the
-    aspect ratio shrinks the box inside its layout cell and leaves empty bands. On
-    three-dimensional axes, the defaults are ``shrink=0.7`` and ``pad=0.1``, which keep
-    the colorbar clear of the z-axis label. On two-dimensional axes, a placement entry in
-    ``colorbar_options`` (``location``, ``orientation``, ``cax``, ``ax``, ``shrink``, ``pad``,
-    ``fraction``, ``aspect``, ``anchor``, or ``panchor``) selects Matplotlib's own placement
-    instead, so that the entry takes effect.
-
-    Value labels have a sign and one shared number of decimals, which gives the largest
-    magnitude three significant digits. They are mathematical text, centered on
-    the element midpoints in small neutral grey text on an opaque rounded white box.
-    The box covers the bar under the text, also where the bar is wider than a text outline.
-    The box padding of 0.25 times the font size keeps the end of a dash away from a minus
-    sign. See ``value_orientation`` for the direction of the labels.
-
-    ``plot_options`` and direct keyword options accept the same names and aliases as
-    :func:`plot_truss_deformation`; direct options take precedence. A linewidth option
-    overrides area scaling. The data limits get the same frame margin as in
-    :func:`plot_truss_deformation`.
+    Colorbar placement on two-dimensional axes: a colorbar made with ``ax=axes`` spans the layout
+    cell of the axes. When an equal aspect ratio makes the axes box flatter than its cell, that
+    colorbar is several times taller than the drawing. The default colorbar is therefore a thin
+    bar to the right of the axes box, as tall as the box but at least
+    :data:`COLORBAR_MINIMUM_LENGTH`, and centered on the box. A flat truss (see
+    :data:`FLAT_TRUSS_RATIO`) gets a horizontal colorbar above the axes instead (``location="top"``,
+    ``shrink=0.6``, ``aspect=30``), because an equal-aspect flat truss leaves little height but
+    free width. A placement entry in ``colorbar_options`` (``location``, ``orientation``, ``cax``,
+    ``ax``, ``shrink``, ``pad``, ``fraction``, ``aspect``, ``anchor``, or ``panchor``) selects
+    Matplotlib's own placement, so that the entry takes effect. With constrained layout and an
+    equal aspect ratio, give the figure a height that suits the truss; otherwise the box shrinks
+    inside its layout cell and leaves empty bands. On three-dimensional axes, the defaults
+    ``shrink=0.7`` and ``pad=0.1`` keep the colorbar clear of the z-axis label.
     """
     positions, indices = _geometry(node_positions, connectivity)
     _validate_axes_dimension(axes, positions.shape[1])
@@ -667,66 +669,69 @@ def plot_truss_response_ranking(
 ) -> BarContainer:
     """Plot the element responses sorted from smallest to largest, one bar per element.
 
+    A response plot of a dense truss shows the spatial pattern but not the distribution: how many
+    bars are in tension, in compression, or beyond a limit. The ranking shows that distribution at
+    any element count. The sign reads from the bar direction, so it needs no color. The colors
+    repeat the scale of :func:`plot_truss_element_response`, so a bar has the color of its element
+    in a response plot of the same data. The element numbers at the extremes connect the ranking
+    to the bar numbers of :func:`plot_truss_deformation`. The function sets no axis labels; a
+    typical x label is "bar rank (sorted by response)".
+
     Parameters
     ----------
     axes : matplotlib.axes.Axes
         Two-dimensional destination.
     element_response : array_like of shape (n_elements,)
-        Finite scalar response of each element, such as the axial force.
-    limit : float, optional
-        Positive finite limit drawn as a dashed reference line at ``+limit`` and, for a
-        diverging (signed) scale, also at ``-limit``, above the bars with a thin white casing.
-        None draws no limit line.
-    signed_scale, include_zero : bool or None, and bool
-        Color-scale choices, the same as in :func:`plot_truss_element_response`, so a bar has
-        the color of its element in a response plot of the same data.
+        Nonempty finite response of each element, such as the axial force.
+    limit : float or None, default=None
+        Positive finite limit, drawn as a dashed line at ``+limit`` and, for a diverging scale,
+        also at ``-limit``. The line lies above the bars, with a thin white casing. None draws no
+        limit line.
+    signed_scale : bool or None, default=None
+        As in :func:`plot_truss_element_response`.
+    include_zero : bool, default=True
+        As in :func:`plot_truss_element_response`.
     label_extremes : int, default=3
-        Number of extreme bars that get their one-based element number written at the bar
-        end: at both ends of the ranking for a diverging (signed) scale, and at the end of
-        the largest magnitude for a sequential scale. Zero writes no numbers. For at most
-        ``DENSE_ELEMENT_COUNT`` bars, when a bar is at least ``LABEL_FIT_FACTOR`` (1.5) times
-        as wide as the text height, each number is written inside its bar, along the bar, in
-        white (dark grey on a light bar): the labeled bars are the longest, and numbers of
-        neighboring bars cannot merge. Otherwise the numbers sit above the bar ends,
-        neighbors alternate between two heights, and the data limits extend by
-        ``LABEL_HEADROOM`` (10 %) of the response range, so the numbers stay inside the axes.
-        In a dense ranking (more than ``DENSE_ELEMENT_COUNT`` bars), a bar is narrower than
-        one digit, so each end gets one label that lists its numbers in rank order, left to
-        right like the bars, for example ``"108, 109, 110"``, aligned inward at the extreme
-        bar. Ties are included: a bar within ``ZERO_RESPONSE_TOLERANCE`` (1e-6) times the
-        largest magnitude of the last labeled response of an end is named too, so an end can
-        name more than ``label_extremes`` bars; a dense label lists at most
-        ``LABEL_LIST_LIMIT`` (6) numbers and counts the rest ("and 94 more"). When the two
-        ends overlap (few bars), each element is named once. A number goes inside its bar
-        only when the bar is at least half as long as the longest bar; otherwise it sits
-        outside, in dark grey.
-    bar_options : mapping, optional
-        Keyword arguments for :meth:`matplotlib.axes.Axes.bar` that override the defaults.
+        Number of extreme bars, at least zero, that get their one-based element number: at both
+        ends of the ranking for a diverging scale, and at the end of the largest magnitude for a
+        sequential scale. Ties can add more (see Notes). Zero writes no numbers.
+    bar_options : mapping or None, default=None
+        Keyword arguments of :meth:`matplotlib.axes.Axes.bar` that override the defaults.
 
     Returns
     -------
     matplotlib.container.BarContainer
-        The bars, in rank order; bar ``k`` shows the ``k``-th smallest response.
+        The bars in rank order: bar ``k`` shows the ``k``-th smallest response.
 
     Raises
     ------
     ValueError
         If the responses are empty or not finite, ``limit`` is not positive and finite, or
-        ``label_extremes`` is negative. These checks run before anything is added to
-        ``axes``.
+        ``label_extremes`` is negative. These checks run before anything is added to ``axes``.
 
     Notes
     -----
-    A response plot of a dense truss shows the spatial pattern but not the distribution: how
-    many bars are in tension, how many in compression, and how many exceed a limit. The
-    ranking shows that distribution independently of the drawing density. The sign reads from
-    the bar direction (below or above the zero line), so it needs no color; the colors repeat
-    the color scale of the response plot. The bars are 0.8 ranks wide for at most
-    ``DENSE_ELEMENT_COUNT`` (60) elements and touch each other (width 1) for more, which keeps
-    a dense ranking a continuous profile. The zero line is thin dark grey, and the element
-    numbers of the extremes connect the ranking to the bar numbers of
-    :func:`plot_truss_deformation`. The function sets no axis labels; a typical x label is
-    "bar rank (sorted by response)".
+    The bars are 0.8 ranks wide for at most :data:`DENSE_ELEMENT_COUNT` elements. For more, they
+    touch (width 1), so a dense ranking reads as a continuous profile. The zero line is thin dark
+    grey.
+
+    Element numbers:
+
+    - A tie is a bar whose response differs from the last labeled response of its end by at most
+      :data:`ZERO_RESPONSE_TOLERANCE` times the largest magnitude. It is named too, so equal
+      responses, for example of symmetric bars, get their numbers together. When the two ends
+      overlap (few bars), each element is named once.
+    - When the ranking is not dense and a bar is at least :data:`LABEL_FIT_FACTOR` times as wide
+      as the text height, a number goes inside a bar that is at least half as long as the longest
+      bar. It is written along the bar, in white, or in dark grey on a light bar. Neighboring
+      numbers then cannot merge.
+    - Every other number sits outside its bar end, in dark grey, and neighbors alternate between
+      two heights. The data limits then extend by :data:`LABEL_HEADROOM` of the response range,
+      so the numbers stay inside the axes.
+    - In a dense ranking (more than :data:`DENSE_ELEMENT_COUNT` bars), a bar is narrower than one
+      digit. Each end then gets one label that lists its numbers in rank order, left to right
+      like the bars, for example ``"108, 109, 110"``, aligned inward at the extreme bar. It lists
+      at most :data:`LABEL_LIST_LIMIT` numbers and counts the rest ("and 94 more").
     """
     response = as_float_array(element_response, name="element_response").reshape(-1)
     if response.size == 0 or np.any(~np.isfinite(response)):
@@ -883,72 +888,65 @@ def plot_truss_supports_and_loads(
 ) -> tuple[list[PathCollection], list[Artist]]:
     """Mark the supported nodes and draw the applied nodal loads as arrows.
 
+    A node with every coordinate prescribed (a pinned support) gets a filled dark grey
+    (``NEUTRAL_COLOR``) triangle. A node with only some coordinates prescribed (a roller support)
+    gets an open triangle with a dark grey outline. The fill tells the two kinds apart, also in
+    grayscale. The apex of each triangle touches its node and the triangle hangs below it, so the
+    node and its bars stay visible. The labels ``"pinned support"`` and ``"roller support"`` let
+    ``axes.legend()`` list them.
+
+    Each arrow ends at its node and points in the load direction: the arrow pushes on the node.
+    With ``connectivity``, an arrow whose shaft would lie within :data:`LOAD_BAR_ANGLE` of a bar
+    of its node starts at the node and points away from it instead: the arrow pulls on the node,
+    so the bar does not hide it. Both forms show the same force direction. The arrow lengths are
+    proportional to the load magnitudes. The arrows are dark grey, because a load is an input of
+    the analysis, not a result. State the load magnitudes elsewhere, for example in a legend entry.
+    The data limits grow to include the arrow tails.
+
     Parameters
     ----------
     axes : matplotlib.axes.Axes
         Two- or three-dimensional destination matching the node coordinates.
     node_positions : array_like of shape (n_nodes, 2 or 3)
-        Undeformed finite node coordinates.
-    prescribed_displacements : array_like of shape (n_nodes, 2 or 3), optional
-        Supports in the convention of :class:`designoptpy.truss.TrussModel`: Boolean True, or
-        a finite number, marks a prescribed coordinate; False or NaN marks a free one.
-        Infinite values raise ``ValueError``. None draws no supports.
-    node_forces : array_like of shape (n_nodes, 2 or 3), optional
+        Finite undeformed node coordinates.
+    prescribed_displacements : array_like of shape (n_nodes, 2 or 3) or None, default=None
+        Supports in the convention of :class:`designoptpy.truss.TrussModel`: Boolean True, or a
+        finite number, marks a prescribed coordinate; False or NaN marks a free one. Infinite
+        values raise. None draws no supports.
+    node_forces : array_like of shape (n_nodes, 2 or 3) or None, default=None
         Finite applied nodal loads. None or all-zero loads draw no arrows.
-    connectivity : array_like of shape (n_elements, 2), optional
-        Element node pairs, starting at index zero for the first node. With connectivity, an
-        arrow that would lie along a bar of its node starts at the node instead (see Notes).
-    load_length : float, optional
-        Positive finite length, in coordinate units, of the arrow of the largest load. None
-        uses ``LOAD_LENGTH_FRACTION`` (0.08) times the largest coordinate span, or
-        ``LOAD_LENGTH_FRACTION_3D`` (0.16) on three-dimensional axes, where an arrow stops
-        ``LOAD_TIP_GAP_3D`` (10 %) of its length short of the node, so the node marker does
-        not cover the arrowhead.
-    support_options : mapping, optional
-        Keyword arguments for ``axes.scatter`` that override the support-marker defaults, for
-        both support kinds.
-    load_options : mapping, optional
-        Keyword arguments that override the arrow defaults: for
-        :class:`matplotlib.patches.FancyArrowPatch` on two-dimensional axes and for
+    connectivity : array_like of shape (n_elements, 2) or None, default=None
+        Zero-based element node pairs. They let an arrow that would lie along a bar pull instead.
+        None makes every arrow push.
+    load_length : float or None, default=None
+        Positive finite length, in coordinate units, of the arrow of the largest load. None uses
+        :data:`LOAD_LENGTH_FRACTION` times the largest coordinate span, or
+        :data:`LOAD_LENGTH_FRACTION_3D` on three-dimensional axes. On three-dimensional axes, an
+        arrow stops :data:`LOAD_TIP_GAP_3D` of its length short of its node, so the node marker
+        does not cover the arrowhead.
+    support_options : mapping or None, default=None
+        Keyword arguments of ``axes.scatter`` that override the support-marker defaults of both
+        support kinds.
+    load_options : mapping or None, default=None
+        Keyword arguments that override the arrow defaults: of
+        :class:`matplotlib.patches.FancyArrowPatch` on two-dimensional axes and of
         :meth:`mpl_toolkits.mplot3d.axes3d.Axes3D.quiver` on three-dimensional axes.
 
     Returns
     -------
     supports : list of matplotlib.collections.PathCollection
-        Zero, one, or two marker collections: fully supported nodes, then partly supported
-        nodes. Empty kinds are omitted.
+        Zero, one, or two marker collections: pinned supports, then roller supports. Empty kinds
+        are omitted.
     loads : list of matplotlib.artist.Artist
-        One arrow patch per loaded node on two-dimensional axes, or one line collection of
-        all arrows on three-dimensional axes. Empty without loads.
+        One arrow patch per loaded node on two-dimensional axes, or one line collection of all
+        arrows on three-dimensional axes. Empty without loads.
 
     Raises
     ------
     ValueError
-        If the coordinates, supports, loads, or ``load_length`` are invalid, or the axes type
-        does not match the coordinates. These checks run before anything is added to ``axes``.
-
-    Notes
-    -----
-    Supports: a node with every coordinate prescribed (a pinned support) gets a filled dark
-    grey (``NEUTRAL_COLOR``) triangle; a node with only some coordinates prescribed (a roller
-    support) gets an open triangle with a dark grey outline. The fill tells the two kinds
-    apart also in grayscale. The apex of each triangle touches the node and the triangle
-    hangs below it, so the node and its bars stay visible. The default labels are
-    ``"pinned support"`` and ``"roller support"``, so ``axes.legend()`` lists them.
-
-    Loads: each arrow ends at its node and points in the load direction (the arrow pushes on
-    the node). The arrow lengths are proportional to the load magnitudes; the largest load has
-    length ``load_length``. With ``connectivity``, an arrow whose shaft would lie along a bar
-    that meets the node (within ``LOAD_BAR_ANGLE``, 15 degrees) starts at the node and points
-    away from it (the arrow pulls on the node), so the bar does not hide it. Both forms show
-    the same force direction.
-    The arrows are dark grey, because a load is an input of the analysis, not a result. A
-    caller states the load magnitudes, for example in a legend entry or a note.
-
-    The supports and arrows lie below the result lines (``zorder`` 1.6, below 2), so they never
-    hide a result bar, and above the light undeformed reference (1.5), so its lines do not
-    cross the arrowheads. The data limits grow to include the arrow tails (on two-dimensional
-    axes with the same frame margin as the truss plots).
+        If the coordinates, supports, loads, or ``load_length`` are invalid, the axes type does
+        not match the coordinates, or all nodes coincide while a load exists and ``load_length``
+        is None. These checks run before anything is added to ``axes``.
     """
     positions = as_samples(node_positions, name="node_positions")
     if positions.shape[1] not in (2, 3):
@@ -1053,9 +1051,11 @@ def plot_truss_wall(
 ) -> Line2D | Poly3DCollection:
     """Draw an illustrative support wall in the plane ``x = position``.
 
-    The wall marks where a structure is supported, for example a truss fixed to a building.
-    It is an illustration: it does not model support constraints. On two-dimensional axes the
-    wall is a thick line; on three-dimensional axes it is a translucent rectangle.
+    The wall marks where a structure is supported, for example a truss fixed to a building. It
+    does not model support constraints. On two-dimensional axes, the wall is a thick dark grey
+    line of :data:`WALL_LINEWIDTH` with butt caps. On three-dimensional axes, it is a translucent
+    light grey rectangle (opacity :data:`WALL_FACE_ALPHA`) with a dark grey edge; a white face
+    would be invisible on a white background. The data limits include the wall.
 
     Parameters
     ----------
@@ -1063,20 +1063,19 @@ def plot_truss_wall(
         Two- or three-dimensional destination matching the node coordinates.
     node_positions : array_like of shape (n_nodes, 2 or 3)
         Finite truss node coordinates, at least one node.
-    supported : array_like of bool, shape (n_nodes,), optional
+    supported : array_like of bool of shape (n_nodes,) or None, default=None
         Mask of the nodes that the wall must cover. None, or a mask without True, covers all
         nodes.
     position : float, default=0.0
         Finite x coordinate of the wall plane.
     margin_fraction : float or None, default=None
-        Finite nonnegative margin beyond the covered nodes, as a share of their coordinate
-        range. None uses ``WALL_MARGIN_FRACTION`` (0.1) in 2-D and ``WALL_MARGIN_FRACTION_3D``
-        (0.5) in 3-D.
-    wall_options : mapping, optional
-        Keyword arguments that override the defaults: of
-        :class:`matplotlib.lines.Line2D` in 2-D and of
-        :class:`mpl_toolkits.mplot3d.art3d.Poly3DCollection` in 3-D. Matplotlib aliases such
-        as ``lw`` and ``fc`` are accepted.
+        Finite nonnegative margin beyond the covered nodes, as a share of their coordinate range
+        (see Notes). None uses :data:`WALL_MARGIN_FRACTION` in 2-D and
+        :data:`WALL_MARGIN_FRACTION_3D` in 3-D.
+    wall_options : mapping or None, default=None
+        Keyword arguments that override the defaults: of :class:`matplotlib.lines.Line2D` in 2-D
+        and of :class:`mpl_toolkits.mplot3d.art3d.Poly3DCollection` in 3-D. Matplotlib aliases
+        such as ``lw`` and ``fc`` are accepted.
 
     Returns
     -------
@@ -1086,26 +1085,22 @@ def plot_truss_wall(
     Raises
     ------
     ValueError
-        If the coordinates are not finite or do not have two or three columns, ``supported``
-        is not a Boolean mask with one value per node, ``position`` is not finite,
+        If the coordinates are not finite or do not have two or three columns, ``supported`` is
+        not a Boolean mask with one value per node, ``position`` is not finite,
         ``margin_fraction`` is negative or not finite, the axes type does not match the
-        coordinates, or the wall extent leaves the floating-point range. These checks run
-        before anything is added to ``axes``.
+        coordinates, or the wall extent leaves the floating-point range. These checks run before
+        anything is added to ``axes``.
 
     Notes
     -----
-    Extent: for each axis parallel to the wall (y in 2-D; y and z in 3-D), let ``lo`` and
-    ``hi`` be the smallest and largest coordinates of the covered nodes and ``r = hi - lo``.
-    If ``r`` is zero, ``r`` is the largest coordinate span of all nodes, or one when all nodes
-    coincide. The wall spans ``[lo - f r, hi + f r]`` with the margin fraction ``f``. A truss
-    supported at y and z in [0, 1] gets the wall [-0.1, 1.1] in 2-D and [-0.5, 1.5] squared in
-    3-D. The rule scales with the size of the truss, so the wall fits trusses of any unit.
-
-    Default look: 2-D, a dark grey (``NEUTRAL_COLOR``) line of ``WALL_LINEWIDTH`` (8 points)
-    with butt caps at ``WALL_ZORDER`` (0.9), below every truss artist. 3-D, a light grey
-    (``PHASE_COLOR``) face of opacity ``WALL_FACE_ALPHA`` (0.4) with a dark grey edge of
-    1 point; a white face would be invisible on a white background. The data limits include
-    the wall, in 2-D with the frame margin of the truss plots.
+    For each axis parallel to the wall (y in 2-D; y and z in 3-D), let ``lo`` and ``hi`` be the
+    smallest and largest coordinates of the covered nodes, and ``r = hi - lo``. A zero ``r``, for
+    example of one supported node, is replaced by the largest coordinate span of all nodes, or by
+    one when all nodes coincide, so the wall never collapses to a point. The wall spans
+    ``[lo - f r, hi + f r]`` with the margin fraction ``f``. The rule scales with the size of the
+    truss, so the wall fits trusses in any unit. For example, a truss supported at y and z in
+    [0, 1] gets the wall [-0.1, 1.1] in 2-D and [-0.5, 1.5] squared in 3-D with the default
+    fractions.
     """
     positions = as_samples(node_positions, name="node_positions")
     if not len(positions) or positions.shape[1] not in (2, 3):
@@ -1168,8 +1163,8 @@ def plot_truss_samples(
     Each design row fills the movable coordinates of ``definition`` with
     :func:`~designoptpy.truss.models.movable_node_positions`. The function draws the filled
     geometry, and its magnified deformed copy when displacements are given, with
-    :func:`plot_truss_deformation`. Many overlaid samples show how much the designs of a
-    solution space vary.
+    :func:`plot_truss_deformation`. Many overlaid samples show how much the designs of a solution
+    space vary.
 
     Parameters
     ----------
@@ -1179,18 +1174,19 @@ def plot_truss_samples(
         Base geometry with NaN at the movable coordinates, and the connectivity.
     designs : array_like of shape (n_samples, n_movable_coordinates)
         Finite design rows. Zero rows draw nothing.
-    node_displacements : array_like of shape (n_samples, n_nodes, n_dimensions), optional
-        Finite displacements of each sample. A flattened row ``[ux1, uy1, ux2, ...]`` becomes
-        one sample with ``row.reshape(n_nodes, n_dimensions)``. None draws no deformed copies.
-    colors : sequence of Matplotlib colors, optional
-        One color per sample. See Notes for the default.
+    node_displacements : array_like or None, default=None
+        Finite ``(n_samples, n_nodes, n_dimensions)`` displacements of each sample. For one sample,
+        reshape a flattened row ``[ux1, uy1, ux2, ...]`` with
+        ``row.reshape(1, n_nodes, n_dimensions)``.
+        None draws no deformed copies.
+    colors : sequence of Matplotlib colors or None, default=None
+        One color per sample. None selects the colors of Notes.
     cross_section_areas : array_like, default=1.0
-        Finite nonnegative scalar or one value per element, as in
-        :func:`plot_truss_deformation`.
-    options : TrussDeformationOptions, optional
+        As in :func:`plot_truss_deformation`.
+    options : TrussDeformationOptions or None, default=None
         Options of every sample, merged over the defaults ``deformation_scale``
-        ``STRUCTURE_DEFORMATION_SCALE`` (25) and ``maximum_linewidth``
-        ``STRUCTURE_MAXIMUM_LINEWIDTH`` (3 points).
+        :data:`STRUCTURE_DEFORMATION_SCALE` and ``maximum_linewidth``
+        :data:`STRUCTURE_MAXIMUM_LINEWIDTH`.
 
     Returns
     -------
@@ -1204,21 +1200,19 @@ def plot_truss_samples(
         If ``definition`` is not a :class:`~designoptpy.truss.TrussApplicationDefinition`, or
         ``options`` holds an unknown key.
     ValueError
-        If the designs, displacements, or colors do not have the documented shapes and
-        domains, or the axes type does not match the coordinates. These checks run before
-        anything is drawn. A display value inside ``options`` is checked by
-        :func:`plot_truss_deformation`; when one fails, every artist that this call added is
-        removed and the axes limits are restored.
+        If the designs, displacements, or colors do not have the documented shapes and domains,
+        or the axes type does not match the coordinates. These checks run before anything is
+        drawn. A display value inside ``options`` is checked when its sample is drawn; when one
+        fails, the axes are left unchanged.
 
     Notes
     -----
     Color of sample ``i``: ``colors[i]`` when ``colors`` is given; else the color of
     ``options["truss_options"]`` (its ``color`` or ``colors`` key) for every sample; else the
-    cycle cyan, yellow, purple (``ITEM_COLORS[1 + i % 3]``). The cycle leaves out blue, the
-    color of the optimized truss, and contains no red or green, which mean bad and good
-    designs. The sample color replaces only the color of the shared ``truss_options``; the
-    other caller styles stay. Layer options (``undeformed_options``, ``deformed_options``)
-    still override it.
+    cycle cyan, yellow, purple (``ITEM_COLORS[1 + i % 3]``). The cycle leaves out blue, the color
+    of the optimized truss, and contains no red or green. The sample color replaces only the
+    color of the shared ``truss_options``; the other caller styles stay. Layer options
+    (``undeformed_options``, ``deformed_options``) still override it.
     """
     _require_definition(definition)
     _validate_axes_dimension(axes, definition.node_positions.shape[1])
@@ -1243,10 +1237,10 @@ def plot_truss_samples(
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TrussStructureArtists:
-    """Store the artists of one structure figure, grouped by meaning.
+    """Artists of one structure figure, grouped by meaning.
 
-    :func:`plot_truss_structure` returns this record. A group that was not drawn is None or
-    an empty tuple.
+    :func:`plot_truss_structure` returns this record. A group that was not drawn is None or an
+    empty tuple.
 
     Attributes
     ----------
@@ -1255,7 +1249,7 @@ class TrussStructureArtists:
         ``deformed`` is None without displacements. None when the truss was not drawn.
     samples : tuple of tuple
         One ``(undeformed, deformed)`` pair per sampled truss, in sample order.
-    wall : Line2D, Poly3DCollection, or None
+    wall : Line2D or Poly3DCollection or None
         Support wall, or None with ``show_wall=False``.
     supports : tuple of PathCollection
         Support markers: pinned supports, then roller supports; empty kinds are omitted.
@@ -1305,23 +1299,23 @@ def plot_truss_structure(
     """Draw the structure figure: initial, optimized, and sampled trusses with wall and loads.
 
     The figure shows a truss with movable nodes as a reader of a design study needs it: the
-    initial structure, the optimized structure, how a load deforms them (magnified), where
-    the structure is supported, where the load acts, and how much sampled designs vary.
+    initial structure, the optimized structure, how a load deforms them (magnified), where the
+    structure is supported, where the load acts, and how much sampled designs vary.
 
     Layers, in drawing order:
 
     1. Sampled trusses, one per row of ``sample_designs`` (:func:`plot_truss_samples`).
-    2. The initial truss, light grey. It is drawn when ``initial_design`` is given, or when
-       the base geometry has no movable coordinate (then the base is the initial truss).
+    2. The initial truss, light grey. It is drawn when ``initial_design`` is given, or when the
+       base geometry has no movable coordinate (then the base is the initial truss).
     3. The optimized truss, Tol blue, drawn only when ``optimized_design`` is given.
     4. The support wall (``show_wall``), with :func:`plot_truss_wall`.
     5. Support markers (``show_supports``) and load arrows (``show_loads``), with
        :func:`plot_truss_supports_and_loads`.
     6. The legend (``show_legend``).
 
-    Each truss gets a dashed reference and its deformed copy when its displacements are
-    given. Afterwards the axes get an equal aspect ratio, and their axis lines, ticks, and
-    labels are hidden unless ``show_axes``.
+    Each truss with displacements gets an undeformed reference and its deformed copy, as in
+    :func:`plot_truss_deformation`. Afterwards the axes get an equal aspect ratio, and their axis
+    lines, ticks, and labels are hidden unless ``show_axes``.
 
     Parameters
     ----------
@@ -1330,25 +1324,24 @@ def plot_truss_structure(
     definition : TrussApplicationDefinition
         Base geometry with NaN at the movable coordinates, connectivity, supports
         (``prescribed_displacements``), and loads (``node_forces``).
-    initial_design, optimized_design : array_like, optional
-        One design of ``n_movable_coordinates`` finite values, shape ``(n,)`` or ``(1, n)``,
-        in the order of :func:`~designoptpy.truss.models.movable_node_positions`.
-    initial_displacements, optimized_displacements : array_like, optional
-        Finite ``(n_nodes, n_dimensions)`` displacements of the drawn initial or optimized
-        truss. Plotting solves nothing; displacements are inputs, for example from
-        :func:`~designoptpy.truss.analysis.analyze_truss`.
-    sample_designs : array_like of shape (n_samples, n_movable_coordinates), optional
+    initial_design, optimized_design : array_like or None, default=None
+        One design of ``n_movable_coordinates`` finite values, shape ``(n,)`` or ``(1, n)``, in
+        the order of :func:`~designoptpy.truss.models.movable_node_positions`.
+    initial_displacements, optimized_displacements : array_like or None, default=None
+        Finite ``(n_nodes, n_dimensions)`` displacements of the drawn initial or optimized truss.
+    sample_designs : array_like of shape (n_samples, n_movable_coordinates) or None, default=None
         Finite designs of the sampled trusses.
-    sample_displacements : array_like of shape (n_samples, n_nodes, n_dimensions), optional
-        Finite displacements of the sampled trusses.
-    sample_colors : sequence of Matplotlib colors, optional
+    sample_displacements : array_like or None, default=None
+        Finite ``(n_samples, n_nodes, n_dimensions)`` displacements of the sampled trusses.
+    sample_colors : sequence of Matplotlib colors or None, default=None
         One color per sample, as in :func:`plot_truss_samples`.
     cross_section_areas : array_like, default=1.0
-        Finite nonnegative scalar or one value per element; it sets the line widths of every
+        Finite nonnegative scalar or one value per element. It sets the line widths of every
         truss.
-    initial_options, optimized_options, sample_options : TrussDeformationOptions, optional
-        Options of each truss, merged over the defaults: ``deformation_scale`` 25 and
-        ``maximum_linewidth`` 3 points for all three, and ``truss_options``
+    initial_options, optimized_options, sample_options : TrussDeformationOptions, default=None
+        Options of each truss kind, merged over the defaults: ``deformation_scale``
+        :data:`STRUCTURE_DEFORMATION_SCALE` and ``maximum_linewidth``
+        :data:`STRUCTURE_MAXIMUM_LINEWIDTH` for all three, and ``truss_options``
         ``{"colors": PHASE_COLOR}`` for the initial truss.
     show_wall : bool, default=True
         Draw the support wall.
@@ -1356,24 +1349,24 @@ def plot_truss_structure(
         Finite x coordinate of the wall plane.
     wall_margin_fraction : float or None, default=None
         Finite nonnegative wall margin, as in :func:`plot_truss_wall`.
-    wall_options : mapping, optional
-        Wall artist options, as in :func:`plot_truss_wall`.
+    wall_options : mapping or None, default=None
+        Wall options, as in :func:`plot_truss_wall`.
     show_loads : bool, default=True
         Draw the nonzero loads of ``definition.node_forces`` as arrows.
     load_length : float or None, default=None
         Positive finite arrow length of the largest load, as in
         :func:`plot_truss_supports_and_loads`.
-    load_options : mapping, optional
+    load_options : mapping or None, default=None
         Arrow options, as in :func:`plot_truss_supports_and_loads`.
     show_supports : bool, default=False
         Draw the support triangles of :func:`plot_truss_supports_and_loads`.
-    support_options : mapping, optional
+    support_options : mapping or None, default=None
         Support-marker options, as in :func:`plot_truss_supports_and_loads`.
     show_axes : bool, default=False
         Keep the axis lines, ticks, and labels.
     show_legend : bool, default=False
         Add a legend of the drawn groups.
-    legend_options : mapping, optional
+    legend_options : mapping or None, default=None
         Keyword arguments of ``axes.legend``, merged over ``{"loc": "center left"}``.
 
     Returns
@@ -1384,48 +1377,34 @@ def plot_truss_structure(
     Raises
     ------
     TypeError
-        If ``definition`` is not a :class:`~designoptpy.truss.TrussApplicationDefinition`, or
-        an options mapping holds an unknown key.
+        If ``definition`` is not a :class:`~designoptpy.truss.TrussApplicationDefinition`, or an
+        options mapping holds an unknown key.
     ValueError
-        If a design does not supply one finite value per movable coordinate, displacements
-        have the wrong shape, are not finite, or belong to a truss that is not drawn, the
-        sample colors do not match the samples, nothing is to be drawn, ``wall_position`` is
-        not finite, ``wall_margin_fraction`` is negative or not finite, ``load_length`` is not
-        positive and finite, or the axes type does not match the coordinates. These checks
-        run before anything is drawn. A later failure, for example of a display value inside
-        an options mapping, removes every artist that this call added and restores the axes
-        limits.
+        If a design does not supply one finite value per movable coordinate, or displacements
+        have the wrong shape, are not finite, or belong to a truss that is not drawn. Also if the
+        sample colors do not match the samples, no truss is to be drawn, ``wall_position`` is not
+        finite, ``wall_margin_fraction`` is negative or not finite, ``load_length`` is not
+        positive and finite, or the axes type does not match the coordinates. These checks run
+        before anything is drawn. A later failure, for example of a display value inside an
+        options mapping, leaves the axes unchanged.
 
     Notes
     -----
-    Reference geometry: the wall, the supports, and the loads sit at the optimized geometry,
-    else at the initial geometry, else at the first sampled geometry (undeformed). A node is
-    supported when any entry of its ``prescribed_displacements`` row is True (Boolean mask) or
-    finite (numeric). The wall covers the supported nodes, or all nodes when none is.
+    The wall, the supports, and the loads sit at the reference geometry: the optimized geometry,
+    else the initial geometry, else the first sampled geometry (undeformed). A node is supported
+    when any entry of its ``prescribed_displacements`` row is True (Boolean mask) or finite
+    (numeric). The wall covers the supported nodes, or all nodes when none is supported.
 
-    Display magnification: a deformed copy shows ``geometry + s * displacement`` with the
-    deformation scale ``s`` of its truss. The magnification makes small displacements
-    visible; it does not change the solved response.
-
-    Loads: the arrow lengths are proportional to the load magnitudes; one common scale gives
-    the largest load the length ``load_length``, so the arrows keep the force ratios. An arrow
-    pushes on its node, or pulls when it would lie along a bar of the node. Zero loads draw
-    nothing. The arrows are dark grey, because a load is an input of the analysis.
-
-    Legend: only drawn groups, in this order, each with the first artist of its group as
+    The legend holds only drawn groups, in this order, each with the first artist of its group as
     handle: ``"initial truss"``, ``"initial truss, deformed, displacement $\\times$ s"``,
     ``"optimized truss"``, ``"optimized truss, deformed, displacement $\\times$ s"``,
-    ``"sampled trusses (n)"``, ``"sampled trusses, deformed, displacement $\\times$ s"``, the
-    wall label (``"support wall"``), the support labels (``"pinned support"``,
-    ``"roller support"``), and ``"applied load"``. ``s`` is the deformation scale of that
-    truss and ``n`` the number of samples. Mathematical text writes the times sign and a minus
-    sign, which the Computer Modern text font lacks. On three-dimensional axes the legend is
-    drawn above every other artist, because Matplotlib gives the depth-sorted 3-D artists
-    drawing orders above the default legend order at each draw.
-
-    Numeric domain: finite coordinates, displacements, and designs. At least one truss must
-    be drawn: an initial, optimized, or sampled truss. The function draws supplied data; it
-    runs no analysis.
+    ``"sampled trusses (n)"``, ``"sampled trusses, deformed, displacement $\\times$ s"``, the wall
+    label (``"support wall"``), the support labels (``"pinned support"``, ``"roller support"``),
+    and ``"applied load"``. ``s`` is the deformation scale of that truss, and ``n`` is the number
+    of samples. Mathematical text writes the times sign and a minus sign, which the Computer
+    Modern text font lacks. On three-dimensional axes, the legend is drawn above every other
+    artist, because Matplotlib gives the depth-sorted 3-D artists drawing orders above the
+    default legend order at each draw.
     """
     _require_definition(definition)
     base = definition.node_positions
@@ -1579,18 +1558,7 @@ def plot_truss_structure(
 
 
 def _require_definition(definition: object) -> None:
-    """Raise TypeError unless ``definition`` is a truss application definition.
-
-    Parameters
-    ----------
-    definition : object
-        Candidate :class:`~designoptpy.truss.TrussApplicationDefinition`.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Raise TypeError unless ``definition`` is a TrussApplicationDefinition."""
     if not isinstance(definition, TrussApplicationDefinition):
         raise TypeError("definition must be a TrussApplicationDefinition")
 
@@ -1607,8 +1575,8 @@ def _design_geometries(
     Parameters
     ----------
     designs : array_like
-        Design rows of shape ``(n_samples, n_movable_coordinates)``, or with ``single`` one
-        design of shape ``(n_movable_coordinates,)`` or ``(1, n_movable_coordinates)``.
+        Design rows of shape ``(n_samples, n_movable_coordinates)``, or with ``single`` one design
+        of shape ``(n_movable_coordinates,)`` or ``(1, n_movable_coordinates)``.
     definition : TrussApplicationDefinition
         Base geometry with NaN at the movable coordinates.
     name : str
@@ -1658,7 +1626,7 @@ def _truss_displacements(
     Parameters
     ----------
     displacements : array_like or None
-        Candidate ``(n_nodes, n_dimensions)`` displacements; None means none.
+        Candidate ``(n_nodes, n_dimensions)`` displacements, or None.
     geometry : ndarray or None
         Geometry of the truss, or None when the truss is not drawn.
     shape : tuple of int
@@ -1674,8 +1642,8 @@ def _truss_displacements(
     Raises
     ------
     ValueError
-        If displacements are given for a truss that is not drawn, or they are not finite with
-        the shape of the base geometry.
+        If displacements are given for a truss that is not drawn, or they are not finite with the
+        shape of the base geometry.
     """
     if displacements is None:
         return None
@@ -1688,26 +1656,10 @@ def _truss_displacements(
 
 
 def _displacement_stack(displacements: ArrayLike, shape: tuple[int, ...], name: str) -> FloatArray:
-    """Validate the displacements of the sampled trusses.
+    """Validate the ``(n_samples, n_nodes, n_dimensions)`` displacements of the sampled trusses.
 
-    Parameters
-    ----------
-    displacements : array_like
-        Candidate ``(n_samples, n_nodes, n_dimensions)`` displacements.
-    shape : tuple of int
-        Shape of the sampled geometries.
-    name : str
-        Argument name used in error messages.
-
-    Returns
-    -------
-    ndarray of shape (n_samples, n_nodes, n_dimensions)
-        Validated finite displacements.
-
-    Raises
-    ------
-    ValueError
-        If the shape differs from ``shape`` or a value is not finite.
+    Raises ValueError, naming ``name``, if the shape differs from ``shape`` or a value is not
+    finite.
     """
     values = as_float_array(displacements, name=name)
     if values.shape != shape:
@@ -1720,26 +1672,10 @@ def _displacement_stack(displacements: ArrayLike, shape: tuple[int, ...], name: 
 def _sample_colors(
     colors: Sequence[ColorType] | None, count: int, name: str
 ) -> list[ColorType] | None:
-    """Validate one Matplotlib color per sampled truss.
+    """Validate one Matplotlib color per sampled truss; None stays None (default colors).
 
-    Parameters
-    ----------
-    colors : sequence of colors or None
-        Candidate colors; None selects the default colors.
-    count : int
-        Number of samples.
-    name : str
-        Argument name used in error messages.
-
-    Returns
-    -------
-    list or None
-        The colors, or None.
-
-    Raises
-    ------
-    ValueError
-        If the length differs from ``count`` or an entry is not a Matplotlib color.
+    Raises ValueError, naming ``name``, if the length differs from ``count`` or an entry is not a
+    Matplotlib color.
     """
     if colors is None:
         return None
@@ -1764,8 +1700,7 @@ def _deformation_options(
     Returns
     -------
     TrussDeformationOptions
-        New mapping: caller keys replace default keys, and the caller ``truss_options`` is
-        merged over the default ``truss_options`` with :func:`_merge_options`.
+        New mapping, merged by the rule of :class:`TrussDeformationOptions`.
 
     Raises
     ------
@@ -1798,14 +1733,14 @@ def _draw_samples(
     ----------
     axes : matplotlib.axes.Axes
         Destination matching the geometry dimension.
-    connectivity : ndarray of int64, shape (n_elements, 2)
+    connectivity : ndarray of int64 of shape (n_elements, 2)
         Validated element node pairs.
     geometries : ndarray of shape (n_samples, n_nodes, n_dimensions)
         Filled node coordinates of each sample.
     displacements : ndarray of shape (n_samples, n_nodes, n_dimensions) or None
         Displacements of each sample, or None.
     colors : list of colors or None
-        One color per sample, or None for the default colors.
+        One color per sample, or None for the default colors of :func:`plot_truss_samples`.
     cross_section_areas : array_like
         Areas forwarded to :func:`plot_truss_deformation`.
     options : TrussDeformationOptions
@@ -1818,9 +1753,9 @@ def _draw_samples(
 
     Notes
     -----
-    The sample color replaces the ``colors`` key (after alias resolution, also ``color``) of
-    the shared ``truss_options``. Aliases are resolved in mapping order, so only the removal
-    of both keys guarantees that the sample color is the one that applies.
+    The sample color replaces the ``colors`` key of the shared ``truss_options``, after alias
+    resolution also ``color``. Aliases are resolved in mapping order, so only the removal of both
+    keys guarantees that the sample color applies.
     """
     shared = _merge_options(options.get("truss_options"))
     shared_color = shared.pop("colors", None)
@@ -1860,11 +1795,11 @@ def _structure_legend_entries(
     Parameters
     ----------
     trusses : list of tuple
-        ``(label, name, layers, options)`` of the initial, the optimized, and the first
-        sampled truss, in legend order. ``label`` names the undeformed layer, ``name`` starts
-        the text of the deformed layer, ``layers`` is None for a truss that was not drawn, and
-        ``options`` holds its deformation scale.
-    wall : Line2D, Poly3DCollection, or None
+        ``(label, name, layers, options)`` of the initial, the optimized, and the first sampled
+        truss, in legend order. ``label`` names the undeformed layer, ``name`` starts the text of
+        the deformed layer, ``layers`` is None for a truss that was not drawn, and ``options``
+        holds its deformation scale.
+    wall : Line2D or Poly3DCollection or None
         Drawn wall.
     supports : list of PathCollection
         Drawn support markers.
@@ -1910,7 +1845,7 @@ def _structure_legend_entries(
 
 
 def _scale_text(value: float) -> str:
-    """Write a deformation scale as legend text with the native number rule of the figures.
+    """Write a finite deformation scale as legend text.
 
     Parameters
     ----------
@@ -1924,16 +1859,15 @@ def _scale_text(value: float) -> str:
         fixed point with ``max(2 - k, 0)`` decimals and no trailing zeros or point: 25 gives
         ``"25"``, 12.5 gives ``"12.5"``, 0.004 gives ``"0.004"``, 12345 gives ``"12345"``.
         Otherwise a mantissa with two decimals, stripped the same way, and a power of ten:
-        250000 gives ``"$2.5 \\times 10^{5}$"``. A negative value is mathematical text, such
-        as ``"$-2.5$"``.
+        250000 gives ``"$2.5 \\times 10^{5}$"``. A negative value is mathematical text, such as
+        ``"$-2.5$"``.
 
     Notes
     -----
-    The rule matches the number text of the DesignOptRs figures, so both implementations
-    print the same digits. The exponent comes from the unrounded value, so 99999.6 gives
-    ``"100000"``. The mantissa is scaled by the power of ten in two steps, so no
-    intermediate power leaves the floating-point range. Mathematical text draws the minus
-    sign and the times sign, which the Computer Modern text font (``cmr10``) lacks.
+    The exponent comes from the unrounded value, so 99999.6 gives ``"100000"``. The mantissa is
+    scaled by the power of ten in two steps, so no intermediate power leaves the floating-point
+    range. Mathematical text draws the minus sign and the times sign, which the Computer Modern
+    text font (``cmr10``) lacks.
     """
     if value == 0.0:
         return "0"
@@ -1966,13 +1900,13 @@ def _bars_hold_labels(axes: Axes, count: int, width: float) -> bool:
     Returns
     -------
     bool
-        True when the drawn bar width is at least ``LABEL_FIT_FACTOR`` times the height of
-        ``"x-small"`` text.
+        True when the drawn bar width is at least :data:`LABEL_FIT_FACTOR` times the height of
+        ``"x-small"`` text. False for axes without a figure.
 
     Notes
     -----
-    The estimate uses the axes position before the final layout. Constrained layout can
-    only make the axes narrower, so the factor keeps a margin for that change.
+    The estimate uses the axes position before the final layout. Constrained layout can only
+    make the axes narrower, so the factor keeps a margin for that change.
     """
     figure = axes.get_figure(root=True)
     if figure is None:
@@ -1988,6 +1922,8 @@ def _response_color_scale(
 ) -> tuple[Colormap, Normalize]:
     """Return the default colormap and color limits of element responses.
 
+    The module docstring describes the two scales.
+
     Parameters
     ----------
     response : ndarray of shape (n_elements,)
@@ -2000,17 +1936,9 @@ def _response_color_scale(
     Returns
     -------
     cmap : matplotlib.colors.Colormap
-        :data:`~designoptpy.core.plotting.style.SIGNED_COLORMAP`, or
-        :data:`~designoptpy.core.plotting.style.MAGNITUDE_COLORMAP` (reversed for responses
-        that are all zero or negative with ``include_zero``).
+        The diverging or the (possibly reversed) sequential colormap.
     norm : matplotlib.colors.Normalize
-        Linear color limits; a zero-width range is widened by a few rounding units.
-
-    Notes
-    -----
-    Symmetric limits put zero at the neutral grey center of the diverging map, so equal
-    magnitudes of opposite sign get equally strong colors. With ``include_zero``, a pale
-    sequential color always means a small magnitude.
+        Linear color limits.
     """
     lower, upper = float(np.min(response)), float(np.max(response))
     if signed:
@@ -2038,7 +1966,7 @@ def _load_arrows(
     load_length: float | None,
     three_dimensional: bool,
 ) -> tuple[IntArray, FloatArray, FloatArray, BoolArray]:
-    """Return the geometry of the load arrows: which nodes, where each arrow starts and ends.
+    """Return the geometry of the load arrows: which nodes, and where each arrow starts and ends.
 
     Parameters
     ----------
@@ -2046,23 +1974,21 @@ def _load_arrows(
         Finite node coordinates, with ``dimension`` two or three.
     forces : ndarray of shape (n_nodes, dimension)
         Finite applied nodal loads.
-    indices : ndarray of int64, shape (n_elements, 2), or None
-        Validated element node pairs. None means no bars are known, so every arrow pushes.
+    indices : ndarray of int64 of shape (n_elements, 2) or None
+        Validated element node pairs. None means that no bars are known, so every arrow pushes.
     load_length : float or None
-        Positive finite length, in coordinate units, of the arrow of the largest load. None
-        uses ``LOAD_LENGTH_FRACTION`` (0.08), or ``LOAD_LENGTH_FRACTION_3D`` (0.16) when
-        ``three_dimensional``, times the largest coordinate span.
+        Length of the arrow of the largest load, as in :func:`plot_truss_supports_and_loads`.
     three_dimensional : bool
         Whether the arrows are drawn on three-dimensional axes; it selects the default length.
 
     Returns
     -------
-    loaded : ndarray of int64, shape (n_loaded,)
+    loaded : ndarray of int64 of shape (n_loaded,)
         Indices of the nodes with a nonzero load, in increasing order.
     starts, ends : ndarray of shape (n_loaded, dimension)
-        Tail and head of each arrow. A pushing arrow ends at its node; a pulling arrow starts
-        at its node. ``ends - starts`` is parallel to the load.
-    pulls : ndarray of bool, shape (n_loaded,)
+        Tail and head of each arrow. A pushing arrow ends at its node; a pulling arrow starts at
+        its node. ``ends - starts`` is parallel to the load.
+    pulls : ndarray of bool of shape (n_loaded,)
         True where the arrow pulls on its node (see :func:`_arrows_along_bars`).
 
     Raises
@@ -2073,12 +1999,8 @@ def _load_arrows(
 
     Notes
     -----
-    The arrow lengths are proportional to the load magnitudes, and the largest load gets
-    ``load_length``. The loads are first divided by their largest component, so huge values
-    cannot overflow, and their norms use ``hypot`` instead of squares, so a tiny load next to a
-    large one keeps its arrow. The geometry is the one before the drawing adjustments: the
-    three-dimensional tip gap (``LOAD_TIP_GAP_3D``) and the two-dimensional shrink at the node
-    marker are applied by the caller.
+    The geometry is the one before the drawing adjustments: the caller applies the
+    three-dimensional tip gap and the two-dimensional shrink at the node marker.
     """
     # Divide by the largest component first, so huge load values cannot overflow, and take
     # the norms without squares (hypot), so a tiny load next to a large one keeps its arrow.
@@ -2116,23 +2038,17 @@ def _arrows_along_bars(
     positions : ndarray of shape (n_nodes, dimension)
         Node coordinates.
     indices : ndarray of shape (n_elements, 2) or None
-        Validated element node pairs. None means no bars are known.
-    loaded : ndarray of int64, shape (n_loaded,)
+        Validated element node pairs. None means that no bars are known.
+    loaded : ndarray of int64 of shape (n_loaded,)
         Indices of the loaded nodes.
     vectors : ndarray of shape (n_loaded, dimension)
         Arrow vectors, parallel to the loads, of positive length.
 
     Returns
     -------
-    ndarray of bool, shape (n_loaded,)
+    ndarray of bool of shape (n_loaded,)
         True where a pushing arrow, from ``node - vector`` to the node, would run within
-        ``LOAD_BAR_ANGLE`` of a bar that leaves the node. False everywhere without bars.
-
-    Notes
-    -----
-    The shaft of a pushing arrow leaves the node in the direction ``-vector``. A bar from the
-    node to another node leaves it in the direction of that other node. When the cosine of the
-    angle between the two directions exceeds ``cos(LOAD_BAR_ANGLE)``, the bar covers the shaft.
+        :data:`LOAD_BAR_ANGLE` of a bar that leaves the node. False everywhere without bars.
     """
     pulls = np.zeros(loaded.size, dtype=bool)
     if indices is None:
@@ -2164,29 +2080,21 @@ def _wall_extent(
     ----------
     positions : ndarray of shape (n_nodes, 2 or 3)
         Finite node coordinates, at least one node.
-    supported : ndarray of bool, shape (n_nodes,), or None
+    supported : ndarray of bool of shape (n_nodes,) or None
         Nodes that the wall must cover. None, or a mask without True, covers all nodes.
     margin_fraction : float or None
-        Finite nonnegative margin as a share of the covered coordinate range. None uses
-        ``WALL_MARGIN_FRACTION`` (2-D) or ``WALL_MARGIN_FRACTION_3D`` (3-D).
+        Finite nonnegative margin fraction, or None for the default of the dimension.
 
     Returns
     -------
     tuple of tuple of float
         ``((lower, upper),)`` along y in 2-D; ``((y_lower, y_upper), (z_lower, z_upper))`` in
-        3-D.
+        3-D, by the rule of :func:`plot_truss_wall`.
 
     Raises
     ------
     ValueError
         If an extent is not finite.
-
-    Notes
-    -----
-    For each wall-parallel axis, the covered nodes span ``[lo, hi]`` with the range
-    ``r = hi - lo``. A zero range, for example of one supported node, uses the largest
-    coordinate span of all nodes, or one when all nodes coincide, so the wall never collapses
-    to a point. The extent is ``[lo - f r, hi + f r]``.
     """
     dimension = positions.shape[1]
     if margin_fraction is not None:
@@ -2247,11 +2155,6 @@ def _draw_response(
         Caller options of the value labels and of the colorbar.
     value_orientation : {"horizontal", "along"}
         Direction of the value labels on two-dimensional axes.
-
-    Returns
-    -------
-    None
-        The artists are added to ``axes`` and, for the colorbar, to its figure.
     """
     _draw_layer(axes, segments, collection, markers)
     _autoscale(axes, positions)
@@ -2274,28 +2177,9 @@ def _draw_response(
 def _undo_on_failure(axes: Axes) -> Iterator[None]:
     """Remove added artists and restore the limits of ``axes`` when the managed block fails.
 
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Two- or three-dimensional axes that the block draws into.
-
-    Yields
-    ------
-    None
-        Control to the drawing block.
-
-    Notes
-    -----
-    Some caller options, such as text keywords, are checked by Matplotlib only when the
-    artist is created, after the elements are already drawn. On a failure this manager
-    removes every artist and every figure axes that the block added, restores the data limits
-    (including the smallest positive values that logarithmic scales use) and the view limits,
-    and raises the error again. The caller's axes then look as before the call.
-
-    Limitation: a colorbar placed with ``ax=`` changes the layout of the parent axes. The
-    callers reject unknown colorbar keywords before drawing (see
-    :data:`_COLORBAR_KEYWORDS`), but an invalid colorbar keyword value that Matplotlib
-    rejects after placement can leave that layout change.
+    On a failure, the manager removes every artist and every figure axes that the block added,
+    restores the data limits (including the smallest positive values that logarithmic scales use)
+    and the view limits, and raises the error again. The module docstring states the one limit.
     """
     children = {id(child) for child in axes.get_children()}
     containers = {id(container) for container in axes.containers}
@@ -2346,25 +2230,17 @@ def _add_colorbar(
     axes : matplotlib.axes.Axes
         Two- or three-dimensional axes that hold ``collection``.
     collection : LineCollection or Line3DCollection
-        Response-colored collection.
+        Response-colored collection; the colorbar is attached to it (``collection.colorbar``).
     options : mapping or None
-        Keyword arguments for :meth:`matplotlib.figure.Figure.colorbar`.
+        Keyword arguments of :meth:`matplotlib.figure.Figure.colorbar`.
     flat : bool, default=False
-        Whether a two-dimensional truss is flat (see :data:`FLAT_TRUSS_RATIO`); its default
-        colorbar is then horizontal, above the axes, in Matplotlib's own placement.
-
-    Returns
-    -------
-    None
-        The colorbar is attached to ``collection`` (``collection.colorbar``).
+        Whether a two-dimensional truss is flat (see :data:`FLAT_TRUSS_RATIO`).
 
     Notes
     -----
-    A colorbar made with ``ax=axes`` spans the layout cell of the axes. When an equal aspect
-    ratio makes the axes box flatter than its cell, that colorbar is several times taller
-    than the drawing. The default two-dimensional colorbar is an inset axes (a child axes of
-    ``axes``) that :class:`_ColorbarBoxLocator` places next to the final axes box at each
-    draw. Constrained layout reserves room for it.
+    The default two-dimensional colorbar is an inset axes (a child axes of ``axes``) that
+    :class:`_ColorbarBoxLocator` places next to the final axes box at each draw. Constrained
+    layout reserves room for it.
     """
     caller = dict(options or {})
     figure = axes.figure
@@ -2398,31 +2274,21 @@ class _ColorbarBoxLocator:
     Notes
     -----
     Matplotlib calls an axes locator at every layout pass and draw, after the parent axes has
-    applied its aspect ratio. An equal aspect ratio can make the box of a flat truss shorter
-    than one inch; a colorbar of that height crowds its tick labels and is shorter than its
-    own label. The minimum length keeps the scale readable, and the fixed widths keep the
-    colorbars of several figures alike.
+    applied its aspect ratio. An equal aspect ratio can make the box of a flat truss shorter than
+    one inch. A colorbar of that height crowds its tick labels and is shorter than its own label.
+    The minimum length keeps the scale readable, and the fixed widths keep the colorbars of
+    several figures alike.
     """
 
     def __init__(self, parent: Axes) -> None:
-        """Store the parent axes.
-
-        Parameters
-        ----------
-        parent : matplotlib.axes.Axes
-            Axes next to which the colorbar is placed.
-        """
+        """Store the parent axes."""
         self.parent = parent
 
     def __call__(self, colorbar_axes: Axes, renderer: RendererBase) -> Bbox:
-        """Return the colorbar box in the coordinates of the (sub)figure, from 0 to 1.
+        """Return the colorbar box in (sub)figure coordinates, from 0 to 1.
 
-        Parameters
-        ----------
-        colorbar_axes : matplotlib.axes.Axes
-            Axes of the colorbar; unused, part of the Matplotlib locator signature.
-        renderer : matplotlib.backend_bases.RendererBase
-            Renderer of the draw; unused, part of the Matplotlib locator signature.
+        Matplotlib calls the locator with the colorbar axes and the renderer. The box depends only
+        on the parent axes.
 
         Returns
         -------
@@ -2455,18 +2321,18 @@ def _format_signed(values: FloatArray) -> list[str]:
     -------
     list of str
         One mathematical text per value, such as ``"$+1.25$"`` or ``"$-0.56$"``. The largest
-        magnitude, rounded to three significant digits, sets one shared rounding position for
-        all values: decimals, or tens and hundreds for magnitudes from 1000. When that rounded
-        magnitude has a decimal exponent outside -3 to 4, every value is written as a multiple
-        of its power of ten, such as ``"$-3.10 \\times 10^{5}$"``. A value that rounds to zero
-        has no sign, such as ``"$0.00$"``. All-zero values give ``"$0$"``.
+        magnitude, rounded to three significant digits, sets one shared rounding position for all
+        values: decimals, or tens and hundreds for magnitudes from 1000. When that rounded
+        magnitude has a decimal exponent outside -3 to 4, every value is written as a multiple of
+        its power of ten, such as ``"$-3.10 \\times 10^{5}$"``. A value that rounds to zero has no
+        sign, such as ``"$0.00$"``. All-zero values give ``"$0$"``.
 
     Notes
     -----
     One shared number of decimals makes the labels of one plot comparable: a column of
-    ``-1.50``, ``-0.56``, and ``+0.75`` reads as one precision. Mathematical text draws the
-    minus sign from the math font, which Computer Modern text (``cmr10``) lacks, and it avoids
-    Python's ``e`` notation in figures.
+    ``-1.50``, ``-0.56``, and ``+0.75`` reads as one precision. Mathematical text draws the minus
+    sign from the math font, which Computer Modern text (``cmr10``) lacks, and it avoids Python's
+    ``e`` notation in figures.
     """
     largest = float(np.max(np.abs(values)))
     if largest == 0.0:
@@ -2488,19 +2354,10 @@ def _format_signed(values: FloatArray) -> list[str]:
 
 
 def _default_marker(number_elements: int) -> dict[str, object]:
-    """Return the default endpoint-marker options for a truss of a given size.
+    """Return the default endpoint-marker options for a truss with ``number_elements`` elements.
 
-    Parameters
-    ----------
-    number_elements : int
-        Number of truss elements.
-
-    Returns
-    -------
-    dict[str, object]
-        Circle markers of ``DEFAULT_MARKER_SIZE`` points for at most ``DENSE_ELEMENT_COUNT``
-        elements; otherwise ``{"marker": None}``, which draws no markers. Caller options
-        override these values.
+    Circles of :data:`DEFAULT_MARKER_SIZE` points for at most :data:`DENSE_ELEMENT_COUNT`
+    elements; otherwise ``{"marker": None}``, which draws no markers.
     """
     if number_elements > DENSE_ELEMENT_COUNT:
         return {"marker": None}
@@ -2508,20 +2365,20 @@ def _default_marker(number_elements: int) -> dict[str, object]:
 
 
 def _geometry(node_positions: ArrayLike, connectivity: ArrayLike) -> tuple[FloatArray, IntArray]:
-    """Validate 2-D or 3-D node coordinates and nonempty connectivity starting at index zero.
+    """Validate 2-D or 3-D node coordinates and nonempty zero-based connectivity.
 
     Parameters
     ----------
     node_positions : array_like of shape (n_nodes, 2 or 3)
         Finite node coordinates.
     connectivity : array_like of shape (n_elements, 2)
-        Node index pairs. Index zero is the first node. An element can join a node to itself.
+        Zero-based node index pairs. An element can join a node to itself.
 
     Returns
     -------
     positions : ndarray of shape (n_nodes, 2 or 3)
         Validated ``float64`` coordinates.
-    indices : ndarray of int64, shape (n_elements, 2)
+    indices : ndarray of int64 of shape (n_elements, 2)
         Validated node indices, with at least one element.
 
     Raises
@@ -2540,16 +2397,7 @@ def _geometry(node_positions: ArrayLike, connectivity: ArrayLike) -> tuple[Float
 
 
 def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
-    """Require ordinary axes for 2-D coordinates and ``Axes3D`` for 3-D coordinates.
-
-    ``axes`` is the destination and ``dimension`` is the number of coordinate columns, two or
-    three. The function raises ValueError when the axes type does not match the dimension.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Raise ValueError unless ``axes`` is ``Axes3D`` exactly when ``dimension`` is three."""
     if dimension == 3 and not isinstance(axes, Axes3D):
         raise ValueError("three-dimensional node_positions require three-dimensional axes")
     if dimension == 2 and isinstance(axes, Axes3D):
@@ -2563,7 +2411,7 @@ def _line_widths(
     minimum_linewidth: float | None,
     maximum_linewidth: float,
 ) -> FloatArray:
-    """Map scalar or per-element nonnegative areas linearly to display line widths.
+    """Map nonnegative areas to line widths by the rule of the module docstring.
 
     Parameters
     ----------
@@ -2572,8 +2420,7 @@ def _line_widths(
     number_elements : int
         Number of elements.
     minimum_linewidth : float or None
-        Finite nonnegative width of the smallest area. None or NaN selects a map through
-        zero area at zero width.
+        Finite nonnegative width of the smallest area. None or NaN maps zero area to zero width.
     maximum_linewidth : float
         Finite nonnegative width of the largest area.
 
@@ -2585,16 +2432,9 @@ def _line_widths(
     Raises
     ------
     ValueError
-        If an area or ``maximum_linewidth`` is not finite or is negative. Also if a supplied
-        ``minimum_linewidth`` is infinite or negative. Also if the area count is neither one
-        nor ``number_elements``.
-
-    Notes
-    -----
-    With ``minimum_linewidth`` None or NaN, the map passes through zero area at zero width and
-    the largest area at ``maximum_linewidth``. An explicit minimum maps the smallest area to
-    that width instead. Equal areas use ``maximum_linewidth``, which avoids a division by a
-    zero area range.
+        If an area or ``maximum_linewidth`` is not finite or is negative, a supplied
+        ``minimum_linewidth`` is infinite or negative, or the area count is neither one nor
+        ``number_elements``.
     """
     areas = as_float_array(cross_section_areas, name="cross_section_areas").reshape(-1)
     if areas.size == 1:
@@ -2620,21 +2460,11 @@ def _line_widths(
 
 
 def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
-    """Merge option mappings in increasing precedence and replace aliases by canonical names.
+    """Merge option mappings in increasing precedence, with aliases replaced by canonical names.
 
-    Later mappings override earlier ones; None entries are skipped. The function returns a new
-    dictionary keyed by canonical option names, such as ``linewidths`` for ``lw``.
-
-    Parameters
-    ----------
-    *option_groups : Mapping[str, object] or None
-        Artist keywords in increasing precedence. None contributes no keywords.
-
-    Returns
-    -------
-    dict[str, object]
-        New dictionary with canonical option names. Later mappings override earlier
-        aliases and canonical names consistently; inputs remain unchanged.
+    Later mappings override earlier ones, and None entries are skipped. The function returns a
+    new dictionary keyed by canonical names, such as ``linewidths`` for ``lw``, and leaves the
+    inputs unchanged.
     """
     merged: dict[str, object] = {}
     for options in option_groups:
@@ -2657,9 +2487,9 @@ def _build_layer(
         Start and end coordinates of each element, with ``dimension`` two or three.
     options : dict[str, object]
         Canonical collection and marker options from :func:`_merge_options`.
-    scalar_values : ndarray of shape (n_elements,), optional
-        Finite response of each element. When supplied, element colors follow the
-        collection's colormap and norm.
+    scalar_values : ndarray of shape (n_elements,) or None, default=None
+        Finite response of each element. When given, the element colors follow the colormap and
+        norm of the collection.
 
     Returns
     -------
@@ -2672,13 +2502,8 @@ def _build_layer(
     Raises
     ------
     ValueError
-        If ``markersize`` is not finite or is negative, or ``markevery`` is invalid.
-        Matplotlib also validates the collection options at construction.
-
-    Notes
-    -----
-    Without an explicit marker face color, each endpoint marker repeats its element's color:
-    the response color with ``scalar_values``, otherwise the collection edge color.
+        If ``markersize`` is not finite or is negative, or ``markevery`` is invalid. Matplotlib
+        also validates the collection options at construction.
     """
     collection_options = {
         name: value for name, value in options.items() if name not in _MARKER_OPTION_NAMES
@@ -2726,11 +2551,11 @@ def _marker_indices(number_endpoints: int, markevery: object) -> IntArray:
     Parameters
     ----------
     number_endpoints : int
-        Number of element endpoints, ``2 * n_elements``. Endpoints are ordered element by
-        element, start node first.
+        Number of element endpoints, ``2 * n_elements``, ordered element by element, start node
+        first.
     markevery : None, int, or array_like
-        None selects every endpoint. A positive integer is a stride. A Boolean array is a
-        mask with one value per endpoint. Other arrays hold whole-number endpoint indices.
+        None selects every endpoint. A positive integer is a stride. A Boolean array is a mask
+        with one value per endpoint. Other arrays hold whole-number endpoint indices.
 
     Returns
     -------
@@ -2740,8 +2565,8 @@ def _marker_indices(number_endpoints: int, markevery: object) -> IntArray:
     Raises
     ------
     ValueError
-        If the stride is not positive, the mask has the wrong size, or an index is not a
-        whole number inside the endpoint range.
+        If the stride is not positive, the mask has the wrong size, or an index is not a whole
+        number inside the endpoint range.
     """
     if markevery is None:
         return np.arange(number_endpoints, dtype=np.int64)
@@ -2770,13 +2595,7 @@ def _draw_layer(
 ) -> None:
     """Add a built line collection and its planned endpoint markers to ``axes``.
 
-    ``segments`` are the element coordinates of the collection, and ``markers`` is the plan
-    from :func:`_build_layer`. A None plan draws no markers.
-
-    Returns
-    -------
-    None
-        No return value.
+    ``markers`` is the plan of :func:`_build_layer`; None draws no markers.
     """
     if isinstance(collection, Line3DCollection):
         cast(Axes3D, axes).add_collection3d(collection)
@@ -2796,36 +2615,27 @@ def _add_midpoint_labels(
     *,
     along_bars: bool = False,
 ) -> None:
-    """Write one label per element at its segment midpoint with legible default text.
+    """Write one label per element at its segment midpoint.
 
     Parameters
     ----------
     axes : matplotlib.axes.Axes
         Two- or three-dimensional destination of the labels.
     segments : ndarray of shape (n_elements, 2, dimension)
-        Start and end coordinates of each element; the label sits at the midpoint.
+        Start and end coordinates of each element.
     labels : list of str
         One text per element, such as bar numbers or response values.
     options : mapping or None
-        Keyword arguments for ``axes.text`` that override the defaults: centered,
-        ``"small"`` neutral grey text with a white outline (halo) of 2.5 points, drawn above
-        the lines.
+        Keyword arguments of ``axes.text`` that override the defaults: centered, ``"small"``
+        neutral grey text with a white outline (halo) of 2.5 points, drawn above the lines.
     along_bars : bool, default=False
         On two-dimensional axes, turn each label to the direction of its bar, kept upright
         (between -90 and 90 degrees). A ``rotation`` option replaces this choice.
 
-    Returns
-    -------
-    None
-        The labels are added to ``axes``.
-
     Notes
     -----
-    A label along its bar takes the space of the bar itself. Labels of neighboring inclined
-    bars then do not collide side by side, as horizontal labels of equal width do at a
-    one-column figure size. The angle is given in data coordinates with
-    ``transform_rotates_text=True``, so Matplotlib converts it to the drawn angle for any
-    aspect ratio.
+    The angle is given in data coordinates with ``transform_rotates_text=True``, so Matplotlib
+    converts it to the drawn angle for any aspect ratio.
     """
     defaults: dict[str, object] = {
         "horizontalalignment": "center",
@@ -2848,18 +2658,9 @@ def _add_midpoint_labels(
 
 
 def _autoscale(axes: Axes, positions: FloatArray) -> None:
-    """Extend 2-D or 3-D axes limits to include every supplied position.
+    """Extend the axes limits to include every position, with the 2-D frame margin.
 
-    ``positions`` has shape ``(n_points, 2 or 3)`` and matches the axes dimension. On
-    two-dimensional axes, the data limits also include a frame margin of
-    :data:`FRAME_MARGIN_FRACTION` times the largest coordinate span on every side. The margin
-    has the same length in x and y because both coordinates have the same unit; Matplotlib's
-    relative margins alone would leave almost no room in the short direction of a flat truss.
-
-    Returns
-    -------
-    None
-        No return value.
+    The module docstring explains the frame margin.
     """
     if positions.shape[1] == 2:
         lower, upper = np.min(positions, axis=0), np.max(positions, axis=0)

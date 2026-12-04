@@ -1,18 +1,43 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Evaluate planar projections, normalize bounded half-space geometry, and limit growth steps.
+"""Planar projections, unit-box half-spaces, and face-limited growth steps.
 
-Membership tolerances use the products for each point and each plane. Each projection adds its
-coordinate products in coordinate order, so a label depends only on its own row and plane, in
-every batch. Reconstruction uses unit-box coordinates and removes cuts satisfied throughout the
-box. Growth steps of hull, planar, and corner evidence stop at the first unit-box face along their
-rays.
+A planar cut with anchor ``a`` and scaled inward direction ``w`` keeps the half-space
+``x @ w >= a @ w``. The projection of a point ``x`` is ``(a - x) @ w``. It is positive on the
+excluded side. The deficit is the projection minus a tolerance, so a positive deficit excludes
+the point. The automatic tolerance is the rounding allowance ``K * eps * (|a - x| @ |w|)`` of
+each point-plane pair, with the float64 machine epsilon ``eps`` and ``K = max(10, d + 2)`` for
+``d`` coordinates.
 
-Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
-their plain form. A projection or normalized coefficient that is not finite raises
-:class:`GeometryUnavailableError` with status ``arithmetic-unavailable`` instead of a label.
-This finite check cannot detect precision loss in a finite result.
+The allowance covers the rounding error of the projection. Each of its ``d`` terms rounds once
+in the difference and once in the product, and the sum adds ``d - 1`` roundings. The forward
+error bound of such a sum is ``gamma_(d+1) * |a - x| @ |w|``, with
+``gamma_n = n * u / (1 - n * u)`` and the unit roundoff ``u = eps / 2`` (Higham, *Accuracy and
+Stability of Numerical Algorithms*, section 3.1). ``(d + 2) * eps`` exceeds ``gamma_(d+1)`` for
+every ``d`` below ``2**50``. So a point on the plane, such as the anchor, or on its retained
+side always has a nonpositive deficit. The threshold form ``a @ w - x @ w`` rounds two dot
+products separately. Its error follows ``|a|`` and ``|x|`` instead of their difference, so it
+could exclude the anchor.
+
+A label must depend only on its own row and cut, in every batch. Exact proposal masks need this
+property: the mask of a proposed cut must equal the later membership of that cut. A matrix
+product can choose its summation order from the array shape, so one row could round differently
+in two batches and change sign near zero. The projections therefore add their coordinate terms
+one coordinate at a time, in coordinate order.
+
+Reconstruction maps a box to the unit box ``[0, 1]^d`` with ``x = origin + width * u``. A cut
+then reads ``(width * w) @ u >= (a - origin) @ w``. The cut is redundant when its smallest
+projection over the unit box, the sum of its negative coefficients, reaches its threshold. This
+proof uses no tolerance, so a removed cut cannot exclude any box point.
+
+Growth moves each row along a ray in unit-box coordinates and stops the whole step at the first
+face of the unit box. Per-coordinate clipping would stop the clipped coordinate while the others
+continue, which bends the motion. Convex-hull, planar, and corner evidence share this ray rule.
+
+The supported numeric domain is that of :mod:`designoptpy.sso.regions`. A projection or a
+unit-box coefficient that is not finite raises :class:`GeometryUnavailableError` with status
+``arithmetic-unavailable`` instead of giving a label.
 """
 
 from __future__ import annotations
@@ -36,31 +61,9 @@ _DEFICIT_BLOCK_ENTRIES = 1 << 16
 
 
 def planar_rounding_factor(dimension: int) -> float:
-    """Return the factor ``K = max(10, dimension + 2)`` of the automatic planar allowance.
+    """Return the factor ``K = max(10, dimension + 2)`` of the rounding allowance.
 
-    The automatic membership allowance of a point and a plane is ``K * eps`` times the magnitude
-    ``|a - x| @ |w|`` of the projection terms (see :func:`planar_deficits`).
-
-    Parameters
-    ----------
-    dimension : int
-        Nonnegative number of coordinates ``d`` of the projection.
-
-    Returns
-    -------
-    float
-        ``max(10, d + 2)``.
-
-    Notes
-    -----
-    The projection ``sum((a_i - x_i) * w_i)`` rounds each of its ``d`` terms once in the
-    difference and once in the product, and the sum adds ``d - 1`` roundings. The standard
-    forward error bound of such a sum is ``gamma_(d+1) * |a - x| @ |w|``, with
-    ``gamma_n = n * u / (1 - n * u)`` and the unit roundoff ``u = eps / 2`` (Higham, *Accuracy
-    and Stability of Numerical Algorithms*, section 3.1). ``(d + 2) * eps = 2 * (d + 2) * u``
-    exceeds ``gamma_(d+1)`` for every ``d`` below ``2**50``. So a point exactly on the plane, or
-    on its retained side, always gets a nonpositive deficit. The floor 10 keeps the earlier
-    allowance, and so the earlier labels, for ``d <= 8``.
+    The module docstring derives the factor. ``dimension`` is the nonnegative coordinate count.
     """
     return float(max(10, dimension + 2))
 
@@ -68,13 +71,7 @@ def planar_rounding_factor(dimension: int) -> float:
 def planar_deficits(
     cuts: Sequence[PlanarCut], points: FloatArray, tolerance: float | None
 ) -> FloatArray:
-    """Return signed, tolerance-adjusted deficits for all point-plane pairs.
-
-    For a cut with anchor ``a`` and direction ``w``, the projection of a point ``x`` is
-    ``(a - x) @ w``. It is positive on the excluded side of the plane. An explicit tolerance
-    is subtracted from every projection. ``None`` subtracts the pair's own rounding allowance
-    ``K * eps * (|a - x| @ |w|)``, where ``eps`` is the float64 machine epsilon and
-    ``K = max(10, d + 2)`` for ``d`` coordinates (:func:`planar_rounding_factor`).
+    """Return the deficits of every point-cut pair; a positive deficit excludes the point.
 
     Parameters
     ----------
@@ -82,36 +79,20 @@ def planar_deficits(
         Half-spaces in the point coordinate order.
     points : FloatArray
         Finite matrix with shape ``(n_samples, dimension)``.
-    tolerance : float or None
-        Nonnegative additive projection tolerance. ``None`` selects pairwise rounding allowances.
+    tolerance : float | None
+        Nonnegative tolerance subtracted from every projection. None subtracts the rounding
+        allowance of each pair (see the module docstring).
 
     Returns
     -------
     FloatArray
-        Finite matrix with shape ``(n_samples, n_cuts)``. Positive entries indicate exclusion.
+        Finite matrix with shape ``(n_samples, n_cuts)``. Each entry depends only on its own
+        row and cut, not on the other rows of the batch.
 
     Raises
     ------
     GeometryUnavailableError
-        A projection or allowance is not finite. Its status is ``arithmetic-unavailable``.
-
-    Notes
-    -----
-    The allowance covers the rounding error of the pair's differences, products, and sum, for
-    every coordinate count (see :func:`planar_rounding_factor`). An on-plane point, such as the
-    cut anchor itself, then stays inside. The equivalent threshold form ``a @ w - x @ w`` rounds
-    two dot products separately. Its error follows ``|a|`` and ``|x|`` instead of their
-    difference, so it can exclude the anchor. Other query rows and domain widths cannot change
-    a pair's allowance.
-
-    The projection and the allowance add their coordinate terms one coordinate at a time, in
-    coordinate order. A matrix product can choose its summation order from the array shape, so
-    one row could round differently in two calls with other rows and flip a sign near zero.
-    The fixed order makes each deficit a property of its own row and cut, so a label does not
-    depend on the batch. Exact proposal masks need this property: each mask of a proposed cut
-    must equal the membership of that cut later, in any batch. Each pass over a coordinate
-    updates every row and cut of a block at once (vectorization). The function processes rows
-    in blocks of about 65,536 row-cut pairs, so the temporary memory stays bounded.
+        A projection or allowance is not finite (status ``arithmetic-unavailable``).
     """
     if not cuts:
         return np.empty((points.shape[0], 0), dtype=float)
@@ -125,10 +106,9 @@ def stacked_planar_deficits(
 ) -> FloatArray:
     """Return the deficits of :func:`planar_deficits` for cuts given as stacked rows.
 
-    A caller that holds the cut matrices, such as a region that stacks its cuts once, passes
-    them directly, so a query does no per-cut work before the coordinate loop. The arithmetic
-    and the summation order are those of :func:`planar_deficits`, so each deficit has the same
-    bits.
+    A caller that holds the stacked cut matrices passes them directly, so a query does no
+    per-cut work. The arithmetic and the summation order are those of :func:`planar_deficits`,
+    so each deficit has the same bits.
 
     Parameters
     ----------
@@ -136,18 +116,18 @@ def stacked_planar_deficits(
         Anchor and scaled inward direction of each cut, one cut per row.
     points : FloatArray
         Finite matrix with shape ``(n_samples, dimension)``.
-    tolerance : float or None
-        Nonnegative additive projection tolerance. ``None`` selects pairwise rounding allowances.
+    tolerance : float | None
+        As in :func:`planar_deficits`.
 
     Returns
     -------
     FloatArray
-        Finite matrix with shape ``(n_samples, n_cuts)``. Positive entries indicate exclusion.
+        Finite matrix with shape ``(n_samples, n_cuts)``.
 
     Raises
     ------
     GeometryUnavailableError
-        A projection or allowance is not finite. Its status is ``arithmetic-unavailable``.
+        A projection or allowance is not finite (status ``arithmetic-unavailable``).
     """
     count, dimension = points.shape
     cut_count = anchors.shape[0]
@@ -188,12 +168,10 @@ def stacked_planar_deficits(
 
 
 def unit_directions(vectors: FloatArray) -> FloatArray:
-    """Normalize finite row vectors without an absolute small-vector cutoff.
+    """Scale each finite row vector to Euclidean length one; zero rows stay zero.
 
-    Zero rows remain zero. Each row is divided by its largest magnitude before its
-    Euclidean norm. This step keeps tiny and large finite rows from losing their
-    direction. It also fixes the rounding of every growth and trimming direction,
-    so removing it would change in-domain results.
+    Each row is divided by its largest magnitude before its Euclidean norm, so tiny and large
+    finite rows keep their direction. No absolute cutoff treats a small row as zero.
 
     Parameters
     ----------
@@ -203,7 +181,12 @@ def unit_directions(vectors: FloatArray) -> FloatArray:
     Returns
     -------
     FloatArray
-        Equal-shaped matrix. Nonzero rows have Euclidean length one.
+        Matrix of the same shape.
+
+    Notes
+    -----
+    The prescaling also fixes the rounding of every growth and trimming direction. Removing it
+    would change results inside the supported numeric domain too.
     """
     maximum = np.max(np.abs(vectors), axis=1, keepdims=True)
     scaled = np.divide(vectors, maximum, out=np.zeros_like(vectors), where=maximum > 0.0)
@@ -216,17 +199,16 @@ def face_limited_steps(
 ) -> FloatArray:
     """Return each growth step, limited by the first unit-box face along its ray.
 
-    A row starts at ``unit_points[i]`` and moves along ``directions[i]`` in unit-domain
-    coordinates. Its step is ``min(growth_rate, t_i)``, where ``t_i`` is the distance along the
-    ray to the first face of the unit box ``[0, 1]^d``. A zero direction has no face and keeps
-    the full step, which moves the row nowhere.
+    The step of row ``i`` is ``min(growth_rate, t_i)``, where ``t_i`` is the distance along
+    ``directions[i]`` from ``unit_points[i]`` to the first face of ``[0, 1]^d``. A zero direction
+    has no face and keeps the full step, which moves the row nowhere.
 
     Parameters
     ----------
     unit_points : FloatArray, shape (n_rows, dimension)
-        Start points in unit-domain coordinates, inside ``[0, 1]^d``.
+        Start points in unit-box coordinates, inside ``[0, 1]^d``.
     directions : FloatArray, shape (n_rows, dimension)
-        Finite growth directions in unit-domain coordinates, one per row.
+        Finite growth directions in unit-box coordinates, one per row.
     growth_rate : float
         Nonnegative requested step.
 
@@ -235,13 +217,6 @@ def face_limited_steps(
     FloatArray, shape (n_rows,)
         Nonnegative steps. ``unit_points + steps[:, None] * directions`` stays in the unit box
         up to rounding, which the caller clips.
-
-    Notes
-    -----
-    Per-coordinate clipping of a full step would bend the motion of a row that reaches a face:
-    the clipped coordinate stops and the others continue. Stopping the whole step at the first
-    face keeps the moved row on its own ray. Convex-hull vertices, planar evidence, and corner
-    evidence share this ray rule.
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         distance: FloatArray = np.where(
@@ -260,48 +235,40 @@ def normalized_halfspaces(
     tolerance: float,
     reference_box: Box,
 ) -> tuple[FloatArray, FloatArray, bool]:
-    """Return nonredundant unit-box inequalities and a certified-empty flag.
+    """Return the nonredundant cuts as unit-box inequalities, or a certified-empty flag.
 
-    ``origin`` supplies lower bounds for free coordinates and values for fixed
-    coordinates. ``active`` selects free coordinates with nonzero width. Rows
-    encode ``matrix @ unit_point >= threshold``. Constant rows use the reference
-    box's projection scale when checking the requested plane tolerance. Bounds
-    receive a separate machine-precision tolerance in reconstruction.
+    Free coordinates map to ``[0, 1]`` over ``box``; fixed coordinates take their ``origin``
+    value. The module docstring gives the mapping and the redundancy proof.
 
     Parameters
     ----------
     cuts : sequence of PlanarCut
         Physical half-spaces to reduce.
     box : Box
-        Proposal bounds used to map free coordinates into ``[0, 1]``.
+        Proposal bounds that map the free coordinates to ``[0, 1]``.
     origin : FloatArray
-        Lower endpoints for free coordinates and prescribed values for fixed coordinates.
+        Lower bounds of the free coordinates and values of the fixed coordinates.
     active : numpy.ndarray
-        Integer indices of free coordinates with positive proposal width.
+        Integer indices of the free coordinates with positive width.
     tolerance : float
-        Nonnegative relative allowance for constant-plane contradictions.
+        Nonnegative relative allowance of a cut that is constant on the free coordinates.
+        Such a cut excludes everything when its threshold exceeds ``tolerance`` times its
+        projection scale over ``reference_box``.
     reference_box : Box
-        Outer domain supplying the constant-plane projection scale.
+        Outer domain that gives the projection scale of a constant cut.
 
     Returns
     -------
-    tuple of numpy.ndarray, numpy.ndarray, and bool
-        Coefficient matrix, thresholds, and completed-empty flag. Each matrix row defines
-        ``matrix @ unit_point >= threshold``. A constant contradiction returns empty arrays
-        and true.
+    tuple[FloatArray, FloatArray, bool]
+        Coefficient matrix, thresholds, and the empty flag. Each row states
+        ``matrix @ u >= threshold`` and is divided, with its threshold, by their largest
+        magnitude. A constant cut that excludes everything gives empty arrays and True.
 
     Raises
     ------
     GeometryUnavailableError
-        A unit-box coefficient, threshold, or reference projection is not finite.
-        Its status is ``arithmetic-unavailable``.
-
-    Notes
-    -----
-    Substitute ``x = origin + width * u`` into ``x @ w >= anchor @ w``. The unit point
-    ``u`` then satisfies ``(width * w) @ u >= (anchor - origin) @ w``.
-    A cut is redundant only if its smallest box projection satisfies its threshold.
-    This removal proof uses no tolerance. Remaining inequalities use a positive common scale.
+        A unit-box coefficient, threshold, or reference projection is not finite (status
+        ``arithmetic-unavailable``).
     """
     widths = box.upper - box.lower
     reference_widths = reference_box.upper - reference_box.lower
@@ -339,15 +306,16 @@ def normalized_halfspaces(
 
 
 def cuts_restrict_box(anchors: FloatArray, directions: FloatArray, box: Box) -> BoolArray:
-    """Return which cuts can exclude a point from the closed box.
+    """Return which cuts exclude at least one point of the closed box.
 
-    Both partial exclusion and complete exclusion retain the cut. A cut proved satisfied
-    throughout the box is redundant and gets false.
+    A cut that the box satisfies everywhere is redundant and gets False. The test is that of
+    :func:`normalized_halfspaces` with origin ``box.lower`` and zero tolerance. A cut constant on
+    the box excludes every point when its threshold is positive, and no point otherwise.
 
     Parameters
     ----------
     anchors, directions : FloatArray, shape (n_cuts, dimension)
-        Anchor and scaled inward direction of each physical half-space
+        Anchor and scaled inward direction of each half-space
         ``x @ direction >= anchor @ direction``, in the box coordinate order.
     box : Box
         Closed box in the same coordinate order.
@@ -355,24 +323,19 @@ def cuts_restrict_box(anchors: FloatArray, directions: FloatArray, box: Box) -> 
     Returns
     -------
     BoolArray, shape (n_cuts,)
-        Whether each cut excludes any box point.
+        True for each cut that excludes a box point.
 
     Raises
     ------
     GeometryUnavailableError
-        Bounded half-space arithmetic is outside the floating-point range.
+        The unit-box arithmetic is not finite (status ``arithmetic-unavailable``).
 
     Notes
     -----
-    Each row repeats the arithmetic of :func:`normalized_halfspaces` for one cut with origin
-    ``box.lower`` and zero tolerance. With ``x = lower + width * u``, the cut reads
-    ``(width * w) @ u >= (anchor - lower) @ w`` on the unit box. A cut constant on the box
-    excludes every point when its threshold is positive and no point otherwise. Any other cut
-    excludes no point exactly when its smallest box projection, the sum of its negative
-    coefficients, reaches its threshold. Each row is contiguous in memory before its sum, so
-    NumPy adds its entries in the order of a one-row sum, and each answer is the one-cut
-    answer bit for bit. A column-indexed matrix is column-major; its row sums would add the
-    entries in another order and could change a tie between the projection and the threshold.
+    Each coefficient row is contiguous in memory before its sum, so NumPy adds its entries in
+    the order of a one-row sum, and each answer equals the one-cut answer bit for bit. The row
+    sums of a column-major matrix would use another order and could change a tie between the
+    projection and the threshold.
     """
     active = np.flatnonzero(box.lower < box.upper)
     widths = box.upper - box.lower

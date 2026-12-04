@@ -1,4 +1,26 @@
 //! Minimize bounded scalars through truncated-conjugate-gradient quadratic model trials.
+//!
+//! Behavior: each trial builds the quadratic model `m(p) = f + g^T p + p^T H p / 2` at the retained
+//! design, with an analytic or numerical Hessian. Fixed coordinates and active-bound coordinates
+//! whose negative gradient points outward are held. Truncated conjugate gradients approximately
+//! minimize `m` inside a Euclidean ball of the current radius; the recurrence stops at nonpositive
+//! curvature, at the ball boundary, at its residual target, or after one step per free coordinate.
+//! The step is shortened to fit the box and compared with the bounded Cauchy step (the model
+//! minimum along the projected negative gradient); the better predicted step is evaluated. The
+//! agreement ratio `actual_reduction / predicted_reduction` decides acceptance and the next radius:
+//! poor agreement contracts the ball, and good agreement with a step near the boundary expands it
+//! ([`trust_region`] states the rule).
+//!
+//! Theory: the ball limits the step to the region where the quadratic model is trusted, so the
+//! method needs no positive-definite Hessian; truncated conjugate gradients exploit negative
+//! curvature up to the boundary. The Cauchy step guarantees a fraction of the possible model
+//! decrease when clipping spoils the conjugate-gradient step. A rejected trial keeps the design and
+//! its derivatives, so the next, smaller trial costs no new derivative.
+//! [`trust_region_with_constraints`] minimizes the merit of an [`EvaluationOptions`] policy and
+//! then qualifies the returned design with its residuals, as
+//! [`gradient_method_with_constraints`](crate::gradient_methods::gradient_method_with_constraints)
+//! does. Limits: dense Hessians need quadratic storage and, numerically, quadratic objective work
+//! in the free-variable count; no result certifies a global minimum.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,82 +46,91 @@ use crate::{EvaluationCounts, EvaluationOptions, Gradient, Objective, Optimizati
 /// Configure interval-bounded trust-region models, derivative work, and optional diagnostics.
 #[derive(Clone, Debug)]
 pub struct TrustRegionOptions {
-    /// Maximum completed model trials. Zero evaluates only the starting scalar.
+    /// Maximum completed model trials. Zero evaluates only the starting scalar. Default: `100`.
     pub max_iterations: usize,
-    /// Optional hard objective-call cap, including all derivative probes.
+    /// Hard objective-call cap, including all derivative probes. Default: `None` (no cap).
     pub max_evaluations: Option<usize>,
-    /// Finite nonnegative projected-gradient tolerance, scaled by max(1, initial norm).
+    /// Finite nonnegative projected-gradient tolerance, scaled by `max(1, initial norm)`.
+    /// Default: `1e-6`.
     pub gradient_tolerance: f64,
-    /// Positive finite numerical gradient step: relative, or absolute when `use_relative_step_size` is false.
+    /// Positive finite numerical gradient step: relative, or absolute when
+    /// `use_relative_step_size` is false. Default: [`DEFAULT_GRADIENT_STEP`].
     pub gradient_step: CoordinateControl,
-    /// Positive finite numerical Hessian step: relative, or absolute when `use_relative_step_size` is false.
+    /// Positive finite numerical Hessian step: relative, or absolute when
+    /// `use_relative_step_size` is false. Default: [`DEFAULT_HESSIAN_STEP`].
     pub hessian_step: CoordinateControl,
-    /// Positive scalar/vector coordinate magnitude of relative steps, used near zero.
+    /// Positive coordinate magnitude of relative steps, one value or one per coordinate; it sets
+    /// the step scale near zero. Default: `1.0`.
     pub typical_x: CoordinateControl,
-    /// Difference formula of the numerical gradient. `Central` is the default.
+    /// Difference formula of the numerical gradient. Default: `Central`.
     ///
     /// `Forward` halves the gradient rows but has O(h) truncation error. Set `gradient_step` to
-    /// `DEFAULT_FORWARD_GRADIENT_STEP` with it. The less accurate gradient can change the path,
+    /// [`DEFAULT_FORWARD_GRADIENT_STEP`](crate::differentiation::DEFAULT_FORWARD_GRADIENT_STEP)
+    /// with it. The less accurate gradient can change the path,
     /// the counts, and the status. With equal gradient and Hessian steps, no general offsets, and
     /// no derivative callbacks, the gradient comes from the Hessian axial samples, so this choice
     /// does not apply.
     pub gradient_stencil: FirstDerivativeStencil,
-    /// General stencil offsets of the numerical gradient, or None (the default) for `gradient_stencil`.
+    /// General stencil offsets of the numerical gradient, or `None` for `gradient_stencil`.
+    /// Default: `None`.
     ///
     /// At least two distinct finite integers; they require `FirstDerivativeStencil::Central`.
     /// With offsets, the gradient and the Hessian are computed separately. Tradeoff: more rows per
     /// gradient, and the default step suits the three-point stencil.
     pub gradient_relative_points: Option<Array1<f64>>,
-    /// General stencil offsets of the numerical Hessian, or None (the default) for the nominal stencil.
+    /// General stencil offsets of the numerical Hessian, or `None` for the nominal stencil.
+    /// Default: `None`.
     ///
     /// At least three distinct finite integers; they require `HessianDifferences::ObjectiveFourProbe`.
     /// Tradeoff: about `n^2` times the rows of one offset per Hessian.
     pub hessian_relative_points: Option<Array1<f64>>,
-    /// Scale the steps by `max(|x_i|, typical_x_i)` (true, the default), or use them as absolute steps.
+    /// Scale the steps by `max(|x_i|, typical_x_i)` (true), or use them as absolute steps.
+    /// Default: `true`.
     ///
     /// It applies to every finite-difference derivative of the run. Tradeoff: an absolute step can
     /// round away at large coordinates; the representability check then returns a numerical error.
     pub use_relative_step_size: bool,
     /// Largest number of rows in one counted objective batch of a derivative sweep.
     ///
-    /// None (the default) reserves one complete sweep. `Some(k)` reserves and evaluates each
-    /// consecutive chunk of at most `k` rows separately. `Some(0)` is invalid.
+    /// `None` reserves one complete sweep. `Some(k)` reserves and evaluates each consecutive chunk
+    /// of at most `k` rows separately. `Some(0)` is invalid. Default: `None`.
     pub evaluation_batch_size: Option<usize>,
     /// Keep the finite-difference records of the numerical derivatives in the iteration records.
     ///
-    /// False is the default. A rejected trial reuses the derivatives of its unchanged design, so
-    /// its record holds none. Tradeoff: a Hessian record holds about `2 n^2` rows per iteration;
+    /// Default: `false`. A trial after a rejection reuses the derivatives of the unchanged design,
+    /// so its record holds none. Tradeoff: a Hessian record holds about `2 n^2` rows per iteration;
     /// counts, iterates, and statuses do not change.
     pub retain_derivative_records: bool,
-    /// Numerical Hessian formula without a Hessian callback. `ObjectiveFourProbe` is the default.
+    /// Numerical Hessian formula without a Hessian callback. Default: `ObjectiveFourProbe`.
     ///
     /// `ObjectiveTwoProbe` evaluates about half the objective rows per Hessian with larger
     /// rounding noise. `GradientDifferences` differences the gradient callback and requires one.
     /// Both alternatives can change the path, the counts, and the status.
     pub hessian_differences: HessianDifferences,
-    /// Positive initial Euclidean step radius.
+    /// Positive finite initial Euclidean step radius, in design units. Default: `1.0`.
     pub initial_radius: f64,
-    /// Positive maximum radius, at least the initial radius.
+    /// Positive finite maximum radius, at least the initial radius. Default: `100.0`.
     pub maximum_radius: f64,
-    /// Positive stopping radius, at most the initial radius.
+    /// Positive finite stopping radius, at most the initial radius. Default: `1e-12`.
     pub minimum_radius: f64,
-    /// Accept actual/predicted reduction above this finite threshold in `(0,0.25)`.
+    /// Accept a trial whose actual/predicted reduction ratio exceeds this finite threshold in
+    /// `(0, 0.25)`. Default: `0.1`.
     pub acceptance_threshold: f64,
-    /// Finite relative conjugate-gradient residual target in `(0,1)`.
+    /// Finite relative conjugate-gradient residual target in `(0, 1)`. Default: `0.1`.
     pub cg_tolerance: f64,
-    /// Retain optional model/trial history independently of progress callbacks.
+    /// Retain the model/trial history, independently of progress callbacks. Default: `true`.
     pub retain_history: bool,
-    /// Include owned gradients and Hessians in observed trial records.
+    /// Include owned gradients and Hessians in the trial records. Default: `true`.
     pub retain_derivatives: bool,
-    /// Positive history spacing; first and latest records are also selected.
+    /// Positive history spacing; the first and the latest records are also selected.
+    /// Default: `1`.
     pub history_stride: usize,
-    /// Positive optional cap on the most recent selected records.
+    /// Positive cap on the most recent selected records, or `None` for no cap. Default: `None`.
     pub history_limit: Option<usize>,
 }
 
 impl Default for TrustRegionOptions {
-    /// Return Python trust-region defaults with unlimited objective calls and retained diagnostics.
-    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -130,6 +161,12 @@ impl Default for TrustRegionOptions {
 
 impl TrustRegionOptions {
     /// Validate ordered finite radii, derivative steps and stencils, residual controls, and history settings.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain that its field states, for unordered radii
+    /// (`minimum_radius <= initial_radius <= maximum_radius` must hold), and for stencil offsets
+    /// that do not suit their stencil or Hessian formula.
     pub fn validate(&self) -> Result<()> {
         validate_first_derivative_points(
             self.gradient_relative_points.as_ref(),
@@ -276,7 +313,13 @@ pub struct TrustRegionResult {
     pub initial_point: Array1<f64>,
     /// Starting scalar, absent when no initial call was made.
     pub initial_objective_value: Option<f64>,
-    /// Ordinary numerical termination, independent of history retention.
+    /// Termination, independent of history retention.
+    ///
+    /// `Converged` means that the projected gradient met
+    /// `|pg|_inf <= gradient_tolerance * max(1, |pg_0|_inf)`. `NoFeasibleStep` means that the
+    /// radius fell below `minimum_radius`, or that only rounding-scale bound motion remained,
+    /// before stationarity. `NumericalError` means that the model arithmetic or the
+    /// actual-to-predicted reduction ratio left the finite range.
     pub status: OptimizationStatus,
     /// Solver termination before later final qualification.
     pub solver_status: OptimizationStatus,
@@ -305,7 +348,7 @@ pub struct TrustRegionResult {
     ///
     /// `trust_region` returns designs inside the box and checks no constraint, so it reports
     /// `Some(0.0)` whenever `feasible` is `Some(true)`. `trust_region_with_constraints` reports the
-    /// violation of the residuals that decided feasibility. DesignOptPy has the same field.
+    /// violation of the residuals that decided feasibility.
     pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including user callbacks.
     pub elapsed_seconds: f64,
@@ -315,21 +358,27 @@ pub struct TrustRegionResult {
 
 /// Minimize one bounded finite scalar with truncated-Newton trust-region trials.
 ///
-/// Supply a mutable objective, one finite bounded design, validated options, and optional mutable
-/// analytic gradient/Hessian callbacks. Numerical derivatives keep every probe inside the box.
-/// An optional progress callback observes attempted proposals independently of retained history.
-/// Return the retained endpoint, first-order evidence, actual work counts, radii, and optional history.
-/// Invalid inputs and callback failures return `Err`; budgets and internal numerical limits return statuses.
+/// Inputs: a mutable objective, one finite design inside `bounds`, the options, optional analytic
+/// gradient and Hessian callbacks, and an optional progress callback that observes every
+/// attempted trial, independently of the retained history. Numerical derivatives keep every probe
+/// inside the box. Output: the retained endpoint, first-order evidence, actual work counts, radii,
+/// and the optional history. Budgets and limits of the model arithmetic end the run with a status,
+/// not an error.
 ///
-/// Truncated conjugate gradient approximately minimizes a quadratic model inside a Euclidean ball.
-/// Nonpositive curvature or ball-boundary arrival truncates that recurrence.
-/// Compare the bounded model step with the Cauchy step, which follows projected negative-gradient motion.
-/// Accept a trial only when actual reduction agrees sufficiently with positive predicted reduction.
-/// Rejected trials retain the point and reuse its gradient and Hessian at a smaller radius.
+/// Radius rule: a trial is accepted when it strictly decreases the scalar and its agreement ratio
+/// exceeds `acceptance_threshold`. A ratio below `0.25` (or no ratio) quarters the radius. A ratio
+/// above `0.75` with a step of at least `0.9` times the radius doubles it, up to `maximum_radius`.
+/// The [module documentation](crate::trust_region) explains the trial model and the limits.
+///
 /// With equal gradient and Hessian steps and no derivative callbacks, the axial Hessian samples give
 /// the gradient. The mixed Hessian samples then run only after the stationarity test fails.
-/// Stable projected-gradient stationarity certifies local first-order evidence, not a global minimum.
-/// Dense Hessians cost quadratic storage; numerical Hessians also require quadratic model probes.
+///
+/// # Errors
+///
+/// `InvalidInput` for invalid options; an empty start, a start with nonfinite values, or a start
+/// outside `bounds` or of another length; and `GradientDifferences` with neither a gradient nor a
+/// Hessian callback. `Numerical` when a finite-difference step cannot place distinct finite probes.
+/// Callback errors propagate.
 #[allow(clippy::too_many_arguments)]
 pub fn trust_region(
     objective: &mut dyn Objective,
@@ -354,32 +403,30 @@ pub fn trust_region(
 
 /// Minimize the constraint merit of a bounded scalar with truncated-Newton trust-region trials.
 ///
-/// # Inputs and outputs
+/// Inputs follow [`trust_region`], plus `constraints` (residuals and tolerances) and `evaluation`,
+/// the scalarization and constraint-merit policy of the minimized merit, applied to the residuals
+/// of `constraints`. The default policy has no terms, so the merit equals the objective; the
+/// residuals are still evaluated and qualify the returned design. A supplied gradient or Hessian
+/// must be that of the merit. `options.max_evaluations` caps objective plus constraint rows.
 ///
-/// Inputs follow `trust_region`, plus `constraints` (residuals and tolerances) and `evaluation`, the
-/// scalarization and constraint-merit policy of the minimized merit, applied to the residuals of
-/// `constraints`. The default policy has no terms, so the merit equals the objective; the residuals
-/// are still evaluated and qualify the returned design. A supplied gradient or Hessian must be that of
-/// the merit. The result follows `trust_region`: `objective_value`, the records, and
+/// The result follows [`trust_region`]: `objective_value`, the records, and
 /// `initial_objective_value` report the merit; `feasible`, `success`, `status`, and
-/// `constraint_violation` come from the final qualification; `counts` reports the physical objective
-/// and constraint rows and batches.
+/// `constraint_violation` come from the final qualification, which follows
+/// [`gradient_method_with_constraints`](crate::gradient_methods::gradient_method_with_constraints);
+/// `counts` reports the physical objective and constraint rows and batches. A merit minimum
+/// outside the constraints reports `Infeasible`, without success.
 ///
-/// Errors (`InvalidInput`, before any model call): an invalid policy, invalid tolerances or no
-/// residual, and the input errors of `trust_region`. A `+inf` merit at a finite-difference probe is
-/// an `Evaluation` error.
+/// A `+inf` trial merit is a rejected trial at any finite merit magnitude: its record holds the
+/// trial merit `+inf`, the actual reduction `-inf`, and no ratio, and the radius contracts to a
+/// quarter. From a start with the merit `+inf` (outside a barrier interior, with supplied
+/// derivatives), a finite trial merit is a decrease and is accepted, and a long step expands the
+/// radius, as an infinite ratio does. These infinities do not end the run with `NumericalError`.
 ///
-/// # Algorithm and limits
+/// # Errors
 ///
-/// The algorithm is that of `trust_region` on the merit. `options.max_evaluations` caps objective
-/// plus constraint rows. A `+inf` trial merit is a rejected trial at any finite merit magnitude: its
-/// record holds the trial merit `+inf`, the actual reduction `-inf`, and no ratio, and the radius
-/// contracts to a quarter. From a start with the merit `+inf` (outside a barrier interior, with
-/// supplied derivatives), a finite trial merit is a decrease and is accepted, and a long step expands
-/// the radius, as an infinite ratio does. These infinities do not end the run with `NumericalError`.
-/// The final qualification follows `gradient_method_with_constraints`. A merit minimum outside the
-/// constraints reports `Infeasible`, without success. DesignOptPy passes the policy as
-/// `TrustRegionOptions.evaluation`.
+/// `InvalidInput`, before any model call: an invalid policy, invalid tolerances or no residual,
+/// and the input errors of [`trust_region`]. `Evaluation`: a `+inf` merit at a finite-difference
+/// probe. Callback errors propagate.
 #[allow(clippy::too_many_arguments)]
 pub fn trust_region_with_constraints(
     objective: &mut dyn Objective,

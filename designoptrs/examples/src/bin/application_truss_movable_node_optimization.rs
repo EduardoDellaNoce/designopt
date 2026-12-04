@@ -28,8 +28,7 @@
 //!
 //! Printed values have six significant digits. An unavailable objective (the evaluation budget denied the
 //! first batch) prints `unavailable`, and the success flag prints `true` or `false`, the `Summary.csv`
-//! spelling. The lesson prints one start line with its settings and the fast-first-run hint, as the long
-//! Rust studies do.
+//! spelling. The lesson prints one start line with its settings and the fast-first-run hint.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,7 +52,7 @@ use ndarray::Array2;
 struct Arguments {
     options: MovableNodeOptimizationOptions,
     run: RunOptions,
-    /// Save one camera turn of each spatial figure. Default true; a run without a folder saves none.
+    /// Save one camera turn of each spatial figure. Default: true; a run without a folder saves none.
     rotating_views: bool,
 }
 
@@ -189,9 +188,9 @@ fn displacements(
 /// figures, the summary table, and the results file of a saved run.
 ///
 /// The reference check: the displacement and mass objectives equal the model responses at the returned
-/// designs (relative `1e-10`); the binary returns an error otherwise. Each result is a local optimum; a
-/// termination status does not certify a global optimum. Check that the combined score is negative: the
-/// lesson prints a note when it is not.
+/// designs (relative `1e-10`); the binary returns an error otherwise. Each result is a search candidate. An
+/// iteration limit can stop it before a local optimum, and no termination status certifies a global optimum.
+/// Check that the combined score is negative: the lesson prints a note when it is not.
 fn main() -> Result<()> {
     let started = Instant::now();
     let Some(arguments) = arguments()? else {
@@ -201,7 +200,7 @@ fn main() -> Result<()> {
     // Check the settings before the start lines and before any folder is created.
     options.validate()?;
     let mut run = arguments.run;
-    // The DesignOptPy lesson calls logging.basicConfig(level=logging.INFO), so library INFO records appear.
+    // The lesson shows library INFO records.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     say!(

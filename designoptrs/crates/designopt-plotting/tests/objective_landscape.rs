@@ -77,12 +77,7 @@ fn plane(designs: ArrayView2<'_, f64>) -> designopt_plotting::Result<Array1<f64>
         .collect())
 }
 
-/// A view whose grid needs more points than the cap fails before the first call: resolution 11 and
-/// cap 100 need 121 points, and the counting closure sees no call. The same holds for one grid of
-/// a three-pair view checked with `check_landscape_budget(3, ..)` at resolution 6 (108 points).
-///
-/// Fixture: a two-variable fixed design `(0, 0)` in `[-1, 1]^2`.
-/// Regression: grid work that starts before its size is checked.
+/// A landscape grid larger than the point cap fails before the first objective call.
 #[test]
 fn landscape_budget_is_checked_before_the_first_call() {
     let options = LandscapeOptions {
@@ -114,6 +109,7 @@ fn landscape_budget_is_checked_before_the_first_call() {
         message,
         "objective landscape needs 121 grid points, more than max_evaluations (100); lower resolution or raise the limit"
     );
+    // Three pairs at resolution 6 need 3 x 36 = 108 points, above the cap of 100.
     let pairs = LandscapeOptions {
         resolution: 6,
         ..options
@@ -124,14 +120,7 @@ fn landscape_budget_is_checked_before_the_first_call() {
     assert!(message.ends_with("lower resolution, show fewer pairs, or raise the limit"));
 }
 
-/// Every budget case of `G131-landscape-budget.json` gives the recorded needed points and decision
-/// through `check_landscape_budget`, and every batch case gives the recorded row counts per call of
-/// `objective_landscape` (25 rows: resolution 5; 100 rows: resolution 10), with values equal to one
-/// unbatched call.
-///
-/// Fixture: the cases of the file and the plane `x0 + x1` on `[0, 1]^2`. Exact comparison.
-/// Regression: a cap that counts other points than DesignOptPy, or batches that lose, reorder, or
-/// change rows.
+/// Budget and batch cases follow the reference vectors, and batches equal one unbatched call.
 #[test]
 fn landscape_batches_follow_reference_vectors() {
     let file = vectors("G131-landscape-budget.json");
@@ -201,14 +190,7 @@ fn landscape_batches_follow_reference_vectors() {
     }
 }
 
-/// Every case of `G131-landscape-grid-nodes.json` gives the recorded nodes of coordinate 0 of
-/// `objective_landscape`, with the limits of `design_limits` from the bounds and the history of
-/// the case.
-///
-/// Fixture: the cases of the file; coordinate 1 on `[0, 1]`. Relative tolerance `1e-12` (absolute
-/// `1e-12` near zero).
-/// Regression: nodes that leave the bounds, miss a clipped bound, or differ from the NumPy
-/// `linspace` placement.
+/// The landscape grid nodes follow the reference vectors.
 #[test]
 fn landscape_nodes_follow_reference_vectors() {
     let file = vectors("G131-landscape-grid-nodes.json");
@@ -252,14 +234,7 @@ fn landscape_nodes_follow_reference_vectors() {
     }
 }
 
-/// Limits `(-1e308, 1e308)` are finite and increasing, but their span `high - low` overflows, so
-/// the node formula has no finite value. `objective_landscape` returns the span error before the
-/// first call.
-///
-/// Fixture: resolution 5, bounds equal to the limits in both coordinates, and a counting closure
-/// that returns zeros.
-/// Regression: NaN and infinite nodes of an overflowed span that the clip to the bounds turned into
-/// repeated bounds (`[-1e308, 1e308, 1e308, 1e308, 1e308]`), returned as a successful grid.
+/// Limits whose span `high - low` overflows are an input error before the first objective call.
 #[test]
 fn landscape_limits_with_an_overflowing_span_are_rejected() {
     let limits = (-1e308, 1e308);
@@ -294,13 +269,7 @@ fn landscape_limits_with_an_overflowing_span_are_rejected() {
     );
 }
 
-/// Every case of `G131-landscape-values.json` gives the recorded outcome of
-/// `LandscapeGrid::from_values` and, for an accepted grid, the recorded count of unavailable
-/// values.
-///
-/// Fixture: the cases of the file. Exact comparison.
-/// Regression: NaN or `-inf` accepted as values, `+inf` rejected, or a landscape without a finite
-/// value accepted.
+/// `LandscapeGrid::from_values` accepts and counts values as the reference vectors record.
 #[test]
 fn landscape_values_follow_reference_vectors() {
     let file = vectors("G131-landscape-values.json");
@@ -335,14 +304,7 @@ fn landscape_values_follow_reference_vectors() {
     }
 }
 
-/// Every case of `G131-contour-quantile-levels.json` gives the recorded levels of
-/// `LandscapeGrid::quantile_levels`, or `None` where DesignOptPy falls back to automatic levels.
-/// The values of a case fill a square grid in row order.
-///
-/// Fixture: the cases of the file, including the decimal tie `0, 1, 1.25, 4` (count 3, levels
-/// `[0.75, 1.12, 1.94]`) and a field with unavailable values. Relative tolerance `1e-12`.
-/// Regression: levels from unavailable values, a rounding that differs from Python, or quantile
-/// levels claimed where DesignOptPy uses automatic ones.
+/// `LandscapeGrid::quantile_levels` gives the recorded levels, or `None` for automatic levels.
 #[test]
 fn quantile_levels_follow_reference_vectors() {
     let file = vectors("G131-contour-quantile-levels.json");
@@ -373,12 +335,7 @@ fn quantile_levels_follow_reference_vectors() {
     }
 }
 
-/// An unavailable value omits every contour cell that has it as a corner: `+inf` at the center
-/// node of a 3 by 3 grid on nodes `0, 1, 2` omits all four cells, and `+inf` at the corner node
-/// `(0, 0)` omits the one cell `[[0, 0], [1, 1]]`.
-///
-/// Fixture: values `x + y`, levels `[1.5, 2.5]`. Exact comparison of the cells.
-/// Regression: an unavailable point drawn as a value, or a hatch that misses or exceeds its cells.
+/// An unavailable value omits every contour cell that has it as a corner.
 #[test]
 fn unavailable_points_become_omitted_contour_cells() {
     let nodes = vec![0.0, 1.0, 2.0];
@@ -405,12 +362,7 @@ fn unavailable_points_become_omitted_contour_cells() {
     assert_eq!(contours.omitted_cells, vec![[[0.0, 0.0], [1.0, 1.0]]]);
 }
 
-/// Repeated nodes merge before the contours: nodes `x = [0, 1, 1]` (a bound reached twice after
-/// clipping) and `y = [0, 1, 2]` with values `x + y` give the segments of the grid without the
-/// repeated column, and a grid whose `x` nodes are all equal (a fixed coordinate) gives no data.
-///
-/// Fixture: levels `[0.5, 1.5, 2.5]`. Exact comparison of the segment endpoints.
-/// Regression: an input error or zero-width cells from clipped nodes.
+/// Repeated landscape nodes merge before the contours, and a fixed coordinate gives no data.
 #[test]
 fn repeated_landscape_nodes_are_merged() {
     let y = vec![0.0, 1.0, 2.0];
@@ -439,15 +391,7 @@ fn repeated_landscape_nodes_are_merged() {
     assert!(flat.segments.is_empty() && flat.omitted_cells.is_empty());
 }
 
-/// A prepared grid with an unavailable center value feeds the point-result dashboard through
-/// `LandscapeGrid::data`: the dashboard draws the contour and the surface, hatches the four cells
-/// around the center in one `objective-unavailable` group, and names them once in the legend. The
-/// same landscape data with one NaN value is an input error.
-///
-/// Fixture: nodes `0, 1, 2` in both coordinates, values `x + y`, `+inf` at the center node; a
-/// two-row history inside the grid with bounds `[0, 2]^2`.
-/// Regression: a prepared grid with unavailable values rejected by the dashboard, or unavailable
-/// values shaded as low values.
+/// A prepared grid feeds the dashboard, which hatches and names the unavailable cells once.
 #[test]
 fn prepared_landscape_feeds_the_dashboard_and_masks_unavailable_values() {
     let nodes = vec![0.0, 1.0, 2.0];
@@ -503,15 +447,7 @@ fn prepared_landscape_feeds_the_dashboard_and_masks_unavailable_values() {
     ));
 }
 
-/// A dashboard landscape of large finite values has no unavailable cell, also when the sum of the
-/// corners of a cell exceeds the floating-point range: no `objective-unavailable` group, no legend
-/// entry "objective unavailable", and the same counts (with the two surface triangles of the cell)
-/// as the same landscape at small values.
-///
-/// Fixture: nodes `0, 1` in both coordinates, values `[[5e307, 5.2e307], [5.4e307, 5.6e307]]`
-/// (corner sum about `2.1e308`) and `[[5, 5.2], [5.4, 5.6]]`; a two-row history inside `[0, 1]^2`.
-/// Regression: a cell of finite values marked unavailable because its corner sum overflowed, so the
-/// dashboard hatched it, named it in the legend, and left out its surface triangles.
+/// Large finite landscape values stay available in the dashboard when a corner sum overflows.
 #[test]
 fn large_finite_landscape_values_stay_available_in_the_dashboard() {
     let designs = array![[0.2, 0.3], [0.7, 0.6]];
@@ -549,13 +485,7 @@ fn large_finite_landscape_values_stay_available_in_the_dashboard() {
     );
 }
 
-/// A population view whose background comes from a prepared grid with one unavailable value
-/// hatches the omitted cells in one `objective-unavailable` group and names them once in its
-/// legend, "objective unavailable", as DesignOptPy does.
-///
-/// Fixture: nodes `0, 1, 2` in both coordinates, values `x + y` with `+inf` at the center node,
-/// levels from `quantile_levels(6)`; one generation of three members in `[0, 2]^2`.
-/// Regression: a hatched area without a legend entry, which a reader takes for a low value.
+/// A population view hatches and names the unavailable objective cells of a prepared grid.
 #[test]
 fn population_progress_names_unavailable_objective_values() {
     let nodes = vec![0.0, 1.0, 2.0];

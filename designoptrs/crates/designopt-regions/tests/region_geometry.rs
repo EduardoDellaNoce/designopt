@@ -11,9 +11,7 @@ fn square_domain() -> DesignBox {
     DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap()
 }
 
-/// Protects a regression: a region without evidence grew its envelope but kept its anchor, so it excluded grown space.
-/// Diagonal growth needs no evidence. It moves the anchor a distance 0.1 along the unit diagonal (1, 1)/sqrt(2),
-/// so each coordinate becomes 0.5 + 0.1/sqrt(2).
+/// Diagonal corner growth moves the anchor of a region without evidence along with its envelope.
 #[test]
 fn corner_growth_moves_the_cuts_of_a_region_without_evidence() {
     let domain = square_domain();
@@ -25,6 +23,7 @@ fn corner_growth_moves_the_cuts_of_a_region_without_evidence() {
             ..Default::default()
         })
         .unwrap();
+    // The anchor moves 0.1 along the unit diagonal (1, 1)/sqrt(2), to 0.5 + 0.1/sqrt(2) per coordinate.
     let grown = corner
         .expanded(0.1, &GeometryWorkPolicy::default())
         .unwrap();
@@ -259,7 +258,7 @@ fn scaled_planar_projection_keeps_representable_deficits() {
     ));
 }
 
-/// Exhausted rejection limits raise WorkLimit without a partial sample. Repeated measure requests use an isolated seed.
+/// Exhausted rejection limits raise `RegionError::SamplingLimit` without a partial sample, and repeated measures use an isolated seed.
 #[test]
 fn rejection_limits_report_their_work_and_seeded_measure_is_repeatable() {
     let cut = PlanarCut::new(array![0.25, 0.], array![-1., 0.], array![1., 1.]).unwrap();
@@ -383,7 +382,6 @@ fn trimming_proposals_preserve_defining_boundary_semantics() {
 }
 
 /// The default limit ends a request for an empty region after 1000 batches of the requested row count.
-/// Regression: the default had no limit, so an empty region ran forever.
 #[test]
 fn default_rejection_limit_ends_a_request_for_an_empty_region() {
     let outside = PlanarCut::new(array![2.0, 0.0], array![1.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -402,7 +400,7 @@ fn default_rejection_limit_ends_a_request_for_an_empty_region() {
     }
 }
 
-/// Hit-and-run chords stay in hull and planar regions. Regression: no test exercised these two chord rules.
+/// Hit-and-run chords stay in hull and planar regions.
 #[test]
 fn hit_and_run_chords_stay_inside_hull_and_planar_regions() {
     let triangle = array![[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]];
@@ -438,12 +436,11 @@ fn hit_and_run_chords_stay_inside_hull_and_planar_regions() {
 }
 
 /// Box scores use the width of the box, and a fixed coordinate uses its physical distance.
-/// Regression: scores used the domain width, so a row 0.25 outside a box of width 0.5 scored 0.25 instead of 0.5.
-/// The fixed coordinate scores its physical distance, so a row 0.25 above the fixed value scores 0.25.
 #[test]
 fn box_scores_use_the_box_width_and_fixed_coordinates_use_physical_distance() {
     let candidate = DesignBox::new(array![0.0, 0.25], array![0.5, 0.25]).unwrap();
     let region = BoundingBoxRegion::from_box(square_domain(), candidate).unwrap();
+    // A row 0.25 outside the width-0.5 box scores 0.5; a row 0.25 above the fixed coordinate scores 0.25.
     let score = region
         .classify(array![[0.75, 0.25], [0.25, 0.5]].view())
         .unwrap()
@@ -451,8 +448,7 @@ fn box_scores_use_the_box_width_and_fixed_coordinates_use_physical_distance() {
     assert_eq!(score, array![0.5, 0.25]);
 }
 
-/// An analytical region without a score function and a box has an unavailable score. Membership is unaffected.
-/// Regression: every row scored zero, which reads as a row on the boundary, and the comment claimed that Python did this.
+/// An analytical region without a score function and a box has an unavailable score and unchanged membership.
 #[test]
 fn analytical_region_without_a_score_function_and_a_box_has_an_unavailable_score() {
     let region = analytical_region(
@@ -468,8 +464,7 @@ fn analytical_region_without_a_score_function_and_a_box_has_an_unavailable_score
     assert!(classified.score[0].is_nan());
 }
 
-/// A corner cell whose width product underflows selects the Monte Carlo estimate.
-/// Regression: this failure ended the measure, although the estimate needs no cell arithmetic.
+/// A corner cell whose width product underflows selects the Monte Carlo estimate instead of failing the measure.
 #[test]
 fn corner_measure_selects_the_estimate_when_cell_arithmetic_is_not_representable() {
     use designopt_regions::{CornerCut, CornerRemovalRegion};
@@ -490,7 +485,7 @@ fn corner_measure_selects_the_estimate_when_cell_arithmetic_is_not_representable
     assert_eq!(estimate.value, Some(1.0));
 }
 
-/// Comparison rounding sends exact ties to even. Regression: ties went away from zero, so `2^-13` differed from its even neighbor by one rounding unit.
+/// Comparison rounding sends exact ties to even.
 #[test]
 fn comparison_rounding_sends_ties_to_even() {
     let unit = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -512,8 +507,7 @@ fn comparison_rounding_sends_ties_to_even() {
     assert_eq!(change.change, Some(0.0));
 }
 
-/// An analytical region without a score function reports the box score.
-/// Regression: every inside row scored zero, which reads as a row on the boundary.
+/// An analytical region without a score function reports the box score, not zero.
 #[test]
 fn analytical_region_without_a_score_function_reports_the_box_score() {
     let region = analytical_region(

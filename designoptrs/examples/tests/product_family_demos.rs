@@ -1,6 +1,5 @@
-//! Behavior tests of the product-family lessons: the clique-policy comparison and its shared evidence file, the
-//! circle bounds, and the interval frontier agree with the DesignOptPy reference vectors, and the site helpers reject
-//! malformed inputs with the shared input-rule message.
+//! Behavior tests of the product-family lessons: clique policies, their evidence file, circle bounds,
+//! the interval frontier, and the input checks of the site helpers.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -136,16 +135,6 @@ fn assert_clique_record(
 }
 
 /// The comparison reproduces every DesignOptPy record of the five site families and of the budget stop.
-///
-/// Fixture: `G066-clique-policy-cases.json`. The test checks that `clique_policy_cases` holds the vector's names and
-/// allowed matrices, that `site_coordinates` gives its sites, and that `exact_minimum_groups` gives its minima. It
-/// then runs `compare_clique_policies` with the four methods and budget 10000, and compares the method names, the
-/// group count, the subset results, the searches, the cache hits, the search misses, completion, and the assigned
-/// products of each record; the variant indices, assignment, unresolved variants, and stop reason come from
-/// `clique_policy_grouping` with the same inputs. The budget case (separated-medium, pure backtracking, budget 45)
-/// assigns `(0, 3, 6)` after 45 searches and stops with `evaluation-budget`. Everything compares exactly.
-///
-/// Regression: the native policies, counters, sites, or the exact reference diverge from DesignOptPy.
 #[test]
 fn clique_policy_cases_match_reference_vectors() {
     let vector = reference_vector("G066-clique-policy-cases.json");
@@ -188,6 +177,7 @@ fn clique_policy_cases_match_reference_vectors() {
             assert_clique_record(case, record, budget, wanted);
         }
     }
+    // The budget case assigns `(0, 3, 6)` after 45 searches and stops with `evaluation-budget`.
     let budget_input = &inputs["budget_case"];
     let case = cases
         .iter()
@@ -206,12 +196,7 @@ fn clique_policy_cases_match_reference_vectors() {
     );
 }
 
-/// The evidence file has the shared header, one line per record, lowercase Booleans, and six-decimal seconds.
-///
-/// Fixture: two hand-made records, the DesignOptPy test records (elapsed seconds `0.0123456789` and `2.5`). The
-/// expected text is the DesignOptPy file text byte for byte; every line ends with `\n`.
-///
-/// Regression: the shared file format drifts from DesignOptPy.
+/// The evidence file has the DesignOptPy text byte for byte: header, record lines, Booleans, and seconds.
 #[test]
 fn clique_policy_csv_has_the_shared_header_and_one_row_per_record() {
     let first = CliquePolicyRecord {
@@ -257,12 +242,6 @@ fn clique_policy_csv_has_the_shared_header_and_one_row_per_record() {
 }
 
 /// Both site helpers reject every malformed `allowed` input with the one input-rule message of DesignOptPy.
-///
-/// Fixture: no row, ragged rows (the Rust form of a non-matrix input), a row without a site column, and a product
-/// without an accepted site. Each case expects `InvalidInput("every product must accept at least one site")` from
-/// `site_regions` and from `exact_minimum_groups`.
-///
-/// Regression: a malformed input gives another message or another error kind.
 #[test]
 fn site_helpers_reject_a_bad_allowed_matrix_with_the_input_rule_message() {
     let cases: [Vec<Vec<bool>>; 4] = [
@@ -303,15 +282,7 @@ fn assert_close(actual: &[f64], expected: &[f64], context: &str) {
     }
 }
 
-/// The circle regions give the DesignOptPy common and all-inclusive bounds for 1 to 5 products, and the commonality
-/// validation of 3 products certifies exactly the pair of products 1 and 2 by its empty common bounds.
-///
-/// Fixture: `G067-circle-bounds.json` (centers, radii, and the bounds of `c - r` and `c + r` in floating point). The
-/// all-inclusive bounds come from the sampling boxes of the regions. The validation uses the lesson settings
-/// (sequential quadratic programming with 5 iterations, 8 explicit checks). Tolerance: bounds absolute `1e-12`;
-/// availability and masks exactly.
-///
-/// Regression: the circle construction or the bound semantics (empty common bounds as a proof) diverge.
+/// The circle regions give the DesignOptPy common and all-inclusive bounds and commonality validation.
 #[test]
 fn circle_bounds_match_reference_vectors() {
     let vector = reference_vector("G067-circle-bounds.json");
@@ -394,16 +365,7 @@ fn circle_bounds_match_reference_vectors() {
     );
 }
 
-/// The interval frontier with the midpoint rule gives the DesignOptPy witnessed, failed, and unresolved patterns,
-/// witnesses, bounds, counts, and completion for the mixed and the disjoint interval families.
-///
-/// Fixture: `G069-commonality-frontier.json`: the mixed family `[0, 4]`, `[1, 3]`, `[3.5, 5]` (pair `011` certified,
-/// triple pruned) and the disjoint family `[0, 1]`, `[2, 3]`, `[4, 5]` (every pair certified, no triple), each
-/// validated by `interval_commonality_frontier` with 7 explicit checks. Patterns compare as sets with their witness and
-/// bounds attached, because the level order of the two implementations may differ. Tolerance: witnesses and bounds
-/// absolute `1e-12`; patterns, counts, completion, and the stop reason exactly.
-///
-/// Regression: the midpoint rule, the verified witness, the superset pruning, or the level stop diverges.
+/// The interval frontier with the midpoint rule gives the DesignOptPy patterns, witnesses, bounds, and counts.
 #[test]
 fn commonality_frontier_matches_reference_vectors() {
     let vector = reference_vector("G069-commonality-frontier.json");
@@ -423,6 +385,7 @@ fn commonality_frontier_matches_reference_vectors() {
         let witnesses = floats(&expected["witnesses"]);
         let lower = floats(&expected["lower_bounds"]);
         let upper = floats(&expected["upper_bounds"]);
+        // Patterns compare as sets, because the level order of the two implementations may differ.
         assert_eq!(result.patterns.len(), patterns.len(), "{name}");
         for (row, pattern) in result.patterns.iter().enumerate() {
             let index = patterns

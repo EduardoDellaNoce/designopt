@@ -1,8 +1,11 @@
-"""Compare identical greedy trimming work through DesignOptRs and DesignOptPy interfaces.
+"""Compare greedy box trimming in DesignOptRs and DesignOptPy, then time both.
 
-Run this script with an installed native wheel and the DesignOptPy dependencies.
-The script compares selected geometry and reported work before timing either path.
-It restores the module search path and writes measured evidence to an explicit file.
+The script runs small fixed fixtures through both `trim_box` functions. It first checks that
+both select the same box and report the same work, and only then times one fixture. It needs an
+installed native wheel and the DesignOptPy dependencies. It writes the evidence as JSON to
+`--output` and restores the module search path.
+
+Usage: python compare_trim.py --output evidence.json --native-profile release
 """
 
 from __future__ import annotations

@@ -34,8 +34,7 @@ fn relatively_close(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() <= 1e-12 * expected.abs()
 }
 
-/// Check hand-computed triangle/quadrilateral boxes and every corner against crash performance requirements.
-/// No inputs or return value. This regression protects both largest-box branches and zero-area rejection.
+/// Both largest-box branches give hand-computed good boxes, and a zero-area good-design set is rejected.
 #[test]
 fn analytic_crash_boxes_satisfy_energy_order_and_acceleration() {
     for (limit, lower, upper, vertices) in [
@@ -75,9 +74,6 @@ fn analytic_crash_boxes_satisfy_energy_order_and_acceleration() {
 }
 
 /// The exact good share of a box agrees with a fine grid of model labels, and the exact cases hold.
-/// Regression: a clipping or area error in `good_area_fraction`, or a zero-area box reported as a number.
-/// A straight border crosses at most `2*201` of the `201^2` grid cells, so each of the three borders
-/// that cross the test box changes the grid share by at most `2/201`; the tolerance 0.03 covers all three.
 #[test]
 fn box_good_share_matches_the_crash_model() {
     let geometry = car_crash_good_geometry([2000.0, 0.3, 0.3, 15.6], 320.0).unwrap();
@@ -104,6 +100,8 @@ fn box_good_share_matches_the_crash_model() {
         .count();
     let grid_share = good as f64 / (cells * cells) as f64;
     assert!(0.0 < share && share < 1.0);
+    // A straight border crosses at most `2*201` of the `201^2` grid cells, so each of the three
+    // borders changes the grid share by at most `2/201`. The tolerance 0.03 covers all three.
     assert!((share - grid_share).abs() < 0.03, "{share} vs {grid_share}");
     // The largest good box lies inside the polygon, a box below the energy line holds no good design,
     // and a box with a zero-width side has no area, so its share is unavailable.
@@ -118,14 +116,6 @@ fn box_good_share_matches_the_crash_model() {
 }
 
 /// The analytic geometry and the exact good share agree with the reviewed DesignOptPy values.
-///
-/// Fixture: `G232-good-area-fraction.json`, seven cases of `car_crash_good_geometry` and `good_area_fraction`
-/// (largest box, half square, a box across the order and energy lines, a disjoint box, a box without area, the whole
-/// triangle, and a quadrilateral good region). Tolerances: the polygon vertices and the largest-box bounds within
-/// `1e-12` relative (the forces are about `1e5` to `1e6` N); the share within `1e-12` absolute; a `null` share must
-/// stay `None`; the polygon row counts compare exactly.
-///
-/// Regression: a Rust share or geometry that differs from the reviewed DesignOptPy share.
 #[test]
 fn good_area_fraction_matches_the_reference_vectors() {
     let vectors = reference_vector("G232-good-area-fraction.json");
@@ -136,6 +126,7 @@ fn good_area_fraction_matches_the_reference_vectors() {
         let parameters: [f64; 4] = floats(&case["system_parameters"]).try_into().unwrap();
         let limit = case["maximum_acceleration"].as_f64().unwrap();
         let geometry = car_crash_good_geometry(parameters, limit).unwrap();
+        // The forces are about 1e5 to 1e6 N, so the vertices and bounds compare relatively.
         let polygon = case["polygon"].as_array().unwrap();
         assert_eq!(
             geometry.polygon.nrows(),

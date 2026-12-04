@@ -1,4 +1,4 @@
-//! Expose native scalar searches and drive custom Python generators through counted native probes.
+//! Standalone line searches and the adapter for custom Python line searches.
 
 use super::{RealArray1, callback_failure, native_error};
 use designopt_core::{DesignOptError, Result};
@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::cell::RefCell;
 
-/// Select standalone native controls without mutating the caller's dictionary.
+/// Read the options of a standalone search into a copy; a `kind` key raises `ValueError`.
 fn standalone_options(
     py: Python<'_>,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -31,11 +31,13 @@ fn standalone_options(
     super::gradient::line_options(&settings)
 }
 
-/// Optional merit inputs of a standalone line search: constraints, tolerances, nonfinite policy, and policy.
+/// Optional merit inputs of a standalone line search: constraints, tolerances, nonfinite policy, and
+/// evaluation record.
 ///
-/// Without `constraints` and `evaluation` the search uses the plain objective. With either one it searches the
-/// merit of the native `ObjectiveEvaluator`: the objective plus the terms of `evaluation` (an `EvaluationOptions`
-/// record; the default has no term) at the residuals of `constraints`, and the result keeps the accepted record.
+/// Without `constraints` and `evaluation` the search uses the plain objective. With either one it searches
+/// the merit of the native `ObjectiveEvaluator`: the objective plus the terms of `evaluation` (an
+/// `EvaluationOptions` record; the default has no term) at the residuals of `constraints`, and the result
+/// keeps the accepted record.
 struct MeritInputs<'py> {
     /// Residual callable returning `ConstraintResiduals`, or None.
     constraints: Option<Bound<'py, PyAny>>,
@@ -122,19 +124,28 @@ fn search_objective<'py>(
     super::gradient::line_to_python(py, &result.map_err(native_error)?)
 }
 
-/// Minimize a finite scalar along a finite nonnegative line using native golden-section search.
+/// Minimize `objective` along a line by golden-section search.
 ///
-/// Objective receives an owned float64 vector and returns a finite real scalar.
-/// Starting point and direction have matching nonempty finite dimensions.
-/// Maximum step is nonnegative and can be infinite. Optional bounds keep trials inside the callback domain. Optional starting_value reuses the
-/// supplied finite starting scalar. Options configure bracketing, sectioning,
-/// final interpolation, and history. Return selected and best verified points,
-/// optional selected objective, exact evaluation count, and phase/interval history.
-/// Unimodality permits interval reduction. Multimodal objectives can lose better
-/// regions. The final proposal is evaluated and accepted only when its scalar improves the start.
-/// Optional constraints (ConstraintResiduals with the optional tolerances and nonfinite_policy) or an
-/// evaluation record switch the search to the merit of the native objective evaluator; the result then
-/// keeps accepted_evaluation, and a +inf trial merit is a rejected trial.
+/// The line is `starting_point + t * direction` for `0 <= t <= maximum_step`. The search brackets a minimum,
+/// reduces the interval, and tries a final quadratic interpolation. The interval reduction assumes a unimodal
+/// objective; on a multimodal objective it can lose a better region. The final proposal is accepted only when
+/// its value improves the start.
+///
+/// Parameters:
+/// - `objective(point)`: receives a copy of a float64 vector and returns a finite real value.
+/// - `starting_point`, `direction`: finite vectors of equal nonzero length. `maximum_step` is nonnegative and
+///   can be +inf.
+/// - `options`: `max_iterations` 20, `sectioning_relative_tolerance` 0.1, `initial_step` 1.0,
+///   `initial_step_relative_factor` 0.01, `bracketing_update_factor` 2.0, and `retain_history` True.
+/// - `starting_value`: the known finite objective value at the start, so that it is not evaluated again.
+/// - `bounds`: an optional PointBounds or DesignBox that keeps the trials inside the domain of `objective`.
+/// - `constraints`, `nonfinite_policy`, `inequality_tolerances`, `equality_tolerances`, `evaluation`: with
+///   `constraints` (returning ConstraintResiduals) or an `evaluation` record, the search minimizes the merit
+///   instead. The result then has `accepted_evaluation`, and a trial with a merit of +inf is rejected.
+///   Tolerances without `constraints` raise `ValueError`.
+///
+/// Returns a dict with the selected and best points, the selected objective value when known, the evaluation
+/// count, and the optional history of phases and intervals.
 #[pyfunction(signature = (objective, starting_point, direction, maximum_step, *, options=None, starting_value=None, bounds=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, evaluation=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -197,14 +208,14 @@ fn golden_section_search<'py>(
     )
 }
 
-/// Shorten a finite nonnegative line step until native Armijo sufficient decrease passes.
+/// Shorten a step along a line until it meets the Armijo sufficient-decrease condition.
 ///
-/// Inputs follow golden_section_search. An optional finite directional derivative
-/// avoids native bound-aware finite-difference probes. The Armijo test accepts equality.
-/// Return selected and best verified endpoints, actual counts, and optional phase
-/// history. Zero step means no tested step passed the scalar sufficient-decrease inequality.
-/// The decrease test uses the supplied scalar directional derivative and trial multiplier.
-/// Merit inputs follow golden_section_search; a +inf merit at a slope probe raises RuntimeError.
+/// The inputs are as for `golden_section_search`. `options` holds `sufficient_decrease_fraction` 0.3,
+/// `step_contraction_factor` 0.707, `initial_step` 1.0, `max_iterations` 30, and `retain_history` True.
+/// The test `f(t) <= f(0) + fraction * t * slope` accepts equality. A finite `directional_derivative`
+/// gives the slope; without it, a finite difference inside the bounds estimates the slope. A selected step
+/// of zero means that no tested step met the condition. With merit inputs, a merit of +inf at a slope
+/// probe raises `RuntimeError`.
 #[pyfunction(signature = (objective, starting_point, direction, maximum_step, *, directional_derivative=None, options=None, starting_value=None, bounds=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, evaluation=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -270,14 +281,16 @@ fn backtracking_search<'py>(
     )
 }
 
-/// Extract a required diagnostic field without replacing missing evidence with a numeric value.
+/// Return a required field of a custom line-search result; a missing field raises `ValueError`.
 fn required<'py>(dictionary: &Bound<'py, PyDict>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     dictionary
         .get_item(name)?
         .ok_or_else(|| PyValueError::new_err(format!("custom line-search result requires {name}")))
 }
 
-/// Parse a custom selection and trace; actual native probe work supplies n_trials.
+/// Parse a custom line-search result: `step_size`, `converged`, and the optional `iterations` and `n_trials`.
+///
+/// The native probe count gives `n_trials`; a different reported `n_trials` raises `ValueError`.
 fn selection_from_python(value: &Bound<'_, PyAny>, probes: usize) -> PyResult<LineSearchResult> {
     let dictionary = value.cast::<PyDict>()?;
     for (key, _) in dictionary {
@@ -346,7 +359,7 @@ fn selection_from_python(value: &Bound<'_, PyAny>, probes: usize) -> PyResult<Li
     })
 }
 
-/// Preserve an optional real diagnostic scalar; missing and None remain unavailable.
+/// Return an optional real field; a missing field and None both give None.
 fn dictionary_optional_scalar(dictionary: &Bound<'_, PyDict>, name: &str) -> PyResult<Option<f64>> {
     dictionary
         .get_item(name)?
@@ -355,14 +368,12 @@ fn dictionary_optional_scalar(dictionary: &Bound<'_, PyDict>, name: &str) -> PyR
         .map(Option::flatten)
 }
 
-/// Drive an owned-point request generator without storing a borrowed native objective in Python.
+/// Run a custom Python line search `callback(point, direction, maximum_step)`.
 ///
-/// The callback receives copied point/direction vectors and a maximum multiplier.
-/// It returns a selection dictionary directly or a generator. Each generator
-/// yield requests one finite box-feasible point. Rust evaluates the request
-/// through the counted native objective and sends back its scalar. The generator
-/// returns the selection dictionary. Native code checks the selected multiplier
-/// and independently verifies its endpoint. No history values are synthesized.
+/// The callback returns a result dict directly, or is a generator. Each yield requests one finite point
+/// inside the bounds; the native side evaluates it with the counted objective and sends back the value.
+/// The generator returns the result dict. The native side checks the selected step and evaluates its
+/// endpoint. The objective is a native borrow, so it never reaches Python.
 #[allow(
     clippy::too_many_arguments,
     reason = "The adapter needs native domain evidence and the shared Python exception slot."
@@ -437,7 +448,7 @@ pub(super) fn custom_search(
     }
 }
 
-/// Register standalone searches; custom searches integrate through optimize_gradient.
+/// Register the standalone line search bindings; a custom line search goes through `optimize_gradient`.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(golden_section_search, module)?)?;
     module.add_function(wrap_pyfunction!(backtracking_search, module)?)?;

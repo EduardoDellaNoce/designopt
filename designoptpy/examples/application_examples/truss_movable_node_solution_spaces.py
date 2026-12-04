@@ -13,22 +13,48 @@ corner-removal component solution spaces for up to three requirement studies:
 - mass: the mass may not exceed that of the initial truss;
 - displacement and mass: both limits together.
 
-A design is good when its responses meet the limits of the study. A rejected geometry (a
-zero-length bar, a collapsed node, or a mechanism) has infinite responses, so it is bad. The
-structural solve decides physical feasibility: a design is physically feasible when the truss
-has an equilibrium. Stresses have no limits.
+Model and requirements. :func:`truss_movable_node_figures.movable_node_mapping` returns the
+displacement in the load direction (mm), the mass (kg), and the stress of each bar (MPa). The
+limits of each study come from the responses of the initial truss
+(:func:`truss_movable_node_figures.movable_node_requirement_limits`): the lower limits are 0,
+and the upper limit is ``d0`` for displacement, ``m0`` for mass, or both. A design is good when
+its responses meet the limits of the study. A rejected geometry (a zero-length bar, a collapsed
+node, or a mechanism) has infinite responses, so it is bad. The structural solve decides
+physical feasibility: a design is physically feasible when the truss has an equilibrium.
+Stresses have no limits. The requirement-space rule is the library default ``Omega2``:
+performance decides acceptance, and physical feasibility decides usefulness.
 
-After each study, the run prints one line per method with the normalized measure, the
-termination reason, and, with validation draws, the validation purity. It draws the initial
-truss with the box and component regions of each study at the nodes that they move, and a few
-trusses sampled inside the regions with their deformations. These truss figures are the summary
-figures. The comparison of the methods and, with ``case_figures``, the metric figures of each
-method are saved and never shown. Optional reference searches with a genetic algorithm find a
-good design of each study before the regions are computed.
+Methods. A component solution space is a Cartesian product of one region per movable node: each
+node may take any position in its own region, whatever the other nodes take. Planar trimming
+cuts each node region with planes; corner removal removes axis-aligned corners. Each method
+starts a new generator from the same seed, so all methods of one study start from the same
+random numbers. This technique is called common random numbers. Optional reference searches
+with a genetic algorithm find a good design of each study for comparison; they do not change the
+limits.
 
-The default study (the 36-coordinate spatial truss, 300 iterations of 100 samples, box and
-planar trimming) is a very long run. A fast first run with the small settings of
-:data:`FAST_FIRST_RUN` uses the 4-coordinate planar truss with 10 iterations per phase::
+Validation. Each final region can be checked with independent draws: the box with draws in the
+box, the component regions with draws inside each node region. A node region is drawn uniformly
+in its sampling box, and only the draws inside the region are kept. This technique is called
+rejection sampling. The draws are uniform in the region, so the empirical purity estimates the
+fraction of the region volume that holds valid designs. Its 95 percent Wilson score interval
+describes the uncertainty of a finite sample.
+
+Limits. Finite sampling estimates the regions and certifies nothing. The limits of the genetic
+algorithm bound its population and generations, not its time. The support wall is drawn at
+``x = 0`` for every topology; it is an illustration. Minimum-mass designs approach
+ill-conditioned geometries. The truss model then warns ("truss conditioning"), and the warning
+is not filtered.
+
+Run the example. After each study, :func:`run` prints one line per method with the normalized
+measure, the termination reason, and, with validation draws, the validation purity. It draws
+the initial truss with the box and component regions of each study at the nodes that they move,
+and a few trusses sampled inside the regions with their deformations. These truss figures are
+the summary figures. The comparison of the methods and, with ``case_figures``, the metric
+figures of each method are saved and never shown.
+
+The default study is a very long run; the README of the examples gives its cost relative to the
+other examples. A fast first run with the small settings of :data:`FAST_FIRST_RUN` uses a small
+planar truss and fewer iterations::
 
     from examples.application_examples.truss_movable_node_solution_spaces import (
         FAST_FIRST_RUN,
@@ -175,14 +201,13 @@ _VALIDATION_SEED_OFFSET: Final[int] = 104_729
 class MovableNodeStudySettings(TypedDict, total=False):
     """Name the study keywords of :func:`run`.
 
-    Each key is a keyword of :func:`run`, with the same meaning. A typed dictionary declares the
-    value type of each key, so ``**settings`` passes type-checked keywords. The study record
-    :class:`MovableNodeSolutionSpaceStudy` stores every key after the defaults are applied:
-    ``studies`` and ``component_methods`` in run order, the catalogue values of
-    ``number_samples``, ``trimming_passes``, and ``random_truss_count`` where the keyword was
-    ``None``, the resolved ``validation_seed``, and the resolved ``case_figures``. The iteration
-    count and the growth rate are resolved per study, so each study run records them. The
-    output keywords ``results_folder``, ``show_figures``, and ``keep_figures`` are not keys.
+    Each key is a keyword of :func:`run`, with the same meaning, so ``**settings`` passes
+    type-checked keywords. :class:`MovableNodeSolutionSpaceStudy` stores every key after the
+    defaults are applied: ``studies`` and ``component_methods`` in run order, the catalogue values
+    of ``number_samples``, ``trimming_passes``, and ``random_truss_count`` where the keyword was
+    ``None``, the resolved ``validation_seed``, and the resolved ``case_figures``. Each study
+    resolves its own iteration count and growth rate, so :class:`MovableNodeStudyRun` records them.
+    The output keywords ``results_folder``, ``show_figures``, and ``keep_figures`` are not keys.
     """
 
     topology: MovableNodeTrussStudyName
@@ -231,14 +256,14 @@ class MovableNodeSearch(ImmutableArrayRecord):
     options : BoxSsoOptions or ComponentSsoOptions
         Options of the search, so a reader can repeat it.
     normalized_measure : float or None
-        Returned measure divided by the volume of the design space, in ``[0, 1]``. ``None``
-        when the search completed no iteration or reported no final measure.
+        Returned measure divided by the volume of the design space, in ``[0, 1]``. ``None`` when
+        the search completed no iteration or reported no final measure.
     elapsed_seconds : float
         Nonnegative wall-clock time of the search and its validation, in seconds.
     validation : SolutionSpacePurityEstimate or None
-        Independent validation evidence of the returned region, or ``None`` with
-        ``validation_samples=0``. The purity and its interval are ``None`` when a component
-        region could not be filled with draws.
+        Independent validation of the returned region, or ``None`` with
+        ``validation_samples=0``. The purity and its interval are ``None`` when a component region
+        could not be filled with draws.
     """
 
     method: SearchMethod
@@ -272,8 +297,8 @@ class MovableNodeStudyRun(ImmutableArrayRecord):
         Designs drawn inside a region for the figures, shape ``(count, n_coordinates)``; shape
         ``(0, n_coordinates)`` when none was drawn, for example without figures.
     sampled_method : {"box", "planar", "corner"} or None
-        Region of the sampled designs: the planar regions, else the corner regions, else the
-        box; ``None`` when none was drawn.
+        Region of the sampled designs: the planar regions, else the corner regions, else the box;
+        ``None`` when none was drawn.
     """
 
     kind: MovableNodeStudyKind
@@ -329,13 +354,12 @@ class MovableNodeSolutionSpaceStudy(ImmutableArrayRecord):
     initial_performance : FloatArray
         Responses of the initial truss.
     references : tuple of MovableNodeReferenceSearch
-        One reference search per enabled study, in study order; empty without reference
-        searches.
+        One reference search per enabled study, in study order; empty without reference searches.
     studies : tuple of MovableNodeStudyRun
         Enabled studies in the order displacement, mass, displacement and mass.
     figures : tuple of matplotlib.figure.Figure
-        Figures kept open after the study; empty when ``keep_figures`` is False. The truss
-        figures are pyplot figures; the comparison figures are unmanaged figures, which
+        Figures kept open after the study; empty when ``keep_figures`` is False. The truss figures
+        are pyplot figures; the comparison figures are unmanaged figures, which
         ``matplotlib.pyplot.show()`` does not display.
     """
 
@@ -381,17 +405,16 @@ def run(
 ) -> MovableNodeSolutionSpaceStudy:
     """Compare box, planar-trimming, and corner-removal solution spaces of movable truss nodes.
 
-    The function evaluates the initial truss and prints the study line and the initial
-    responses. With ``reference_searches``, it first runs one genetic-algorithm search per
-    enabled study. Then, for each enabled study in the order displacement, mass, displacement
-    and mass, it sets the limits from the initial responses, runs the box search and the
-    selected component methods from the same random numbers, validates each region, and prints
-    one line per method. It draws the truss figures of each study (summary figures, shown) and
-    saves the comparison and metric figures (never shown). With a run folder, it saves every
-    figure and ``Summary.csv``. After the run folder closes, it shows the truss figures
-    (``show_figures``) and then keeps them open (``keep_figures``) or closes them. When no
-    file, no window, and no returned record uses a figure, the function draws none and draws
-    no sampled truss.
+    The function evaluates the initial truss and prints the study line and the initial responses.
+    With ``reference_searches``, it first runs one genetic-algorithm search per enabled study.
+    Then, for each enabled study in the order displacement, mass, displacement and mass, it sets
+    the limits from the initial responses, runs the box search and the selected component methods
+    from the same random numbers, validates each region, and prints one line per method. It draws
+    the truss figures of each study (summary figures, shown) and saves the comparison and metric
+    figures (never shown). With a run folder, it saves every figure and ``Summary.csv``. After the
+    run folder closes, it shows the truss figures (``show_figures``) and then keeps them open
+    (``keep_figures``) or closes them. When no file, no window, and no returned record uses a
+    figure, the function draws none and draws no sampled truss.
 
     Parameters
     ----------
@@ -408,18 +431,16 @@ def run(
     start_components_from_box : bool, default=False
         Start each component search from the box of the study instead of the initial design.
     number_samples : int or None, default=None
-        Positive samples per iteration of every search. ``None`` takes the catalogue value
-        (100).
+        Positive samples per iteration of every search. ``None`` takes the catalogue value (100).
     maximum_iterations_per_phase : int or None, default=None
         Nonnegative fixed iterations of each phase in every study. ``None`` takes the catalogue
-        value of each study.
+        value of each study (300 for every study of ``36-coordinate-spatial``).
     growth_rate : float or None, default=None
         Finite nonnegative initial growth rate of every search. ``None`` takes the catalogue
-        value: the displacement rate for the displacement and combined studies, the mass rate
-        for the mass study.
+        value: the displacement rate for the displacement and combined studies, the mass rate for
+        the mass study.
     trimming_passes : {"single", "reduced", "full"} or None, default=None
-        Trimming-pass policy of every search. ``None`` takes the catalogue value
-        (``"reduced"``).
+        Trimming-pass policy of every search. ``None`` takes the catalogue value (``"reduced"``).
     maximum_function_evaluations : int or None, default=None
         Nonnegative largest number of model rows of each search; ``None`` sets no limit.
     minimum_padding : int, default=1000
@@ -434,8 +455,7 @@ def run(
         ``(seed + 104729) % 2**32``.
     reference_searches : bool, default=False
         Before the studies, minimize the displacement, the mass, or the combined score of each
-        enabled study with the genetic algorithm, for comparison. The references do not change
-        the limits.
+        enabled study with the genetic algorithm, for comparison.
     reference_population_size : int or None, default=None
         Positive population size of the genetic algorithm; ``None`` keeps the solver default.
     reference_max_iterations : int or None, default=None
@@ -449,28 +469,28 @@ def run(
         ``[0, 2**32)``.
     case_figures : bool, default=True
         Save the metric figures of each method in ``Performance<Method><Label>`` folders of the
-        run folder. They are closed as soon as they are saved. Without a run folder, they are
-        not plotted.
+        run folder. They are closed as soon as they are saved. Without a run folder, they are not
+        plotted.
     rotating_views : bool, default=True
-        With a run folder and a spatial truss, also save one camera turn of each truss figure
-        as a GIF animation.
+        With a run folder and a spatial truss, also save one camera turn of each truss figure as
+        a GIF animation.
     rotation_video : bool, default=False
         With a rotating view, also save it as a video; this needs the external program FFmpeg.
     logging_level : int, str, or None, default="info"
         Lowest severity of the progress records that each search writes (see
         :class:`designoptpy.sso.BoxSsoOptions`). ``None`` or ``"off"`` writes none.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped ``truss_movable_node_solution_spaces`` run folder. A
-        relative path is relative to the current folder. The run folder records the console
-        output, the figures, ``Summary.csv`` with one row per study and method, and last
-        ``Results.json`` with the settings and the values of every reference search, study, and
-        method (no regions, designs drawn for the figures, or figures). ``None`` writes no file.
+        Parent of a new timestamped ``truss_movable_node_solution_spaces`` run folder. A relative
+        path is relative to the current folder. The run folder records the console output, the
+        figures, ``Summary.csv`` with one row per study and method, and last ``Results.json`` with
+        the settings and the values of every reference search, study, and method (no regions,
+        designs drawn for the figures, or figures). ``None`` writes no file.
     show_figures : bool, default=True
         Show the truss figures after the run folder closes. Without ``keep_figures``, the call
         waits until the user closes the windows and then closes the figures.
     keep_figures : bool, default=False
-        Keep the truss figures and the comparison figures open after the call and return them
-        in :attr:`MovableNodeSolutionSpaceStudy.figures`.
+        Keep the truss figures and the comparison figures open after the call and return them in
+        :attr:`MovableNodeSolutionSpaceStudy.figures`.
 
     Returns
     -------
@@ -488,39 +508,11 @@ def run(
 
     Notes
     -----
-    Model and requirements. :func:`truss_movable_node_figures.movable_node_mapping` returns the
-    displacement in the load direction (mm), the mass (kg), and the stress of each bar (MPa).
-    The limits of each study are the responses of the initial truss
-    (:func:`truss_movable_node_figures.movable_node_requirement_limits`): lower limits 0, upper
-    limit ``d0`` for displacement, ``m0`` for mass, or both. The requirement-space rule is the
-    library default ``Omega2``: performance decides acceptance, physical feasibility decides
-    usefulness.
-
-    Methods. A component solution space is a Cartesian product of one region per movable node:
-    each node may take any position in its own region, whatever the other nodes take. Planar
-    trimming cuts each node region with planes; corner removal removes axis-aligned corners.
-    Each method starts a new generator from ``seed``, so all methods of one study start from the
-    same random numbers. This technique is called common random numbers.
-
-    Selected policies, not optimized values: fixed iteration counts in both phases, adaptive
-    growth (library target accepted fraction 0.7), no leanness, trimming in the order "score
-    ascending, then descending", the catalogue trimming passes, and for the component methods
-    the padding limits, the advanced shape construction in both phases, and the default region
-    options.
-
-    Validation. With ``validation_samples > 0``, each final region is checked with independent
-    draws: the box from draws in the box, the component regions from draws inside each node
-    region (rejection sampling in the sampling box of each region). The draws are uniform in
-    the region, so the empirical purity estimates the fraction of the region volume that holds
-    valid designs; its 95 percent Wilson score interval describes the uncertainty of a finite
-    sample.
-
-    Limits. Finite sampling estimates the regions and certifies nothing. The genetic algorithm
-    limits bound its population and generations, not its time. The support wall is drawn at
-    ``x = 0`` for every topology; it is an illustration. Minimum-mass designs approach
-    ill-conditioned geometries; the truss model then warns ("truss conditioning"), and the
-    warning is not filtered. The default study is a very long run: 300 iterations per phase of 100
-    samples with 1,000 to 10,000 padding rows on 36 coordinates.
+    The searches use selected policies, not optimized values: fixed iteration counts in both
+    phases, adaptive growth (library target accepted fraction 0.7), no leanness, trimming in the
+    order "score ascending, then descending", and the catalogue trimming passes. The component
+    methods use the padding limits, the advanced shape construction in both phases, and the default
+    region options.
     """
 
     started = time.perf_counter()
@@ -713,23 +705,17 @@ def _checked_settings(
 ) -> MovableNodeStudySettings:
     """Check every keyword of :func:`run` except ``results_folder`` and resolve the defaults.
 
-    Parameters
-    ----------
-    topology, studies, component_methods, start_components_from_box, number_samples,
-    maximum_iterations_per_phase, growth_rate, trimming_passes, maximum_function_evaluations,
-    minimum_padding, maximum_padding, validation_samples, validation_seed, reference_searches,
-    reference_population_size, reference_max_iterations, random_truss_count, seed,
-    case_figures, rotating_views, rotation_video, logging_level, show_figures, keep_figures
-        Keywords of :func:`run`, with the domains that its documentation states.
+    The keywords have the domains that :func:`run` states. A Boolean is rejected as an integer,
+    although Python treats ``True`` as 1. The search options check ``logging_level`` when the
+    first search starts.
 
     Returns
     -------
     MovableNodeStudySettings
         Every study keyword, with the studies and the component methods in run order, the
-        catalogue values of ``number_samples``, ``trimming_passes``, and
-        ``random_truss_count`` where the keyword is ``None``, and the resolved
-        ``validation_seed``. ``case_figures`` is not yet combined with the presence of a run
-        folder.
+        catalogue values of ``number_samples``, ``trimming_passes``, and ``random_truss_count``
+        where the keyword is ``None``, and the resolved ``validation_seed``. ``case_figures`` is
+        not yet combined with the presence of a run folder.
 
     Raises
     ------
@@ -737,68 +723,20 @@ def _checked_settings(
         If a value is outside its domain.
     TypeError
         If a Boolean keyword is not a Boolean.
-
-    Notes
-    -----
-    A Boolean is rejected as an integer, although Python treats ``True`` as 1. The search
-    options check the logging level when the first search starts.
     """
 
     def count(name: str, value: object, minimum: int) -> int:
-        """Return an integer of at least ``minimum``.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        value : object
-            Value to check.
-        minimum : int
-            Smallest allowed value.
-
-        Returns
-        -------
-        int
-            The value as a Python integer.
-        """
+        """Return ``value`` as a Python integer of at least ``minimum``."""
         if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
             raise ValueError(f"{name} must be an integer of at least {minimum}")
         return int(value)
 
     def optional_count(name: str, value: object, minimum: int) -> int | None:
-        """Return ``None`` or an integer of at least ``minimum``.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        value : object
-            Value to check.
-        minimum : int
-            Smallest allowed value.
-
-        Returns
-        -------
-        int or None
-            ``None``, or the value as a Python integer.
-        """
+        """Return ``None``, or ``value`` as a Python integer of at least ``minimum``."""
         return None if value is None else count(name, value, minimum)
 
     def seed_value(name: str, value: object) -> int:
-        """Return an integer seed in ``[0, 2**32)``.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        value : object
-            Value to check.
-
-        Returns
-        -------
-        int
-            The seed as a Python integer.
-        """
+        """Return ``value`` as a Python integer seed in ``[0, 2**32)``."""
         if (
             isinstance(value, bool)
             or not isinstance(value, (int, np.integer))
@@ -900,6 +838,10 @@ def _reference_searches(
 ) -> tuple[MovableNodeReferenceSearch, ...]:
     """Run one genetic-algorithm reference search per enabled study and print its line.
 
+    Each search starts a new generator from ``seed`` through the ``rng`` field of the options. The
+    printed line shows ``unavailable`` for a NaN objective, which means that the search evaluated
+    no design.
+
     Parameters
     ----------
     settings : MovableNodeStudySettings
@@ -914,15 +856,7 @@ def _reference_searches(
     tuple of MovableNodeReferenceSearch
         One search per enabled study, in study order. The displacement search minimizes the
         displacement over the displacement design space, the mass search the mass over the mass
-        design space, and the combined search the margin score over the displacement design
-        space.
-
-    Notes
-    -----
-    Each search starts a new generator from ``seed`` through the ``rng`` field of the options.
-    The references serve only for comparison; they do not change the limits of the studies.
-    The printed line shows ``unavailable`` for a NaN objective, which means that the search
-    evaluated no design.
+        design space, and the combined search the margin score over the displacement design space.
     """
     population = settings["reference_population_size"]
     generations = settings["reference_max_iterations"]
@@ -988,6 +922,8 @@ def _run_study(
 ) -> MovableNodeStudyRun:
     """Run the box search and the component methods of one requirement study.
 
+    The function sets the selected policies of :func:`run` (see its Notes).
+
     Parameters
     ----------
     settings : MovableNodeStudySettings
@@ -1006,11 +942,6 @@ def _run_study(
     MovableNodeStudyRun
         The limits, the resolved iteration count and growth rate, and the searches, with no
         sampled truss yet.
-
-    Notes
-    -----
-    The selected policies of :func:`run` (Notes) are set here. Neither a large measure nor
-    complete acceptance of the validation draws certifies the entire region.
     """
 
     # Step 1: the limits of the study.
@@ -1148,20 +1079,13 @@ def _run_study(
 def _normalized_measure(
     result: BoxOptimizationResult | ComponentOptimizationResult, volume: float
 ) -> float | None:
-    """Return the final measure of a search divided by the volume of the design space.
-
-    Parameters
-    ----------
-    result : BoxOptimizationResult or ComponentOptimizationResult
-        Search result.
-    volume : float
-        Positive finite volume of the design space.
+    """Return the final measure of a search divided by the positive finite ``volume``.
 
     Returns
     -------
     float or None
-        The ratio in ``[0, 1]``, or ``None`` when the search completed no iteration or reported
-        no final measure.
+        The ratio in ``[0, 1]``, or ``None`` when the search completed no iteration or reported no
+        final measure.
     """
     if len(result.iterations) == 0 or result.final_measure is None:
         return None
@@ -1169,20 +1093,7 @@ def _normalized_measure(
 
 
 def _combined_sampling_box(regions: Sequence[CandidateRegion], layout: ComponentLayout) -> Box:
-    """Join the sampling box of each component region into one full-design box.
-
-    Parameters
-    ----------
-    regions : sequence of CandidateRegion
-        One region per component, in layout order.
-    layout : ComponentLayout
-        Design columns of each component.
-
-    Returns
-    -------
-    Box
-        Full-design box whose columns of each component are that region's sampling box.
-    """
+    """Join the sampling box of each component region into one full-design box."""
     lower = np.empty(layout.dimension)
     upper = np.empty(layout.dimension)
     for region, indices in zip(regions, layout.indices, strict=True):
@@ -1194,18 +1105,10 @@ def _combined_sampling_box(regions: Sequence[CandidateRegion], layout: Component
 def _print_searches(study_run: MovableNodeStudyRun) -> None:
     """Print one line per search of one study.
 
-    Parameters
-    ----------
-    study_run : MovableNodeStudyRun
-        Study record of :func:`run`.
-
-    Returns
-    -------
-    None
-        No return value. Each line holds the method, its normalized measure (four significant
-        digits, or ``unavailable``), its termination reason, and, with validation, the valid
-        draws, the empirical purity, and its 95 percent Wilson interval. A region that could
-        not be sampled prints its validation as unavailable.
+    Each line holds the method, its normalized measure (four significant digits, or
+    ``unavailable``), its termination reason, and, with validation, the valid draws, the empirical
+    purity, and its 95 percent Wilson interval. A region that could not be sampled prints its
+    validation as unavailable.
     """
     for search in study_run.searches:
         measure = (
@@ -1237,7 +1140,11 @@ def _draw_reference_figures(
     initial_motion: FloatArray | None,
     figures: list[tuple[Figure, str]],
 ) -> None:
-    """Draw the figures of the reference searches.
+    """Draw the figures of the reference searches and append each ``(figure, stem)`` to ``figures``.
+
+    The figures are, in this order: ``InitialTrussDeformation``; then, for each reference,
+    ``InitialOptimizedTruss<Label>``, and for the displacement reference also
+    ``InitialOptimizedTrussDeformation`` (both trusses with their deformations).
 
     Parameters
     ----------
@@ -1249,15 +1156,6 @@ def _draw_reference_figures(
         Displacements of the initial truss, or ``None`` when it has no equilibrium.
     figures : list of tuple
         List that receives each new ``(figure, stem)`` pair as soon as the figure exists.
-
-    Returns
-    -------
-    None
-        No return value. The figures are, in this order: ``InitialTrussDeformation``; with the
-        displacement reference, ``InitialOptimizedTrussDisplacement`` and
-        ``InitialOptimizedTrussDeformation`` (both trusses with their deformations); with the
-        mass reference, ``InitialOptimizedTrussMass``; with the combined reference,
-        ``InitialOptimizedTrussDisplacementAndMass``.
     """
     initial = study.initial_design
     figures.append(
@@ -1303,6 +1201,14 @@ def _draw_study_figures(
 ) -> MovableNodeStudyRun:
     """Draw the truss figures of one study: its regions and the trusses sampled inside them.
 
+    The figures are ``TrussResult<Label>/InitialTrussBoxComponent`` (the initial truss with the
+    box and the component regions) and ``TrussResult<Label>/InitialRandomTrussComponent<k>``, one
+    per sampled truss: the initial truss and sampled truss ``k`` with both deformations and the
+    region of the sample. ``<k>`` is one-based with leading zeros to the digit count of the number
+    of trusses. The trusses are drawn uniformly inside the planar regions, else the corner regions,
+    else the box, from a new generator with ``seed``. Component regions use rejection sampling (see
+    the module docstring) without padding rows.
+
     Parameters
     ----------
     settings : MovableNodeStudySettings
@@ -1321,18 +1227,9 @@ def _draw_study_figures(
     Returns
     -------
     MovableNodeStudyRun
-        The study record with its sampled designs and their region.
-
-    Notes
-    -----
-    The figures are ``TrussResult<Label>/InitialTrussBoxComponent`` (the initial truss with the
-    box and the component regions) and ``TrussResult<Label>/InitialRandomTrussComponent<k>``,
-    one per sampled truss: the initial truss and sampled truss ``k`` with both deformations and
-    the region of the sample. ``<k>`` is one-based with leading zeros to the digit count of the
-    number of trusses. The trusses are drawn uniformly inside the planar regions, else the
-    corner regions, else the box, from a new generator with ``seed``. A component region is
-    sampled one node at a time inside its sampling box, keeping the draws inside the region
-    (rejection sampling); padding rows are not needed.
+        The study record with its sampled designs and their region. It is unchanged when the
+        count is zero. It is also unchanged when the region could not be sampled, and the
+        function then prints one line.
     """
     searches = {search.method: search for search in study_run.searches}
     box = cast(BoxOptimizationResult, searches["box"].result).candidate_box
@@ -1405,6 +1302,10 @@ def _plot_metric_figures(
 ) -> tuple[Figure, ...]:
     """Draw the comparison of the methods and, with case figures, the metric figures of each.
 
+    The metric figures of each method are saved in ``Performance<Method><Label>`` and closed at
+    once. A run without iterations has no history, so no figure is drawn when any method ran no
+    iteration.
+
     Parameters
     ----------
     settings : MovableNodeStudySettings
@@ -1418,14 +1319,8 @@ def _plot_metric_figures(
     -------
     tuple of matplotlib.figure.Figure
         The unmanaged comparison figures, saved in ``PerformanceComparison<Label>`` when a run
-        folder exists. Matplotlib cannot show them; the caller keeps or clears them. The tuple
-        is empty when any method ran no iteration.
-
-    Notes
-    -----
-    The metric figures of each method are saved in ``Performance<Method><Label>`` and closed at
-    once. A run without iterations has no history, so the metric and comparison figures are
-    skipped when any method ran no iteration.
+        folder exists, or an empty tuple. Matplotlib cannot show them; the caller keeps or clears
+        them.
     """
     if any(len(search.result.iterations) == 0 for search in study_run.searches):
         return ()
@@ -1468,61 +1363,32 @@ def _plot_metric_figures(
 
 
 def _displacement_column(performance: FloatArray, physical_feasibility: FloatArray) -> FloatArray:
-    """Return the displacement column of a response batch as the objective.
+    """Return the displacement column of the performance rows as the objective.
 
-    Parameters
-    ----------
-    performance : FloatArray
-        Performance rows of the truss model, shape ``(n_samples, n_performance)``.
-    physical_feasibility : FloatArray
-        Physical feasibility rows; not used, because the displacement is the whole objective.
-
-    Returns
-    -------
-    FloatArray
-        Displacement of each row, shape ``(n_samples,)``.
+    ``physical_feasibility`` is required by the objective signature of
+    :func:`designoptpy.point.optimize_quantities_of_interest` and is not used.
     """
     del physical_feasibility
     return performance[:, 0]
 
 
 def _mass_column(performance: FloatArray, physical_feasibility: FloatArray) -> FloatArray:
-    """Return the mass column of a response batch as the objective.
+    """Return the mass column of the performance rows as the objective.
 
-    Parameters
-    ----------
-    performance : FloatArray
-        Performance rows of the truss model, shape ``(n_samples, n_performance)``.
-    physical_feasibility : FloatArray
-        Physical feasibility rows; not used, because the mass is the whole objective.
-
-    Returns
-    -------
-    FloatArray
-        Mass of each row, shape ``(n_samples,)``.
+    ``physical_feasibility`` is required by the objective signature of
+    :func:`designoptpy.point.optimize_quantities_of_interest` and is not used.
     """
     del physical_feasibility
     return performance[:, 1]
 
 
 def _write_summary_table(path: Path, runs: Sequence[MovableNodeStudyRun]) -> None:
-    """Write one comma-separated row for each method of each study.
+    """Write ``Summary.csv`` at ``path``: one row for each method of each study.
 
-    Parameters
-    ----------
-    path : pathlib.Path
-        New file in an existing folder.
-    runs : sequence of MovableNodeStudyRun
-        Study records of :func:`run`.
-
-    Returns
-    -------
-    None
-        No return value. The columns are the study, the method, the normalized measure, the
-        termination reason, the time of the search and its validation in seconds, the in-region
-        and valid validation draws, the empirical purity, and the Wilson interval bounds. An
-        unavailable value is an empty field. Floats use the shortest round-trip text; seconds
-        use three decimals.
+    The columns are the study, the method, the normalized measure, the termination reason, the
+    time of the search and its validation in seconds, the in-region and valid validation draws, the
+    empirical purity, and the Wilson interval bounds. An unavailable value is an empty field.
+    Floats use the shortest round-trip text; seconds use three decimals.
     """
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
@@ -1576,21 +1442,18 @@ def _results_settings(settings: MovableNodeStudySettings) -> dict[str, RunResult
     Returns
     -------
     dict[str, RunResultsValue]
-        ``topology``, ``studies`` and ``component_methods`` (names in run order),
-        ``start_components_from_box``, ``number_samples`` and ``trimming_passes`` (the option,
-        else the catalogue value), ``maximum_function_evaluations`` (a count, or ``None``),
-        ``minimum_padding``, ``maximum_padding``, ``validation_samples``, ``validation_seed``
-        (resolved), ``reference_searches``, ``reference_population_size`` and
-        ``reference_max_iterations`` (counts, or ``None`` for the solver defaults),
-        ``random_truss_count`` (the option, else the catalogue value), ``seed``,
-        ``case_figures`` (resolved), and ``rotating_views``.
+        The keys of :class:`MovableNodeStudySettings` in class order, except
+        ``maximum_iterations_per_phase``, ``growth_rate``, ``rotation_video``, and
+        ``logging_level``. Names are in run order, and the resolved values are written.
+        ``maximum_function_evaluations``, ``reference_population_size``, and
+        ``reference_max_iterations`` are counts, or ``None`` for no limit or the solver
+        defaults.
 
     Notes
     -----
     Each study resolves its own iteration count and growth rate, so the study objects of
-    :func:`_results_record` hold them. ``rotation_video`` and ``logging_level`` are not written:
-    the first only adds a video file, and the second sets only the threshold of the progress
-    records.
+    :func:`_results_record` hold them. ``rotation_video`` only adds a video file, and
+    ``logging_level`` sets only the threshold of the progress records, so neither is written.
     """
     return {
         "topology": settings["topology"],
@@ -1639,26 +1502,22 @@ def _results_record(
     Returns
     -------
     dict[str, RunResultsValue]
-        ``performance_names``, ``initial_performance``, ``component_indices`` (zero-based
-        design columns, one list per movable node), ``references`` (one object per reference
-        search with ``kind``, ``objective``, ``status``, ``evaluations``, and ``design``), and
-        ``studies``. Each study object holds ``kind``, ``maximum_iterations_per_phase``,
-        ``growth_rate``, ``sampled_method`` (``None`` when no truss was drawn), and
-        ``searches`` in the order box, planar, corner. Each search object holds the values of
-        its ``Summary.csv`` row under the column names, without ``study``: ``method``,
-        ``normalized_measure``, ``status``, ``elapsed_seconds`` (full precision),
-        ``validation_draws``, ``validation_valid``, ``purity``, ``purity_lower``, and
-        ``purity_upper``. It adds ``iterations``, and the box method adds ``box``, the bounds
-        of the returned box.
+        ``performance_names``, ``initial_performance``, ``component_indices`` (zero-based design
+        columns, one list per movable node), ``references`` (one object per reference search with
+        ``kind``, ``objective``, ``status``, ``evaluations``, and ``design``), and ``studies``.
+        Each study object holds ``kind``, ``maximum_iterations_per_phase``, ``growth_rate``,
+        ``sampled_method`` (``None`` when no truss was drawn), and ``searches`` in the order box,
+        planar, corner. Each search object holds the values of its ``Summary.csv`` row under the
+        column names, without ``study``, and with ``elapsed_seconds`` at full precision. It adds
+        ``iterations``, and the box method adds ``box``, the bounds of the returned box.
 
     Notes
     -----
-    The file holds numbers, text, and Booleans only. Regions, search results, and sampled
-    designs have no JSON form; the returned :class:`MovableNodeSolutionSpaceStudy` keeps them.
-    A value that ``Summary.csv`` writes as an empty field is ``None``, which the writer writes
-    as the unavailable tag. A NaN reference objective means that the search evaluated no design;
-    it is ``None``, the unavailable tag. A rejected design keeps its ``+inf`` objective as the
-    nonfinite tag.
+    JSON holds numbers, text, and Booleans only, so regions, search results, and sampled designs
+    stay in the returned :class:`MovableNodeSolutionSpaceStudy`. A value that ``Summary.csv``
+    writes as an empty field is ``None``, which the writer writes as the unavailable tag. A NaN
+    reference objective means that the search evaluated no design, so it is also ``None``. A
+    rejected design keeps its ``+inf`` objective as the nonfinite tag.
     """
     reference_records: list[RunResultsValue] = [
         {

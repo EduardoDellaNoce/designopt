@@ -1,4 +1,4 @@
-//! Small behavior regressions for post-split non-Gaussian surrogate contracts.
+//! Non-Gaussian surrogate contracts: weights, budgets, overflow, metrics, nonlinear starts, and calibration.
 
 use designopt_core::{DeficitConversionPolicy, DeficitScoringPolicy, DesignBox};
 use designopt_surrogate::*;
@@ -187,12 +187,7 @@ fn squared_scaled_response() -> NonlinearResponse {
     Rc::new(|p, x| Ok(x.column(0).mapv(|v| (p[0] * v).powi(2))))
 }
 
-/// Each output starts from its own vector, so the outputs reach the solutions in the basins of their starts.
-/// Reference vector `G162-per-output-initial-parameters.json` (DesignOptPy): the shared start `[1.0]` fits
-/// `[2.0]` and `[3.0]`; the per-output starts `[1.0]` and `[-1.0]` fit `[2.0]` and `[-3.0]`.
-/// The tolerance is `1e-6` absolute on the fitted parameters and the training-row predictions.
-///
-/// Regression: every output must not start from the first vector of a per-output list.
+/// Each output fit starts from its own initial parameters and reaches the solution in the basin of that start.
 #[test]
 fn per_output_initial_parameters_start_each_output_fit() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -201,6 +196,7 @@ fn per_output_initial_parameters_start_each_output_fit() {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let x = matrix(&reference["design_samples"]);
     let y = matrix(&reference["measures"]);
+    // The shared start [1.0] fits [2.0] and [3.0]. The per-output starts [1.0] and [-1.0] fit [2.0] and [-3.0].
     for case in reference["cases"].as_array().unwrap() {
         let starts = &case["initial_parameters"];
         let initial_parameters = match case["name"].as_str().unwrap() {
@@ -250,10 +246,7 @@ fn per_output_initial_parameters_start_each_output_fit() {
     }
 }
 
-/// A per-output start list must hold one vector per output column. Two vectors for three outputs fail as an
-/// input error, and the response callback is never called.
-///
-/// Regression: a count mismatch must fail before any model call.
+/// A per-output start list with a vector count other than the output count is an input error before any call.
 #[test]
 fn per_output_initial_parameters_must_match_the_output_count() {
     let calls = Rc::new(Cell::new(0));
@@ -280,7 +273,7 @@ fn per_output_initial_parameters_must_match_the_output_count() {
     assert_eq!(calls.get(), 0);
 }
 
-/// Endpoint ranks include the middle half-away tie; one check chooses the first rank. Region width fails before evaluation.
+/// Uncertainty calibration checks the rounded endpoint ranks, and a region of the wrong width fails before evaluation.
 #[test]
 fn uncertainty_calibration_uses_rounded_endpoint_ranks() {
     let mut model = LinearSurrogate::default();
@@ -288,6 +281,7 @@ fn uncertainty_calibration_uses_rounded_endpoint_ranks() {
         .fit(array![[-1.0], [1.0]].view(), array![[-1.0], [1.0]].view())
         .unwrap();
     let bounds = DesignBox::new(array![2.0], array![3.0]).unwrap();
+    // The endpoint ranks include the middle half-away tie. A budget of one checks only the first rank.
     for (budget, expected) in [(3, vec![0, 3, 5]), (1, vec![0])] {
         let mut rng = ChaCha8Rng::seed_from_u64(4);
         let result = find_uncertainty_score(

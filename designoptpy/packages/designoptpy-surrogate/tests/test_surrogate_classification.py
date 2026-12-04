@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test support-vector machine (SVM) classification and classifier active learning.
-
-Classifier labels state whether physical responses satisfy their response limits.
-A controlled classifier with its decision boundary at x = 0.5 isolates candidate ranking
-from classifier fitting. Controlled samplers propose known, novel, and repeated designs,
-and the in-run ledger excludes past observations without inventing their responses.
-"""
+"""Test support-vector machine (SVM) classification and classifier active learning."""
 
 from __future__ import annotations
 
@@ -52,27 +46,13 @@ AT_MOST_ZERO = ClassificationPredicate("performance", -np.inf, 0.0)
 
 @dataclass
 class BoundaryClassifier:
-    """Predict the signed score x - 0.5 and retain the supplied training observations.
-
-    Absolute score ranks candidates by their distance from the boundary.
-    """
+    """Predict the signed score x - 0.5 and retain the training observations."""
 
     design_samples: FloatArray
     labels: BoolArray
 
     def predict(self, designs: FloatArray) -> ClassificationPrediction:
-        """Return one classification and finite score for each query row.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        ClassificationPrediction
-            Boolean labels and signed decision scores, with one entry per query row.
-        """
+        """Return one label and one signed score per query row."""
         scores = designs[:, 0] - 0.5
         return ClassificationPrediction(scores >= 0, scores)
 
@@ -83,72 +63,17 @@ def fit_boundary_classifier(
     two_class_options: Mapping[str, object] | None,
     one_class_options: Mapping[str, object] | None,
 ) -> BoundaryClassifier:
-    """Retain actual observation rows as the classifier's fitted data.
-
-    Parameters
-    ----------
-    designs : FloatArray
-        Design coordinates with one row per sample and one column per coordinate.
-    labels : BoolArray
-        Boolean observation labels aligned with the design rows.
-    two_class_options : Mapping[str, object] | None
-        Optional two-class classifier settings accepted by the trainer protocol.
-    one_class_options : Mapping[str, object] | None
-        Optional one-class classifier settings accepted by the trainer protocol.
-
-    Returns
-    -------
-    BoundaryClassifier
-        Controlled classifier retaining copies of the supplied designs and Boolean labels.
-    """
+    """Return a ``BoundaryClassifier`` that keeps copies of the observations."""
     return BoundaryClassifier(designs.copy(), labels.copy())
 
 
 def forbidden(*args: object, **kwargs: object) -> Never:
-    """Fail if physical evaluation or fitting runs after a required rejection.
-
-    Parameters
-    ----------
-    *args : object
-        Positional collaborator arguments accepted by the deliberate rejection sentinel.
-    **kwargs : object
-        Keyword collaborator arguments accepted by the deliberate rejection sentinel.
-
-    Returns
-    -------
-    Never
-        Does not return. Raises AssertionError when invoked.
-
-    Raises
-    ------
-    AssertionError
-        The deliberate failure occurs whenever this callback is invoked.
-    """
+    """Fail if physical evaluation or fitting runs after a required rejection."""
     raise AssertionError("unexpected collaborator work")
 
 
 def test_optional_svm_training_handles_two_and_one_class_data() -> None:
-    """Two-class labels and one-class inlier/outlier decisions retain their meaning.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The one-class estimator works on standardized designs, so its ``gamma`` acts in units of the
-    sample standard deviation. The five one-class rows have the sample variance 5/32, so ``gamma =
-    5/32`` is the kernel ``exp(-(u - v)**2)`` in the original units. That kernel is wide enough that
-    the middle row lies clearly inside the fitted region. With ``gamma = 1``, the kernel scale is
-    about 2.5 times smaller. The middle row then becomes a support vector. Its score lies within
-    the solver tolerance of the boundary.
-
-    Regression: Prevent two-class and one-class support-vector fits from reversing their Boolean
-    label meaning.
-    """
+    """Two-class and one-class SVM fits keep the meaning of their Boolean labels."""
     designs = np.array([[-2.0], [-1.0], [1.0], [2.0]])
     labels = np.array([False, False, True, True])
     two_class = train_svm_classifier(
@@ -156,6 +81,9 @@ def test_optional_svm_training_handles_two_and_one_class_data() -> None:
     )
     assert_array_equal(two_class.predict(designs).labels, labels)
     assert two_class.box_constraint == 10.0
+    # One-class fits use standardized designs. The sample variance 5/32 makes gamma = 5/32
+    # the kernel exp(-(u - v)**2) in original units, which puts the middle row clearly
+    # inside. With gamma = 1, the middle row becomes a support vector on the boundary.
     one_class = train_svm_classifier(
         np.array([[-2.0], [-1.75], [-1.5], [-1.25], [-1.0]]),
         np.zeros(5, dtype=bool),
@@ -169,121 +97,58 @@ def test_optional_svm_training_handles_two_and_one_class_data() -> None:
 
 
 def test_imbalanced_labels_use_class_prior_standardization_and_keep_the_rare_class() -> None:
-    """Three False rows at 0, 1, 2 and one True row at 10 get equal class weight.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The uniform class prior gives the weights 1/6, 1/6, 1/6, and 1/2. The weighted mean is (0 + 1 +
-    2) / 6 + 10 / 2 = 5.5, not the plain mean 3.25. The weighted squared deviations sum to 20.58333;
-    divided by 1 - sum(w**2) = 2/3 they give the variance 30.875. One True row
-    is too few for stratified folds, so the fixed C = 1 and kernel scale sqrt(1) = 1 apply. A
-    tenfold weight on the third False row moves the center within its class only: the False weights
-    become 1/12, 1/12, and 10/12 of 1/2.
-
-    Regression: Prevent imbalanced labels from losing the rare class through unweighted
-    standardization or priors.
-    """
+    """Class-prior weights standardize imbalanced labels and keep the rare class."""
     designs = np.array([[0.0], [1.0], [2.0], [10.0]])
     labels = np.array([False, False, False, True])
     classifier = train_svm_classifier(designs, labels)
     assert classifier.center is not None and classifier.scale is not None
+    # Class-prior weights 1/6, 1/6, 1/6, 1/2 give the mean 5.5, not the plain mean 3.25.
     assert_allclose(classifier.center, [5.5], rtol=1e-12)
+    # Weighted squared deviations 20.58333 divided by 1 - sum(w**2) = 2/3 give 30.875.
     assert_allclose(classifier.scale, [np.sqrt(30.875)], rtol=1e-12)
+    # One True row is too few for stratified folds, so fixed C = 1 and scale 1 apply.
     assert (classifier.box_constraint, classifier.kernel_scale) == (1.0, 1.0)
     assert classifier.search_score is None
     assert_array_equal(classifier.predict([[0.0], [10.0]]).labels, [False, True])
     weighted = train_svm_classifier(designs, labels, sample_weight=np.array([1.0, 1.0, 10.0, 1.0]))
+    # The tenfold weight moves the center within its class: False weights 1/12, 1/12, 10/12.
     assert weighted.center is not None
     assert_allclose(weighted.center, [(2.0 * 10.0 / 12.0 + 1.0 / 12.0) / 2.0 + 5.0], rtol=1e-12)
 
 
 def test_constant_coordinate_is_centered_and_counts_in_the_kernel_scale() -> None:
-    """A design column without spread keeps scale 1, and d = 2 gives kernel scale sqrt(2).
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The balanced labels give equal weights 1/4. The first column has mean 1.5 and the variance 1.25
-    / 0.75 = 5/3. The constant second column is only centered. Counting it in the number of
-    columns d gives the kernel scale sqrt(d) and gamma = 1 / d = 1/2.
-
-    Regression: Prevent constant coordinates from receiving zero scale or disappearing from
-    kernel dimensionality.
-    """
+    """A constant column keeps scale 1 and still counts in the kernel scale sqrt(d)."""
     designs = np.array([[0.0, 5.0], [1.0, 5.0], [2.0, 5.0], [3.0, 5.0]])
     labels = np.array([False, False, True, True])
     classifier = train_svm_classifier(designs, labels, hyperparameter_trials=None)
     assert classifier.center is not None and classifier.scale is not None
+    # Equal weights 1/4 give the mean 1.5 and the variance 1.25 / 0.75 = 5/3.
     assert_allclose(classifier.center, [1.5, 5.0], rtol=1e-12)
     assert_allclose(classifier.scale, [np.sqrt(5.0 / 3.0), 1.0], rtol=1e-12)
+    # Counting the constant column gives d = 2, so kernel scale sqrt(2) and gamma = 1/2.
     assert classifier.kernel_scale == pytest.approx(np.sqrt(2.0))
     assert_array_equal(classifier.predict([[0.0, 5.0], [3.0, 5.0]]).labels, [False, True])
 
 
 def test_constant_coordinate_keeps_unit_scale_under_imbalanced_class_weights() -> None:
-    """An exactly constant coordinate gets center 7 and scale 1 with six False rows and one True.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The class-prior weights are 1/12 for each False row and 1/2 for the True row. Their weighted sum
-    of the constant 7 can round to 6.999999999999999. Dividing by that rounding residual would give
-    a scale near 1e-15, so the query change 7 -> 7.1 would move about 1e14 standardized units and
-    flip the label. The constant-coordinate rule keeps the label True at both queries next to the
-    True row.
-
-    Regression: Prevent roundoff in class-weighted constant coordinates from creating tiny scales
-    and false label changes.
-    """
+    """A constant column keeps scale 1 under class weights whose sum has roundoff."""
     designs = np.column_stack((np.arange(7.0), np.full(7, 7.0)))
     labels = np.arange(7) == 6
     classifier = train_svm_classifier(designs, labels, hyperparameter_trials=None)
     assert classifier.center is not None and classifier.scale is not None
+    # Weights 1/12 per False row and 1/2 for the True row can sum the constant 7 to
+    # 6.999999999999999. Dividing by that residual would give a scale near 1e-15.
     assert classifier.center[1] == 7.0
     assert classifier.scale[1] == 1.0
+    # With such a scale, the step 7 -> 7.1 would move 1e14 standardized units and flip a label.
     assert_array_equal(classifier.predict([[6.0, 7.0], [6.0, 7.1]]).labels, [True, True])
 
 
 def test_svm_search_selects_reproducible_hyperparameters_in_the_search_range() -> None:
-    """The default 50-trial search repeats its choice and stays in [1e-3, 1e3].
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two rows per class give min(5, 4) = 4 stratified folds. The fixed default seed repeats the
-    trials and the fold shuffle, so two default fits select the same box constraint and kernel
-    scale.
-
-    Regression: Prevent default support-vector searches from losing reproducibility or leaving
-    documented parameter ranges.
-    """
+    """The default search repeats its choice and stays in [1e-3, 1e3]."""
     designs = np.array([[0.0], [0.1], [0.9], [1.0]])
     labels = np.array([False, False, True, True])
+    # Two rows per class give min(5, 4) = 4 folds; the fixed default seed repeats the search.
     first = train_svm_classifier(designs, labels)
     second = train_svm_classifier(designs, labels)
     assert first.box_constraint is not None and first.kernel_scale is not None
@@ -299,24 +164,10 @@ def test_svm_search_selects_reproducible_hyperparameters_in_the_search_range() -
 
 
 def test_svm_search_workers_select_the_serial_pair_and_score() -> None:
-    """Three search threads select the pair and the score of the serial search.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Parallel trials changed the selected pair through their schedule, or
-    accepted a shared random state whose draws would depend on that schedule.
-
-    The two overlapping label groups make the trial scores differ, so the first maximum
-    decides the selection. Every random draw of the search occurs before the trials.
-    """
+    """Search threads select the serial pair and score, and require an integer random_state."""
     designs = np.linspace(0.0, 1.0, 24)[:, None]
+    # Overlapping label groups make trial scores differ, so the first maximum decides.
+    # Every random draw of the search occurs before the trials.
     labels = (designs[:, 0] > 0.4) ^ (np.arange(24) % 7 == 0)
     options = {"random_state": 3}
     serial = train_svm_classifier(designs, labels, two_class_options=options)
@@ -338,26 +189,7 @@ def test_svm_search_workers_select_the_serial_pair_and_score() -> None:
 def test_svm_search_workers_have_no_effect_without_a_search(
     labels: list[bool], trials: int | None
 ) -> None:
-    """Two workers without a random_state give the serial fixed fit when no search runs.
-
-    Parameters
-    ----------
-    labels : list[bool]
-        Case value: balanced labels, or labels whose smaller class has one row.
-    trials : int | None
-        Case value: ``None`` switches the search off; ``2`` requests a search that the
-        one-row minority class prevents.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: The integer-seed requirement of thread workers also rejected fits that run
-    no search, although the option has no effect there.
-    """
+    """Search workers need no random_state and change nothing when no search runs."""
     designs = np.linspace(0.0, 1.0, 4)[:, None]
     serial = train_svm_classifier(designs, labels, hyperparameter_trials=trials)
     threaded = train_svm_classifier(designs, labels, hyperparameter_trials=trials, search_workers=2)
@@ -372,26 +204,11 @@ def test_svm_search_workers_have_no_effect_without_a_search(
 
 
 def test_periodic_search_trainer_reuses_the_searched_pair_between_searches() -> None:
-    """With interval 2, the first and third two-class fits search; the second reuses.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: The periodic trainer searched at a reuse fit, reported a search score
-    without a search, or counted a one-class fit toward the interval.
-
-    The one-class fit comes first and does not count. A reused fit has the box constraint
-    of the preceding search and no search score.
-    """
+    """Interval 2 searches at the first and third two-class fits; one-class fits do not count."""
     trainer = PeriodicSearchSvmTrainer(search_interval=2, hyperparameter_trials=4)
     designs = np.array([[0.0], [0.1], [0.2], [0.8], [0.9], [1.0]])
     labels = np.array([False, False, False, True, True, True])
+    # The one-class fit comes first and does not count toward the interval.
     one_class = trainer(designs[:3], labels[:3], None, None)
     first = trainer(designs, labels, None, None)
     second = trainer(designs[1:], labels[1:], None, None)
@@ -409,26 +226,9 @@ def test_periodic_search_trainer_reuses_the_searched_pair_between_searches() -> 
 
 
 def test_svm_search_score_ignores_a_zero_weight_row() -> None:
-    """A zero observation weight removes a row from the fits and from the search score.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Five False rows at 0, ..., 4 and ten True rows at 10, ..., 19 are separable. One more True row
-    at 2.5 lies among the False rows, so a classifier trained without it predicts False there.
-    Unweighted, that row lowers the pooled True recall, so no trial reaches the balanced accuracy 1.
-    With weight zero, the row counts neither in the fold fits nor in the weighted pooled balanced
-    accuracy, so the best trial scores 1.
-
-    Regression: Prevent zero-weight observations from lowering the pooled hyperparameter-search
-    score.
-    """
+    """A zero-weight row counts in neither the fold fits nor the search score."""
+    # False rows at 0..4 and True rows at 10..19 are separable; one True row at 2.5 is not.
+    # Unweighted, that row lowers the pooled True recall, so no trial scores 1.
     designs = np.concatenate((np.arange(5.0), np.arange(10.0, 20.0), [2.5]))[:, None]
     labels = np.arange(16) >= 5
     unweighted = train_svm_classifier(designs, labels)
@@ -441,72 +241,29 @@ def test_svm_search_score_ignores_a_zero_weight_row() -> None:
 
 @pytest.mark.parametrize(("per_label", "fold_count"), [(2, 4), (3, 5)])
 def test_svm_search_folds_follow_a_stratified_partition(per_label: int, fold_count: int) -> None:
-    """2+2 and 3+3 rows give min(5, n) nonempty folds with both labels in every training part.
-
-    Parameters
-    ----------
-    per_label : int
-        Case value: ``2``, ``3``.
-    fold_count : int
-        Case value: ``4``, ``5``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The rows of each label are shuffled. The label groups follow each other, and one continuous
-    modulo-K sequence deals them to the folds. Three rows per label with five folds is a
-    partition that scikit-learn StratifiedKFold rejects. The search then still runs and records
-    its score.
-
-    Regression: Prevent small class groups from using incompatible stratified folds or losing
-    valid training labels.
-    """
+    """Small label groups give min(5, n) folds with both labels in every training part."""
     labels = np.repeat([False, True], per_label)
     folds = _stratified_folds(labels, np.random.default_rng(0))
     assert sorted(set(folds.tolist())) == list(range(fold_count))
     for fold in range(fold_count):
         training = labels[folds != fold]
         assert np.any(training) and not np.all(training)
+    # scikit-learn StratifiedKFold rejects 3 rows per label with 5 folds; this search runs.
     designs = np.linspace(0.0, 1.0, 2 * per_label)[:, None]
     classifier = train_svm_classifier(designs, labels)
     assert classifier.search_score is not None and 0.0 <= classifier.search_score <= 1.0
 
 
 def _overlapping_labels() -> tuple[FloatArray, BoolArray]:
-    """Return 20 random 2-D designs with 8 False and 12 True labels in random order.
-
-    Returns
-    -------
-    tuple[FloatArray, BoolArray]
-        Designs of shape ``(20, 2)`` and labels that do not depend on the designs, so the
-        labels overlap and the trial scores differ.
-    """
+    """Return 20 random 2-D designs with labels that do not depend on them."""
     generator = np.random.default_rng(11)
     designs = generator.uniform(size=(20, 2))
     return designs, generator.permutation(np.arange(20) >= 8)
 
 
 def test_svm_explicit_five_fold_validation_matches_the_default_search() -> None:
-    """None and the explicit five-fold records select the same pair with the same score.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The default validation is five static stratified folds. The explicit records draw the
-    same partition from the same generator, so the search repeats exactly.
-
-    Regression: Prevent the validation option from changing the default search.
-    """
+    """Explicit five-fold validation records select the same pair and score as the default."""
+    # The default is five static stratified folds drawn from the same generator.
     designs, labels = _overlapping_labels()
     results = [
         train_svm_classifier(designs, labels, hyperparameter_trials=5, search_validation=value)
@@ -538,31 +295,9 @@ def test_svm_holdout_validates_the_documented_class_counts(
     false_validated: int,
     true_validated: int,
 ) -> None:
-    """A holdout validates ``min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)`` rows per label.
-
-    Parameters
-    ----------
-    fraction : float
-        Holdout fraction of the case.
-    false_rows, true_rows : int
-        Rows of each label.
-    false_validated, true_validated : int
-        Expected validation rows of each label.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    For example, ``0.2 * 2 + 0.5`` rounds down to zero and the lower bound gives one row,
-    and ``0.9 * 2 + 0.5`` rounds down to two and the upper bound ``n_k - 1`` gives one row.
-    The bounds keep both labels in the training part and in the validation part.
-
-    Regression: Prevent another holdout rounding than the documented rule, which
-    DesignOptRs shares.
-    """
+    """Holdout validates ``min(max(floor(f * n_k + 0.5), 1), n_k - 1)`` rows per label."""
+    # For example, 0.2 * 2 + 0.5 rounds down to 0, and the lower bound gives 1 row.
+    # The bounds keep both labels in both parts. DesignOptRs shares this rule.
     target = np.repeat([False, True], [false_rows, true_rows])
     validated = _stratified_holdout(target, fraction, np.random.default_rng(0))
     assert np.count_nonzero(validated & ~target) == false_validated
@@ -570,24 +305,7 @@ def test_svm_holdout_validates_the_documented_class_counts(
 
 
 def test_svm_holdout_search_scores_only_the_validation_rows() -> None:
-    """A holdout score is a balanced accuracy over 2 False and 3 True validation rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    ``fraction=0.25`` with 8 False and 12 True rows validates 2 False and 3 True rows.
-    The score ``0.5 * (a / 2 + b / 3)`` with ``a`` and ``b`` correct rows is then a
-    multiple of 1/12. A score over all 20 rows would be ``0.5 * (a / 8 + b / 12)``, which
-    is in general not a multiple of 1/12.
-
-    Regression: Prevent the holdout score from using training rows or another split.
-    """
+    """A holdout search scores only the validation rows."""
     designs, labels = _overlapping_labels()
     model = train_svm_classifier(
         designs,
@@ -596,30 +314,16 @@ def test_svm_holdout_search_scores_only_the_validation_rows() -> None:
         search_validation=SvmHoldoutValidation(0.25),
     )
     assert model.search_score is not None
+    # 8 False and 12 True rows validate 2 False and 3 True rows, so the score
+    # 0.5 * (a / 2 + b / 3) is a multiple of 1/12. All 20 rows would in general not give one.
     scaled = 12.0 * model.search_score
     assert abs(scaled - round(scaled)) < 1e-12
 
 
 def test_svm_repartition_with_one_trial_draws_the_static_partition() -> None:
-    """One repartitioned trial equals the static search, and a seed repeats repartitions.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The search draws the trial values first and then one partition per trial. With one
-    trial, both choices draw the same single partition from the same generator state.
-    With three trials, the same seed draws the same three partitions again.
-
-    Regression: Prevent a change of the documented draw order, or a repartitioned search
-    that does not repeat with its seed.
-    """
+    """One repartitioned trial equals the static search, and a seed repeats repartitions."""
     designs, labels = _overlapping_labels()
+    # The search draws the trial values first and then one partition per trial.
     repartition = SvmKFoldValidation(repartition=True)
     static = train_svm_classifier(designs, labels, hyperparameter_trials=1)
     single = train_svm_classifier(
@@ -644,18 +348,7 @@ def test_svm_repartition_with_one_trial_draws_the_static_partition() -> None:
 
 
 def _search_with(validation: object) -> SklearnSvmClassifier:
-    """Run a two-trial search on four rows with a caller validation value.
-
-    Parameters
-    ----------
-    validation : object
-        Value passed as ``search_validation``.
-
-    Returns
-    -------
-    SklearnSvmClassifier
-        The fitted classifier; the invalid cases raise before.
-    """
+    """Run a two-trial search on four rows with a caller validation value."""
     designs = np.array([[0.0], [0.1], [0.9], [1.0]])
     labels = np.array([False, False, True, True])
     return train_svm_classifier(
@@ -675,6 +368,7 @@ def _search_with(validation: object) -> SklearnSvmClassifier:
         (lambda: SvmHoldoutValidation(True), TypeError, "fraction"),
         (lambda: SvmKFoldValidation(repartition=1), TypeError, "repartition must be bool"),  # type: ignore[arg-type]
         (lambda: SvmPartitionValidation(np.array([0.0, 1.0])), ValueError, "nonnegative"),
+        # An unsigned fold above the int64 maximum would wrap to a negative stored value.
         (
             lambda: SvmPartitionValidation(np.array([0, 2**63, 0, 2**63], dtype=np.uint64)),
             ValueError,
@@ -696,11 +390,13 @@ def _search_with(validation: object) -> SklearnSvmClassifier:
             ValueError,
             "at least two folds",
         ),
+        # With labels F, F, T, T, fold 0 leaves only True rows in its training part.
         (
             lambda: _search_with(SvmPartitionValidation(np.array([0, 0, 1, 1]))),
             ValueError,
             "both labels in every training part",
         ),
+        # The periodic trainer refits on more rows, so it rejects a partition when built.
         (
             lambda: PeriodicSearchSvmTrainer(
                 search_validation=SvmPartitionValidation(np.array([0, 1, 0, 1]))
@@ -728,59 +424,13 @@ def _search_with(validation: object) -> SklearnSvmClassifier:
 def test_svm_search_validation_rejects_invalid_partitions(
     make_invalid: Callable[[], object], error: type[Exception], message: str
 ) -> None:
-    """Invalid validation records and supplied partitions raise before any SVC fit.
-
-    Parameters
-    ----------
-    make_invalid : Callable[[], object]
-        Builds the invalid record or runs the search with it.
-    error : type[Exception]
-        Expected exception type.
-    message : str
-        Pattern of the expected message.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The records check their fields at construction. The search checks a supplied
-    partition against the four training rows before the first fit. With the labels
-    ``F, F, T, T``, the folds ``[0, 0, 1, 1]`` leave only True rows in the training part
-    of fold 0. The periodic trainer refits on more rows after every round, so it rejects
-    a supplied partition when it is built, before any evaluation. An unsigned fold number
-    above the ``int64`` maximum would wrap to a negative value in the stored ``int64``
-    copy, so the record rejects it.
-
-    Regression: Prevent an invalid partition from reaching the fits, an unsigned fold
-    number from being stored as a negative value, or the active route from accepting a
-    partition that fails after expensive evaluations.
-    """
+    """Invalid validation records and partitions raise before any fit or evaluation."""
     with pytest.raises(error, match=message):
         make_invalid()
 
 
 def test_periodic_search_trainer_forwards_the_search_validation() -> None:
-    """The periodic trainer with a holdout selects the pair of the holdout search.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    With ``search_interval=1``, every two-class fit searches. The trainer and the direct
-    call use the same seed, trials, and holdout, so they select the same pair. For these
-    labels, the holdout pair differs from the five-fold pair, so the comparison shows that
-    the trainer used the holdout.
-
-    Regression: Prevent the active route from ignoring the search validation.
-    """
+    """The periodic trainer uses its search validation, here a holdout."""
     designs, labels = _overlapping_labels()
     holdout = SvmHoldoutValidation(0.25)
     trainer = PeriodicSearchSvmTrainer(
@@ -794,23 +444,12 @@ def test_periodic_search_trainer_forwards_the_search_validation() -> None:
     assert isinstance(trained, SklearnSvmClassifier)
     pair = (trained.box_constraint, trained.kernel_scale, trained.search_score)
     assert pair == (direct.box_constraint, direct.kernel_scale, direct.search_score)
+    # For these labels the five-fold pair differs, so the trainer must have used the holdout.
     assert pair != (five_fold.box_constraint, five_fold.kernel_scale, five_fold.search_score)
 
 
 def test_fitted_svm_returns_no_labels_for_an_empty_query() -> None:
-    """A valid empty query gives an empty label vector.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent a fitted classifier from returning labels for an empty query.
-    """
+    """An empty query gives an empty label vector."""
     classifier = train_svm_classifier([[0.0], [1.0]], [False, True])
     assert classifier.predict(np.empty((0, 1))).labels.shape == (0,)
 
@@ -823,54 +462,17 @@ class ScriptedEstimator:
     labels: FloatArray
 
     def decision_function(self, samples: FloatArray) -> FloatArray:
-        """Return the fixed scores.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Standardized query designs; ignored.
-
-        Returns
-        -------
-        FloatArray
-            ``scores``.
-        """
+        """Return the fixed scores."""
         return self.scores
 
     def predict(self, samples: FloatArray) -> FloatArray:
-        """Return the fixed labels.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Standardized query designs; ignored.
-
-        Returns
-        -------
-        FloatArray
-            ``labels``.
-        """
+        """Return the fixed labels."""
         return self.labels
 
 
 def test_two_class_svm_reports_misaligned_scores_with_the_alignment_message() -> None:
-    """Two scores for one query raise the label-alignment error from both query methods.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: The score-only refactor checked the score count before the labels, so
-    ``predict`` reported ``"classification_batch must match query rows"`` instead of its
-    earlier alignment message.
-
-    The estimator gives one valid label per query, so the label and score counts differ.
-    """
+    """Misaligned scores raise the label-alignment error from both query methods."""
+    # One valid label but two scores; checking scores first gave the batch-size message.
     estimator = ScriptedEstimator(np.ones(2), np.ones(1))
     classifier = SklearnSvmClassifier(estimator, np.array([[0.0], [1.0]]), np.array([False, True]))
     for query_method in (classifier.predict, classifier.decision_function):
@@ -879,22 +481,8 @@ def test_two_class_svm_reports_misaligned_scores_with_the_alignment_message() ->
 
 
 def test_svm_decision_function_does_not_read_the_estimator_labels() -> None:
-    """Invalid estimator labels make ``predict`` fail but leave the scores available.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: ``decision_function`` again called the estimator ``predict`` and validated
-    labels that a score does not use, or ``predict`` stopped validating them.
-
-    The estimator returns the label 7, which is not binary, and the finite score 0.25.
-    """
+    """Invalid estimator labels make ``predict`` fail but leave the scores available."""
+    # The label 7 is not binary; the score 0.25 is finite.
     estimator = ScriptedEstimator(np.array([0.25]), np.array([7.0]))
     classifier = SklearnSvmClassifier(estimator, np.array([[0.0], [1.0]]), np.array([False, True]))
     query = np.array([[0.5]])
@@ -907,85 +495,28 @@ def test_svm_decision_function_does_not_read_the_estimator_labels() -> None:
 def test_svm_training_rejects_missing_and_nonbinary_labels(
     labels: list[int | float] | list[int],
 ) -> None:
-    """Unknown labels cannot silently become true-class observations.
-
-    Parameters
-    ----------
-    labels : list[int | float] | list[int]
-        Case value: ``[0, np.nan, 1]``, ``[-1, 1, 1]``, ``[0, 2, 1]``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent missing or nonbinary training labels from becoming true observations.
-    """
+    """Missing or nonbinary training labels raise instead of becoming True labels."""
     with pytest.raises(ValueError, match="labels"):
         train_svm_classifier(np.array([[0.0], [0.5], [1.0]]), np.asarray(labels))
 
 
 def test_classification_batch_validation_rejects_misaligned_rows() -> None:
-    """One classification for two queries is rejected.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent misaligned classifier result rows from passing the consumer boundary.
-    """
+    """One classification for two queries raises."""
     with pytest.raises(ValueError, match="classification_batch"):
         validate_classification_batch(ClassificationPrediction([True], [0.0]), 2)
 
 
 def test_classifier_truth_keeps_negative_infinity_neutral_for_upper_only_bounds() -> None:
-    """A negative-infinity response satisfies an upper-only requirement.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Adding a finite lower bound rejects that response through the inclusive lower comparison.
-
-    Regression: Prevent negative-infinity truth from losing neutral upper-only requirement
-    semantics.
-    """
+    """A negative-infinity response satisfies an upper-only requirement."""
     measures = np.array([[-np.inf], [0.2], [1.2]])
     assert_array_equal(classify_designs(measures, -np.inf, 1.0), [True, True, False])
+    # A finite lower bound rejects -inf through the inclusive lower comparison.
     assert_array_equal(classify_designs(measures, 0.0, 1.0), [False, True, False])
 
 
 @pytest.mark.parametrize("bound", [-np.inf, np.nan])
 def test_classifier_truth_rejects_positive_infinity_when_bounds_are_disabled(bound: float) -> None:
-    """A physical rejection signal never becomes a true label through disabled bounds.
-
-    Parameters
-    ----------
-    bound : float
-        Case value: ``-np.inf``, ``np.nan``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent positive-infinity rejection signals from passing when response bounds are
-    disabled.
-    """
+    """A positive-infinity rejection signal stays False when the bounds are disabled."""
     upper = np.inf if bound == -np.inf else np.nan
     labels = classify_designs(np.array([[-np.inf], [0.0], [np.inf]]), bound, upper)
     assert_array_equal(labels, [True, True, False])
@@ -995,41 +526,13 @@ def test_classifier_truth_rejects_positive_infinity_when_bounds_are_disabled(bou
 def test_classifier_truth_rejects_nan_or_malformed_measure_arrays(
     measures: list[list[float]] | list[list[list[float]]] | list[list[str]],
 ) -> None:
-    """Signed-infinity support does not accept missing or malformed physical truth.
-
-    Parameters
-    ----------
-    measures : list[list[float]] | list[list[list[float]]] | list[list[str]]
-        Case value: ``[[np.nan]]``, ``[[[0.0]]]``, ``[['invalid']]``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent not a number (NaN) or malformed physical measures from becoming
-    classification labels.
-    """
+    """Not-a-number (NaN) or malformed measures raise instead of becoming labels."""
     with pytest.raises(ValueError, match="measures"):
         classify_designs(np.asarray(measures))
 
 
 def test_svm_trainer_receives_options_and_iterations_trace_mapping_channels() -> None:
-    """The injected trainer receives both option mappings; records keep every mapping output.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent classifier options or iteration mapping measures from being dropped.
-    """
+    """The trainer receives both option mappings, and records keep every mapping output."""
     observed_options: list[tuple[object, object]] = []
 
     def trainer(
@@ -1038,40 +541,12 @@ def test_svm_trainer_receives_options_and_iterations_trace_mapping_channels() ->
         two_options: Mapping[str, object] | None,
         one_options: Mapping[str, object] | None,
     ) -> BoundaryClassifier:
-        """Record both classifier option mappings and copy the observed designs and labels.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-        labels : BoolArray
-            Boolean observation labels aligned with the design rows.
-        two_options : Mapping[str, object] | None
-            Optional two-class classifier settings accepted by the trainer protocol.
-        one_options : Mapping[str, object] | None
-            Optional one-class classifier settings accepted by the trainer protocol.
-
-        Returns
-        -------
-        BoundaryClassifier
-            Controlled classifier retaining copies of the supplied designs and Boolean labels.
-        """
+        """Record both option mappings and return a ``BoundaryClassifier``."""
         observed_options.append((two_options, one_options))
         return BoundaryClassifier(designs.copy(), labels.copy())
 
     def mapping(designs: FloatArray) -> MappingResult:
-        """Return performance x, feasibility 1 - x, and the evaluated coordinate metadata.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        MappingResult
-            Performance x, feasibility 1 - x, and the evaluated coordinate metadata.
-        """
+        """Return performance x, feasibility 1 - x, and the evaluated designs as metadata."""
         return MappingResult(designs[:, :1], 1.0 - designs[:, :1], {"designs": designs.tolist()})
 
     result = train_svm_active(
@@ -1100,19 +575,7 @@ def test_svm_trainer_receives_options_and_iterations_trace_mapping_channels() ->
 
 
 def test_svm_options_reject_zero_new_samples_per_iteration() -> None:
-    """Each classifier round must request at least one new design.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent classifier rounds from accepting a zero new-sample request.
-    """
+    """A zero new-sample count per round raises."""
     with pytest.raises(ValueError, match="number_new_samples"):
         SvmActiveLearningOptions(number_new_samples_per_iteration=0)
 
@@ -1120,30 +583,7 @@ def test_svm_options_reject_zero_new_samples_per_iteration() -> None:
 def test_svm_records_the_retry_and_the_unified_empty_round_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A round without a novel design records the retry pool, the stop warning, and its times.
-
-    Parameters
-    ----------
-    caplog : pytest.LogCaptureFixture
-        Pytest fixture that captures emitted logging records and restores its logging changes.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Both initial rows are the design 0.2, so the run evaluates one distinct initial design.
-    Every candidate of the first pool and of the retry pool is the known design 0.2, so round 1
-    finds nothing, evaluates nothing, and stops the run. The retry pool holds
-    ``max(2, min(10 * 2, 2_000_000, 67_108_864 // (3 * 1 + 8))) = 20`` rows. A measured stage
-    time depends on the machine, so the pattern ``seconds`` checks only its number form. The
-    skipped evaluation and fitting stages report exactly 0.
-
-    Regression: Prevent lost retry progress, a stop warning whose text differs from the other
-    learners, or a lost round summary for an empty round.
-    """
+    """A round without a novel design logs the retry pool, the stop warning, and its times."""
     caplog.set_level(logging.INFO, logger="designoptpy.surrogate.classification")
     result = train_svm_active(
         lambda designs: designs[:, :1],
@@ -1154,12 +594,15 @@ def test_svm_records_the_retry_and_the_unified_empty_round_warning(
         number_initial_evaluations=2,
         classifier_trainer=fit_boundary_classifier,
         candidate_count=2,
+        # Every initial and pool row is the known design 0.2, so round 1 finds nothing.
         initial_sampling_function=lambda box, count, rng: np.full((count, 1), 0.2),
         sampling_function=lambda box, count, rng: np.full((count, 1), 0.2),
         rng=np.random.default_rng(4),
     )
     assert result.stop_reason == "no-novel-designs"
     records = [r for r in caplog.records if r.name == "designoptpy.surrogate.classification"]
+    # Stage times depend on the machine, so only their number form is checked.
+    # The skipped evaluation and fitting stages report exactly 0.
     seconds = r"[0-9.e+-]+"
     expected = [
         (logging.INFO, r"Performing initial sampling\.\.\."),
@@ -1171,6 +614,7 @@ def test_svm_records_the_retry_and_the_unified_empty_round_warning(
         (logging.INFO, r"Starting iteration 1\.\.\."),
         (
             logging.INFO,
+            # The retry pool has max(2, min(10 * 2, 2_000_000, 67_108_864 // 11)) = 20 rows.
             r"No new unique samples to evaluate in iteration 1\. "
             r"Trying a candidate pool of 20 rows\.\.\.",
         ),
@@ -1191,23 +635,7 @@ def test_svm_records_the_retry_and_the_unified_empty_round_warning(
 def test_completion_log_reports_actual_budget_limited_round(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Completion evidence includes an actual round count and stable stop token.
-
-    Parameters
-    ----------
-    caplog : pytest.LogCaptureFixture
-        Pytest fixture that captures emitted logging records and restores its logging changes.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent budget-limited completion logs from reporting requested rather than
-    completed rounds.
-    """
+    """The completion log reports completed rounds and the budget stop token."""
     caplog.set_level(logging.INFO, logger="designoptpy.surrogate.classification")
     result = train_svm_active(
         lambda x: x,
@@ -1229,64 +657,21 @@ def test_completion_log_reports_actual_budget_limited_round(
 
 
 def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model() -> None:
-    """Resuming accepts the same scalar limits; metrics-only history need not copy a model.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent scalar multioutput limits or metrics-only history from forcing a resumed
-    model copy.
-    """
+    """Resuming broadcasts scalar limits, and metrics-only history does not copy the model."""
     fitted = train_svm_classifier(np.array([[0.0], [1.0]]), np.array([True, False]))
 
     class LiveClassifier:
-        """Forward fitted classifier predictions but reject copying to model live external
-        resources.
-        """
+        """Forward predictions of a fitted classifier and refuse to be copied."""
 
         design_samples = fitted.design_samples
         labels = fitted.labels
 
         def predict(self, designs: np.ndarray) -> ClassificationPrediction:
-            """Delegate prediction to the previously fitted classifier without copying its live
-            state.
-
-            Parameters
-            ----------
-            designs : np.ndarray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            ClassificationPrediction
-                ``fitted.predict(designs)``.
-            """
+            """Return the prediction of the fitted classifier."""
             return fitted.predict(designs)
 
         def __deepcopy__(self, memo: dict[int, object]) -> Never:
-            """Raise TypeError when a workflow attempts to copy the simulated live classifier.
-
-            Parameters
-            ----------
-            memo : dict[int, object]
-                Deep-copy identity table; the deliberate copy-failure fixture does not inspect it.
-
-            Returns
-            -------
-            Never
-                Does not return. Raises TypeError when invoked.
-
-            Raises
-            ------
-            TypeError
-                The deliberate failure occurs whenever this callback is invoked.
-            """
+            """Raise TypeError to simulate live external resources."""
             raise TypeError("live resources")
 
     result = train_svm_active(
@@ -1309,42 +694,13 @@ def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model(
 
 @pytest.mark.parametrize("retry", [False, True])
 def test_classifier_query_boundary_precedes_expensive_evaluation(retry: bool) -> None:
-    """Both standard and retry prediction batches reject missing result rows.
-
-    Parameters
-    ----------
-    retry : bool
-        Case value: ``False``, ``True``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent malformed standard or retry prediction batches from reaching physical
-    evaluation.
-    """
+    """Standard and retry prediction batches with missing rows raise before evaluation."""
 
     class MalformedClassifier(BoundaryClassifier):
-        """Return a truncated prediction batch until the controlled small-batch retry is
-        permitted.
-        """
+        """Return a truncated prediction batch for the selected query batch."""
 
         def predict(self, designs: np.ndarray) -> ClassificationPrediction:
-            """Violate the selected query batch while keeping the other valid.
-
-            Parameters
-            ----------
-            designs : np.ndarray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            ClassificationPrediction
-                Boolean labels and signed decision scores, with one entry per query row.
-            """
+            """Drop one row from the selected query batch."""
             rows = designs.shape[0]
             if not retry or rows > 2:
                 rows -= 1
@@ -1377,27 +733,8 @@ def test_classifier_query_boundary_precedes_expensive_evaluation(retry: bool) ->
 def test_resume_requires_the_predicate_of_the_earlier_labels(
     predicate: ClassificationPredicate | None,
 ) -> None:
-    """A resumed run without the same labeling rule fails before sampling or evaluation.
-
-    Parameters
-    ----------
-    predicate : ClassificationPredicate | None
-        Earlier labeling rule: missing, changed-measures, changed-limit, or incompatible-width
-        cases.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The current rule is "performance <= 0" with one output. A missing predicate, different measures,
-    another limit, or limits that cannot broadcast to a common width fail.
-
-    Regression: Prevent resumed classifiers from combining labels produced by different
-    feasibility predicates.
-    """
+    """A resume without the same labeling rule raises before sampling or evaluation."""
+    # The current rule is performance <= 0 with one output.
     with pytest.raises(ValueError, match="resume_predicate"):
         train_svm_active(
             forbidden,
@@ -1412,22 +749,7 @@ def test_resume_requires_the_predicate_of_the_earlier_labels(
 
 
 def test_resume_accepts_a_matching_predicate_and_returns_the_current_one() -> None:
-    """not a number (NaN) means no limit, and a scalar limit equals a vector of the same values.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The result predicate holds the normalized rule, ready for the next resume.
-
-    Regression: Prevent equivalent scalar, vector, and disabled limits from rejecting a valid
-    classifier resume.
-    """
+    """NaN, scalar, and vector limits of the same rule resume and return the normalized rule."""
     result = train_svm_active(
         lambda designs: designs[:, :1],
         UNIT_BOX,
@@ -1439,51 +761,22 @@ def test_resume_accepts_a_matching_predicate_and_returns_the_current_one() -> No
         iterations=0,
     )
     assert result.predicate is not None
+    # The result holds the normalized rule, ready for the next resume.
     assert result.predicate.matches(AT_MOST_ZERO)
     assert_allclose(result.predicate.lower_limits, [-np.inf])
 
 
 @pytest.mark.parametrize("iterations", [0, 1])
 def test_classifier_resume_accepts_history_outside_narrower_proposal_box(iterations: int) -> None:
-    """Retain old labels while a narrow proposal box bounds new physical observations.
-
-    Parameters
-    ----------
-    iterations : int
-        Case value: ``0``, ``1``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Proposal bounds preserve the response limits that define historical labels. The ledger starts
-    from the retained training rows 0 and 1, outside the new box. Zero iterations check passive
-    resume. One iteration checks new bounded evaluation.
-
-    Regression: Prevent narrower proposal bounds from discarding valid historical classifier
-    observations.
-    """
+    """A narrower proposal box keeps old labels outside it and bounds new evaluations."""
     evaluated: list[np.ndarray] = []
 
     def measure(designs: np.ndarray) -> np.ndarray:
-        """Record new designs and return an analytic signed response.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        np.ndarray
-            ``designs[:, :1] - 0.5``.
-        """
+        """Record new designs and return the signed response x - 0.5."""
         evaluated.extend(designs.copy())
         return designs[:, :1] - 0.5
 
+    # The rows 0 and 1 lie outside the new box; the unchanged limits keep their labels valid.
     result = train_svm_active(
         measure,
         Box([0.25], [0.75]),
@@ -1510,23 +803,8 @@ def test_classifier_resume_accepts_history_outside_narrower_proposal_box(iterati
 
 
 def test_classifier_resume_rejects_new_candidates_outside_narrower_box() -> None:
-    """Reject exterior new designs before they can provide labels.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Broad-domain labels stay valid because the feasibility rule is unchanged. The sampler must still
-    obey the current proposal box.
-
-    Regression: Prevent retained broad history from permitting new exterior classifier
-    observations.
-    """
+    """New candidates outside a narrower proposal box raise before evaluation."""
+    # Old labels stay valid, but new samples must obey the current proposal box.
     with pytest.raises(ValueError, match="out-of-bounds"):
         train_svm_active(
             forbidden,
@@ -1543,23 +821,7 @@ def test_classifier_resume_rejects_new_candidates_outside_narrower_box() -> None
 
 @pytest.mark.parametrize("initial", [False, True])
 def test_repeat_control_preserves_multiple_observations_at_one_coordinate(initial: bool) -> None:
-    """Enabled repeats retain both same-coordinate observations and their different labels.
-
-    Parameters
-    ----------
-    initial : bool
-        Case value: ``False``, ``True``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent repeat-enabled learning from collapsing distinct noisy labels at one
-    coordinate.
-    """
+    """Enabled repeats keep two observations and their different labels at one coordinate."""
     result = train_svm_active(
         lambda designs: np.array([[-0.1], [0.1]]),
         UNIT_BOX,
@@ -1583,43 +845,10 @@ def test_repeat_control_preserves_multiple_observations_at_one_coordinate(initia
 
 
 def test_duplicate_retry_pool_is_ten_times_the_candidate_count_and_finds_a_novel_design() -> None:
-    """A retry draws ten times the candidate count and can recover a novel design.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    With C candidates per round and d design variables, the retry pool has
-    max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8)))) rows. C = 2 and
-    d = 1 give 20 rows.
-
-    Regression: Prevent duplicate retry from using an undersized pool or missing an available
-    novel design.
-    """
+    """A retry draws ten times the candidate count and can find a novel design."""
 
     def sample(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
-        """Offer a novel row only in a pool larger than the standard request.
-
-        Parameters
-        ----------
-        box : Box
-            Finite closed design bounds with matching lower and upper coordinate widths.
-        count : int
-            Requested number of rows; positive unless the case explicitly checks an empty or invalid
-            count.
-        rng : np.random.Generator
-            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-
-        Returns
-        -------
-        np.ndarray
-            ``designs``.
-        """
+        """Offer a novel row only in a pool larger than the standard request."""
         designs = np.full((count, 1), 0.5)
         if count > 2:
             designs[-1] = 0.6
@@ -1638,26 +867,15 @@ def test_duplicate_retry_pool_is_ten_times_the_candidate_count_and_finds_a_novel
         iterations=1,
     )
     assert result.iterations[0].used_duplicate_retry
+    # The pool has max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8)))) rows.
+    # C = 2 candidates and d = 1 design variable give 20 rows.
     assert result.iterations[0].candidate_designs.shape == (20, 1)
     assert_allclose(result.iterations[0].evaluated_designs, [[0.6]], atol=1e-12)
     assert result.evaluated_rows == 1
 
 
 def test_svm_duplicate_retry_leaves_known_rows_unevaluated() -> None:
-    """A duplicate retry that finds only known rows evaluates no design and stops the run.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent an exhausted duplicate retry from evaluating known rows or continuing
-    learning.
-    """
+    """A retry that finds only known rows evaluates nothing and stops the run."""
     result = train_svm_active(
         forbidden,
         UNIT_BOX,
@@ -1678,35 +896,11 @@ def test_svm_duplicate_retry_leaves_known_rows_unevaluated() -> None:
 
 
 def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
-    """Known best-scoring designs are removed before truncating the new-candidate batch.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent batch truncation from discarding novel candidates behind known best-scoring
-    rows.
-    """
+    """Known best-scoring designs are removed before the new-candidate batch is truncated."""
     evaluated: list[np.ndarray] = []
 
     def measure(x: np.ndarray) -> np.ndarray:
-        """Record physical designs and return their first coordinate as one output.
-
-        Parameters
-        ----------
-        x : np.ndarray
-            Finite real design matrix, with one row per observation or query.
-
-        Returns
-        -------
-        np.ndarray
-            ``x[:, :1]``.
-        """
+        """Record physical designs and return their first coordinate as one output."""
         evaluated.append(x.copy())
         return x[:, :1]
 
@@ -1730,19 +924,7 @@ def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
 
 
 def test_classifier_limits_must_broadcast_to_the_initial_measure_width() -> None:
-    """Three limit pairs cannot label a two-output response, so no classifier is trained.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent incompatible limit widths from reaching classifier training.
-    """
+    """Limits that do not broadcast to the measure width raise before training."""
     with pytest.raises(ValueError, match="limits"):
         train_svm_active(
             lambda designs: np.column_stack((designs[:, 0], designs[:, 0])),
@@ -1762,40 +944,10 @@ def test_classifier_limits_must_broadcast_to_the_initial_measure_width() -> None
 def test_svm_physical_truth_preserves_requirement_signals_and_fits_boolean_labels(
     initial: bool, choice: str
 ) -> None:
-    """Initialization and later observations classify selected signals and retain both groups.
-
-    Parameters
-    ----------
-    initial : bool
-        Case value: ``False``, ``True``.
-    choice : str
-        Case value: ``'performance'``, ``'physical-feasibility'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent signed-infinity physical signals from being lost or fitted as numeric
-    responses instead of Boolean labels.
-    """
+    """Signed-infinity signals stay in the records, and the classifier fits Boolean labels."""
 
     def truth(designs: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict[str, str]]:
-        """Return one inactive, one finite, and one rejected selected response.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        tuple[np.ndarray, np.ndarray, dict[str, str]]
-            ``(other, signals, {'source': 'physical-truth'})``, using the controlled values
-            described above.
-        """
+        """Return one inactive, one finite, and one rejected selected response."""
         signals = np.where(designs < 0.4, -np.inf, np.where(designs > 0.6, np.inf, 0.0))
         other = designs.copy()
         if choice == "performance":
@@ -1839,37 +991,10 @@ def test_svm_physical_truth_preserves_requirement_signals_and_fits_boolean_label
 
 @pytest.mark.parametrize("choice", ["performance", "physical-feasibility"])
 def test_unselected_positive_infinity_does_not_change_classifier_labels(choice: str) -> None:
-    """Only selected response requirements determine the classifier's physical-truth labels.
-
-    Parameters
-    ----------
-    choice : str
-        Case value: ``'performance'``, ``'physical-feasibility'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent unselected positive-infinity measures from changing the classifier's labels.
-    """
+    """Positive infinity in the unselected measures does not change the labels."""
 
     def truth(designs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return finite selected responses and unselected rejection signals.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        tuple[np.ndarray, np.ndarray]
-            ``(np.full_like(designs, np.inf), np.zeros_like(designs))``, using the controlled values
-            described above.
-        """
+        """Return finite selected responses and unselected rejection signals."""
         if choice == "performance":
             return np.zeros_like(designs), np.full_like(designs, np.inf)
         return np.full_like(designs, np.inf), np.zeros_like(designs)
@@ -1890,23 +1015,7 @@ def test_unselected_positive_infinity_does_not_change_classifier_labels(choice: 
 
 @pytest.mark.parametrize("initial", [False, True])
 def test_svm_nan_truth_still_fails_before_training(initial: bool) -> None:
-    """Initialization and update fitting reject not a number (NaN) instead of inventing a false
-    label.
-
-    Parameters
-    ----------
-    initial : bool
-        Case value: ``False``, ``True``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent NaN initialization or update truth from reaching classifier fitting.
-    """
+    """NaN truth at initialization or update raises instead of becoming a False label."""
     with pytest.raises(ValueError, match="performance"):
         train_svm_active(
             lambda designs: np.full_like(designs, np.nan),
@@ -1928,47 +1037,10 @@ def test_svm_nan_truth_still_fails_before_training(initial: bool) -> None:
 
 @pytest.mark.parametrize("retain_trace", [True, False])
 def test_svm_trainer_counts_requested_rounds_also_without_a_trace(retain_trace: bool) -> None:
-    """``proposal_rounds`` counts every round that drew a pool, with or without a trace.
-
-    Parameters
-    ----------
-    retain_trace : bool
-        Whether the round records are kept.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The initial designs are ``0.2`` and ``0.8``. With repeated evaluations allowed, each of
-    two rounds evaluates a design, so both count and both complete. When the pool and the
-    retry pool hold only the initial designs, round 1 has no novel design: it drew its pools,
-    so it counts once (the retry pool adds no round), but it completes nothing and stops the
-    run. With ``max_evaluations=2`` the initial evaluations use the budget, so no round starts.
-
-    Regression: the counter skips the empty round, counts the retry pool as a round, counts a
-    budget-prevented round, or depends on trace retention.
-    """
+    """``proposal_rounds`` counts every round that drew a pool, also without a trace."""
 
     def known_rows(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
-        """Return the initial designs ``0.2`` and ``0.8`` repeated to ``count`` rows.
-
-        Parameters
-        ----------
-        box : Box
-            Design bounds; unused.
-        count : int
-            Requested number of rows.
-        rng : numpy.random.Generator
-            Random generator; unused.
-
-        Returns
-        -------
-        FloatArray
-            ``count`` rows that alternate between ``0.2`` and ``0.8``.
-        """
+        """Return the initial designs 0.2 and 0.8 repeated to ``count`` rows."""
         return np.resize(np.array([[0.2], [0.8]]), (count, 1))
 
     settings: dict[str, object] = {
@@ -1981,10 +1053,14 @@ def test_svm_trainer_counts_requested_rounds_also_without_a_trace(retain_trace: 
         "rng": 6,
     }
     mapping = lambda designs: designs[:, :1]  # noqa: E731
+    # With repeats, each of two rounds evaluates a design, so both count and complete.
     two_rounds = train_svm_active(
         mapping, UNIT_BOX, 0.5, 1.0, iterations=2, allow_repeated_evaluations=True, **settings
     )
+    # Without repeats, round 1 draws only known rows: it counts once, also with its retry
+    # pool, but completes nothing.
     empty_round = train_svm_active(mapping, UNIT_BOX, 0.5, 1.0, iterations=2, **settings)
+    # The two initial evaluations use the whole budget, so no round starts.
     no_round = train_svm_active(
         mapping, UNIT_BOX, 0.5, 1.0, iterations=2, max_evaluations=2, **settings
     )

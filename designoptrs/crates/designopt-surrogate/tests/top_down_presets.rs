@@ -1,4 +1,4 @@
-//! Behavior checks for the top-down model-type presets: names, matched pairs, and one scheduled round.
+//! Top-down model-type presets: names, matched model and selector pairs, and one scheduled round.
 
 use designopt_core::{DesignBox, DistanceMetric, Result};
 use designopt_surrogate::*;
@@ -6,11 +6,7 @@ use ndarray::{Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// The two preset names round trip under the choice-name rule, so letter-case and `_` variants name a preset, and
-/// short forms are rejected.
-///
-/// Regression: an alias is accepted, or a name is spelled differently from the DesignOptPy `model_type` value,
-/// so the same preset name behaves differently across interfaces.
+/// The preset names round trip under the choice-name rule with the DesignOptPy spelling, and aliases are rejected.
 #[test]
 fn top_down_model_type_names_follow_the_choice_name_rule() {
     for (model_type, name) in [
@@ -31,9 +27,6 @@ fn top_down_model_type_names_follow_the_choice_name_rule() {
 }
 
 /// Each preset returns the model of its family with the selector of the same family and default settings.
-///
-/// Regression: a preset selects the model or the sampler of the other family, or changes the default
-/// trial count, exploration factor, or pool settings.
 #[test]
 fn top_down_presets_pair_each_model_with_its_selectors() {
     let model = TopDownModelType::Gaussian.default_model();
@@ -73,12 +66,6 @@ fn top_down_presets_pair_each_model_with_its_selectors() {
 }
 
 /// One combined-limit round of each preset evaluates one design and records the evidence of its own sampler.
-///
-/// The response is `y = x` on `[0, 1]` with limits `[0.2, 0.6]`. Round 1 is not a split round of the default
-/// cadence three, so it issues one combined-limit request.
-///
-/// Regression: the selector dispatch calls the wrong sampler, or the model forwarding breaks the fit, the
-/// prediction, the update, or the snapshot of the preset model.
 #[test]
 fn top_down_presets_run_one_round_with_their_sampler_evidence() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -90,6 +77,7 @@ fn top_down_presets_run_one_round_with_their_sampler_evidence() {
             TopDownModelType::Gaussian => model_type.default_selector(),
             TopDownModelType::PointPrediction => TopDownSelector::regional_pool(Some(64)),
         };
+        // Round 1 is not a split round of the default cadence three, so it issues one combined-limit request.
         let mut strategy =
             ScheduledTopDownStrategy::new(ResponseLimits::broadcast(0.2, 0.6, 1).unwrap());
         strategy.limit_selector = Some(&mut limit);

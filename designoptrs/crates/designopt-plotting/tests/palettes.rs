@@ -57,11 +57,7 @@ fn table(case: &Value) -> &'static [PaletteColor] {
     }
 }
 
-/// The stored tables equal the DesignOptPy tables: for IBM, Okabe-Ito, and every Tol palette, the
-/// color names (or no names) and the rows, compared as `byte / 255` with the stored floats.
-///
-/// Fixture: `G190-palette-tables.json`. Tolerance: exact; the floats read back bit for bit.
-/// Regression: a mistyped channel, a missing row, or a wrong name in a copied table.
+/// The stored palette tables equal the DesignOptPy tables bit for bit.
 #[test]
 fn palette_tables_match_the_reference_vector() {
     let vector = reference_vector("G190-palette-tables.json");
@@ -95,14 +91,7 @@ fn palette_tables_match_the_reference_vector() {
     }
 }
 
-/// Each selection of the vector file gives the DesignOptPy rows, or an input error where
-/// DesignOptPy raises `ValueError`: request order and repetitions, ASCII case-insensitive names,
-/// cyclic Tol indices of both signs, bounded IBM indices, and names on unnamed Tol palettes.
-///
-/// Fixture: `G190-palette-selection.json`; integers become `ColorChoice::Index`, strings
-/// `ColorChoice::Name`, and `null` selects every color. Tolerance: exact.
-/// Regression: wrong cyclic arithmetic for negative Tol indices, case-sensitive names,
-/// out-of-range indices accepted, or names accepted by unnamed palettes.
+/// Every palette selection of the vector file gives the DesignOptPy rows or input error.
 #[test]
 fn palette_selection_matches_the_reference_vector() {
     let vector = reference_vector("G190-palette-selection.json");
@@ -143,11 +132,7 @@ fn palette_selection_matches_the_reference_vector() {
     }
 }
 
-/// Every Tol palette name reads back to its palette under the choice-name rule, and no alias applies.
-///
-/// Fixture: `TolPalette::ALL`, plus `"BRIGHT"` and `"Discrete_Rainbow"`, which name `bright` and
-/// `discrete-rainbow`, and the near miss `"discreterainbow"`.
-/// Regression: a shared palette name that differs from DesignOptPy.
+/// Every Tol palette name reads back under the choice-name rule, without aliases.
 #[test]
 fn tol_palette_names_round_trip() {
     for palette in TolPalette::ALL {

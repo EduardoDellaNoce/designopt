@@ -4,35 +4,84 @@
 """Compare solution spaces for the cross-section and the material of each bar of a truss.
 
 Each bar of the truss is a hollow circular tube, called a tube here. Its outer radius ``r``, its
-wall thickness ``t``, and its Young's modulus ``E`` are design variables. A material table
-relates the modulus to the density and the yield strength, so a design that changes ``E``
-also changes the mass and the strength of its bar. The node positions are fixed.
+wall thickness ``t``, and its Young's modulus ``E`` are design variables. Young's modulus
+relates the elastic axial stress to the strain. A material table relates the modulus to the
+density and the yield strength, so a design that changes ``E`` also changes the mass and the
+strength of its bar. The node positions are fixed.
 
 :func:`run` compares a box solution space with two component solution spaces, one with planar
-trimming and one with corner removal. A component is the group of design variables of one
-bar, so each bar gets its own region. The study runs one case for each number of variables per
+trimming and one with corner removal. A component is the group of design variables of one bar,
+so each bar gets its own region. The study runs one case for each number of variables per
 element (three: ``r, t, E``; two: ``t, E`` with a fixed radius) and each sample count per
 iteration. Each case runs the three methods from the same random numbers and checks each
 returned region with independent designs drawn inside the region. The lesson: component
 regions can be much larger than the box, because the variables of one bar do not restrict the
 variables of another bar, and the price is a longer search.
 
-A design is good when the tip displacement in the load direction lies within 10 percent of the
-displacement of the initial truss (the middle of every interval). It is physically feasible
-when every wall is thinner than its radius and the truss has an equilibrium. A valid design is
-good and physically feasible. Mass, stress ratios, and buckling ratios have no limit; they stay
-diagnostics, so a region does not certify the structural requirements.
+Model. A tube with outer radius ``r`` and wall thickness ``t`` has the area
+``A = pi (r**2 - (r - t)**2)`` and the second moment of area ``I = pi (r**4 - (r - t)**4) / 4``.
+:func:`designoptpy.truss.evaluate_truss_bar_properties_movable_nodes` solves the linear
+equilibrium of the pin-jointed truss. It returns the tip displacement in the load direction (m),
+the mass ``sum(density * A * L)`` (kg), one stress ratio ``|sigma| / sigma_y`` per bar, and one
+Euler buckling ratio ``max(N, 0) / (pi**2 E I / L**2)`` per bar, with ``N`` the compression
+force. Physical feasibility holds one section deficit ``t - r`` per bar (positive when the wall
+is thicker than the radius, ``+inf`` when a value is not positive) and the structural-rejection
+column (``+inf`` when the truss has no equilibrium). With two variables per element, a
+fixed-variable mapping (:class:`designoptpy.core.mapping.FixedVariableMapping`) restores the
+fixed radius of each bar before the model call.
 
-After each case, the run prints the normalized measure of each method and one line per method
-with the termination reason and the validation purity. It plots the material relations and the
-truss first and, after the sample counts of one variable count, the normalized measure and the
-search time of each method against the sample count. These are the summary figures.
+Material table. :func:`material_relation` gives the density and the yield strength of a bar by
+linear interpolation in the table sorted by modulus. The moduli span the table, so every design
+lies inside it. Interpolation does not establish that intermediate materials exist: a modulus
+between steel and titanium is a mathematical blend, not a material.
 
-The default study has 2 variable counts and 5 sample counts (100 to 500) of the 12-bar spatial
-truss, so it holds 10 cases with 200 iterations per phase. It is a very long run, the longest
-example; the README of the examples gives its cost relative to the other examples. A fast first
-run with the small settings of :data:`FAST_FIRST_RUN` is a reduced configuration: the 2-bar
-planar truss with 50 and 100 samples and 10 iterations per phase, four cases in all::
+Requirement. The initial design is the middle of every interval. Its tip displacement ``d0``
+sets the limits: a design is good when
+``displacement_lower_factor * d0 <= d <= displacement_upper_factor * d0``. A design is
+physically feasible when no wall is thicker than its radius and the truss has an equilibrium. A
+valid design is good and physically feasible. The two variable counts share the initial design,
+because the fixed radius is the middle of the bounds.
+
+Methods. A box solution space gives one interval per variable. A component solution space is a
+Cartesian product of one region per bar: each bar may take any value in its own region,
+whatever the other bars take. Planar trimming cuts each component region with planes; corner
+removal removes axis-aligned corners. Component regions can exceed the box, because a box must
+hold every combination of its intervals, while the regions of a component space only need to
+hold every combination of their own component values. Before each method, a new search
+generator starts from the same seed, so all methods of one case start from the same random
+numbers. This technique is called common random numbers.
+
+Normalized measure. The normalized measure divides the returned measure by the volume of the
+design space, so cases of different dimensions compare directly. The measure of a component
+solution space is the product of the component measures. Each component estimates its measure
+with its own seed, so the estimates are independent and their product has no bias from
+correlated estimates. The ratio is computed in logarithms, so a design-space volume above the
+double range still gives a finite ratio.
+
+Validation. Each returned region is checked with designs drawn inside it by
+:func:`designoptpy.sso.estimate_solution_space_purity`. A box is sampled uniformly. A component
+region is drawn one bar at a time, uniformly in the sampling box of the bar's region, and only
+the draws inside the region are kept. This technique is called rejection sampling. The draws
+are therefore uniform in the region, so the empirical purity estimates the fraction of the
+region volume that holds valid designs. Its 95 percent Wilson score interval describes the
+uncertainty of a finite sample. Every method starts a new validation generator from the same
+validation seed, so every method sees the same validation stream.
+
+Limits. Mass, stress ratios, and buckling ratios have no limit. They stay diagnostics, so a
+region does not certify the strength of its designs. Neither a large measure nor a finite
+sample proves that every design of a region is valid. A component region that the proposals
+cannot fill within the batch limit of the sampler reports validation draw count 0 and an
+unavailable purity. A search with zero iterations reports an unavailable measure.
+
+Run the example. After each case, :func:`run` prints the normalized measure of each method and
+one line per method with the termination reason and the validation purity. It plots the
+material relations and the truss first and, after the sample counts of one variable count, the
+normalized measure and the search time of each method against the sample count. These are the
+summary figures.
+
+The default study is a very long run, the longest example; the README of the examples gives its
+cost relative to the other examples. A fast first run with the small settings of
+:data:`FAST_FIRST_RUN` is a reduced configuration with a smaller truss and smaller budgets::
 
     from examples.application_examples.truss_bar_property_solution_spaces import (
         FAST_FIRST_RUN,
@@ -45,14 +94,14 @@ planar truss with 50 and 100 samples and 10 iterations per phase, four cases in 
 By default, :func:`run` records the study in a new
 ``RESULTS/truss_bar_property_solution_spaces/<timestamp>`` folder below the current folder: the
 console output, ``Summary.csv``, ``Results.json`` with the settings and the values of every case
-and method, the summary figures, and the figures of each case, all figures in PNG. The figures
-of each case are closed as soon as they are saved. After the run folder closes, the function
-shows the summary figures and waits until the user closes their windows. ``results_folder=None``
-writes no file, ``show_figures=False`` opens no window, and ``keep_figures=True`` keeps the
-summary figures open after the call. Direct execution runs the default study with these
-defaults. ``python truss_bar_property_solution_spaces.py --fast-first-run`` runs the small
-study, and ``--no-save`` and ``--no-show`` turn off the run folder and the windows. Importing
-the module runs no search.
+and method, the summary figures, and the figures of each case, all figures in PNG. After the run
+folder closes, the function shows the summary figures and waits until the user closes their
+windows. ``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
+``keep_figures=True`` keeps the summary figures open after the call. Direct execution runs the
+default study with these defaults.
+``python truss_bar_property_solution_spaces.py --fast-first-run`` runs the small study, and
+``--no-save`` and ``--no-show`` turn off the run folder and the windows. Importing the module
+runs no search.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision (metres, newtons,
 pascals, kilograms per cubic metre), as for the truss tube models.
@@ -182,14 +231,13 @@ _ELEMENT_LABELS: Final[dict[int, tuple[str, ...]]] = {
 class BarPropertySettings(TypedDict, total=False):
     """Name the study keywords of :func:`run`.
 
-    Each key is a keyword of :func:`run`, with the same meaning. A typed dictionary declares the
-    value type of each key, so ``**settings`` passes type-checked keywords. The study record
-    :class:`BarPropertyStudy` stores every key after the defaults are applied: the material
-    table in modulus order, the catalogue values of ``maximum_iterations_per_phase``,
-    ``growth_rate``, and ``trimming_passes`` where the keyword was ``None``, the resolved
-    ``validation_seed``, the parsed ``requirement_space``, and the resolved ``case_figures``.
-    The output keywords ``results_folder``, ``show_figures``, and ``keep_figures`` are not keys;
-    the record holds their effect in ``run_folder`` and ``figures``.
+    Each key is a keyword of :func:`run`, with the same meaning, so ``**settings`` passes
+    type-checked keywords. :class:`BarPropertyStudy` stores every key after the defaults are
+    applied: the material table in modulus order, the catalogue values of
+    ``maximum_iterations_per_phase``, ``growth_rate``, and ``trimming_passes`` where the keyword
+    was ``None``, the resolved ``validation_seed``, the parsed ``requirement_space``, and the
+    resolved ``case_figures``. The output keywords ``results_folder``, ``show_figures``, and
+    ``keep_figures`` are not keys; the record holds their effect in ``run_folder`` and ``figures``.
     """
 
     topology: BarPropertyTrussStudyName
@@ -245,17 +293,17 @@ class BarPropertySearch(ImmutableArrayRecord):
     options : BoxSsoOptions or ComponentSsoOptions
         Options of the search, so a reader can repeat it.
     normalized_measure : float or None
-        Returned measure divided by the volume of the design space, in ``[0, 1]``. ``None``
-        when the search completed no iteration or reported no final measure.
+        Returned measure divided by the volume of the design space, in ``[0, 1]``. ``None`` when
+        the search completed no iteration or reported no finite final measure.
     search_seconds : float
-        Nonnegative wall-clock time of the search alone, in seconds; the validation is
-        excluded. It depends on the computer and its load, so compare it only with the other
-        methods of the study.
+        Nonnegative wall-clock time of the search alone, in seconds; the validation is excluded.
+        It depends on the computer and its load, so compare it only with the other methods of the
+        study.
     validation : SolutionSpacePurityEstimate or None
-        Independent validation evidence of the returned region: the draw counts, the drawn
-        designs and their labels, the empirical purity, and its 95 percent Wilson interval.
-        ``None`` when :func:`run` received ``validation_samples=0``. The purity and its
-        interval are ``None`` when a component region could not be filled with draws.
+        Independent validation of the returned region: the draw counts, the drawn designs and
+        their labels, the empirical purity, and its 95 percent Wilson interval. ``None`` when
+        :func:`run` received ``validation_samples=0``. The purity and its interval are ``None``
+        when a component region could not be filled with draws.
     """
 
     method: SolutionSpaceMethod
@@ -270,9 +318,8 @@ class BarPropertySearch(ImmutableArrayRecord):
 class BarPropertyCase(ImmutableArrayRecord):
     """Store one case of the study: one variable count per element and one sample count.
 
-    The record replaces a snapshot of the model: the catalogue record of the study, the
-    material table, ``fixed_radius``, the layout, and the limits rebuild the model without a
-    run folder.
+    The catalogue record of the study, the material table, ``fixed_radius``, the layout, and the
+    limits rebuild the model, so the record holds no model snapshot.
 
     Attributes
     ----------
@@ -286,11 +333,11 @@ class BarPropertyCase(ImmutableArrayRecord):
         Outer radius of every bar in metres with two variables per element (the middle of the
         radius bounds), else ``None``.
     initial_design : FloatArray
-        Middle of every interval, shape ``(n_variables,)``, in the column order of the
-        layout: ``[r0, t0, E0, r1, ...]`` or ``[t0, E0, t1, ...]``.
+        Middle of every interval, shape ``(n_variables,)``, in the column order of the layout:
+        ``[r0, t0, E0, r1, ...]`` or ``[t0, E0, t1, ...]``.
     initial_performance : FloatArray
-        Performance row of the initial design: tip displacement (m), mass (kg), one stress
-        ratio per bar, then one Euler buckling ratio per bar.
+        Performance row of the initial design: tip displacement (m), mass (kg), one stress ratio
+        per bar, then one Euler buckling ratio per bar.
     design_space : Box
         Bounds of every design variable.
     component_layout : ComponentLayout
@@ -322,9 +369,9 @@ class BarPropertyStudy(ImmutableArrayRecord):
     Attributes
     ----------
     settings : BarPropertySettings
-        Every study keyword of :func:`run` after the defaults (see
-        :class:`BarPropertySettings`). ``case_figures`` is True only when the figures of each
-        case were saved, and the sequences are tuples.
+        Every study keyword of :func:`run` after the defaults (see :class:`BarPropertySettings`).
+        The sequences are tuples. ``case_figures`` is True only when the figures of each case were
+        saved.
     run_folder : pathlib.Path or None
         Folder of the written files, or ``None`` when ``results_folder`` was ``None``.
     elapsed_seconds : float
@@ -337,10 +384,9 @@ class BarPropertyStudy(ImmutableArrayRecord):
     cases : tuple of BarPropertyCase
         One record per case, ordered by ``variables_per_element``, then by ``sample_counts``.
     figures : tuple of matplotlib.figure.Figure
-        Summary figures kept open after the study; empty when ``keep_figures`` is False. They
-        are pyplot figures: pyplot keeps them registered until
-        ``matplotlib.pyplot.close(figure)``, and ``matplotlib.pyplot.show()`` displays them. The
-        figures of each case are never kept; the study saves them and closes them at once.
+        Summary figures kept open after the study; empty when ``keep_figures`` is False. Pyplot
+        keeps them registered until ``matplotlib.pyplot.close(figure)``, and
+        ``matplotlib.pyplot.show()`` displays them. The figures of each case are never kept.
     """
 
     settings: BarPropertySettings = field(metadata={"immutable": "opaque"})
@@ -386,18 +432,16 @@ def run(
 ) -> BarPropertyStudy:
     """Compare box, planar-trimming, and corner-removal solution spaces of tube bar properties.
 
-    For each value of ``variables_per_element``, then each value of ``sample_counts``, the
-    function runs one case: the three methods from the same random numbers, each followed by a
-    validation of the returned region with ``validation_samples`` independent draws. After each
-    case, it prints the case line and one summary line per method. It plots the material
-    relations and the truss first; after the sample counts of one variable count, it plots the
-    normalized measure and the search time of each method against the sample count. With a run
-    folder and ``case_figures``, it also saves the figures of each case: the regions of each
-    bar, the metric figures of each method, and their comparison. After the run folder closes,
-    it shows the summary figures (``show_figures``) and then keeps them open
-    (``keep_figures``) or closes them. When no file, no window, and no returned record uses a
-    figure, the function plots none. The defaults are the full study. ``run(**FAST_FIRST_RUN)``
-    runs the small settings of :data:`FAST_FIRST_RUN`; any other keyword can still be changed.
+    For each value of ``variables_per_element``, then each value of ``sample_counts``, the function
+    runs one case: the three methods from the same random numbers, each followed by a validation of
+    the returned region with ``validation_samples`` independent draws. After each case, it prints
+    the case line and one summary line per method. It plots the material relations and the truss
+    first; after the sample counts of one variable count, it plots the normalized measure and the
+    search time of each method against the sample count. With a run folder and ``case_figures``, it
+    also saves the figures of each case: the regions of each bar, the metric figures of each
+    method, and their comparison. When no file, no window, and no returned record uses a figure,
+    the function plots none. ``run(**FAST_FIRST_RUN)`` runs the small settings of
+    :data:`FAST_FIRST_RUN`; any other keyword can still be changed.
 
     Parameters
     ----------
@@ -405,31 +449,28 @@ def run(
         Fixed-node truss of :func:`designoptpy.truss.bar_property_truss_study`, one of
         ``BAR_PROPERTY_TRUSS_STUDY_NAMES``. The load is 60 kN; lengths are in metres.
     material_youngs_modulus : sequence of float, default=(200e9, 70e9, 116e9, 45e9)
-        Positive finite Young's moduli of the material table, in pascals, in any order but
-        without a repeated value. Young's modulus relates the elastic axial stress to the
-        strain. The defaults are steel, aluminium, titanium, and magnesium.
+        Positive finite Young's moduli of the material table, in pascals, in any order but without
+        a repeated value. The defaults are steel, aluminium, titanium, and magnesium.
     material_density : sequence of float, default=(7850.0, 2700.0, 4500.0, 1740.0)
         Positive finite density of each table entry, in kilograms per cubic metre.
     material_yield_strength : sequence of float, default=(250e6, 110e6, 1200e6, 200e6)
-        Positive finite yield strength of each table entry, in pascals. The three sequences
-        have the same length, at least two.
+        Positive finite yield strength of each table entry, in pascals. The three sequences have
+        the same length, at least two.
     radius_bounds : tuple of float, default=(0.02, 0.2)
-        Positive finite lower and upper outer radius of every tube, in metres, lower below
-        upper.
+        Positive finite lower and upper outer radius of every tube, in metres, lower below upper.
     thickness_bounds : tuple of float, default=(0.002, 0.02)
         Positive finite lower and upper wall thickness of every tube, in metres, lower below
         upper.
     displacement_lower_factor : float, default=0.9
-        Finite nonnegative lower limit of the tip displacement, as a fraction of the
-        displacement ``d0`` of the initial design.
+        Finite nonnegative lower limit of the tip displacement, as a fraction of the displacement
+        ``d0`` of the initial design.
     displacement_upper_factor : float, default=1.1
         Finite positive upper limit as a fraction of ``d0``, at least
         ``displacement_lower_factor``. Reversed factors would admit no design.
     requirement_space : RequirementSpace or str, default="Omega1"
         Rule of :class:`designoptpy.core.RequirementSpace` that decides which designs a search
-        accepts and which it counts as useful. ``"Omega1"`` accepts only valid designs (good
-        and physically feasible); ``"Omega0"``, ``"Omega2"``, and ``"Omega3"`` are the other
-        rules.
+        accepts and which it counts as useful. ``"Omega1"`` accepts only valid designs;
+        ``"Omega0"``, ``"Omega2"``, and ``"Omega3"`` are the other rules.
     variables_per_element : sequence of {2, 3}, default=(3, 2)
         Nonempty selection without repeats; one block of cases per value, in the given order.
         ``3`` makes ``r, t, E`` of every bar free; ``2`` fixes every radius at the middle of
@@ -455,7 +496,8 @@ def run(
         Fraction in ``[0, 1]`` of the gap to the kept designs that a component trim keeps.
     measure_estimation_factor : int, default=2
         Positive sample factor of the measure estimate of a candidate region: the estimate uses
-        this many rows per definition row.
+        this many rows per definition row. The library default is 10; a smaller factor is faster
+        and gives noisier estimates.
     validation_samples : int, default=1000
         Nonnegative number of independent designs drawn inside each final region to check it.
         ``0`` skips the check, and every ``validation`` is ``None``.
@@ -465,30 +507,29 @@ def run(
     seed : int, default=4
         Seed of the search generator of every method, in ``[0, 2**32)``.
     case_figures : bool, default=True
-        Save the figures of each case in the subfolder
-        ``VariablesPerElement-<k>/Sample-<count>`` of the run folder: one region figure per
-        bar, the metric figures of each method, and their comparison. Each figure is closed as
-        soon as it is saved, so it is never shown or kept. Without a run folder, they are not
-        plotted. False saves only the summary figures.
+        Save the figures of each case in the subfolder ``VariablesPerElement-<k>/Sample-<count>``
+        of the run folder: one region figure per bar, the metric figures of each method, and their
+        comparison. Each figure is closed as soon as it is saved, so it is never shown or kept.
+        Without a run folder, they are not plotted. False saves only the summary figures.
     logging_level : int, str, or None, default="debug"
         Lowest severity of the progress records that each search writes (see
-        :class:`designoptpy.sso.BoxSsoOptions`). ``"debug"`` writes every record: the label
-        counts and the purity and measure of each iteration. ``None`` or ``"off"`` writes none.
-        The records reach the console and the console log only when the caller configures
-        logging; direct execution of this module shows every record.
+        :class:`designoptpy.sso.BoxSsoOptions`). ``"debug"`` writes every record: the label counts
+        and the purity and measure of each iteration. ``None`` or ``"off"`` writes none. The
+        records reach the console and the console log only when the caller configures logging;
+        direct execution of this module shows every record.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped ``truss_bar_property_solution_spaces`` run folder. A
-        relative path is relative to the current folder. The run folder records the console
-        output, the figures in PNG, ``Summary.csv`` with one row per method and case, and last
+        Parent of a new timestamped ``truss_bar_property_solution_spaces`` run folder. A relative
+        path is relative to the current folder. The run folder records the console output, the
+        figures in PNG, ``Summary.csv`` with one row per method and case, and last
         ``Results.json`` with the settings and the values of every case and method (no regions,
         designs, or figures). The console prints the run folder first. ``None`` writes no file.
     show_figures : bool, default=True
-        Show the summary figures after the run folder closes. Without ``keep_figures``, the
-        call waits until the user closes the windows and then closes the figures.
+        Show the summary figures after the run folder closes. Without ``keep_figures``, the call
+        waits until the user closes the windows and then closes the figures.
     keep_figures : bool, default=False
         Keep the summary figures open after the call and return them in
-        :attr:`BarPropertyStudy.figures`. With ``show_figures``, the windows open without
-        waiting. Without ``show_figures``, nothing is displayed until the caller calls
+        :attr:`BarPropertyStudy.figures`. With ``show_figures``, the windows open without waiting.
+        Without ``show_figures``, nothing is displayed until the caller calls
         ``matplotlib.pyplot.show()``.
 
     Returns
@@ -500,90 +541,29 @@ def run(
     Raises
     ------
     ValueError
-        If a setting is outside its domain, for example a material table with a repeated
-        modulus. The check runs before the run folder opens, so an invalid call writes no file.
+        If a setting is outside its domain, for example a material table with a repeated modulus.
+        The check runs before the run folder opens, so an invalid call writes no file.
     TypeError
         If ``case_figures``, ``show_figures``, or ``keep_figures`` is not a Boolean, or
         ``requirement_space`` is neither a member nor text.
 
     Notes
     -----
-    Model. A tube with outer radius ``r`` and wall thickness ``t`` has the area
-    ``A = pi (r**2 - (r - t)**2)`` and the second moment of area
-    ``I = pi (r**4 - (r - t)**4) / 4``. The model
-    :func:`designoptpy.truss.evaluate_truss_bar_properties_movable_nodes`
-    solves the linear equilibrium of the pin-jointed truss and returns the tip displacement in
-    the load direction (m), the mass ``sum(density * A * L)`` (kg), one stress ratio
-    ``|sigma| / sigma_y`` per bar, and one Euler buckling ratio ``max(N, 0) / (pi**2 E I / L**2)``
-    per bar, with ``N`` the compression force. Physical feasibility holds one section deficit
-    ``t - r`` per bar (positive when the wall is thicker than the radius, ``+inf`` when a value
-    is not positive) and the structural-rejection column (``+inf`` when the truss has no
-    equilibrium). With two variables per element, a fixed-variable mapping
-    (:class:`designoptpy.core.mapping.FixedVariableMapping`) restores the fixed radius of each
-    bar before the model call.
+    The searches use selected policies, not calibrated optima: uniform random sampling, fixed
+    iteration counts in both phases, adaptive growth with the library target accepted fraction
+    0.7, no leanness, trimming in the order "score ascending, then descending", and the catalogue
+    trimming passes. The component methods draw each component inside its own candidate region,
+    use padding rows between the two limits and the advanced shape construction in both phases,
+    and trim in normalized variables with ``trimming_slack``. Corner removal runs its exact
+    redundancy proof at every 20th update that adds cuts (library default 10), which does less
+    work and can return other regions.
 
-    Material table. The density and the yield strength of a bar are linear interpolations in
-    the table sorted by modulus (``numpy.interp``, NaN outside the table). The moduli span the
-    table, so every design lies inside it. Interpolation does not establish that intermediate
-    materials exist: a modulus between steel and titanium is a mathematical blend, not a
-    material.
-
-    Requirement. The initial design is the middle of every interval. Its tip displacement
-    ``d0`` sets the limits: a design is good when
-    ``displacement_lower_factor * d0 <= d <= displacement_upper_factor * d0``. The two variable
-    counts share the initial design, because the fixed radius is the middle of the bounds.
-
-    Methods. A box solution space gives one interval per variable. A component solution space
-    is a Cartesian product of one region per bar: each bar may take any value in its own region,
-    whatever the other bars take. Planar trimming cuts each component region with planes;
-    corner removal removes axis-aligned corners. Before each method, a new search generator
-    starts from ``seed``, so all methods of one case start from the same random numbers. This
-    technique is called common random numbers. Component regions can exceed the box, because a
-    box must hold every combination of its intervals, while the regions of a component space
-    only need to hold every combination of their own component values.
-
-    Selected policies. These settings are selected policies, not calibrated optima: uniform
-    random sampling, fixed iteration counts in both phases, adaptive growth with the library
-    target accepted fraction 0.7, no leanness, trimming in the order "score ascending, then
-    descending", and the catalogue trimming passes. Component methods: each component is drawn
-    inside its own candidate region, padding rows between the two limits, the advanced shape
-    construction in both phases, trimming in normalized variables with ``trimming_slack``, and
-    measure estimates with ``measure_estimation_factor`` rows per definition row. Corner
-    removal runs its exact redundancy proof at every 20th update that adds cuts (library
-    default 10).
-
-    Normalized measure. The normalized measure divides the returned measure by the volume of
-    the design space, so cases of different dimensions compare directly. The measure of a
-    component solution space is the product of the component measures. Each component
-    estimates its measure with its own seed, so the estimates are independent and their product
-    has no bias from correlated estimates. The ratio is computed in logarithms, so a
-    design-space volume above the double range (two variables per element of the 38-bar and
-    39-bar trusses, about ``1e367``) still gives a finite ratio. The search time excludes the
-    validation.
-
-    Validation. For each method, the function draws ``validation_samples`` designs inside the
-    returned region with :func:`designoptpy.sso.estimate_solution_space_purity` and evaluates
-    them. A box is sampled uniformly. A component region is drawn one bar at a time, uniformly
-    in the sampling box of the bar's region, and only the draws inside the region are kept.
-    This technique is called rejection sampling. The draws are therefore uniform in the region,
-    so the empirical purity estimates the fraction of the region volume that holds valid
-    designs. Its 95 percent Wilson score interval describes the uncertainty of a finite sample.
-    Every method starts a new validation generator from the same validation seed, so every
-    method sees the same validation stream.
-
-    Limits. Stresses, buckling ratios, and mass are diagnostics without limits, so a region
-    does not certify the strength of its designs. A finite sample does not prove that every
-    design of a region is valid. A component region that 1,000 batches of proposals cannot fill
-    reports validation draw count 0 and an unavailable purity. A search with zero iterations
-    reports an unavailable measure. The default study is a very long run; on the default
-    12-bar spatial truss, each case runs three searches of 200 iterations per phase with up to
-    500 samples.
-
-    Output. While the run folder is open, it captures the console output of the whole process.
-    The function therefore shows the summary figures only after the run folder closes. The
-    figures of each case are saved and closed one case at a time. The function draws with
-    pyplot interactive mode off and restores the previous mode after the run folder closes. A
-    call that fails closes the summary figures that it created before the error propagates.
+    While the run folder is open, it captures the console output of the whole process. The
+    function therefore shows the summary figures only after the run folder closes. The figures of
+    each case are saved and closed one case at a time. Pyplot interactive mode displays a figure
+    when it is created, so the function draws with interactive mode off and restores the previous
+    mode after the run folder closes. A call that fails closes the summary figures that it created
+    before the error propagates.
     """
 
     started = time.perf_counter()
@@ -729,9 +709,9 @@ def run(
 def material_relation(modulus: FloatArray, *, moduli: FloatArray, values: FloatArray) -> FloatArray:
     """Return a material property of each modulus by linear interpolation in a material table.
 
-    The study passes this function, with the table bound by ``functools.partial``, as the
-    density and as the yield strength of the tube model: a material property becomes a
-    function of Young's modulus.
+    The study binds the table with ``functools.partial`` and passes this function as the density
+    and as the yield strength of the tube model, so a material property becomes a function of
+    Young's modulus.
 
     Parameters
     ----------
@@ -750,10 +730,8 @@ def material_relation(modulus: FloatArray, *, moduli: FloatArray, values: FloatA
 
     Notes
     -----
-    Linear interpolation (``numpy.interp``) joins the table entries with straight lines. It
-    does not establish that intermediate materials exist; a value between two entries is a
-    mathematical blend of two materials. NaN outside the table makes the tube model reject or
-    raise, so an extrapolated material never enters a result silently.
+    NaN outside the table makes the tube model reject or raise, so an extrapolated material never
+    enters a result silently.
     """
     return np.asarray(
         np.interp(modulus, moduli, values, left=np.nan, right=np.nan), dtype=np.float64
@@ -766,9 +744,8 @@ def plot_sample_count_study(
     """Plot the normalized measure and the search time of each method against the sample count.
 
     The function creates two pyplot figures for the cases of one variable count: the final
-    normalized measure of each method against the sample count on a logarithmic vertical axis,
-    and the search time of each method against the sample count on a linear axis. It writes no
-    file.
+    normalized measure of each method on a logarithmic vertical axis, and the search time of each
+    method on a linear axis. It writes no file.
 
     Parameters
     ----------
@@ -785,11 +762,9 @@ def plot_sample_count_study(
 
     Notes
     -----
-    Each method has its color and marker of the module (box neutral grey with crosses, planar
-    trimming purple with circles, corner removal cyan with diamonds). An unavailable measure is
-    not drawn, and a measure of zero does not appear on the logarithmic axis. With two or more
-    sample counts, the horizontal axis spans exactly the sample counts. The search times depend
-    on the computer and its load, so read them as ratios between the methods.
+    An unavailable measure is not drawn, and a measure of zero does not appear on the logarithmic
+    axis. The search times depend on the computer and its load, so read them as ratios between
+    the methods.
     """
 
     variable_count = cases[0].variables_per_element
@@ -870,15 +845,9 @@ def _checked_settings(
 ) -> tuple[BarPropertySettings, BarPropertyTrussStudy]:
     """Check every keyword of :func:`run` except ``results_folder`` and resolve the defaults.
 
-    Parameters
-    ----------
-    topology, material_youngs_modulus, material_density, material_yield_strength,
-    radius_bounds, thickness_bounds, displacement_lower_factor, displacement_upper_factor,
-    requirement_space, variables_per_element, sample_counts, maximum_iterations_per_phase,
-    growth_rate, trimming_passes, maximum_growth_factor, minimum_padding, maximum_padding,
-    trimming_slack, measure_estimation_factor, validation_samples, validation_seed, seed,
-    case_figures, logging_level, show_figures, keep_figures
-        Keywords of :func:`run`, with the domains that its documentation states.
+    The keywords have the domains that :func:`run` states. A Boolean is rejected as an integer,
+    although Python treats ``True`` as 1. The search options check ``logging_level`` when the
+    first search starts.
 
     Returns
     -------
@@ -896,49 +865,16 @@ def _checked_settings(
         If a value is outside its domain.
     TypeError
         If a Boolean keyword is not a Boolean, or ``requirement_space`` has the wrong kind.
-
-    Notes
-    -----
-    A Boolean is rejected as an integer, although Python treats ``True`` as 1. The search
-    options check the logging level when the first search starts.
     """
 
     def count(name: str, value: object, minimum: int) -> int:
-        """Return an integer of at least ``minimum``.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        value : object
-            Value to check.
-        minimum : int
-            Smallest allowed value.
-
-        Returns
-        -------
-        int
-            The value as a Python integer.
-        """
+        """Return ``value`` as a Python integer of at least ``minimum``."""
         if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
             raise ValueError(f"{name} must be an integer of at least {minimum}")
         return int(value)
 
     def seed_value(name: str, value: object) -> int:
-        """Return an integer seed in ``[0, 2**32)``.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        value : object
-            Value to check.
-
-        Returns
-        -------
-        int
-            The seed as a Python integer.
-        """
+        """Return ``value`` as a Python integer seed in ``[0, 2**32)``."""
         if (
             isinstance(value, bool)
             or not isinstance(value, (int, np.integer))
@@ -948,24 +884,7 @@ def _checked_settings(
         return int(value)
 
     def finite(name: str, value: object, *, minimum: float = 0.0, positive: bool = False) -> float:
-        """Return a finite real number of at least ``minimum`` (above it with ``positive``).
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        value : object
-            Value to check.
-        minimum : float, default=0.0
-            Smallest allowed value.
-        positive : bool, default=False
-            Require a value above ``minimum`` instead of at least ``minimum``.
-
-        Returns
-        -------
-        float
-            The value as a Python float.
-        """
+        """Return a finite Python float of at least ``minimum``, or above it with ``positive``."""
         if (
             isinstance(value, bool)
             or not isinstance(value, (int, float, np.integer, np.floating))
@@ -978,20 +897,7 @@ def _checked_settings(
         return float(value)
 
     def bounds(name: str, values: tuple[float, float]) -> tuple[float, float]:
-        """Return two positive finite numbers with the lower one below the upper one.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        values : tuple of float
-            Values to check.
-
-        Returns
-        -------
-        tuple of float
-            The lower and the upper value as Python floats.
-        """
+        """Return two positive finite Python floats, the lower one below the upper one."""
         checked = np.asarray(values, dtype=np.float64)
         if (
             checked.shape != (2,)
@@ -1116,8 +1022,9 @@ def _run_case(
     """Compare the three methods for one variable count per element and one sample count.
 
     The function builds the tube model, the requirement limits from the initial design, and the
-    options of the three methods. It then runs box, planar trimming, and corner removal from
-    the same random numbers and validates each returned region.
+    options of the three methods with the selected policies of :func:`run` (see its Notes). It
+    then runs box, planar trimming, and corner removal from the same random numbers and validates
+    each returned region.
 
     Parameters
     ----------
@@ -1136,11 +1043,6 @@ def _run_case(
     -------
     BarPropertyCase
         The configuration, the limits, and the three method records of the case.
-
-    Notes
-    -----
-    The selected policies of :func:`run` (Notes) are set here. Neither a large measure nor
-    complete acceptance of the validation draws certifies the entire region.
     """
 
     # Step 1: the material relations. Density and yield strength are functions of the modulus,
@@ -1340,14 +1242,14 @@ def _normalized_measure(
     Returns
     -------
     float or None
-        The ratio in ``[0, 1]``, or ``None`` when the search completed no iteration, reported
-        no final measure, or reported a measure that is not finite.
+        The ratio in ``[0, 1]``, or ``None`` when the search completed no iteration, reported no
+        final measure, or reported a measure that is not finite. A measure of zero gives zero.
 
     Notes
     -----
-    The ratio is ``exp(log(measure) - sum(log(widths)))``. The logarithms keep it finite when
-    the volume of the design space exceeds the double range, as with two variables per element
-    of the largest trusses. A measure of zero gives zero.
+    The ratio is ``exp(log(measure) - sum(log(widths)))``. The logarithms keep it finite when the
+    volume of the design space exceeds the double range, as with two variables per element of the
+    38-bar and 39-bar trusses (about ``1e367``).
     """
     measure = result.final_measure
     if len(result.iterations) == 0 or measure is None or not math.isfinite(measure):
@@ -1359,20 +1261,7 @@ def _normalized_measure(
 
 
 def _combined_sampling_box(regions: Sequence[CandidateRegion], layout: ComponentLayout) -> Box:
-    """Join the sampling box of each component region into one full-design box.
-
-    Parameters
-    ----------
-    regions : sequence of CandidateRegion
-        One region per component, in layout order.
-    layout : ComponentLayout
-        Design columns of each component.
-
-    Returns
-    -------
-    Box
-        Full-design box whose columns of each component are that region's sampling box.
-    """
+    """Join the sampling box of each component region into one full-design box."""
     lower = np.empty(layout.dimension)
     upper = np.empty(layout.dimension)
     for region, indices in zip(regions, layout.indices, strict=True):
@@ -1384,36 +1273,14 @@ def _combined_sampling_box(regions: Sequence[CandidateRegion], layout: Component
 def _print_case(case: BarPropertyCase) -> None:
     """Print the case line and one summary line per method of one case.
 
-    Parameters
-    ----------
-    case : BarPropertyCase
-        Case record of :func:`run`.
-
-    Returns
-    -------
-    None
-        No return value. The case line holds the normalized measure of each method (three
-        significant digits, or ``unavailable``). Each method line holds the method, its
-        normalized measure, its termination reason, and, with validation, the valid draws, the
-        empirical purity, and its 95 percent Wilson interval. A region that could not be
-        sampled prints its validation as unavailable.
+    The case line holds the normalized measure of each method (three significant digits, or
+    ``unavailable``). Each method line holds the method, its normalized measure, its termination
+    reason, and, with validation, the valid draws, the empirical purity, and its 95 percent Wilson
+    interval. A region that could not be sampled prints its validation as unavailable.
     """
 
     def measure_text(value: float | None, digits: int) -> str:
-        """Return a measure with ``digits`` significant digits, or ``unavailable``.
-
-        Parameters
-        ----------
-        value : float or None
-            Normalized measure.
-        digits : int
-            Positive number of significant digits.
-
-        Returns
-        -------
-        str
-            The formatted text.
-        """
+        """Return a measure with ``digits`` significant digits, or ``unavailable`` for ``None``."""
         return "unavailable" if value is None else f"{value:.{digits}g}"
 
     measures = {search.method: search.normalized_measure for search in case.methods}
@@ -1449,6 +1316,9 @@ def _plot_material_figures(
 ) -> list[tuple[Figure, str]]:
     """Plot the density and the yield strength of the material table against the modulus.
 
+    The lines join the table entries, so each line is exactly the linear relation that the model
+    uses inside the table.
+
     Parameters
     ----------
     moduli : FloatArray
@@ -1461,11 +1331,6 @@ def _plot_material_figures(
     list of tuple
         ``(figure, stem)`` pairs of the pyplot figures ``MaterialDensity`` and
         ``MaterialYieldStrength``.
-
-    Notes
-    -----
-    The lines join the table entries. The model interpolates linearly between them, so each
-    line is exactly the relation that the model uses inside the table.
     """
     figures: list[tuple[Figure, str]] = []
     try:
@@ -1491,16 +1356,11 @@ def _plot_material_figures(
 def _plot_truss_figure(study: BarPropertyTrussStudy) -> Figure:
     """Plot the truss with its bar numbers, the support wall, and the load.
 
-    Parameters
-    ----------
-    study : BarPropertyTrussStudy
-        Catalogue record of the truss.
-
     Returns
     -------
     matplotlib.figure.Figure
-        Pyplot figure with two-dimensional axes for a planar truss and three-dimensional axes
-        for a spatial truss. The axes are hidden.
+        Pyplot figure with two-dimensional axes for a planar truss and three-dimensional axes for
+        a spatial truss. The axes are hidden.
     """
     with plt.rc_context(figure_style()):
         figure = plt.figure()
@@ -1524,10 +1384,12 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
     """Save the regions of each bar, the metric figures of each method, and their comparison.
 
     The function draws one figure per bar with the box, the planar-trimming region, and the
-    corner-removal region of that bar in the bar's own variables. It then draws the metric
-    figures of each method and the comparison figures of the three methods. It saves every
-    figure in ``folder`` (the metric figures in ``ResultsBox``, ``ResultsPlanarTrimming``,
-    ``ResultsCornerRemoval``, and ``ResultsComparison``) and releases it at once.
+    corner-removal region of that bar in the bar's own variables. It then draws the metric figures
+    of each method and the comparison figures of the three methods. It saves every figure in
+    ``folder`` (the metric figures in ``ResultsBox``, ``ResultsPlanarTrimming``,
+    ``ResultsCornerRemoval``, and ``ResultsComparison``) and releases it at once, so no figure
+    stays open. The metric and comparison figures are skipped when any method ran no iteration,
+    because such a run has no history.
 
     Parameters
     ----------
@@ -1536,20 +1398,14 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
     folder : pathlib.Path
         Existing folder of the figure files.
 
-    Returns
-    -------
-    None
-        No return value. No figure stays open.
-
     Notes
     -----
-    A component solution space is a Cartesian product of the bar regions, so each region is
-    drawn in its own variables without a slice through the other bars. The region drawings
-    classify a grid (step 0.01 of each interval in two dimensions, 0.05 in three), so they are
-    sampled displays and certify nothing. In three dimensions, the surface of a region is a
-    mesh of many small triangles (a marching-tetrahedra surface). The surfaces therefore have
-    no edge lines, so they stay translucent. A run without iterations has no history, so the
-    metric and comparison figures are skipped when any method ran no iteration.
+    A component solution space is a Cartesian product of the bar regions, so each region is drawn
+    in its own variables without a slice through the other bars. The region drawings classify a
+    grid (step 0.01 of each interval in two dimensions, 0.05 in three), so they are sampled
+    displays and certify nothing. In three dimensions, the surface of a region is a mesh of many
+    small triangles (a marching-tetrahedra surface). The surfaces therefore have no edge lines, so
+    they stay translucent.
     """
 
     searches = {search.method: search for search in case.methods}
@@ -1687,16 +1543,9 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
 def _has_geometry(artists: object) -> bool:
     """Return whether a region drawing holds any drawn geometry.
 
-    Parameters
-    ----------
-    artists : object
-        Return value of :func:`designoptpy.sso.plotting.plot_region` for one region.
-
-    Returns
-    -------
-    bool
-        False for an empty tuple (no grid node inside a two-dimensional slice) or a
-        three-dimensional triangle collection without triangles; True otherwise.
+    ``artists`` is the return value of :func:`designoptpy.sso.plotting.plot_region` for one
+    region. The result is False for an empty tuple (no grid node inside a two-dimensional slice)
+    or a three-dimensional triangle collection without triangles; True otherwise.
     """
     if isinstance(artists, tuple):
         return len(artists) > 0
@@ -1708,23 +1557,12 @@ def _has_geometry(artists: object) -> bool:
 
 
 def _write_summary_table(path: Path, cases: Sequence[BarPropertyCase]) -> None:
-    """Write one comma-separated row for each method of each case.
+    """Write ``Summary.csv`` at ``path``: one row for each method of each case.
 
-    Parameters
-    ----------
-    path : pathlib.Path
-        New file in an existing folder.
-    cases : sequence of BarPropertyCase
-        Case records of :func:`run`.
-
-    Returns
-    -------
-    None
-        No return value. The columns are the variable count per element, the sample count, the
-        seed, the method, the normalized measure, the termination reason, the search time in
-        seconds, the in-region and valid validation draws, the empirical purity, and the
-        Wilson interval bounds. An unavailable value is an empty field. Floats use the shortest
-        round-trip text; seconds use three decimals.
+    The columns are the variable count per element, the sample count, the seed, the method, the
+    normalized measure, the termination reason, the search time in seconds, the in-region and
+    valid validation draws, the empirical purity, and the Wilson interval bounds. An unavailable
+    value is an empty field. Floats use the shortest round-trip text; seconds use three decimals.
     """
 
     with path.open("w", newline="", encoding="utf-8") as stream:
@@ -1787,15 +1625,13 @@ def _results_settings(settings: BarPropertySettings) -> dict[str, RunResultsValu
         the class. Sequences are lists, the material table is in modulus order,
         ``requirement_space`` is its text (for example ``"Omega1"``), and
         ``maximum_iterations_per_phase``, ``growth_rate``, ``trimming_passes``, and
-        ``validation_seed`` are the values that the study used, from the catalogue or the
-        seed where the keyword was ``None``.
+        ``validation_seed`` are the values that the study used.
 
     Notes
     -----
-    The mapping is built key by key, so a later key of :class:`BarPropertySettings` is a
-    deliberate addition. ``logging_level`` is not written, because it sets only the threshold of
-    the progress records. A ``list`` is invariant for the type checker, so each built list is
-    typed ``list[RunResultsValue]``.
+    The mapping is built key by key, so a new key of :class:`BarPropertySettings` needs a
+    deliberate addition here. ``logging_level`` is not written, because it sets only the threshold
+    of the progress records.
     """
     return {
         "topology": settings["topology"],
@@ -1841,20 +1677,17 @@ def _results_record(
     dict[str, RunResultsValue]
         ``topology`` and ``cases``. Each case object holds ``variables_per_element``,
         ``sample_count``, ``fixed_radius`` (m, ``None`` with three variables per element),
-        ``initial_displacement`` (the tip displacement of the initial design, m), and
-        ``methods`` in the order box, planar, corner. Each method object holds the values of
-        its ``Summary.csv`` row under the column names, without ``variables_per_element``,
-        ``samples``, and ``seed``: ``method``, ``normalized_measure``, ``status``,
-        ``search_seconds`` (full precision), ``validation_draws``, ``validation_valid``,
-        ``purity``, ``purity_lower``, and ``purity_upper``. It adds ``iterations``, and the box
-        method adds ``box``, the bounds of the returned box.
+        ``initial_displacement`` (the tip displacement of the initial design, m), and ``methods``
+        in the order box, planar, corner. Each method object holds the values of its
+        ``Summary.csv`` row under the column names, without ``variables_per_element``,
+        ``samples``, and ``seed``, and with ``search_seconds`` at full precision. It adds
+        ``iterations``, and the box method adds ``box``, the bounds of the returned box.
 
     Notes
     -----
-    The file holds numbers, text, and Booleans only. Regions, search results, and validation
-    designs have no JSON form; the returned :class:`BarPropertyStudy` keeps them. A value that
-    ``Summary.csv`` writes as an empty field is ``None``, which the writer writes as the
-    unavailable tag.
+    JSON holds numbers, text, and Booleans only, so regions, search results, and validation
+    designs stay in the returned :class:`BarPropertyStudy`. A value that ``Summary.csv`` writes as
+    an empty field is ``None``, which the writer writes as the unavailable tag.
     """
     case_records: list[RunResultsValue] = []
     for case in cases:

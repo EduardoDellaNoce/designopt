@@ -1,4 +1,4 @@
-//! Prepare supplied or pooled native statistical geometry before repeated distance calculations.
+//! Prepared distance metrics for repeated distance calculations.
 
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
@@ -16,8 +16,7 @@ pub(super) fn worker_count(workers: usize) -> PyResult<WorkerCount> {
     WorkerCount::new(workers).ok_or_else(|| PyValueError::new_err("workers must be at least one"))
 }
 
-/// Canonical names of `metric`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Canonical names of `metric`, matched under the rule of `designopt_core::choice_names`.
 pub(super) const METRIC_NAMES: &[&str] = &[
     "euclidean",
     "sqeuclidean",
@@ -30,8 +29,10 @@ pub(super) const METRIC_NAMES: &[&str] = &[
     "mahalanobis",
 ];
 
-/// Parse canonical metric settings and ignore unused variance or inverse covariance without conversion.
-/// Relevant parameters retain their real-array domains. Unknown keys, including retired policy keys, return errors.
+/// Parse the metric options `metric` (default "euclidean"), `power`, `variance`, and `inverse_covariance`.
+///
+/// The parser ignores `variance` and `inverse_covariance` when the metric does not use them. An unknown key,
+/// or `power` with a metric other than "minkowski", raises `ValueError`.
 pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResult<DistanceMetric> {
     let mut metric = "euclidean".to_owned();
     let mut power = None;
@@ -121,7 +122,7 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
         },
     )
 }
-/// Copy effective native metric parameters into the canonical flat Python dictionary.
+/// Return the metric and its parameters as a flat dictionary.
 pub(super) fn metric_to_python<'py>(
     py: Python<'py>,
     metric: &DistanceMetric,
@@ -154,14 +155,19 @@ pub(super) fn metric_to_python<'py>(
     Ok(result)
 }
 
-/// Immutable prepared native geometry; population estimates remain fixed for later pairwise comparisons.
+/// A distance metric with fixed parameters, ready for repeated comparisons.
+///
+/// Parameters that come from a population stay fixed, so later comparisons use the same statistics.
 #[pyclass(name = "PreparedDistanceMetric", frozen, module = "designoptrs")]
 pub(super) struct PyPreparedDistance {
     pub(super) inner: PreparedDistanceMetric,
 }
 #[pymethods]
 impl PyPreparedDistance {
-    /// Prepare supplied parameters for a strict integer coordinate dimension; no statistics are inferred here.
+    /// Prepare a metric for `dimension` coordinates from an options dictionary.
+    ///
+    /// The keys are `metric` (default "euclidean"), `power` ("minkowski"), `variance` ("seuclidean"), and
+    /// `inverse_covariance` ("mahalanobis"). The parameters are used as given; no statistics are estimated.
     #[new]
     #[pyo3(signature=(dimension,*,options=None))]
     fn new(
@@ -173,7 +179,11 @@ impl PyPreparedDistance {
                 .map_err(native_error)?,
         })
     }
-    /// Estimate fixed unbiased statistics from finite sample rows; singular or ill-conditioned statistics raise.
+    /// Prepare a statistical metric from the unbiased statistics of finite sample rows.
+    ///
+    /// `metric` is "mahalanobis" (default) or "seuclidean". Raises `ValueError` for another metric, a
+    /// nonfinite value, a zero variance, or a singular covariance, and `RuntimeError` when a statistic is not
+    /// representable or the eigensolver does not converge.
     #[staticmethod]
     #[pyo3(signature=(samples,*,metric="mahalanobis"))]
     fn from_population(samples: RealArray2, metric: &str) -> PyResult<Self> {
@@ -191,18 +201,19 @@ impl PyPreparedDistance {
                 .map_err(native_error)?,
         })
     }
-    /// Return the checked coordinate width, including zero-coordinate geometry when the native metric permits it.
+    /// Return the number of coordinates; it can be zero when the metric allows it.
     #[getter]
     fn dimension(&self) -> usize {
         self.inner.dimension()
     }
-    /// Return copied parameters for the chosen supplied or pooled metric.
+    /// Return the metric name and its parameters as a dictionary.
     #[getter]
     fn metric<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         metric_to_python(py, self.inner.metric())
     }
 
-    /// Compare finite equal-width sample matrices using the stored geometry and return finite nonnegative distances.
+    /// Return the matrix of distances between the rows of two finite sample matrices of equal width.
+    ///
     /// `workers` is the number of threads that fill blocks of output rows (default 1, the serial fill).
     /// The distances do not depend on it. Zero raises ValueError.
     #[pyo3(signature = (first, second, *, workers=1))]
@@ -223,14 +234,14 @@ impl PyPreparedDistance {
         .map_err(native_error)?
         .into_pyarray(py))
     }
-    /// Compare two finite coordinate vectors without recomputing supplied or pooled statistics.
+    /// Return the distance between two finite coordinate vectors.
     fn distance(&self, first: RealArray1, second: RealArray1) -> PyResult<f64> {
         self.inner
             .distance(first.as_array(), second.as_array())
             .map_err(native_error)
     }
 }
-/// Register checked supplied and pooled distance geometry without changing existing pairwise_distances defaults.
+/// Register the prepared distance metric binding.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyPreparedDistance>()?;
     Ok(())

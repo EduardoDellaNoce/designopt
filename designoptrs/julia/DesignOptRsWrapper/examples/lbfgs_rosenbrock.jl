@@ -1,12 +1,21 @@
-# Inspect projected limited-memory BFGS termination, callback arguments, and retained history.
+# Minimize the Rosenbrock function in a box with the native projected limited-memory BFGS method.
+#
+# The example passes an analytic gradient and a progress callback, and keeps the iteration history.
+# Rosenbrock has a curved valley with its minimum 0 at (1, 1); it tests the line search.
+# Convergence means first-order stationarity in the box. It is a local result, not a proven global minimum.
+#
+# Output: the progress lines, then `status` and `solver_status`, `success`, `feasible`, the message,
+# the point, the objective value, the evaluation counts, the native time in seconds, and the history length.
+#
+# Run it: julia --project=designoptrs/julia/DesignOptRsWrapper designoptrs/julia/DesignOptRsWrapper/examples/lbfgs_rosenbrock.jl
+# Or include this file in the Julia REPL and call `result = lbfgs_rosenbrock()`.
+# Remove the `gradient` argument to compare the finite-difference path and its evaluation counts.
 using DesignOptRsWrapper
 
 """
     rosenbrock_objective(point::AbstractVector{<:Real})::Float64
 
-Return the two-dimensional Rosenbrock objective at a finite real point.
-Its global minimum is zero at [1, 1]. The curved valley exercises the native line search.
-This function defines the example's objective. The optimizer remains entirely native.
+Return the two-dimensional Rosenbrock function at a finite point.
 """
 function rosenbrock_objective(point::AbstractVector{<:Real})::Float64
     x, y = point
@@ -16,9 +25,8 @@ end
 """
     rosenbrock_gradient(point::AbstractVector{<:Real})::Vector{Float64}
 
-Return both analytic derivatives of the two-dimensional finite Rosenbrock objective.
-Supplying derivatives avoids native finite-difference probes and changes evaluation counts.
-Omit this callback interactively to compare the native bounded finite-difference path.
+Return the analytic gradient of the Rosenbrock function.
+Without it, the optimizer estimates the gradient with extra objective evaluations.
 """
 function rosenbrock_gradient(point::AbstractVector{<:Real})::Vector{Float64}
     x, y = point
@@ -28,8 +36,8 @@ end
 """
     show_bfgs_progress(record::NamedTuple)::Bool
 
-Print the first and every tenth copied native iteration record. Return false to continue.
-Return true instead to request native user termination. That result does not certify convergence.
+Print the first and every tenth iteration record, and return false to continue.
+A true return stops the run with status `"stopped"`, which is not convergence.
 """
 function show_bfgs_progress(record::NamedTuple)::Bool
     if record.iteration == 1 || record.iteration % 10 == 0
@@ -42,10 +50,8 @@ end
 """
     lbfgs_rosenbrock()
 
-Minimize Rosenbrock within finite two-dimensional PointBounds using native limited-memory BFGS.
-Return the complete native result, including status, stationarity, counts, timing, and retained history.
-The method seeks local first-order box stationarity. It does not certify global optimality.
-Retaining history costs memory and copies; it supports inspection of line-search and curvature decisions.
+Minimize the Rosenbrock function from (-1.2, 1) in the box [-2, 2] x [-1, 3], and return the native result.
+`retain_history=true` keeps every iteration record for inspection, at the cost of memory and copies.
 """
 function lbfgs_rosenbrock()
     bounds = new_object("PointBounds", [-2.0, -1.0], [2.0, 3.0])

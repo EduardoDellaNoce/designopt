@@ -6,10 +6,10 @@
 
 use std::path::Path;
 
+use designopt_core::{DesignBox, DesignOptError};
 use designopt_examples::applications::{
     QuadrotorCatalogues, QuadrotorComponent, bundled_quadrotor_catalogues,
 };
-use designopt_core::{DesignBox, DesignOptError};
 use designopt_examples::uav_figures::{
     FamilyKind, FigureCount, FigureSelection, UavFigureInputs, UavFigureOptions,
     catalogue_hull_vertices, cheapest_per_design_count, write_family_figures,
@@ -54,15 +54,7 @@ fn rows(value: &serde_json::Value) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// The catalogue hull of each bundled component has the vertices that DesignOptPy rebuilds.
-///
-/// Fixture: `bundled_quadrotor_catalogues()`, the component domains of `uav_problem()`, and
-/// `G258-catalogue-hull-vertices.json`, written by DesignOptPy `_catalogue_hull(name, None).vertices` (half-space
-/// intersection with SciPy). Expected: the design bounds of the vector equal the domains; the vertex sets are equal:
-/// the same count (22, 6, 10, 15, 18), and every vertex lies within `1e-8` of the design width per coordinate of a
-/// vertex of the other set, in both directions.
-/// Regression: a hull clipped to the design box (the propeller pitch reaches beyond its bound), missing vertices,
-/// or duplicate copies of one vertex.
+/// The catalogue hull of each bundled component has the vertices that DesignOptPy rebuilds, unclipped.
 #[test]
 fn catalogue_hull_vertices_match_the_reference_vector() {
     let vector = reference_vector("G258-catalogue-hull-vertices.json");
@@ -92,6 +84,9 @@ fn catalogue_hull_vertices_match_the_reference_vector() {
         assert_eq!(bounds("design_lower"), domain.lower().to_vec());
         assert_eq!(bounds("design_upper"), domain.upper().to_vec());
         let width = domain.lengths();
+        // DesignOptPy writes the vertices with a SciPy half-space intersection. Equal counts and
+        // two-way nearness rule out missing and duplicate vertices. The propeller pitch reaches
+        // beyond its design bound, so a hull clipped to the design box fails.
         let reference = rows(&expected["vertices"]);
         let vertices = catalogue_hull_vertices(catalogues.hull(*component), &domain).unwrap();
         assert_eq!(vertices.nrows(), reference.len(), "{component:?}");
@@ -135,12 +130,8 @@ struct Study {
 
 impl Study {
     /// Run steps 1 to 4, 6, and 7 with tiny budgets on the synthetic box catalogues.
-    ///
-    /// Budgets: `UavStudyOptions::fast_first_run()` reduced to 1 iteration per SSO phase with 10 samples, padding 10
-    /// to 100, one GA run of population 2 and 2 generations, one compensation seed attempt, and allowances of 50 for
-    /// the family, commonality, compensation, recovery, and independent searches; step 4 runs. The study results
-    /// hold region caches that cannot be shared between test threads, so each test runs this fixture itself.
     fn run() -> Self {
+        // The results hold region caches that test threads cannot share, so each test runs this.
         let problem = uav_problem().unwrap();
         let catalogues = bound_box_catalogues(&problem);
         let options = UavStudyOptions {
@@ -239,14 +230,12 @@ impl Study {
     }
 }
 
-/// Draw the figures of `inputs` with `selection` and the default display settings, and return the figures that the
-/// sink received, with the count.
+/// Draw the figures of `inputs` with `selection` and default settings; return the received figures and count.
 fn draw(inputs: &UavFigureInputs<'_>, selection: FigureSelection) -> (Vec<NamedPlot>, FigureCount) {
     draw_with(inputs, selection, &UavFigureOptions::default())
 }
 
-/// Draw the figures of `inputs` with `selection` and `options`, and return the figures that the sink received, with
-/// the count. The figures read the figure data of the study (`UavFigureData::from_study`), as the binary draws them.
+/// Draw the figures of `inputs` from the study figure data, as the binary does; return the figures and count.
 fn draw_with(
     inputs: &UavFigureInputs<'_>,
     selection: FigureSelection,
@@ -284,13 +273,6 @@ fn component_folders() -> Vec<String> {
 }
 
 /// The figure data of a study round-trip through their JSON form and draw the same named figures again.
-///
-/// Fixture: the small study of `Study::run` with step 4 and step 6. `UavFigureData::from_study` builds the data;
-/// `from_json(to_json())` reads them back. Expected: the two JSON values are equal (exact `serde_json::Value`
-/// equality), and drawing both records with every case figure gives the same figure names in the same order and the
-/// same SVG text for each figure.
-///
-/// Regression: a value of a live run that the JSON form loses, so a redraw draws other figures than the run.
 #[test]
 fn study_figure_data_round_trips_and_draws_the_same_figures() {
     let study = Study::run();
@@ -322,17 +304,7 @@ fn study_figure_data_round_trips_and_draws_the_same_figures() {
     assert_eq!(draw_data(&read), live);
 }
 
-/// Every component gets its summary figures, and each figure is a complete SVG document.
-///
-/// Fixture: the small study of `Study::run` with step 4 and `FigureSelection::default()`. Expected: the sink
-/// receives exactly
-/// `component-<k>-<name>/{solution-spaces, cost-vs-number-of-designs, metaheuristic-run-distributions}` for the
-/// five components, in component order; each SVG starts with `<svg`; each solution-space figure holds the six tile
-/// titles; the motor cost figure has the title `motor: e = -0.01, complexity cost 3.5e+06`; the motor run figure has
-/// three histogram panels and the title `motor metaheuristic runs (N = 1, failed = <runs without a finite cost>)`;
-/// `FigureCount { summary: 15, case: 0 }`.
-/// Regression: a missing summary figure, a case figure without its switch, a figure of another name, a lost tile,
-/// or another title number format.
+/// Every component gets exactly its summary figures, with their titles, and no case figure without its switch.
 #[test]
 fn summary_figures_cover_every_component() {
     let study = Study::run();
@@ -385,15 +357,13 @@ fn summary_figures_cover_every_component() {
 }
 
 /// The cheapest-cost line keeps the smallest finite cost of each design count, in increasing count order.
-///
-/// Fixture: `[(2, 5.0), (1, 9.0), (2, 4.0), (3, NaN), (3, inf), (1, 9.5)]`. Expected: `[(1, 9.0), (2, 4.0)]`
-/// exactly; count 3 has no finite cost and no point. Regression: a nonfinite minimum or an unsorted line.
 #[test]
 fn cheapest_per_design_count_keeps_the_smallest_finite_cost_of_each_count() {
     let points = [
         (2, 5.0),
         (1, 9.0),
         (2, 4.0),
+        // Count 3 has no finite cost, so it has no point.
         (3, f64::NAN),
         (3, f64::INFINITY),
         (1, 9.5),
@@ -402,22 +372,7 @@ fn cheapest_per_design_count_keeps_the_smallest_finite_cost_of_each_count() {
     assert!(cheapest_per_design_count(&[]).is_empty());
 }
 
-/// The case switches add one figure per searched assignment and the convergence and work-count figures of each
-/// product.
-///
-/// Fixture: the small study of `Study::run` with step 4 and retained history, and
-/// `FigureSelection { assignment_figures: true, search_metric_figures: true }`. Expected: beside the summary figures
-/// of `summary_figures_cover_every_component`, the sink receives exactly one
-/// `component-<k>-<name>/<kind>/assignment-<n>` for each candidate `n` (one-based position in the candidates of the
-/// family result) with bounds, for the box, component, and compensation families of every component, and none for a
-/// candidate without bounds. For each product `p` it receives `product-<p>/box/TotalMeasure`,
-/// `product-<p>/component/TotalMeasure`, `product-<p>/compensation/TotalMeasure` (`TotalMeasure` is the view that
-/// `sso_metric_views` draws for every history with an iteration), and
-/// `product-<p>/compensation/evaluations-per-iteration`, before the first summary figure. Every name occurs once,
-/// and `FigureCount::case` equals the number of assignment names plus the number of names that start with
-/// `product-`.
-/// Regression: an assignment figure for an assignment that had no cost search, a missing one, a missing
-/// convergence or work-count figure, a convergence figure after the component figures, or a wrong count.
+/// The case switches add the searched-assignment figures and the convergence and work-count figures.
 #[test]
 fn case_figures_add_assignment_convergence_and_work_count_figures() {
     let study = Study::run();
@@ -444,6 +399,7 @@ fn case_figures_add_assignment_convergence_and_work_count_figures() {
         ];
         for (kind, result) in families {
             for (position, candidate) in result.candidates.iter().flatten().enumerate() {
+                // A candidate without bounds had no cost search and gets no figure.
                 if candidate.bounds.is_some() {
                     expected.push(format!(
                         "{folder}/{}/assignment-{}",
@@ -470,6 +426,7 @@ fn case_figures_add_assignment_convergence_and_work_count_figures() {
         .filter(|name| name.starts_with("product-"))
         .collect();
     for product in 1..=study.problem.variant_names.len() {
+        // `sso_metric_views` draws `TotalMeasure` for every history with an iteration.
         for view in [
             "box/TotalMeasure",
             "component/TotalMeasure",
@@ -535,14 +492,6 @@ fn text_size(svg: &str, text: &str) -> f64 {
 }
 
 /// The display toggles reach their figures: the runtime panel, the median lines, and the cost-figure title.
-///
-/// Fixture: the small study of `Study::run`, drawn with the default settings and with
-/// `UavFigureOptions { metaheuristic_median: false, metaheuristic_runtime: false, cost_parameters_in_title: false }`.
-/// Expected, default: the motor run-distribution figure holds the grid root and three panels (four `<svg` roots) and
-/// a `Median` line (the run times are always finite); the motor cost title is
-/// `motor: e = -0.01, complexity cost 3.5e+06`. Expected, toggled: two panels (three roots), no `Median` text in any
-/// figure, and the title `motor: cost against the number of designs`.
-/// Regression: a display toggle that does not reach its figure.
 #[test]
 fn figure_options_select_panels_and_titles() {
     let study = Study::run();
@@ -550,6 +499,7 @@ fn figure_options_select_panels_and_titles() {
     let runs = "component-1-motor/metaheuristic-run-distributions";
     let cost = "component-1-motor/cost-vs-number-of-designs";
     let (figures, _) = draw(&inputs, FigureSelection::default());
+    // The grid root and three panels. The run times are always finite, so a `Median` line exists.
     assert_eq!(figure(&figures, runs).plot.svg.matches("<svg ").count(), 4);
     assert!(figure(&figures, runs).plot.svg.contains("Median"));
     assert!(
@@ -580,12 +530,6 @@ fn figure_options_select_panels_and_titles() {
 }
 
 /// A figure size that makes a panel too small or too large is rejected before any figure is drawn.
-///
-/// Fixture: `UavFigureOptions` with only `figure_size` set. Expected: `[300, 200]`, `[383, 880]`, `[1280, 319]`,
-/// `[0, 396]`, and `[20000, 396]` give `InvalidInput`; `None`, `[640, 396]`, and the smallest accepted size
-/// `[384, 320]` validate.
-/// Regression: a size at which a figure layout, `PlotOptions::validate`, or the grid composition would fail in the
-/// middle of a run.
 #[test]
 fn figure_size_below_the_panel_limits_is_rejected() {
     let sized = |size: Option<[u32; 2]>| UavFigureOptions {
@@ -601,22 +545,18 @@ fn figure_size_below_the_panel_limits_is_rejected() {
             "{size:?}"
         );
     }
+    // `[384, 320]` is the smallest accepted size.
     for size in [None, Some([640, 396]), Some([384, 320])] {
         sized(size).validate().unwrap();
     }
 }
 
 /// The base figure size sets the cost figure, keeps the proportions of the other figures, and scales the text.
-///
-/// Fixture: the small study of `Study::run`, drawn with `figure_size: Some([1280, 792])`, twice the default
-/// 640 x 396. Expected: the motor cost figure is 1280 x 792 pixels and its title is drawn at 36 pixels (twice 18);
-/// the motor solution-space figure (3D tiles of twice 420 x 460 in two columns and three rows) is 1680 x 2812
-/// pixels, 2760 for the tiles and a title band of `36 + 16`, and its grid title is drawn at 36 pixels.
-/// Regression: a size that does not reach a figure, swapped width and height, or text that does not scale.
 #[test]
 fn figure_size_scales_the_figures_and_their_text() {
     let study = Study::run();
     let options = UavFigureOptions {
+        // Twice the default 640 x 396, so the title text doubles from 18 to 36 pixels.
         figure_size: Some([1280, 792]),
         ..Default::default()
     };
@@ -632,6 +572,7 @@ fn figure_size_scales_the_figures_and_their_text() {
     let spaces = &figure(&figures, "component-1-motor/solution-spaces")
         .plot
         .svg;
+    // Two columns and three rows of 3D tiles of twice 420 x 460, plus a title band of 36 + 16.
     assert_eq!(root_size(spaces), [2 * 840, 3 * 920 + 52]);
     assert_eq!(
         text_size(spaces, "Component 1: motor solution spaces"),

@@ -7,8 +7,7 @@
 //! `--number-excluded N` (default 100) are the sample counts. Each count is an integer of at least 1, and their
 //! sum is at least 3: the Mahalanobis distance of the boundary selection estimates one covariance matrix from all
 //! samples, and two samples in two coordinates give a covariance of rank one at most, which is singular and has no
-//! inverse. `--help` lists the options. Native seeds do not reproduce the NumPy draws of DesignOptPy, so the
-//! counts differ from the DesignOptPy run.
+//! inverse. `--help` lists the options.
 //!
 //! Problem: a set of samples carries the label true (included) or false (excluded). The lesson finds the
 //! smallest axis-aligned box that holds every included sample, widens it toward the nearest excluded samples,
@@ -23,7 +22,7 @@
 //! library rule (category `i` uses shape `i mod 4`; red is a cross), so the boundary and shape-definition markers
 //! are a diamond and a triangle.
 //!
-//! Theory: the coordinate minima and maxima of the included samples give the unique smallest axis-aligned box
+//! Theory. The coordinate minima and maxima of the included samples give the unique smallest axis-aligned box
 //! that contains them (the strict box). The strict box can also contain excluded samples. The relaxed box moves
 //! each face outward to the nearest excluded sample whose other coordinates lie inside the strict box (a
 //! projected excluded sample); without such a sample, the face moves to the overall sample extremum of that
@@ -56,11 +55,11 @@ use rand_chacha::ChaCha8Rng;
 
 /// Lesson options of this binary.
 struct LessonOptions {
-    /// Seed of the one generator of the run. Default 4.
+    /// Seed of the one generator of the run. Default: 4.
     seed: u64,
-    /// Number of included samples, uniform in `[-1, 1]^2`; at least 1. Default 200.
+    /// Number of included samples, uniform in `[-1, 1]^2`; at least 1. Default: 200.
     number_included: usize,
-    /// Number of excluded samples, uniform in `[-2, 2]^2`; at least 1. Default 100.
+    /// Number of excluded samples, uniform in `[-2, 2]^2`; at least 1. Default: 100.
     number_excluded: usize,
 }
 
@@ -159,8 +158,7 @@ fn uniform_rows(rows: usize, low: f64, high: f64, rng: &mut ChaCha8Rng) -> Array
 /// Draw labeled samples, fit both bounding boxes, mark boundary samples, and draw them.
 ///
 /// Reference result: the strict box holds every included sample, and the relaxed box holds the strict box. The
-/// counts depend on the random draws (DesignOptPy with its default seed: 94 boundary samples, 8 shape-definition
-/// samples, and 21 excluded samples inside the strict box). The run returns an error when the strict box misses
+/// counts depend on the random draws. The run returns an error when the strict box misses
 /// an included sample, the relaxed box misses the strict box, or no shape-definition row exists.
 /// Limits: samples that lie almost on one line can fail the conditioning test of the boundary selection.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -263,10 +261,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 /// Inputs: the two-column `samples`, their `labels`, the boundary and shape-definition masks, and the strict and
 /// relaxed boxes. Output: the SVG figure. The stacked rows are, in this order, the included rows (green circles),
 /// the excluded rows (red crosses), a copy of the boundary rows (grey diamonds), and a copy of the
-/// shape-definition rows (purple triangles). The copies draw the two markings over the label markers, as the
-/// DesignOptPy layers do. The legend adds each count. The strict box is a solid blue outline and the relaxed box a
-/// dashed cyan outline; a light outline color gets a darker shade (factor 0.7), as in DesignOptPy, so that it
-/// stays visible on white.
+/// shape-definition rows (purple triangles). The copies draw the two markings over the label markers.
+/// The legend adds each count. The strict box is a solid blue outline and the relaxed box a dashed cyan
+/// outline; a light outline color gets a darker shade (factor 0.7), so that it stays visible on white.
 /// Errors: the input errors of `scatter_svg_colored_with_boxes`.
 fn boxes_svg(
     samples: ndarray::ArrayView2<'_, f64>,

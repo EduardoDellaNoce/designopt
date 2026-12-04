@@ -3,8 +3,7 @@
 
 """Test the nonfinite material policy of the tube evaluators.
 
-The default ``"raise"`` keeps the input error for a nonfinite material score. ``"reject"``
-turns NaN and ``+inf`` into the violated deficit ``+inf`` and keeps the structural responses.
+The default "raise" keeps the input error; "reject" stores NaN and +inf scores as +inf.
 """
 
 from __future__ import annotations
@@ -63,37 +62,13 @@ _FEASIBILITY = np.array(
 
 
 def _row_scores(modulus: FloatArray, density: FloatArray) -> FloatArray:
-    """Return the nonfinite scores of one design: an undefined and an unbounded condition.
-
-    Parameters
-    ----------
-    modulus : ndarray of shape (2,)
-        Moduli of the two bars of one design.
-    density : ndarray of shape (2,)
-        Densities of the two bars; the rule ignores them.
-
-    Returns
-    -------
-    ndarray of shape (2,)
-        ``[nan, -inf]`` when the first modulus is 210e9, else ``[inf, -0.5]``.
-    """
+    """Return ``[nan, -inf]`` when the first modulus is 210e9, else ``[inf, -0.5]``."""
     del density
     return np.array([np.nan, -np.inf]) if modulus[0] == 210e9 else np.array([np.inf, -0.5])
 
 
 def _batch_scores(modulus: FloatArray, density: FloatArray) -> FloatArray:
-    """Return the scores of :func:`_row_scores` for every design of a batch in one call.
-
-    Parameters
-    ----------
-    modulus, density : ndarray of shape (n_samples, 2)
-        Moduli and densities of the batch.
-
-    Returns
-    -------
-    ndarray of shape (n_samples, 2)
-        Row ``k`` equals ``_row_scores(modulus[k], density[k])``.
-    """
+    """Return the scores of :func:`_row_scores` for every design in one call."""
     return np.array(
         [_row_scores(row, values) for row, values in zip(modulus, density, strict=True)]
     )
@@ -107,18 +82,9 @@ def _evaluate(
     Parameters
     ----------
     evaluator : {"five-property", "fixed-material"}
-        ``evaluate_truss_bar_properties`` with the five-value rows, or
-        ``evaluate_truss_bar_properties_fixed_material`` with radius, thickness, and modulus
-        and the fixed density 7850 and yield strength 250e6 of the rows.
+        Evaluator under test; the fixed-material form uses density 7850 and yield 250e6.
     estimator_form : {"per-design", "batch"}
         Keyword that receives ``estimator``.
-    estimator : callable
-        Material-feasibility estimator of the chosen form.
-
-    Returns
-    -------
-    MappingResult
-        Responses of the evaluator.
     """
     per_design = estimator if estimator_form == "per-design" else None
     batch = estimator if estimator_form == "batch" else None
@@ -153,33 +119,9 @@ def test_reject_policy_marks_nonfinite_scores_infeasible_and_keeps_responses(
     estimator_form: str,
     estimator: Callable[[FloatArray, FloatArray], FloatArray],
 ) -> None:
-    """Verify that ``"reject"`` stores ``+inf`` for NaN and ``+inf`` scores and keeps the solve.
-
-    Parameters
-    ----------
-    evaluator : str
-        Case value: ``"five-property"`` or ``"fixed-material"``.
-    estimator_form : str
-        Case value: ``"per-design"`` or ``"batch"``.
-    estimator : callable
-        Estimator of that form with the same stateless rule.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The estimator returns ``[nan, -inf]``, ``[inf, -0.5]``, and ``[nan, -inf]`` for the three
-    rows. NaN and ``+inf`` become ``+inf``; ``-inf`` and ``-0.5`` stay. The material score never
-    gates the solve, so rows 0 and 1 keep the two-bar responses: the 60 kN load gives half the
-    yield strength in both bars and buckling demand only in the compressed bar. Row 2 is
-    rejected by its wall alone, so its structural column is ``+inf``.
-
-    Regression: a nonfinite score aborting the batch, NaN stored in a deficit, or the score
-    gating the solve.
-    """
+    """The reject policy stores +inf for NaN and +inf scores and keeps the structural solve."""
+    # The score never gates the solve, so rows 0 and 1 keep their two-bar responses.
+    # The wall alone rejects row 2, so its structural column is +inf.
     result = _evaluate(evaluator, estimator_form, estimator)
     assert_array_equal(result.physical_feasibility, _FEASIBILITY)
     assert_allclose(result.performance, _PERFORMANCE, rtol=1e-12, atol=0.0)
@@ -205,30 +147,7 @@ def test_reject_policy_marks_nonfinite_scores_infeasible_and_keeps_responses(
 def test_raise_policy_keeps_the_nonfinite_score_error(
     estimator_form: str, estimator: Callable[[FloatArray, FloatArray], FloatArray], message: str
 ) -> None:
-    """Verify the default error for nonfinite scores and the early check of the policy name.
-
-    Parameters
-    ----------
-    estimator_form : str
-        Case value: ``"per-design"`` or ``"batch"``.
-    estimator : callable
-        Estimator of that form that returns nonfinite scores.
-    message : str
-        Existing error message of that form.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The default policy is ``"raise"``, so the nonfinite scores give the existing messages. An
-    unknown policy name is a caller error, found before any model work, so the counting
-    estimator is never called.
-
-    Regression: a silent change of the default policy or of the validation order.
-    """
+    """The default raise policy keeps the nonfinite-score error and checks the policy first."""
     per_design = estimator_form == "per-design"
     with pytest.raises(ValueError, match=message):
         evaluate_truss_bar_properties(
@@ -240,21 +159,11 @@ def test_raise_policy_keeps_the_nonfinite_score_error(
     calls: list[int] = []
 
     def counting_estimator(modulus: FloatArray, density: FloatArray) -> FloatArray:
-        """Count the calls, then return the scores of the tested estimator.
-
-        Parameters
-        ----------
-        modulus, density : ndarray
-            Arguments of the tested estimator form.
-
-        Returns
-        -------
-        ndarray
-            Scores of ``estimator``.
-        """
+        """Count the call, then return the scores of the tested estimator."""
         calls.append(1)
         return estimator(modulus, density)
 
+    # An unknown policy is a caller error found before model work: no estimator call.
     with pytest.raises(ValueError, match="nonfinite_material_policy"):
         evaluate_truss_bar_properties(
             _DESIGNS,

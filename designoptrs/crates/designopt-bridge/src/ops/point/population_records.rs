@@ -6,7 +6,6 @@ use designopt_point::population::*;
 macro_rules! population_result_record {
     ($ty:ty { $($field:ident),* $(,)? }) => {
         impl ToValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn value(&self) -> Value {
                 Value::Record(vec![
                     $((stringify!($field).into(), self.$field.value()),)*

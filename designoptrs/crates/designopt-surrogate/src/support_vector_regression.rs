@@ -1,11 +1,4 @@
-//! Epsilon-insensitive native support-vector regression (SVR) solved by sequential minimal optimization.
-//!
-//! The solver follows LIBSVM: second-order working-set selection (Fan, Chen, and Lin 2005) on the
-//! two-variable-per-sample dual, with an incremental gradient update. It stops at a maximal violating
-//! pair gap, which is LIBSVM's optimality (Karush-Kuhn-Tucker, KKT) tolerance. Before it stops, it
-//! recomputes the gradient and certifies the gap with a rounding allowance for the gradient and the
-//! equality constraint, so update roundoff cannot fake convergence.
-//! LIBSVM's shrinking heuristic is omitted: it changes speed, not the stopping rule.
+//! Epsilon-insensitive support-vector regression (SVR) solved by sequential minimal optimization (SMO).
 
 use crate::dual_certificate::{DualPoint, Verdict, certify, compensated_product};
 use crate::gaussian_process::{location_scale, transform};
@@ -18,33 +11,46 @@ use crate::{
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-/// Native epsilon-insensitive support-vector regression settings.
+/// Settings of [`SupportVectorSurrogate`].
 #[derive(Debug, Clone)]
 pub struct SupportVectorRegressionOptions {
+    /// Kernel family. Default: [`RegressionKernel::RadialBasis`].
+    /// [`RegressionKernel::Sigmoid`] is an input error, because it can make the dual nonconvex.
     pub kernel: RegressionKernel,
+    /// Penalty `C` of residuals outside the epsilon band, positive and finite. Default: `1`.
+    /// A larger value fits the training rows more closely; a smaller value gives a smoother model.
     pub c: f64,
+    /// Half-width of the epsilon band, in response units, finite and nonnegative. Default: `0.1`.
+    /// Residuals inside the band cost nothing.
     pub epsilon: f64,
-    /// Kernel coefficient. `None` follows scikit-learn's `gamma="scale"`: one over the number of coordinates
-    /// times the population variance of all design entries after the optional standardization, or 1 when that variance is zero.
+    /// Kernel coefficient, positive and finite. Default: `None`, the scikit-learn `gamma="scale"` rule:
+    /// one over the number of coordinates times the population variance of all design entries after the optional
+    /// standardization, or 1 when that variance is zero.
     pub gamma: Option<f64>,
+    /// Degree of the polynomial kernel, at most `i32::MAX`. Default: `3`. Other kernels ignore it.
     pub degree: u32,
+    /// Additive constant of the polynomial kernel, finite and nonnegative. Default: `0`.
+    /// Other kernels ignore it.
     pub coefficient: f64,
+    /// Center and scale each coordinate by its population mean and standard deviation before the kernel.
+    /// A constant coordinate keeps unit scale. Default: `true`.
     pub standardize: bool,
-    /// Largest number of two-variable updates per output. LIBSVM also stops at 10 million by default.
+    /// Largest number of two-variable updates per output, positive. Default: `10_000_000`, the LIBSVM limit.
     pub maximum_iterations: usize,
-    /// Largest accepted maximal violating pair gap of the dual, in response units. This is LIBSVM's
-    /// optimality tolerance `eps`. The default 1e-6 is tighter than the LIBSVM and scikit-learn default
-    /// of 1e-3. On 54 random problems, 1e-6 never left a larger dual objective than the earlier
-    /// pair-improvement rule (1e-10). A tolerance of 1e-5 left up to 1.6e-8 more, and 1e-3 up to 3e-4 more.
+    /// Largest accepted maximal violating pair gap of the dual, in response units, positive and finite.
+    /// Default: `1e-6`, tighter than the LIBSVM and scikit-learn `eps` of `1e-3`.
+    /// Tradeoff: a looser value stops sooner but leaves a larger dual objective. On 54 random problems,
+    /// `1e-5` left up to `1.6e-8` more than `1e-6`, and `1e-3` up to `3e-4` more.
     pub tolerance: f64,
+    /// Keep an unconverged solve and report it with `converged: false`. Default: `false`, which returns a
+    /// numerical error instead.
     pub allow_nonconvergence: bool,
-    /// Keep the maximal violating pair gap of every iteration.
+    /// Keep the maximal violating pair gap of every iteration in
+    /// [`SupportVectorRegressionDiagnostics::violation_history`]. Default: `false`.
     pub retain_history: bool,
 }
 
 impl Default for SupportVectorRegressionOptions {
-    /// Return the radial basis kernel, C = 1, epsilon = 0.1, scale gamma, standardized designs,
-    /// at most 10 million updates, and a gap tolerance of 1e-6.
     fn default() -> Self {
         Self {
             kernel: RegressionKernel::RadialBasis,
@@ -62,12 +68,11 @@ impl Default for SupportVectorRegressionOptions {
     }
 }
 
-/// Evidence from one scalar support-vector regression dual solve.
+/// Evidence from the dual solve of one output of [`SupportVectorSurrogate`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SupportVectorRegressionDiagnostics {
-    /// True when a feasible point near the final variables has a maximal violating pair gap within the tolerance:
-    /// `maximum_violation` plus the rounding allowance of the gradient and of `equality_residual` is at most the
-    /// tolerance, and one variable can absorb the residual. See [`SupportVectorSurrogate`] fitting for the allowance.
+    /// True when the convergence certificate holds: a feasible point near the final variables has a maximal
+    /// violating pair gap within the tolerance. See [`SupportVectorSurrogate`] for the certificate.
     pub converged: bool,
     /// Two-variable updates made.
     pub iterations: usize,
@@ -76,15 +81,15 @@ pub struct SupportVectorRegressionDiagnostics {
     pub maximum_violation: f64,
     /// Final value of the minimized dual objective `0.5 b'Kb - y'b + epsilon * sum(|b|)`, with `b = alpha - alpha*`.
     pub dual_objective: f64,
-    /// Size of the equality residual `|sum(alpha - alpha*)|` of the final dual variables. The constraint requires zero.
-    /// A nonzero value is roundoff from the variable updates. The exact sum is rounded once,
-    /// so the relative error of this value is at most one unit of roundoff, and zero means exactly zero.
-    /// The stored coefficients `b = alpha - alpha*` round once more each, when both variables of a sample are nonzero.
+    /// Size of the equality residual `|sum(alpha - alpha*)|` of the final dual variables. The constraint requires
+    /// zero, so a nonzero value is roundoff from the variable updates. The exact sum is rounded once: zero means
+    /// exactly zero. The stored coefficients `b = alpha - alpha*` round once more each when both variables of a
+    /// sample are nonzero.
     pub equality_residual: f64,
     /// Samples with a nonzero dual coefficient.
     pub support_vectors: usize,
-    /// Maximal violating pair gap before each update, after each feasibility repair, and at the end,
-    /// when `retain_history` is set.
+    /// Maximal violating pair gap before each update, after each feasibility repair, and at the end.
+    /// `None` unless [`SupportVectorRegressionOptions::retain_history`] is set.
     pub violation_history: Option<Vec<f64>>,
 }
 
@@ -99,19 +104,70 @@ struct SupportVectorFit {
     intercept: Array1<f64>,
 }
 
-/// Native multi-output epsilon-insensitive support-vector regression.
+/// Multi-output epsilon-insensitive support-vector regression.
+///
 /// Each output solves its own convex dual with the same kernel and coordinate standardization.
-/// The epsilon band tolerates small residuals; the C penalty controls larger residual costs.
+/// The model predicts means only; its prediction has no uncertainty.
+///
+/// # Theory
+///
+/// The model is `f(x) = sum_k b_k K(x, x_k) + intercept`, a linear function `w . phi(x) + intercept` in the feature
+/// space `phi` of the kernel. The fit minimizes `0.5 |w|^2` plus `C omega_k` times the epsilon-insensitive
+/// residual `max(0, |y_k - f(x_k)| - epsilon)` of each training row `k` with observation weight `omega_k`.
+/// Residuals inside the epsilon band cost nothing, and the penalty `C` sets the cost of larger residuals.
+/// Each row has two dual variables `alpha_k, alpha*_k` in `[0, C omega_k]`, for residuals above and below
+/// the band, with `b = alpha - alpha*` and the equality constraint `sum(b) = 0`. The kernel must be positive
+/// semidefinite, so the dual is convex.
+///
+/// The solver follows LIBSVM. Sequential minimal optimization (SMO) moves two dual variables per update along
+/// the only direction that keeps the equality, by the optimal step limited by their boxes. The pair comes from the
+/// second-order working-set selection (WSS2) of Fan, Chen, and Lin (2005). It stops at the maximal violating pair
+/// gap: the largest first-order decrease rate of the dual over all feasible pairs. A gap of zero is the
+/// Karush-Kuhn-Tucker (KKT) optimality condition, so the gap measures the distance from optimality.
+/// LIBSVM's shrinking heuristic is omitted: it changes speed, not the stopping rule.
+///
+/// # Convergence certificate
+///
+/// The incremental gradient updates accumulate roundoff, and a drifted gradient can hide a violating pair.
+/// Before the solve stops, it recomputes the gradient from the stored variables with compensated sums. Rounded
+/// updates also leave a residual in the equality constraint, so the stored point is not exactly feasible.
+/// Convergence requires that the gap plus a rounding allowance for both errors is at most the tolerance, and that
+/// free variables (strictly inside their boxes) can absorb the residual. When only a variable at a bound can absorb
+/// it, the solve moves that variable off its bound (a feasibility repair) and checks again, because that variable
+/// then fixes the intercept of the exact optimum. A repair must reduce the residual, so repairs cannot cycle;
+/// when a repair cannot reduce it, the solve stops without convergence. Coefficients so large that their rounding
+/// exceeds the tolerance can therefore report nonconvergence.
+///
+/// The intercept is the mean score of the free variables. Without them, it is the score of the variable that the
+/// certificate names, or, for a zero equality residual, the middle of the interval that the bounded variables allow.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_surrogate::{PredictionModel, SupportVectorSurrogate, TrainableModel};
+/// use ndarray::array;
+///
+/// let samples = array![[0.0], [1.0], [2.0], [3.0], [4.0]];
+/// let measures = samples.mapv(|x| 2.0 * x);
+/// let mut model = SupportVectorSurrogate::default();
+/// model.fit(samples.view(), measures.view())?;
+/// assert!(model.diagnostics[0].converged);
+/// let prediction = model.predict(array![[2.0]].view())?;
+/// assert!((prediction.mean[[0, 0]] - 4.0).abs() < 1.0);
+/// # Ok::<(), designopt_surrogate::DesignOptError>(())
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct SupportVectorSurrogate {
+    /// Settings of the next fit. A fit keeps its own copy, so a later change does not alter the fitted model.
     pub options: SupportVectorRegressionOptions,
     data: Option<TrainingData>,
     fitted: Option<SupportVectorFit>,
+    /// Dual-solve evidence of the last successful fit, one entry per output. Empty before the first fit.
     pub diagnostics: Vec<SupportVectorRegressionDiagnostics>,
 }
 
 impl SupportVectorSurrogate {
-    /// Construct an unfitted native epsilon-insensitive regressor with explicit kernel and solver controls.
+    /// Return an unfitted model with these settings.
     pub fn new(options: SupportVectorRegressionOptions) -> Self {
         Self {
             options,
@@ -143,13 +199,22 @@ impl PredictionModel for SupportVectorSurrogate {
 }
 
 impl TrainableModel for SupportVectorSurrogate {
-    /// Fit unweighted independent support-vector regressors to finite response columns.
+    /// Fit one unweighted regressor per output to the finite paired rows. Errors: as for `fit_weighted`.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Minimize epsilon-insensitive residual cost with sample-specific penalty `C * weight`.
-    /// Weights retain their absolute scale. Zero-weight observations impose no dual penalty and no intercept constraint.
+    /// Fit one regressor per output with the penalty `C * weight` for each row.
+    ///
+    /// Weights keep their absolute scale. A zero-weight row adds no penalty and no intercept constraint.
+    /// Rows with a nonfinite value are left out. A failed fit leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// - `InvalidInput` for an option outside its domain (see [`SupportVectorRegressionOptions`]), for invalid
+    ///   rows or weights, or when a penalty `C * weight` is not finite.
+    /// - `Numerical` when a solve does not converge and `allow_nonconvergence` is false, or when the dual
+    ///   arithmetic is not finite.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -247,22 +312,16 @@ impl SurrogateModel for SupportVectorSurrogate {
 /// Curvature that replaces a zero or negative pair curvature in working-set selection (LIBSVM `TAU`).
 const MINIMUM_CURVATURE: f64 = 1e-12;
 
-/// Solve one scalar SVR dual by sequential minimal optimization (SMO) with second-order working-set selection.
+/// Solve one scalar SVR dual by SMO with second-order working-set selection.
+///
+/// [`SupportVectorSurrogate`] states the theory.
 ///
 /// Inputs: the kernel matrix of the training designs, the response column, and the penalty bound
 /// `C * weight` of each sample. Output: the dual coefficients `b = alpha - alpha*`, the intercept, and evidence.
 /// Without convergence and without `options.allow_nonconvergence`, it returns a numerical error that reports
 /// the gap, the equality residual, and the rounding allowance.
 ///
-/// Behavior: each iteration selects two dual variables, moves them optimally along the only direction
-/// that keeps the equality constraint, and updates the gradient with the stored changes. When the maximal
-/// violating pair gap reaches the stopping gap (first `options.tolerance`), or after `options.maximum_iterations`
-/// updates, the solve recomputes the gradient from the stored variables and selects again. A certificate check
-/// ([`certify`]) then decides: it converges, lowers the stopping gap by the rounding allowance and continues,
-/// repairs the equality residual and checks again, or stops without convergence.
-/// The intercept and objective use the recomputed gradient.
-///
-/// Theory: sample `k` has two dual variables in `[0, C_k]`. `alpha[k]` (sign `s = +1`) pays for residuals
+/// Notation: sample `k` has two dual variables in `[0, C_k]`. `alpha[k]` (sign `s = +1`) pays for residuals
 /// above the epsilon band, and `alpha[n + k]` (sign `s = -1`) pays for residuals below it. The dual is
 /// `min 0.5 a'Qa + p'a` subject to `sum(s_t a_t) = 0`, with `Q_tu = s_t s_u K(k_t, k_u)` and
 /// `p_t = epsilon - s_t y_k`. Its gradient is `G = Qa + p`.
@@ -270,21 +329,16 @@ const MINIMUM_CURVATURE: f64 = 1e-12;
 /// It changes the objective by `-lambda * g + 0.5 * lambda^2 * h`, with the pair gap `g = -s_i G_i + s_j G_j`
 /// and the pair curvature `h = K_ii + K_jj - 2 K_ij`. The optimal move is `lambda = g / h`, limited by the
 /// boxes. Variable `i` is the most violating variable that can move along its sign (largest `-s G`).
-/// Variable `j` gives the largest guaranteed decrease `g^2 / h` with `i`. This is the second-order
-/// working-set selection (WSS2) of Fan, Chen, and Lin (2005). The KKT conditions hold when no pair has a
-/// positive gap, so the largest gap over all pairs measures the distance from optimality.
-/// The stopping rule bounds this gap.
+/// Variable `j` gives the largest guaranteed decrease `g^2 / h` with `i`.
 ///
-/// Verification: the incremental gradient accumulates roundoff, and a drifted gradient can hide a
-/// violating pair. The recomputed gradient removes that drift, and its compensated sums keep its own rounding
-/// near one unit of roundoff. The gap also assumes a feasible point, but rounded updates leave a residual in
-/// `sum(s a) = 0`. [`certify`] widens the gap by both rounding errors and requires free variables that can absorb
-/// the residual without widening the gap further. When only a bounded variable can absorb it, the solve moves it
-/// off its bound (a feasibility repair), because that variable then fixes the intercept of the exact optimum.
-/// When that move rounds back, the stored point is already the rounded optimum, and the score of that variable
-/// is the intercept. For example, with weights 1e16, 1e16, 1 on three equal designs and a linear kernel,
-/// rounding of the large coefficients leaves a residual of 1 with every variable at a bound. The repair frees a
-/// zero variable, and the intercept becomes the optimal constant response, -1, instead of the interval middle 0.
+/// Stopping: when the gap reaches the stopping gap (first `options.tolerance`), or after
+/// `options.maximum_iterations` updates, the solve recomputes the gradient from the stored variables and selects
+/// again. [`certify`] then decides: it converges, lowers the stopping gap by the rounding allowance and continues,
+/// repairs the equality residual and checks again, or stops without convergence.
+/// The intercept and objective use the recomputed gradient. For example, with weights 1e16, 1e16, 1 on three
+/// equal designs and a linear kernel, rounding of the large coefficients leaves a residual of 1 with every variable
+/// at a bound. The repair frees a zero variable, and the intercept becomes the optimal constant response, -1,
+/// instead of the interval middle 0.
 fn solve_output(
     kernel: ArrayView2<'_, f64>,
     target: ArrayView1<'_, f64>,

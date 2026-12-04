@@ -1,19 +1,72 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Calculate binary classification diagnostics without a machine-learning dependency.
+"""Binary classification diagnostics: confusion masks, counts, and ratio metrics.
 
-The module compares expected and predicted labels to form four confusion-matrix categories:
-true/false positive and true/false negative. True means the prediction matches the expected
-class. Positive is the class labeled one or true. Metrics combine their counts into ratios.
+A binary classifier puts each sample in the positive class (label one or true) or in the
+negative class. A comparison of the expected and the predicted label puts each sample in one
+of four confusion-matrix categories. "True" means that the prediction matches the expected
+class:
 
-Supported numeric domain: ordinary nonnegative counts in double precision, such as sample counts.
-The ratios use their plain form. For example, precision is the true-positive count divided by the
-sum of true-positive and false-positive counts. A count sum that is not finite raises ValueError
-that names the metric. The Matthews correlation coefficient of
-``classification_evaluation_metrics`` is a difference of two products of four square-root
-ratios. Each ratio lies in ``[0, 1]``, so weighted counts cannot overflow, and a tiny count
-beside a huge count does not underflow to zero.
+- true positive (tp): expected positive, predicted positive;
+- true negative (tn): expected negative, predicted negative;
+- false positive (fp): expected negative, predicted positive;
+- false negative (fn): expected positive, predicted negative.
+
+The metrics are ratios of the four counts:
+
+- accuracy, ``(tp + tn)/(tp + tn + fp + fn)``: the fraction of correct predictions;
+- precision, ``tp/(tp + fp)``: the fraction of predicted positives that are correct;
+- recall (also sensitivity), ``tp/(tp + fn)``: the fraction of expected positives detected;
+- specificity, ``tn/(tn + fp)``: the fraction of expected negatives rejected;
+- F1 score, ``2*tp/(2*tp + fp + fn)``: the harmonic mean of precision and recall;
+- balanced accuracy, ``(recall + specificity)/2``;
+- false-positive rate, ``fp/(fp + tn)``, and false-negative rate, ``fn/(fn + tp)``. They
+  equal ``1 - specificity`` and ``1 - recall``;
+- Matthews correlation coefficient (MCC),
+  ``(tp*tn - fp*fn)/sqrt((tp + fp)*(tp + fn)*(tn + fp)*(tn + fn))``. It is the correlation
+  of the expected and the predicted labels: +1 for a perfect prediction, 0 for a prediction
+  no better than chance, and -1 for a reversed one.
+
+Accuracy can mislead when the classes are imbalanced. A classifier that predicts only the
+majority class can have a high accuracy, but its balanced accuracy is 0.5. Balanced accuracy
+and the MCC summarize such labels better.
+
+A ratio with a zero denominator has no participating samples. It is undefined, not zero, so
+the functions return NaN for it. Scaling all counts by one positive factor leaves every ratio
+unchanged, so the counts can be weighted and fractional.
+
+Supported numeric domain: finite, nonnegative counts in double precision, such as sample
+counts. A count sum that is not finite is outside this domain and raises ``ValueError``.
+
+:func:`classification_evaluation_metrics` evaluates the MCC in a factored form, which is safe
+for large weighted counts. With the marginal roots ``pp = sqrt(tp + fp)``,
+``ap = sqrt(tp + fn)``, ``an = sqrt(tn + fp)``, and ``pn = sqrt(tn + fn)``:
+
+``MCC = (sqrt(tp)/pp)*(sqrt(tp)/ap)*(sqrt(tn)/an)*(sqrt(tn)/pn)
+- (sqrt(fp)/pp)*(sqrt(fn)/ap)*(sqrt(fp)/an)*(sqrt(fn)/pn)``.
+
+In exact arithmetic this equals the plain formula. Each factor lies in ``[0, 1]``, because
+each numerator count is part of its marginal sum. So no product can overflow, and no partial
+product is smaller than its final term: a tiny count beside a huge count keeps its value.
+A zero marginal sum gives ``0/0``, so the MCC is NaN. Limits: a term below the smallest
+subnormal number rounds to zero, and two nearly equal terms lose relative accuracy when they
+are subtracted, as in the plain formula. The result lies in ``[-1, 1]`` up to rounding and is
+not clamped. :func:`classification_metrics` uses the plain formula, because its counts are
+entry counts of arrays in memory, far below the overflow range.
+
+Examples
+--------
+>>> from designoptpy.core.metrics import (
+...     classification_evaluation_metrics, classification_metrics)
+>>> metrics = classification_metrics([1, 1, 0, 0], [1, 0, 0, 0])
+>>> metrics.precision, metrics.recall, metrics.balanced_accuracy
+(1.0, 0.5, 0.75)
+
+The factored MCC keeps a tiny true-positive count beside a huge true-negative count:
+
+>>> classification_evaluation_metrics(0.0, 0.0, 1e-308, 4.49e307)[-1]
+1.0
 """
 
 from __future__ import annotations
@@ -35,12 +88,12 @@ def _labels(value: ArrayLike, name: str) -> BoolArray:
     value : array_like
         Boolean labels or finite numeric zeros and ones, of any shape.
     name : str
-        Argument name used in errors.
+        Argument name for the error message.
 
     Returns
     -------
-    numpy.ndarray
-        Boolean array with the input shape; numeric one becomes True.
+    numpy.ndarray of bool
+        Labels with the input shape; numeric one becomes True.
 
     Raises
     ------
@@ -55,16 +108,15 @@ def _labels(value: ArrayLike, name: str) -> BoolArray:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ConfusionMatrix(ImmutableArrayRecord):
-    """Store the four binary classification masks and calculate their counts.
+    """Store the four confusion-matrix masks of binary labels and count them.
 
-    :func:`confusion_matrix` creates this record. The masks are mutually exclusive and
-    together cover every label entry.
+    :func:`confusion_matrix` creates this record. The masks are mutually exclusive and together
+    cover every label entry. The module docstring defines the four categories.
 
-    Parameters
+    Attributes
     ----------
     true_positive, true_negative, false_positive, false_negative : numpy.ndarray of bool
-        Membership masks with the original label shape. ``true_positive`` marks entries with
-        expected and predicted positive labels, and so on.
+        Read-only membership masks with the shape of the labels.
     """
 
     true_positive: BoolArray
@@ -74,93 +126,46 @@ class ConfusionMatrix(ImmutableArrayRecord):
 
     @property
     def true_positive_count(self) -> int:
-        """Count entries with both expected and predicted positive labels.
-
-        No input arguments.
-
-        Returns
-        -------
-        int
-            Count of true entries in :attr:`true_positive`.
-        """
+        """Number of entries in :attr:`true_positive`."""
         return int(np.count_nonzero(self.true_positive))
 
     @property
     def true_negative_count(self) -> int:
-        """Count entries with both expected and predicted negative labels.
-
-        No input arguments.
-
-        Returns
-        -------
-        int
-            Count of true entries in :attr:`true_negative`.
-        """
+        """Number of entries in :attr:`true_negative`."""
         return int(np.count_nonzero(self.true_negative))
 
     @property
     def false_positive_count(self) -> int:
-        """Count entries with expected negative and predicted positive labels.
-
-        No input arguments.
-
-        Returns
-        -------
-        int
-            Count of true entries in :attr:`false_positive`.
-        """
+        """Number of entries in :attr:`false_positive`."""
         return int(np.count_nonzero(self.false_positive))
 
     @property
     def false_negative_count(self) -> int:
-        """Count entries with expected positive and predicted negative labels.
-
-        No input arguments.
-
-        Returns
-        -------
-        int
-            Count of true entries in :attr:`false_negative`.
-        """
+        """Number of entries in :attr:`false_negative`."""
         return int(np.count_nonzero(self.false_negative))
 
     @property
     def sample_count(self) -> int:
-        """Count all label entries across every array dimension.
-
-        No input arguments.
-
-        Returns
-        -------
-        int
-            Size of each mutually exclusive confusion-matrix mask.
-        """
+        """Number of label entries, over all array dimensions."""
         return int(self.true_positive.size)
 
 
 @dataclass(frozen=True, slots=True)
 class ClassificationMetrics:
-    """Store binary classification ratios and correlation measures.
+    """Store the binary classification metrics of one label comparison.
 
-    Precision is the fraction of predicted positives that are correct. Recall, also called
-    sensitivity, is the fraction of expected positives detected; specificity is the fraction of
-    expected negatives rejected. F1 is the harmonic mean of precision and recall. Balanced
-    accuracy averages recall and specificity. Matthews correlation compares both binary label
-    vectors.
+    The module docstring defines each metric. NaN marks an undefined metric: its denominator is
+    zero, so it has no participating samples. Balanced accuracy is NaN when recall or specificity
+    is NaN.
 
-    Parameters
+    Attributes
     ----------
     accuracy, precision, recall, specificity, f1_score, balanced_accuracy : float
-        Ratios in ``[0, 1]``, or NaN when undefined.
+        Ratios in ``[0, 1]``, or NaN.
     false_positive_rate, false_negative_rate : float
-        Error rates in ``[0, 1]``, or NaN when undefined.
+        Error rates in ``[0, 1]``, or NaN.
     matthews_correlation : float
-        Matthews correlation coefficient in ``[-1, 1]``, or NaN when undefined.
-
-    Notes
-    -----
-    A ratio with a zero denominator has no participating samples, so it is NaN instead of a
-    numeric score. Balanced accuracy is NaN when recall or specificity is NaN.
+        Matthews correlation coefficient in ``[-1, 1]``, or NaN.
     """
 
     accuracy: float
@@ -175,23 +180,22 @@ class ClassificationMetrics:
 
 
 def confusion_matrix(expected: ArrayLike, predicted: ArrayLike) -> ConfusionMatrix:
-    """Compare expected and predicted binary labels and return the four classification masks.
+    """Compare expected and predicted binary labels and return the four confusion-matrix masks.
 
     Parameters
     ----------
     expected, predicted : array_like
-        Equally shaped Boolean or finite numeric 0/1 arrays.
+        Boolean or finite numeric 0/1 label arrays with equal shapes.
 
     Returns
     -------
     ConfusionMatrix
-        Four membership masks with the original shape.
+        Four membership masks with the shape of the labels.
 
     Raises
     ------
     ValueError
-        If an input contains a value other than a Boolean or a finite numeric zero or one,
-        or the shapes differ.
+        If an entry is not a Boolean or a finite numeric zero or one, or the shapes differ.
     """
     truth = _labels(expected, "expected")
     estimate = _labels(predicted, "predicted")
@@ -206,27 +210,25 @@ def confusion_matrix(expected: ArrayLike, predicted: ArrayLike) -> ConfusionMatr
 
 
 def _ratio(numerator: float, denominator: float) -> float:
-    """Divide the counts. If the denominator is zero, return NaN.
+    """Divide two counts of one metric; a zero denominator gives NaN (undefined, not zero).
 
     Parameters
     ----------
     numerator : float
-        Count expression of one metric. It is nonnegative, except for the Matthews
-        correlation numerator, which can be negative.
+        Count expression. It is nonnegative, except for the MCC numerator, which can be negative.
     denominator : float
-        Nonnegative count expression of the same metric.
+        Nonnegative count expression.
 
     Returns
     -------
     float
-        ``numerator / denominator``, or NaN for a zero denominator. NaN marks a metric with no
-        participating samples: it is undefined, not zero.
+        ``numerator / denominator``, or NaN for a zero denominator.
     """
     return numerator / denominator if denominator else np.nan
 
 
 def _count_ratio(name: str, numerator: FloatArray, denominator: FloatArray) -> FloatArray:
-    """Divide two count sums of one metric. A zero denominator gives NaN.
+    """Divide two count sums of one metric elementwise; zero divided by zero gives NaN.
 
     Parameters
     ----------
@@ -238,17 +240,13 @@ def _count_ratio(name: str, numerator: FloatArray, denominator: FloatArray) -> F
     Returns
     -------
     numpy.ndarray
-        Count ratios with the common count shape. Zero divided by zero is NaN.
+        Ratios with the common count shape.
 
     Raises
     ------
     ValueError
-        If a count sum is not finite. The counts are then outside the supported numeric domain.
-
-    Notes
-    -----
-    A zero denominator means that the metric has no participating samples, so the ratio is
-    undefined. An infinite sum would give a wrong ratio, such as 0 or NaN, instead of a signal.
+        If a count sum is not finite. An infinite sum would give a wrong ratio, such as 0 or
+        NaN, instead of an error.
     """
     if not (np.all(np.isfinite(numerator)) and np.all(np.isfinite(denominator))):
         raise ValueError(f"{name} count sums are not finite; the counts are outside the domain")
@@ -259,38 +257,19 @@ def _count_ratio(name: str, numerator: FloatArray, denominator: FloatArray) -> F
 def _matthews_correlation(
     tp: FloatArray, tn: FloatArray, fp: FloatArray, fn: FloatArray
 ) -> FloatArray:
-    """Calculate the Matthews correlation coefficient from bounded square-root ratios.
+    """Calculate the MCC in the factored form of the module docstring.
 
     Parameters
     ----------
     tp, tn, fp, fn : numpy.ndarray
-        True-positive, true-negative, false-positive, and false-negative count sums with
-        equal shapes. Each entry is finite and nonnegative, and each marginal sum, such as
+        Finite, nonnegative count sums with equal shapes. Each marginal sum, such as
         ``tp + fp``, is finite. Counts can be fractional.
 
     Returns
     -------
     numpy.ndarray
-        Matthews correlation coefficient (MCC) with the common count shape, in ``[-1, 1]``
-        up to rounding. NaN where one of the four marginal sums is zero.
-
-    Notes
-    -----
-    The marginal roots are ``pp = sqrt(tp + fp)``, ``ap = sqrt(tp + fn)``,
-    ``an = sqrt(tn + fp)``, and ``pn = sqrt(tn + fn)``. The MCC is the difference of two
-    products:
-
-    ``positive = (sqrt(tp)/pp)*(sqrt(tp)/ap)*(sqrt(tn)/an)*(sqrt(tn)/pn)`` and
-    ``negative = (sqrt(fp)/pp)*(sqrt(fn)/ap)*(sqrt(fp)/an)*(sqrt(fn)/pn)``.
-
-    In exact arithmetic ``positive - negative`` equals
-    ``(tp*tn - fp*fn)/sqrt((tp + fp)*(tp + fn)*(tn + fp)*(tn + fn))``. Each factor lies in
-    ``[0, 1]`` because each numerator count is part of its marginal sum. A product of such
-    factors cannot overflow, and no partial product is smaller than its final term. So a
-    tiny count beside a huge count is not lost, as it is when each count is first divided by
-    the total. A zero marginal sum gives ``0/0 = NaN`` in each term. A term below the
-    smallest subnormal number rounds to zero. Nearly equal terms lose relative accuracy when
-    they are subtracted.
+        MCC with the common count shape, in ``[-1, 1]`` up to rounding. NaN where one of the
+        four marginal sums is zero.
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         predicted_positive = np.sqrt(tp + fp)
@@ -314,30 +293,24 @@ def _matthews_correlation(
 
 
 def classification_metrics(expected: ArrayLike, predicted: ArrayLike) -> ClassificationMetrics:
-    """Calculate binary classification metrics from expected and predicted label arrays.
+    """Calculate the binary classification metrics of expected and predicted label arrays.
+
+    The metrics use the counts of all array entries together.
 
     Parameters
     ----------
     expected, predicted : array_like
-        Equally shaped Boolean or finite numeric 0/1 label arrays.
+        Boolean or finite numeric 0/1 label arrays with equal shapes.
 
     Returns
     -------
     ClassificationMetrics
-        Metrics calculated from the counts of all array entries together. Undefined metrics
-        are NaN.
+        The metrics; an undefined metric is NaN.
 
     Raises
     ------
     ValueError
         As for :func:`confusion_matrix`.
-
-    Notes
-    -----
-    Let ``tp``, ``tn``, ``fp``, and ``fn`` be the true/false positive and negative counts. The
-    Matthews correlation coefficient is then:
-
-    ``(tp*tn - fp*fn) / sqrt((tp+fp) * (tp+fn) * (tn+fp) * (tn+fn))``
     """
     matrix = confusion_matrix(expected, predicted)
     tp = float(matrix.true_positive_count)
@@ -384,74 +357,38 @@ def classification_evaluation_metrics(
     FloatArray | float,
     FloatArray | float,
 ]:
-    """Calculate nine metrics from four counts or four classification membership arrays.
+    """Calculate nine metrics from four counts or from four confusion-matrix membership arrays.
 
-    Membership arrays reduce along the sample axis. Each ratio metric divides two count sums.
-    The function returns the nine outputs listed under Returns, in that order.
+    Note the argument order: false positives, false negatives, true positives, true negatives.
+    Membership arrays are summed along their first axis (the sample axis), which gives one value
+    per remaining test column. Scalar counts give ``float`` outputs. Arrays give ``float64``
+    arrays with the input shape without its first axis. The MCC uses the factored form of the
+    module docstring.
 
     Parameters
     ----------
     false_positive, false_negative, true_positive, true_negative : object
-        Either four finite nonnegative scalar counts or four identically shaped binary
-        membership arrays. Scalar counts can be fractional, for example weighted counts.
+        Either four finite, nonnegative, real scalar counts, which can be fractional (for
+        example weighted counts), or four binary membership arrays with identical shapes and at
+        least one dimension.
 
     Returns
     -------
     accuracy, precision, recall, specificity, f1_score : float or numpy.ndarray
-        Scalars for scalar-count input. Array inputs are summed over axis zero, preserving
-        their remaining test dimensions.
+        Ratios in ``[0, 1]``, or NaN where undefined.
     balanced_accuracy : float or numpy.ndarray
-        ``(recall + specificity)/2``; NaN when recall or specificity is undefined.
+        NaN where recall or specificity is undefined.
     false_positive_rate, false_negative_rate : float or numpy.ndarray
-        ``fp/(fp + tn)`` and ``fn/(fn + tp)``, equal to ``1 - specificity`` and
-        ``1 - recall``.
+        Error rates in ``[0, 1]``, or NaN where undefined.
     matthews_correlation : float or numpy.ndarray
-        Matthews correlation coefficient (MCC) in ``[-1, 1]``; NaN when one of its four
-        marginal sums is zero.
+        MCC in ``[-1, 1]`` up to rounding; NaN where one of its four marginal sums is zero.
 
     Raises
     ------
     ValueError
-        If the inputs are invalid, or if a count sum is not finite. The message names the
-        metric. Such counts are outside the supported numeric domain of this module.
-
-    Notes
-    -----
-    Four scalar nonnegative counts produce scalar metrics. Four identically shaped binary arrays
-    are reduced along their first axis, preserving one metric value per remaining test column.
-    With tp, tn, fp, and fn the true/false positive and negative counts:
-
-    - accuracy is (tp + tn)/(tp + tn + fp + fn);
-    - precision is tp/(tp + fp);
-    - recall is tp/(tp + fn);
-    - specificity is tn/(tn + fp);
-    - the F1 score is 2*tp/(2*tp + fp + fn).
-
-    Scaling all counts by the same positive factor leaves these ratios unchanged. A zero
-    denominator returns NaN, because the metric then has no participating samples.
-
-    The MCC is ``(tp*tn - fp*fn)/sqrt((tp + fp)*(tp + fn)*(tn + fp)*(tn + fn))``. It is the
-    correlation coefficient of the actual and the predicted labels: +1 for a perfect
-    prediction, 0 for a prediction no better than chance, and -1 for a reversed one.
-    Balanced accuracy and the MCC summarize imbalanced labels: a classifier that predicts only
-    the majority class can have a high accuracy, but its balanced accuracy is 0.5.
-
-    The function evaluates the MCC in a factored form. With the marginal roots
-    ``pp = sqrt(tp + fp)``, ``ap = sqrt(tp + fn)``, ``an = sqrt(tn + fp)``, and
-    ``pn = sqrt(tn + fn)``, it divides each numerator root by one marginal root before it
-    multiplies:
-
-    ``MCC = (sqrt(tp)/pp)*(sqrt(tp)/ap)*(sqrt(tn)/an)*(sqrt(tn)/pn)
-    - (sqrt(fp)/pp)*(sqrt(fn)/ap)*(sqrt(fp)/an)*(sqrt(fn)/pn)``.
-
-    In exact arithmetic this equals the formula above. Each factor lies in ``[0, 1]``, so no
-    product can overflow for large weighted counts. No partial product is smaller than its
-    final term, so a tiny count beside a huge count keeps its value: ``tp = 1e-308``,
-    ``tn = 4.49e307``, and ``fp = fn = 0`` give MCC 1. A zero marginal sum gives ``0/0``, so
-    the MCC is NaN when one marginal sum is zero. Limits: a term below the smallest subnormal
-    number rounds to zero, and two nearly equal terms lose relative accuracy when they are
-    subtracted, as in the plain formula. The result lies in ``[-1, 1]`` up to rounding and is
-    not clamped.
+        If a scalar count is not finite, real, and nonnegative; if scalar counts and arrays are
+        mixed; if the arrays differ in shape or hold a value other than 0, 1, or a Boolean; or
+        if a count sum is not finite (the message names the metric).
     """
 
     raw = tuple(

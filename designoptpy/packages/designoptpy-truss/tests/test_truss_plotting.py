@@ -1,11 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test two- and three-dimensional truss deformation and element-response plots.
-
-Inspect public coordinates, colors, line widths, markers, and labels for controlled geometry.
-Invalid inputs must leave the caller's axes unchanged.
-"""
+"""Test 2-D and 3-D truss deformation, element-response, ranking, and load plots."""
 
 from __future__ import annotations
 
@@ -35,15 +31,7 @@ from designoptpy.truss.plotting import (
 
 @pytest.fixture
 def figure() -> Iterator[Figure]:
-    """Return a figure with an Agg canvas and clear it after the test.
-
-    No inputs.
-
-    Yields
-    ------
-    Figure
-        Figure with a noninteractive Agg canvas; the fixture clears it after the test.
-    """
+    """Yield a figure with an Agg canvas and clear it after the test."""
     figure = Figure()
     FigureCanvasAgg(figure)
     yield figure
@@ -56,32 +44,15 @@ def _assert_projected_geometry(
     collection: Line3DCollection,
     expected_segments: np.ndarray,
 ) -> None:
-    """Check known three-dimensional endpoints through two independent public projections.
+    """Check 3-D segment endpoints through two camera projections.
 
     Parameters
     ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-    axes : Axes3D
-        Three-dimensional axes containing the collection under inspection.
-    collection : Line3DCollection
-        Three-dimensional element-line collection whose projected endpoints are checked.
     expected_segments : np.ndarray
-        Finite endpoint coordinates with shape (n_elements, 2, 3).
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A camera maps three-dimensional endpoints to the two-dimensional rendered view. This mapping is
-    projection. Two views expose incorrect coordinates that one view could hide through overlapping
-    endpoints.
+        Endpoint coordinates with shape (n_elements, 2, 3).
     """
     endpoints = expected_segments.reshape(-1, 3)
+    # Two views expose wrong coordinates that overlapping endpoints can hide in one view.
     for elevation, azimuth in ((21.0, -37.0), (53.0, 47.0)):
         axes.view_init(elev=elevation, azim=azimuth)
         figure.canvas.draw()
@@ -96,24 +67,7 @@ def _assert_projected_geometry(
 
 
 def test_deformation_scales_width_geometry_options_and_bar_numbers(figure: Figure) -> None:
-    """Verify undeformed and deformed style options override shared styles for each element.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent shared styles from overriding layer styles or moving scaled nodes and bar
-    labels incorrectly.
-    """
+    """Layer styles override shared ones; nodes and bar labels follow the scaled deformation."""
     axes = figure.subplots()
     positions = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
     connectivity = np.array([[0, 1], [1, 2]])
@@ -158,24 +112,7 @@ def test_deformation_scales_width_geometry_options_and_bar_numbers(figure: Figur
 
 
 def test_deformation_supports_three_dimensional_segments_and_labels(figure: Figure) -> None:
-    """Verify three-dimensional axes receive matching element lines and midpoint labels.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent three-dimensional bars or midpoint labels from losing their spatial
-    coordinates.
-    """
+    """Three-dimensional bars and midpoint labels keep their spatial coordinates."""
     axes = figure.add_subplot(projection="3d")
     positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])
     connectivity = np.array([[0, 1], [1, 2]])
@@ -211,27 +148,7 @@ def test_deformation_supports_three_dimensional_segments_and_labels(figure: Figu
 def test_endpoint_markers_follow_element_colors(
     figure: Figure, dimension: int, selection: list[int] | None
 ) -> None:
-    """Verify both selected endpoints inherit their element color.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-    dimension : int
-        Case value: ``2``, ``3``.
-    selection : list[int] | None
-        Case value: ``None``, ``[2, 3]``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent selected endpoint markers from losing their parent element colors.
-    """
+    """Selected endpoint markers keep the color of their element."""
     axes = figure.add_subplot(projection="3d" if dimension == 3 else None)
     nodes = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])[:, :dimension]
     plot_truss_deformation(
@@ -252,24 +169,7 @@ def test_endpoint_markers_follow_element_colors(
 
 
 def test_truss_plotters_return_owned_artists(figure: Figure) -> None:
-    """Verify deformation and response collections remain on the caller's axes.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent returned truss collections from detaching from the caller's axes or
-    geometry.
-    """
+    """Returned deformation and response collections stay on the caller's axes."""
     axes = figure.subplots()
     positions = np.array([[0.0, 0.0], [1.0, 0.0]])
     connectivity = np.array([[0, 1]])
@@ -291,24 +191,7 @@ def test_truss_plotters_return_owned_artists(figure: Figure) -> None:
 
 
 def test_element_response_maps_three_dimensional_colors_and_widths(figure: Figure) -> None:
-    """Verify response extrema map to color-scale extrema and the plot includes a colorbar.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent three-dimensional response plots from losing geometry, area widths, color
-    limits, or their colorbar.
-    """
+    """3-D response plots keep geometry, area widths, color limits, and a colorbar."""
     axes = figure.add_subplot(projection="3d")
     positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])
     connectivity = np.array([[0, 1], [1, 2]])
@@ -342,24 +225,7 @@ def test_element_response_maps_three_dimensional_colors_and_widths(figure: Figur
 
 
 def test_constant_scales_are_finite_and_direct_options_remain_supported(figure: Figure) -> None:
-    """Verify constant areas and responses use finite limits and accept direct style options.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent constant responses from producing degenerate color limits or ignoring direct
-    linewidth options.
-    """
+    """A constant response gets finite color limits, and direct style options apply."""
     axes = figure.subplots()
     collection = plot_truss_element_response(
         axes,
@@ -384,23 +250,7 @@ def test_constant_scales_are_finite_and_direct_options_remain_supported(figure: 
 
 
 def test_origin_based_width_scaling_is_proportional_to_cross_section_area(figure: Figure) -> None:
-    """Verify omitted minimum width maps area from a zero-area, zero-width origin.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent default area scaling from assigning nonproportional widths.
-    """
+    """Without a minimum width, line widths are proportional to cross-section area."""
     axes = figure.subplots()
     collection = plot_truss_element_response(
         axes,
@@ -417,30 +267,7 @@ def test_origin_based_width_scaling_is_proportional_to_cross_section_area(figure
 
 
 def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) -> None:
-    """Verify color limits include zero and the sign has cues besides color.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent zero from moving off the neutral center of the diverging color scale,
-    which would give equal tension and compression magnitudes unequal colors. Prevent a
-    one-sign scale from starting at its smallest value, which makes a loaded element look
-    unloaded, and prevent all-negative responses from giving the pale color to the largest
-    magnitude. Prevent the sign from depending on color alone: grayscale printing loses it, so
-    negative elements are dashed, also when every response is negative, and value labels carry
-    the sign; small compression keeps the cue, and rounding noise of a zero-force member
-    gets none.
-    """
+    """Response color limits include zero, and dashes and labels mark the sign."""
     axes = figure.subplots()
     nodes = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]
     signed = plot_truss_element_response(
@@ -453,6 +280,7 @@ def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) ->
         axes, nodes, [[0, 1], [1, 2]], [-1.0, -3.0], show_colorbar=False
     )
 
+    # Zero is the neutral center, so equal tension and compression magnitudes match in color.
     assert_allclose(signed.get_clim(), [-3.0, 3.0])
     assert_allclose(one_sign.get_clim(), [0.0, 3.0])
     assert_allclose(compression.get_clim(), [-3.0, 0.0])
@@ -460,6 +288,7 @@ def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) ->
     for collection, small_then_large in ((one_sign, [1.0, 3.0]), (compression, [-1.0, -3.0])):
         small, large = collection.to_rgba(np.array(small_then_large))
         assert np.sum(large[:3]) < np.sum(small[:3])
+    # Dashes and signed labels keep the sign readable when grayscale printing loses color.
     negative_dashes, positive_dashes = (dashes for _, dashes in signed.get_linestyles())
     assert negative_dashes is not None
     assert positive_dashes is None
@@ -484,25 +313,7 @@ def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) ->
 
 
 def test_invalid_plot_inputs_raise_clear_errors(figure: Figure) -> None:
-    """Verify plot inputs reject invalid dimensions, axes, connectivity, areas, displacements, and
-    responses.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Reject mismatched dimensions and invalid element data before drawing misleading
-    trusses.
-    """
+    """Invalid dimensions, connectivity, areas, displacements, or responses raise ValueError."""
     axes_2d = figure.add_subplot(121)
     axes_3d = figure.add_subplot(122, projection="3d")
     with pytest.raises(ValueError, match="dimensional"):
@@ -551,30 +362,7 @@ def test_invalid_plot_inputs_raise_clear_errors(figure: Figure) -> None:
 def test_invalid_plot_option_preserves_caller_artist_and_limits(
     figure: Figure, response_plot: bool, options: dict[str, int | str], message: str
 ) -> None:
-    """Verify an invalid marker or collection option leaves the caller's axes unchanged.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-    response_plot : bool
-        Case value: ``False``, ``True``.
-    options : dict[str, int | str]
-        Case value: ``{'markevery': 0}``, ``{'colors': 'not-a-color'}``.
-    message : str
-        Case value: ``'markevery'``, ``'not-a-color'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent invalid collection options from changing caller artists, limits, or
-    collections.
-    """
+    """An invalid marker or collection option leaves the caller's axes unchanged."""
     axes = figure.subplots()
     (caller,) = axes.plot([0.0, 1.0], [3.0, 4.0])
     axes.set_xlim(-4.0, 5.0)
@@ -599,27 +387,11 @@ def test_invalid_plot_option_preserves_caller_artist_and_limits(
 
 
 def test_invalid_label_or_colorbar_option_leaves_caller_axes_unchanged(figure: Figure) -> None:
-    """Verify an option that fails after drawing removes everything the call added.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent value-label or colorbar keywords, which Matplotlib checks only when it
-    creates those artists, from leaving partial truss graphics or a stray colorbar behind.
-    """
+    """A label or colorbar option that fails after drawing removes all added artists."""
     axes = figure.subplots()
     axes.set_xlim(-4.0, 5.0)
     axes.set_ylim(-7.0, 9.0)
+    # Matplotlib checks these keywords only when it creates the label or colorbar artists.
     for bad_options in (
         {"value_options": {"not_a_text_property": 1}},
         {"colorbar_options": {"not_a_colorbar_keyword": 1}},
@@ -642,27 +414,7 @@ def test_unrepresentable_display_geometry_preserves_caller_axes(
     dimension: int,
     coordinate_overflow: bool,
 ) -> None:
-    """Verify scaled-displacement and coordinate overflow raise before changing caller axes.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-    dimension : int
-        Case value: ``2``, ``3``.
-    coordinate_overflow : bool
-        Case value: ``False``, ``True``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent display-coordinate overflow from partially changing caller axes.
-    """
+    """Display-coordinate overflow raises before it changes the caller's axes."""
     axes = figure.add_subplot(projection="3d" if dimension == 3 else None)
     if dimension == 3:
         (sentinel,) = axes.plot([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
@@ -691,29 +443,10 @@ def test_unrepresentable_display_geometry_preserves_caller_axes(
 
 
 def test_supports_and_loads_mark_prescribed_nodes_and_end_arrows_at_nodes(figure: Figure) -> None:
-    """Verify support kinds, arrow geometry, and the unchanged axes after an invalid input.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent a roller (some coordinates prescribed) from being drawn like a pinned
-    support, a NaN (free) coordinate from counting as a support, and a load arrow from
-    pointing away from its node or losing its proportional length. Prevent a load arrow from
-    lying along a bar of its node, where the bar hides it. An invalid input must leave the
-    caller's axes unchanged.
-    """
+    """Supports show their kind, and load arrows end at their nodes clear of bars."""
     axes = figure.subplots()
     nodes = np.array([[0.0, 0.0], [4.0, 0.0], [2.0, 1.0]])
+    # Node 1 is a roller (only y prescribed); NaN marks a free coordinate.
     supports = np.array([[0.0, 0.0], [np.nan, 0.0], [np.nan, np.nan]])
     forces = np.array([[0.0, 0.0], [0.0, 0.0], [3.0, -6.0]])
 
@@ -746,26 +479,8 @@ def test_supports_and_loads_mark_prescribed_nodes_and_end_arrows_at_nodes(figure
 
 
 def test_default_colorbar_keeps_a_readable_length_beside_flat_drawings(figure: Figure) -> None:
-    """Verify default 2-D colorbars: horizontal above a flat truss, at least the minimum length.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent the colorbar of a flat equal-aspect truss from shrinking to the height
-    of its flat axes box, which crowds the tick labels and makes the scale shorter than its
-    label. A flat truss gets a horizontal colorbar above the axes; any other truss gets a
-    vertical colorbar of at least ``COLORBAR_MINIMUM_LENGTH`` inches.
-    """
+    """A flat truss gets a horizontal colorbar; others get the minimum colorbar length."""
+    # An equal-aspect flat truss gets an axes box too short for a readable vertical colorbar.
     figure.set_size_inches(6.4, 2.4)
     flat_axes, other_axes = figure.subplots(1, 2)
     flat = plot_truss_element_response(
@@ -789,25 +504,7 @@ def test_default_colorbar_keeps_a_readable_length_beside_flat_drawings(figure: F
 
 
 def test_response_ranking_sorts_bars_and_repeats_the_response_colors(figure: Figure) -> None:
-    """Verify the ranking order, its colors, and the element numbers of the extremes.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent the ranking from losing the link to the response plot: bar ``k``
-    must show the ``k``-th smallest response in the color that its element has in the
-    response plot, and the extreme bars must name their one-based element numbers.
-    """
+    """Ranking bars sort the response, repeat its colors, and number the extremes."""
     response = np.array([2.0, -3.0, 0.5, 1.0])
     ranking_axes, truss_axes = figure.subplots(1, 2)
     bars = plot_truss_response_ranking(ranking_axes, response, label_extremes=1)
@@ -816,6 +513,7 @@ def test_response_ranking_sorts_bars_and_repeats_the_response_colors(figure: Fig
         truss_axes, nodes, [[0, 1], [1, 2], [2, 3], [3, 4]], response, show_colorbar=False
     )
 
+    # Bar k shows the k-th smallest response in the color of its element in the response plot.
     assert_allclose([bar.get_height() for bar in bars], np.sort(response))
     assert_allclose([bar.get_facecolor() for bar in bars], collection.to_rgba(np.sort(response)))
     assert [text.get_text() for text in ranking_axes.texts] == ["2", "1"]
@@ -824,27 +522,8 @@ def test_response_ranking_sorts_bars_and_repeats_the_response_colors(figure: Fig
 
 
 def test_dense_ranking_lists_extreme_numbers_in_one_label_per_end(figure: Figure) -> None:
-    """Verify that a dense ranking names its extreme elements in one label per end.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent overlapping element numbers in a ranking with more than
-    ``DENSE_ELEMENT_COUNT`` bars, where each bar is narrower than one digit. Each end must
-    get one label that lists its numbers in rank order, and a bar that ties with the last
-    labeled bar of an end must be named too, so rounding noise does not choose between
-    equal responses.
-    """
+    """A dense ranking lists its extreme element numbers, with ties, in one label per end."""
+    # More than DENSE_ELEMENT_COUNT bars make each bar narrower than one digit.
     response = np.linspace(-1.0, 1.0, 100)
     response[96] = response[97] * (1.0 - 1e-14)  # ties with the third largest response
     axes = figure.subplots()
@@ -860,25 +539,9 @@ def test_dense_ranking_lists_extreme_numbers_in_one_label_per_end(figure: Figure
 
 
 def test_ranking_names_each_extreme_once(figure: Figure) -> None:
-    """Verify that the two ends of a short ranking do not name an element twice.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent duplicate element numbers when the compression end and the tension
-    end of a ranking overlap, for example two bars with the default three extremes per end.
-    """
+    """Overlapping ends of a short ranking name each element only once."""
     axes = figure.subplots()
+    # Two bars with the default three extremes per end make both ends overlap.
     plot_truss_response_ranking(axes, [-1.0, 1.0])
 
     assert sorted(text.get_text() for text in axes.texts) == ["1", "2"]
@@ -887,26 +550,7 @@ def test_ranking_names_each_extreme_once(figure: Figure) -> None:
 def test_supports_and_loads_scale_extreme_loads_and_reject_infinite_supports(
     figure: Figure,
 ) -> None:
-    """Verify arrows for tiny and huge load values and the rejection of infinite supports.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
-        interface (GUI) window.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent a finite load from losing its arrow when its norm underflows to zero
-    (1e-200, also next to a load of 1) or overflows to infinity (1e200), and prevent an
-    infinite prescribed displacement
-    from being drawn as a free coordinate (NaN is the free value).
-    """
+    """Tiny and huge loads keep their arrows, and infinite supports raise ValueError."""
     axes = figure.subplots()
     nodes = [[0.0, 0.0], [1.0, 0.0]]
     # Alone, a tiny or a huge load draws a full-length arrow; next to a load of 1, a load of
@@ -928,5 +572,6 @@ def test_supports_and_loads_scale_extreme_loads_and_reject_infinite_supports(
             load_length=1.0,
         )
     assert len(loads) == 2
+    # An infinite prescribed displacement is not a free coordinate; only NaN is free.
     with pytest.raises(ValueError, match="finite or NaN"):
         plot_truss_supports_and_loads(axes, nodes, [[0.0, np.inf], [np.nan, np.nan]])

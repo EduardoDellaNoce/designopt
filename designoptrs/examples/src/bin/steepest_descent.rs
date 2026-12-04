@@ -3,7 +3,21 @@
 //! From `designoptrs`: `cargo run -p designopt-examples --bin steepest_descent -- --diagnostics`.
 //! A plain run saves its console lines, `point_history.svg`, and the result dashboard `dashboard.svg`
 //! in a new run folder below `RESULTS`, then opens the figure index. Add `--no-show` to keep the
-//! viewer closed, or `--no-save` to write no file. `--help` lists the options.
+//! viewer closed, or `--no-save` to write no file. `--diagnostics` also prints one line per retained
+//! iteration record. `--help` lists the options.
+//!
+//! Problem: minimize the squared distance `(x1 - 1)^2 + (x2 + 2)^2` in `[-5, 5]^2` from `[4, 3]`, with an
+//! analytic gradient and at most 40 iterations. The minimum is `[1, -2]` with the objective 0. Projection
+//! keeps every trial design inside the box.
+//!
+//! Output: the returned point and objective, the status, success, box feasibility, and the projected gradient
+//! norm (the stationarity evidence), then the objective calls and gradient attempts. The run returns an error
+//! when the search does not reach `[1, -2]` within `1e-5`. A saved run draws the accepted objective history and
+//! the result dashboard; the dashboard grid and the gradient probe are extra objective calls outside the solver
+//! counts, and the run prints them.
+//!
+//! Second part: a pattern search with a budget of one objective call. It returns a box-feasible design without
+//! success: a work limit leaves the best evaluated design, but it does not establish an optimum.
 //!
 //! Read tutorial 01 first. Tutorial 06 continues with point optimization: it compares the minimization
 //! of a distance with the minimization of a performance score.
@@ -29,12 +43,7 @@ use ndarray::{Array1, Array2, ArrayView1, array};
 const USAGE: &str = "Minimize a convex quadratic with steepest descent \
      and a line search, and inspect a budget-limited search.";
 
-/// Minimize squared distance to `[1, -2]` in finite dimensionless bounds.
-/// Print convergence, feasibility, stationarity evidence, and actual work separately.
-/// The search starts at `[4, 3]` in `[-5, 5]^2` and allows 40 iterations, as the Python lesson does.
-/// A one-call pattern-search result demonstrates that a feasible incumbent can lack optimality evidence.
-/// A saved run also draws the result dashboard from the retained trajectory; its grid and gradient
-/// probes are extra objective calls, which the lesson counts and prints.
+/// Run the steepest-descent search and the one-call pattern search of the file header, and print their evidence.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),

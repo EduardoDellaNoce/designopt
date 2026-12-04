@@ -1,4 +1,4 @@
-//! Bind native response aggregation while retaining selected-term evidence and target markers.
+//! Bind the scalarization of response matrices: the term matrices and the aggregations.
 
 use super::{RealArray1, RealArrayDyn, native_error};
 use designopt_point::scalarization::{self, Aggregation, ScalarizationOptions};
@@ -8,7 +8,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-/// Copy finite response rows; a vector represents sample rows of one response column.
+/// Copy finite response rows; a vector is one response column.
 fn response_matrix(values: RealArrayDyn) -> PyResult<Array2<f64>> {
     match values.0.ndim() {
         1 => Ok(values
@@ -26,7 +26,7 @@ fn response_matrix(values: RealArrayDyn) -> PyResult<Array2<f64>> {
     }
 }
 
-/// Read owned option vectors; None keeps the native unit-weight or omitted-target default.
+/// Read the scalarization `options`; `objective_base_terms` documents the keys.
 fn options_from_python(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ScalarizationOptions> {
     let mut options = ScalarizationOptions::default();
     if let Some(dictionary) = dictionary {
@@ -55,16 +55,25 @@ fn options_from_python(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Scala
     Ok(options)
 }
 
-/// Return the weighted raw, nominal-deviation, lower-violation, and upper-violation matrices with target masks.
+/// Return the weighted raw, nominal-deviation, lower-violation, and upper-violation term matrices.
 ///
-/// Values are finite sample rows, with at least one response column. A vector is
-/// one response column. Optional vectors broadcast from length one or match the
-/// response width. NaN omits a target. Outward infinite limits select zero
-/// violations. Weights are finite and signed. Normalization divides limit
-/// violations only. Missing term families contain NaN. Arithmetic overflow raises.
-/// Return a record with the four sample-by-response matrices raw, nominal, lower, and upper,
-/// and the Boolean masks has_nominal, has_lower, and has_upper (one entry per response column)
-/// that mark a defined (not NaN) target. A mask depends only on the options.
+/// Parameters:
+/// - `values` (array of float): finite responses, one row per sample and at least one column. A 1D
+///   array is one response column.
+/// - `options` (dict or None): `weights`, `normalization`, `nominal`, `lower`, and `upper`, each
+///   None or a 1D array of length 1 (broadcast) or of the response width. None keeps unit weights
+///   and omits the targets. NaN omits one target. An outward infinite limit gives zero violation.
+///   The finite weights can be negative. `normalization` divides the limit violations only. An
+///   unknown key raises `ValueError`.
+///
+/// Returns: a dictionary with the four sample-by-response matrices `raw`, `nominal`, `lower`, and
+/// `upper` (NaN for an omitted term family), and the bool masks `has_nominal`, `has_lower`, and
+/// `has_upper`, one entry per response column, which mark a defined target. A mask depends only on
+/// the options.
+///
+/// Raises:
+/// - `ValueError`: invalid values or options.
+/// - `RuntimeError`: arithmetic overflow.
 #[pyfunction(signature = (values, options=None))]
 fn objective_base_terms<'py>(
     py: Python<'py>,
@@ -86,11 +95,11 @@ fn objective_base_terms<'py>(
     Ok(item)
 }
 
-/// Return the selected weighted term matrix for finite sample-major response rows.
+/// Return the selected weighted term matrix of finite response rows.
 ///
-/// Options follow objective_base_terms. Limits replace nominal and raw terms.
-/// Paired lower and upper violations add before aggregation. Without limits,
-/// nominal deviation replaces raw values. Unused term families are not evaluated.
+/// The limits replace the nominal and raw terms; paired lower and upper violations add before
+/// aggregation. Without limits, the nominal deviation replaces the raw value. The unused term
+/// families are not evaluated. `values` and `options` are as for `objective_base_terms`.
 #[pyfunction(signature = (values, options=None))]
 fn select_objective_terms<'py>(
     py: Python<'py>,
@@ -106,13 +115,21 @@ fn select_objective_terms<'py>(
     )
 }
 
-/// Reduce finite response rows and optionally return their selected weighted terms.
+/// Reduce finite response rows to one value per row, and optionally return the selected terms.
 ///
-/// Values and options follow objective_base_terms. Aggregation is linear,
-/// quadratic, or worst_case. Linear sums signed terms. Quadratic squares weighted
-/// terms. Worst-case takes the signed maximum. Return values of shape (n_samples,)
-/// and selected_terms, which is None unless retain_terms is true. Empty row sets
-/// are valid with positive response width. Overflow raises a numerical error.
+/// Parameters:
+/// - `values`, `options`: as for `objective_base_terms`. Zero rows are valid with a positive
+///   response width.
+/// - `aggregation` (str): "linear" sums the signed terms, "quadratic" sums the squared weighted
+///   terms, and "worst-case" takes the signed maximum. Default "linear".
+/// - `retain_terms` (bool): also return the selected terms. Default False.
+///
+/// Returns: `{values, selected_terms}`; `values` has shape `(n_samples,)`, and `selected_terms` is
+/// None unless `retain_terms` is True.
+///
+/// Raises:
+/// - `ValueError`: an unknown aggregation, or invalid values or options.
+/// - `RuntimeError`: arithmetic overflow.
 #[pyfunction(signature = (values, *, options=None, aggregation="linear", retain_terms=false))]
 fn scalarize<'py>(
     py: Python<'py>,
@@ -145,7 +162,7 @@ fn scalarize<'py>(
     Ok(dictionary)
 }
 
-/// Sum selected signed terms per finite sample row; optional target vectors follow objective_base_terms.
+/// Sum the selected signed terms of each finite response row; see `scalarize`.
 #[pyfunction(signature = (values, options=None))]
 fn scalarize_linear<'py>(
     py: Python<'py>,
@@ -161,7 +178,7 @@ fn scalarize_linear<'py>(
     )
 }
 
-/// Sum squared selected weighted terms per finite sample row; options follow objective_base_terms.
+/// Sum the squared selected weighted terms of each finite response row; see `scalarize`.
 #[pyfunction(signature = (values, options=None))]
 fn scalarize_quadratic<'py>(
     py: Python<'py>,
@@ -177,7 +194,7 @@ fn scalarize_quadratic<'py>(
     )
 }
 
-/// Take the signed maximum selected term per finite sample row; options follow objective_base_terms.
+/// Take the signed maximum selected term of each finite response row; see `scalarize`.
 #[pyfunction(signature = (values, options=None))]
 fn scalarize_worst_case<'py>(
     py: Python<'py>,
@@ -193,7 +210,7 @@ fn scalarize_worst_case<'py>(
     )
 }
 
-/// Register native scalarization functions; no numerical aggregation runs in Python.
+/// Register the scalarization functions.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(objective_base_terms, module)?)?;
     module.add_function(wrap_pyfunction!(select_objective_terms, module)?)?;

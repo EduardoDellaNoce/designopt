@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check Bayesian optimization plots against recorded models and evaluation chronology.
-
-Each frame shows the prediction model available at that iteration.
-Previous acquisition values stay separate from newly evaluated points.
-Acquisition values use their own nonnegative axis because their units differ from the objective.
-The history view draws retained scalar records only.
-"""
+"""Check Bayesian optimization plots against recorded models and evaluation chronology."""
 
 from __future__ import annotations
 
@@ -46,26 +40,13 @@ from designoptpy.point.results import BayesianOptimizationResult
 
 
 def test_acquisition_uses_an_independent_nonnegative_scale() -> None:
-    """Every iteration displays acquisition separately from objective values.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Expected improvement has its own units and scale, so it uses a separate y-axis.
-
-    Regression: Prevent acquisition values from sharing the objective scale or becoming negative.
-    """
+    """Acquisition values use their own nonnegative y-axis, apart from the objective scale."""
     result = bayesian_stage_result()
     plots = plot_bayesian_progress_1d(result, number_evaluation_points=64)
     assert len(plots) == (len(result.history) + 1)
     for plotted in plots[1:]:
         objective_axis, acquisition_axis = plotted.axes[0], plotted.axes[-1]
+        # Expected improvement has its own units, so it needs its own y-axis.
         assert not objective_axis.get_shared_y_axes().joined(objective_axis, acquisition_axis)
         assert acquisition_axis.lines
         for line in acquisition_axis.lines:
@@ -74,26 +55,11 @@ def test_acquisition_uses_an_independent_nonnegative_scale() -> None:
 
 
 def test_frames_split_previous_and_newly_evaluated_points() -> None:
-    """Newly evaluated points of one iteration are drawn separately.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The fixture records three initial samples and later evaluated rows with offsets.
-    Separate public data series preserve which observations were newly added at each
-    frame.
-
-    Regression: Prevent newly evaluated samples from being merged with the previous-sample series.
-    """
+    """Each frame draws its newly evaluated points apart from the previous samples."""
 
     result = bayesian_stage_result()
     plots = plot_bayesian_progress_1d(result, number_evaluation_points=32)
+    # Rows that no record evaluated are the initial samples.
     initial_count = result.evaluated_points.shape[0] - sum(
         item.evaluated_points.shape[0] for item in result.history
     )
@@ -119,24 +85,10 @@ def test_frames_split_previous_and_newly_evaluated_points() -> None:
 
 
 def test_sparse_bayesian_frames_keep_initial_doe_and_actual_previous_samples() -> None:
-    """Capped records cannot relabel earlier acquisition trials as initial design of
-    experiments (DOE).
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Evaluation offsets preserve the initial sample set and the chronology of later
-    training points.
-
-    Regression: Prevent capped history from relabeling acquisition samples as initial samples.
-    """
+    """Capped history does not relabel acquisition samples as initial samples."""
     result = bayesian_stage_result()
+    # The dropped first record evaluated 0.25. The next frame must show it as a
+    # previous sample, and frame 0 must keep the three initial samples only.
     result = replace(result, history=result.history[1:])
     plots = plot_bayesian_progress_1d(result, number_evaluation_points=8)
     assert any(
@@ -152,24 +104,7 @@ def test_sparse_bayesian_frames_keep_initial_doe_and_actual_previous_samples() -
 
 
 def test_save_folder_writes_readable_progress_frames_and_closes_owned_figures() -> None:
-    """Saved progress frames decode as images.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Requested cleanup closes their figures.
-
-    A saved raster must decode to nonconstant image data. Explicit close-after-save
-    applies only to figures allocated for those progress frames.
-
-    Regression: Prevent saved progress frames from being unreadable or leaving owned figures open.
-    """
+    """Saved progress frames decode as nonconstant images, and their figures close."""
 
     result = bayesian_stage_result()
     with TemporaryDirectory() as folder:
@@ -194,23 +129,7 @@ def test_save_folder_writes_readable_progress_frames_and_closes_owned_figures() 
 
 
 def test_invalid_requests_and_the_snapshot_save_hook() -> None:
-    """Dimension, grid-size, and save-option validation stay explicit.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    One-dimensional progress requires one design coordinate and at least two grid
-    nodes. Save options must be a mapping, and saved snapshots must contain rendered
-    data.
-
-    Regression: Prevent accepted invalid plot requests or blank saved snapshot images.
-    """
+    """Invalid grid sizes, save options, and dimensions raise; saved snapshots are not blank."""
 
     result = bayesian_stage_result()
     with pytest.raises(ValueError, match="number_evaluation_points"):
@@ -245,32 +164,10 @@ def test_invalid_requests_and_the_snapshot_save_hook() -> None:
 
 
 def _counting_problem(calls: list[int]) -> OptimizationProblem:
-    """Return the fixture problem with an objective that records the row count of each call.
-
-    Parameters
-    ----------
-    calls : list[int]
-        List that receives the number of design rows of every objective call.
-
-    Returns
-    -------
-    OptimizationProblem
-        The objective ``(x - 0.25) ** 2`` on ``[-1, 1]``, as in ``bayesian_stage_result``.
-    """
+    """Return the ``bayesian_stage_result`` problem with an objective that records row counts."""
 
     def objective(points: FloatArray) -> FloatArray:
-        """Record one call and return ``(x - 0.25) ** 2`` per design row.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n, 1).
-
-        Returns
-        -------
-        FloatArray
-            One objective value per row, shape (n,).
-        """
+        """Record one call and return ``(x - 0.25) ** 2`` per design row."""
         calls.append(int(np.shape(points)[0]))
         return np.asarray((points[:, 0] - 0.25) ** 2, dtype=np.float64)
 
@@ -278,50 +175,16 @@ def _counting_problem(calls: list[int]) -> OptimizationProblem:
 
 
 def test_bayesian_history_draws_retained_scalars_without_models() -> None:
-    """The history view draws retained scalars of a sparse run without models or calls.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The two fixture records are renumbered to iterations 1 and 3 of three completed
-    iterations, every model is removed, and the objective raises when called. The upper panel
-    holds ``(0, 0.0625)`` (initial value), ``(1, 0.0)``, and ``(3, 0.0)``; the lower panel
-    holds the largest candidate score 0.4 at iterations 1 and 3. Iteration 2 is not retained,
-    so a NaN point separates the values of iterations 1 and 3 in both lines.
-
-    Regression: history plots that need models, call the objective, or join values across
-    retention gaps.
-    """
+    """The history view draws retained scalars without models or calls, broken at gaps."""
 
     def refuse(points: FloatArray) -> FloatArray:
-        """Fail the test when the history view evaluates the objective.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows of the unexpected call.
-
-        Returns
-        -------
-        FloatArray
-            Never returns.
-
-        Raises
-        ------
-        AssertionError
-            Always.
-        """
+        """Fail the test if the history view evaluates the objective."""
         raise AssertionError(f"the history view called the objective with {len(points)} rows")
 
     result = bayesian_stage_result()
     history = tuple(
         replace(record, iteration=iteration, surrogate=None, previous_surrogate=None)
+        # Renumber the two records to iterations 1 and 3 of 3, and remove every model.
         for record, iteration in zip(result.history, (1, 3), strict=True)
     )
     result = replace(
@@ -336,6 +199,8 @@ def test_bayesian_history_draws_retained_scalars_without_models() -> None:
     objective_axis, acquisition_axis = plotted.axes
     (objective_line,) = objective_axis.lines
     (acquisition_line,) = acquisition_axis.lines
+    # Iteration 0 holds the initial value (0 - 0.25) ** 2 = 0.0625. Iteration 2 is not
+    # retained, so a NaN point separates iterations 1 and 3.
     np.testing.assert_array_equal(objective_line.get_xdata(), [0.0, 1.0, np.nan, 3.0])
     np.testing.assert_array_equal(objective_line.get_ydata(), [0.0625, 0.0, np.nan, 0.0])
     np.testing.assert_array_equal(acquisition_line.get_xdata(), [1.0, np.nan, 3.0])
@@ -348,6 +213,7 @@ def test_bayesian_history_draws_retained_scalars_without_models() -> None:
 @pytest.mark.parametrize(
     ("objective_curve", "expected_calls", "expected_label"),
     [
+        # One 16-point grid serves all three frames.
         ("evaluate", [16], "objective (true)"),
         ("omit", [], None),
         (np.array([[-1.0, 1.0], [0.0, 0.0], [1.0, 1.0]]), [], "objective (supplied)"),
@@ -357,31 +223,7 @@ def test_bayesian_history_draws_retained_scalars_without_models() -> None:
 def test_objective_curve_modes_control_objective_calls(
     objective_curve: str | FloatArray, expected_calls: list[int], expected_label: str | None
 ) -> None:
-    """Each objective-curve mode makes only its own objective calls, and the grid is capped.
-
-    Parameters
-    ----------
-    objective_curve : str | FloatArray
-        ``"evaluate"``, ``"omit"``, or a supplied three-point curve.
-    expected_calls : list[int]
-        Row counts of the expected objective calls of the whole figure sequence.
-    expected_label : str | None
-        Legend label of the objective curve, or None when no curve is drawn.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    ``"evaluate"`` evaluates the 16-point grid once for all three frames. ``"omit"`` and a
-    supplied curve call nothing; the supplied curve is drawn as given. A grid of 11 points
-    above ``max_evaluation_points=10`` fails before the grid exists, so it makes no call and
-    leaves no figure open.
-
-    Regression: hidden objective work or an unchecked grid size.
-    """
+    """Each objective-curve mode makes only its own objective calls, and the grid is capped."""
     calls: list[int] = []
     result = replace(bayesian_stage_result(), problem=_counting_problem(calls))
     plots = plot_bayesian_progress_1d(
@@ -404,6 +246,7 @@ def test_objective_curve_modes_control_objective_calls(
         if not isinstance(objective_curve, str):
             np.testing.assert_array_equal(curve.get_xdata(), objective_curve[:, 0])
             np.testing.assert_array_equal(curve.get_ydata(), objective_curve[:, 1])
+    # The cap check runs before the grid exists, so it makes no call and opens no figure.
     calls.clear()
     before = set(plt.get_fignums())
     with pytest.raises(ValueError, match="max_evaluation_points"):
@@ -418,24 +261,7 @@ def test_objective_curve_modes_control_objective_calls(
 
 
 def test_supplied_acquisition_function_draws_its_scores() -> None:
-    """Frames of a probability-of-improvement run draw and name that acquisition.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The fixture model predicts mean 0 and standard deviation 1, so probability of improvement
-    is ``Phi(previous_best - exploration)`` on the whole grid, about 0.45 in iteration 1. The
-    frame must draw the scores of the previous model with the previous best value and the
-    exploration of the record, and its texts must name the acquisition.
-
-    Regression: frames that show expected improvement for a run that used another acquisition.
-    """
+    """Frames of a probability-of-improvement run draw and name that acquisition."""
     result = bayesian_stage_result()
     plots = plot_bayesian_progress_1d(
         result, number_evaluation_points=9, acquisition_function=probability_of_improvement
@@ -462,28 +288,7 @@ def test_supplied_acquisition_function_draws_its_scores() -> None:
 
 
 def test_frame_names_pad_to_the_largest_retained_iteration(tmp_path: Path) -> None:
-    """Saved frame names sort in iteration order, and figure options reach every frame.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary folder that receives the frames.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The two fixture records are renumbered to iterations 1 and 10. The largest retained
-    iteration number has two digits, so the frames are ``Iteration-01`` and ``Iteration-10``.
-    Padding to the digits of the record count (two records, one digit) would give
-    ``Iteration-1`` and ``Iteration-10``, which sort out of iteration order beyond nine.
-
-    Regression: names that sort out of iteration order, or figure options applied to one frame
-    only.
-    """
+    """Frame names pad to the largest retained iteration; figure options reach every frame."""
     result = bayesian_stage_result()
     history = tuple(
         replace(record, iteration=iteration)
@@ -496,6 +301,8 @@ def test_frame_names_pad_to_the_largest_retained_iteration(tmp_path: Path) -> No
         save_options={"dpi": 40},
         figure_options={"facecolor": "#eeeeee"},
     )
+    # The iterations are 1 and 10. Padding to the record count (one digit) would give
+    # names that sort out of iteration order beyond nine.
     assert sorted(path.name for path in tmp_path.glob("*.png")) == [
         "InitialData.png",
         "Iteration-01.png",
@@ -507,46 +314,16 @@ def test_frame_names_pad_to_the_largest_retained_iteration(tmp_path: Path) -> No
 
 
 class _ConstantDeviationSurrogate:
-    """Predict mean 0 and one fixed standard deviation at every design row.
-
-    Parameters
-    ----------
-    standard_deviation : float
-        Finite nonnegative standard deviation of every prediction.
-    """
+    """Predict mean 0 and one fixed standard deviation at every design row."""
 
     def __init__(self, standard_deviation: float) -> None:
-        """Store the standard deviation of every prediction.
-
-        Parameters
-        ----------
-        standard_deviation : float
-            Finite nonnegative standard deviation of every prediction.
-
-        Returns
-        -------
-        None
-            The method stores the value on the instance.
-        """
+        """Store the finite nonnegative standard deviation of every prediction."""
         self.standard_deviation = standard_deviation
 
     def predict(
         self, points: ArrayLike, *, uncertainty_kind: Literal["response", "latent"] = "response"
     ) -> GaussianProcessPrediction:
-        """Return mean 0 and the stored standard deviation for each query row.
-
-        Parameters
-        ----------
-        points : ArrayLike
-            Real query rows, converted to a two-dimensional array.
-        uncertainty_kind : {'response', 'latent'}
-            Uncertainty label of the prediction, forwarded unchanged.
-
-        Returns
-        -------
-        GaussianProcessPrediction
-            One zero mean and one stored standard deviation per query row.
-        """
+        """Return mean 0 and the stored standard deviation for each query row."""
         count = np.atleast_2d(np.asarray(points, dtype=np.float64)).shape[0]
         return GaussianProcessPrediction(
             np.zeros(count),
@@ -556,26 +333,10 @@ class _ConstantDeviationSurrogate:
 
 
 def test_an_overflowing_band_is_an_input_error() -> None:
-    """A band edge that overflows raises ValueError, and a wide finite band is still drawn.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Every model predicts mean 0. With standard deviation 1e308, the edges are
-    ``+/- 1.96e308``: larger than the largest float64 (about 1.8e308), so they overflow to
-    infinities. With standard deviation 1e307, the edges ``+/- 1.96e307`` are finite, and every
-    frame draws the band between them.
-
-    Regression: a frame that silently draws no 95 % band when finite deviations give infinite
-    band edges, or a domain check that also rejects a wide finite band.
-    """
+    """A 95 % band with overflowing edges raises ValueError; a wide finite band is drawn."""
     results: dict[float, BayesianOptimizationResult] = {}
+    # The band edges are +/- 1.96 * deviation. 1.96e308 exceeds the largest float64
+    # (about 1.8e308) and overflows; 1.96e307 is finite.
     for deviation in (1e308, 1e307):
         model = _ConstantDeviationSurrogate(deviation)
         result = bayesian_stage_result()
@@ -605,34 +366,14 @@ def test_an_overflowing_band_is_an_input_error() -> None:
 
 
 def test_progress_views_label_the_feasibility_score_of_each_iteration() -> None:
-    """The progress views name and draw the feasibility score that each iteration optimized.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The modeled-feasibility fixture has two records: iteration 1 seeks feasibility (kind
-    ``"feasibility"``), iteration 2 weights expected improvement by the probability of
-    feasibility (kind ``"feasibility_weighted"``). Each frame draws the score of its record
-    with the retained feasibility model, so the curves equal the probability, and the expected
-    improvement times the probability, on the 16-point grid. The history view draws one
-    series per kind: a square at iteration 1 and a diamond at iteration 2, with no line
-    between them, because the two scores have different meanings and scales. The
-    multiplication sign is math text, because the text font has no such glyph.
-
-    Regression: a feasibility-weighted score labeled as plain expected improvement, a frame
-    that draws another score than the search used, or a history line that joins scores of
-    different kinds.
-    """
+    """Progress views name and draw the feasibility score that each iteration optimized."""
+    # Iteration 1 seeks feasibility. Iteration 2 weights expected improvement by the
+    # probability of feasibility.
     result = modeled_feasibility_run()
     frames = plot_bayesian_progress_1d(result, number_evaluation_points=16, objective_curve="omit")
     grid = np.linspace(0.0, 1.0, 16).reshape(-1, 1)
     first, second = (cast(BayesianIteration, record) for record in result.history)
+    # The multiplication sign is math text, because the text font has no such glyph.
     times = r"$\times$"
     expected_lines = {
         1: (
@@ -674,6 +415,7 @@ def test_progress_views_label_the_feasibility_score_of_each_iteration() -> None:
     assert acquisition_axis.get_title(loc="left").splitlines()[1] == (
         f"diamonds: acquisition {times} PF; squares: PF alone; PF: probability of feasibility"
     )
+    # The two score kinds have different meanings, so no line joins them.
     series = {line.get_marker(): line for line in acquisition_axis.lines}
     assert set(series) == {"D", "s"}
     np.testing.assert_array_equal(series["s"].get_xdata(), [1.0])

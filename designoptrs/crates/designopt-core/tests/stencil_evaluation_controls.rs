@@ -1,8 +1,5 @@
-//! The row budget, the row cap per call, the known base value, the evaluation count, and the call
-//! metadata of the general stencil plan keep the reference behavior of DesignOptPy.
-//!
-//! Each test reads a reference vector of `tests/data/reference-vectors` that DesignOptPy wrote,
-//! and compares with the tolerance that the vector states.
+//! The row budget, row cap per call, known base value, evaluation count, and call metadata of the
+//! general stencil plan match the DesignOptPy reference vectors.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -56,12 +53,6 @@ fn quadratic(points: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>> {
 }
 
 /// A known base value replaces the base row of a stencil that weights offset zero and keeps the derivative.
-///
-/// Fixture: f(x) = x0^2 + x1^2 + x2^2 + x0*x1 at (1, 2, 3) with the known value 16. The forward
-/// gradient `[0, 1]` with the absolute step 1e-3 evaluates 3 rows instead of 4, and no evaluated row
-/// equals the sample. The default Hessian evaluates 18 rows instead of 19. Values follow the
-/// reference vectors within rtol 1e-12, atol 1e-14 (gradient) and rtol 1e-10, atol 1e-12 (Hessian).
-/// Regression: a known base value adds a row, keeps the sample in the trace, or changes the derivative.
 #[test]
 fn base_value_replaces_the_base_row_with_the_same_derivative() {
     let vector = reference("G167-gradient-forward-base-value.json");
@@ -72,6 +63,7 @@ fn base_value_replaces_the_base_row_with_the_same_derivative() {
         use_relative_step_size: false,
         ..Default::default()
     };
+    // `quadratic` is 16 at (1, 2, 3), so the base row is not evaluated.
     let known = StencilDifferentiationOptions {
         base_value: Some(vec![array![16.0]]),
         ..forward.clone()
@@ -178,11 +170,6 @@ fn base_value_replaces_the_base_row_with_the_same_derivative() {
 }
 
 /// A malformed known base value returns `InvalidInput` before or after the model call, as its contract states.
-///
-/// Cases: two design samples, an empty row vector, a NaN entry, a wrong width with the forward and
-/// with the central gradient (which lists no base row), and a row count that differs from the
-/// output groups. The first three fail before any model call.
-/// Regression: a malformed known value passes silently or is used for the wrong group.
 #[test]
 fn base_value_contract_is_checked() {
     let calls = Cell::new(0usize);
@@ -217,6 +204,8 @@ fn base_value_contract_is_checked() {
         assert!(invalid(result));
     }
     assert_eq!(calls.get(), 0);
+    // A wrong width with the forward and the central gradient (which lists no base row), then more known rows
+    // than output groups.
     let central = StencilDifferentiationOptions {
         base_value: Some(vec![array![1.0, 2.0]]),
         ..Default::default()
@@ -237,12 +226,7 @@ fn base_value_contract_is_checked() {
     }
 }
 
-/// A row budget below the planned rows fails before any model call; a sufficient budget succeeds.
-///
-/// Fixture of the reference vector: the central gradient of f(x) = x0 + x1 at (0, 0) needs 4 rows.
-/// `max_evaluations = 3` returns `InvalidInput` naming the 4 rows, with zero calls. `Some(4)` gives
-/// the gradient (1, 1) within rtol 1e-12. `Some(0)` with no design sample succeeds with one
-/// zero-row call. Regression: a budget is bypassed or rows are evaluated before the error.
+/// A row budget below the planned rows fails before any model call, and a sufficient budget succeeds.
 #[test]
 fn max_evaluations_rejects_before_any_model_call() {
     let vector = reference("G167-budget-rejection.json");
@@ -259,6 +243,7 @@ fn max_evaluations_rejects_before_any_model_call() {
         max_evaluations: Some(limit),
         ..Default::default()
     };
+    // The central gradient of two variables needs 4 rows.
     let sample = array![[0.0, 0.0]];
     let rejected = vector["inputs"]["rejected_max_evaluations"]
         .as_u64()
@@ -328,13 +313,7 @@ impl StencilEvaluationAdapter for CountingAdapter {
     }
 }
 
-/// A row cap per call cuts the rows into consecutive calls and keeps the derivative bit for bit.
-///
-/// Fixture of the reference vector: f(x) = (x0*x1, x0 - x1^2), two output groups, at (0.5, -1.5),
-/// central gradient, absolute step 1e-4. `evaluation_batch_size = 3` gives calls of 3 and 1 rows,
-/// one adapter call per call, values equal to one unbatched call, and the reference values within
-/// rtol 1e-12. A model whose output width changes between calls returns `Evaluation`.
-/// Regression: batching changes values, skips the adapter, or accepts unstable outputs.
+/// A row cap per call splits the rows into adapter calls, keeps the derivative bits, and rejects unstable outputs.
 #[test]
 fn evaluation_batch_size_splits_calls_and_keeps_values() {
     let vector = reference("G167-gradient-evaluation-batches.json");
@@ -354,6 +333,7 @@ fn evaluation_batch_size_splits_calls_and_keeps_values() {
         use_relative_step_size: false,
         ..Default::default()
     };
+    // The 4 central rows with a cap of 3 give calls of 3 and 1 rows.
     let batched = StencilDifferentiationOptions {
         evaluation_batch_size: Some(3),
         ..unbatched.clone()
@@ -417,17 +397,13 @@ fn evaluation_batch_size_splits_calls_and_keeps_values() {
 }
 
 /// `from_group_values` inserts the known row of its own group when the plan replaced the base row.
-///
-/// Fixture: the forward gradient of the groups (x0 + x1, 3 x0 - x1) at (1, 2) with absolute step
-/// 1e-3 and the known rows (3) and (1). Each group assembled from the two evaluated rows gives its
-/// exact gradient within 1e-9. `from_function_values` refuses the two known rows.
-/// Regression: a group is assembled with the known row of another group, or several rows pass silently.
 #[test]
 fn from_group_values_inserts_the_known_row_of_its_group() {
     let options = StencilDifferentiationOptions {
         relative_points: array![0.0, 1.0],
         step_size: StencilStepSize::Fixed(array![1e-3]),
         use_relative_step_size: false,
+        // The values of x0 + x1 and 3 x0 - x1 at (1, 2).
         base_value: Some(vec![array![3.0], array![1.0]]),
         ..Default::default()
     };
@@ -465,7 +441,7 @@ struct MetadataAdapter {
 }
 
 impl StencilEvaluationAdapter for MetadataAdapter {
-    /// Forward the rows. `evaluate_with_metadata` adds the call index.
+    /// Forward the rows without metadata.
     fn evaluate(
         &mut self,
         model: &mut dyn StencilFunction,
@@ -488,12 +464,6 @@ impl StencilEvaluationAdapter for MetadataAdapter {
 }
 
 /// The result keeps one metadata map per adapter call, in call order, only with the retained trace.
-///
-/// Fixture of the reference vector: f(x) = x0^2 + 3 x1 at (2, 4), central gradient, absolute step
-/// 1e-3, `evaluation_batch_size = 2`. The gradient is (4, 3) within atol 1e-9, and the metadata is
-/// `[{"call": "0"}, {"call": "1"}]`. Without the trace it is empty. A closure model without an
-/// adapter gives one empty map for its one call.
-/// Regression: metadata is lost, merged across calls, or kept without the trace.
 #[test]
 fn adapter_metadata_is_kept_once_per_call() {
     let vector = reference("G185-adapter-batch-metadata.json");
@@ -558,10 +528,6 @@ fn adapter_metadata_is_kept_once_per_call() {
 }
 
 /// The evaluation count stays exact when the trace is not retained.
-///
-/// Fixture of the reference vector: the default Hessian of f(x) = x0^2 * x1 at (1, 2) without the
-/// trace evaluates 9 rows (base 1, axial 4, corners 4), and the trace matrices have the shapes
-/// (0, 2) and (0, 1). Regression: the count is lost or depends on the trace.
 #[test]
 fn evaluation_count_survives_without_the_trace() {
     let vector = reference("G186-hessian-evaluation-count.json");
@@ -583,6 +549,7 @@ fn evaluation_count_survives_without_the_trace() {
         None,
     )
     .unwrap();
+    // The default Hessian of two variables evaluates 9 rows: base 1, axial 4, and corners 4.
     let expected = &vector["expected"];
     assert_eq!(
         result[0].evaluations as u64,

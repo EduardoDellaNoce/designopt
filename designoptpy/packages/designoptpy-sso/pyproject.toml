@@ -31,5 +31,5 @@ ignore-vcs = true
 packages = ["src/designoptpy"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src/designoptpy", "/tests", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/NOTICE", "/CHANGELOG.md", "/pyproject.toml"]
+include = ["/src/designoptpy", "/tests", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/NOTICE", "/pyproject.toml"]
 exclude = ["**/.mpl-cache", "**/__pycache__", "**/*.pyc"]

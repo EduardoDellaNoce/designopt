@@ -4,8 +4,8 @@
 /* DesignOptRs C ABI v1.0, unreleased.
  * This header needs only C99 standard headers.
  *
- * DOPT_OK means that a binding call completed. Algorithm status, success,
- * feasibility, and non-convergence remain in the native result fields.
+ * A dopt_status reports only whether a binding call completed. Algorithm status,
+ * success, feasibility, and non-convergence remain in the native result fields.
  * None, NaN, and infinity remain distinct. No status certifies optimality.
  *
  * All handles are owner-thread-affine in v1, including plain values and errors.
@@ -13,6 +13,11 @@
  * to the same handle. Retain an object before transferring an owned reference.
  * Wrong-thread calls return DOPT_WRONG_THREAD before native state access.
  * Wrong-thread release intentionally leaks and increments leaked_handles.
+ * Handles that are not released when their owner thread exits also leak.
+ * A frozen dynamic region is native geometry that native code can move to a
+ * worker thread. Its callbacks stay on the creating thread: a query on another
+ * thread fails with a callback error that names the owner thread, and no host
+ * callback runs there.
  * Error-free has no return value: inspect diagnostics for a leaked error.
  * Handle identities are nonzero monotonic tokens, never storage addresses.
  * The library never dereferences a handle token or reissues an expired token.
@@ -35,6 +40,9 @@
  *
  * Returned output handles are owned, except explicitly borrowed accessors.
  * Input values are copied before native work; host buffers are never retained.
+ * Value handles share their tree: a clone or an input share costs O(1). A list
+ * or record mutation first copies a tree that another handle or call still
+ * shares (copy-on-write), so no handle sees the mutation of another handle.
  * Borrowed text/array/list/record pointers last until parent mutation or free.
  * Borrowed list/record entries must never be freed or used as consumed items.
  * Clone a borrowed value to obtain ownership. Object extraction retains it.
@@ -54,7 +62,8 @@
  * args and scope are borrowed only during invoke. NULL result with DOPT_OK is
  * None. A non-NULL callback result must be a fresh owned value on this thread.
  * It is consumed on every callback status. Returning args or a borrowed child
- * is ABI misuse. Set a failure message through dopt_scope_set_message.
+ * breaks ownership: the native operation fails with DOPT_CALLBACK_FAILED.
+ * Set a failure message through dopt_scope_set_message.
  * The first callback failure stays latched for the native operation. Later
  * callback attempts do not invoke host code. No host exception crosses C.
  * Scope requests are synchronous counted native probes. A scope is invalid
@@ -90,18 +99,18 @@ extern "C" {
 
 typedef int32_t dopt_status;
 enum {
-    DOPT_OK = 0,
-    DOPT_INVALID_INPUT = 1,
-    DOPT_TYPE_ERROR = 2,
-    DOPT_NUMERICAL_ERROR = 3,
-    DOPT_EVALUATION_ERROR = 4,
-    DOPT_IO_ERROR = 5,
-    DOPT_CALLBACK_FAILED = 6,
-    DOPT_UNSUPPORTED = 7,
-    DOPT_BUSY = 8,
-    DOPT_WRONG_THREAD = 9,
-    DOPT_ABI_MISUSE = 10,
-    DOPT_PANIC = 11
+    DOPT_OK = 0,               /* The binding call completed. */
+    DOPT_INVALID_INPUT = 1,    /* An input is outside its domain: size, shape, key, UTF-8, Boolean byte, or argument value. */
+    DOPT_TYPE_ERROR = 2,       /* A value has another kind than required. No coercion occurs. */
+    DOPT_NUMERICAL_ERROR = 3,  /* A numerical method could not produce its result. */
+    DOPT_EVALUATION_ERROR = 4, /* A native model could not evaluate its inputs. */
+    DOPT_IO_ERROR = 5,         /* A file or another input/output resource is not accessible. */
+    DOPT_CALLBACK_FAILED = 6,  /* A host callback failed or returned an invalid result. */
+    DOPT_UNSUPPORTED = 7,      /* The operation, class, member, or feature is not available. */
+    DOPT_BUSY = 8,             /* A reentrant call found the object, scope, or handle store in use. */
+    DOPT_WRONG_THREAD = 9,     /* A handle or callback is used outside its owner thread. */
+    DOPT_ABI_MISUSE = 10,      /* The caller broke the pointer or handle rules of this header. */
+    DOPT_PANIC = 11            /* A Rust panic was caught, or an earlier panic poisoned the state. */
 };
 
 enum {
@@ -131,7 +140,7 @@ DOPT_API dopt_status dopt_describe(dopt_value **out, dopt_error **error);
 /* kind returns the stored non-OK status, or a handle-access failure. */
 DOPT_API dopt_status dopt_error_kind(const dopt_error *e);
 DOPT_API dopt_status dopt_error_message(const dopt_error *e, const char **utf8, size_t *len);
-/* Revision 2 addition: return an owned clone of pure typed error evidence.
+/* Return an owned clone of pure typed error evidence.
  * Return owned NONE when details are unavailable. Present details are a RECORD
  * with TEXT schema "designopt.error-details/1". Unavailable fields stay NONE. Error evidence
  * cannot hold OBJECT or CALLBACK, so error_free never releases host/native state.

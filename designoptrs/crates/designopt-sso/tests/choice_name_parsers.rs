@@ -5,14 +5,7 @@
 
 use designopt_sso::{LeannessPolicy, RequirementSpace, TrimmingPasses};
 
-/// Case and separator variants select the canonical choice; a near miss selects nothing.
-///
-/// Fixture: `OMEGA1`, `FULL`, and `End_Only` have the choice keys of `Omega1`, `full`, and
-/// `end-only`. `end only` keeps its space and `omega_1` reads `_` as `-`, so neither names a choice.
-/// The parsed value prints its canonical name.
-///
-/// Regression: SSO parsers compared exactly, so a batch table or a binding call with another
-/// spelling failed although DesignOptPy accepted it.
+/// Case and separator variants select the canonical SSO choice, and a near miss selects nothing.
 #[test]
 fn sso_names_select_the_canonical_choice() {
     assert_eq!(
@@ -26,6 +19,7 @@ fn sso_names_select_the_canonical_choice() {
     let policy = LeannessPolicy::from_name("End_Only").expect("End_Only names end-only");
     assert_eq!(policy, LeannessPolicy::EndOnly);
     assert_eq!(policy.as_str(), "end-only");
+    // `end only` keeps its space and `omega_1` reads `_` as `-`, so neither names a choice.
     assert_eq!(LeannessPolicy::from_name("end only"), None);
     assert_eq!(RequirementSpace::from_name("omega_1"), None);
 }

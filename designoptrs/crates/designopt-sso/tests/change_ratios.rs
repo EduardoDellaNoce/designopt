@@ -55,8 +55,7 @@ fn same(actual: f64, expected: f64) -> bool {
     (actual.is_nan() && expected.is_nan()) || actual == expected
 }
 
-/// Return whether a component ratio equals the expected ratio within relative `tolerance`, with `None` where the
-/// expected ratio is NaN.
+/// Return whether a component ratio equals the expected ratio within relative `tolerance`, with `None` for an expected NaN.
 fn same_optional(actual: Option<f64>, expected: f64, tolerance: f64) -> bool {
     match actual {
         None => expected.is_nan(),
@@ -105,17 +104,12 @@ fn disk_runs() -> Result<(BoxOptimizationResult, ComponentOptimizationResult)> {
     Ok((box_result, component_result))
 }
 
-/// Postprocessed change ratios follow the DesignOptPy rule of the G007 vector: NaN in box metrics and `None` in
-/// component metrics where the predecessor is zero, NaN, or infinite, or where the quotient is not finite.
-///
-/// The test replaces the measures of real records with each vector series. A scalar series replaces the box measures
-/// before and after the trim, and the measures of the first component (the second component keeps the measure 1, so
-/// the product equals the series value). A NaN entry becomes an unavailable component measure. The matrix case
-/// replaces the two box side lengths and the two component measures. Tolerance: exact, except relative `1e-12` for
-/// the component totals, whose product runs in logarithms.
-/// Regression: `+inf` reads as a measured, unbounded growth in ratio plots.
+/// Change ratios after a zero, NaN, or infinite predecessor are NaN in box metrics and `None` in component metrics.
 #[test]
 fn change_ratios_are_undefined_after_a_zero_or_nonfinite_predecessor() -> Result<()> {
+    // Each vector series replaces the measures of real records. The second component keeps the measure 1, so
+    // the component product equals the series value, and a NaN entry becomes an unavailable component measure.
+    // Component totals compare within relative `1e-12` because their product runs in logarithms.
     let vector = reference_vector("G007-change-ratios.json");
     let cases = vector["cases"].as_array().expect("cases");
     assert_eq!(cases.len(), 6);

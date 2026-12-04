@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check input limits, bounded workbook reading, and model data records.
-
-A workbook is a ZIP archive of Extensible Markup Language (XML) members: an Excel Open XML
-workbook (XLSX) or an OpenDocument spreadsheet (``.ods``). The readers check the archive and
-the worksheet XML against ``InputLimits`` before they load cells. Tiny real workbooks,
-hand-written OpenDocument archives, and rewritten XML members supply the controlled inputs.
-"""
+"""Check input limits, bounded ``.xlsx`` and ``.ods`` workbook reading, and model data."""
 
 from __future__ import annotations
 
@@ -52,25 +46,7 @@ type _CellValue = str | int | float | bool | None
 
 
 def _write_workbook(path: Path, sheets: Sequence[Sequence[Sequence[_CellValue]]]) -> Path:
-    """Save controlled worksheet rows to a workbook and close the writer.
-
-    Parameters
-    ----------
-    path : Path
-        Workbook output path within the temporary test directory.
-    sheets : Sequence[Sequence[Sequence[_CellValue]]]
-        Worksheet sequence containing row sequences of valid workbook cell values.
-
-    Returns
-    -------
-    Path
-        Path to the saved workbook.
-
-    Notes
-    -----
-    Each entry defines one sheet in order. Small rectangular rows make expected design and measure
-    pairs explicit.
-    """
+    """Save each row sequence as one worksheet, in order, and return ``path``."""
     workbook = openpyxl.Workbook()
     try:
         for index, rows in enumerate(sheets):
@@ -84,22 +60,7 @@ def _write_workbook(path: Path, sheets: Sequence[Sequence[Sequence[_CellValue]]]
 
 
 def _design_measure_workbook(tmp_path: Path) -> Path:
-    """Save an Inputs sheet with the header Design, Measure and numeric row 2, 5.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for the workbook.
-
-    Returns
-    -------
-    Path
-        Path to samples.xlsx in the supplied temporary directory.
-
-    Notes
-    -----
-    The two-row, two-column layout gives explicit coordinates for later worksheet-XML mutations.
-    """
+    """Save ``samples.xlsx`` with sheet Inputs: header Design, Measure and data row 2, 5."""
     path = tmp_path / "samples.xlsx"
     workbook = openpyxl.Workbook()
     try:
@@ -113,26 +74,7 @@ def _design_measure_workbook(tmp_path: Path) -> Path:
 
 
 def _rewrite_worksheet(path: Path, transform: Callable[[ET.Element], None]) -> None:
-    """Transform the first worksheet XML while retaining all other ZIP members.
-
-    Parameters
-    ----------
-    path : Path
-        Existing controlled workbook archive to rewrite in place.
-    transform : Callable[[ET.Element], None]
-        Callback that mutates the parsed first worksheet element and returns no value.
-
-    Returns
-    -------
-    None
-        No value. Rewrites the workbook at path after the transform mutates its parsed worksheet
-        tree.
-
-    Notes
-    -----
-    Tests alter controlled XML metadata independently of the stored numeric cells. This helper
-    expects xl/worksheets/sheet1.xml.
-    """
+    """Rewrite ``xl/worksheets/sheet1.xml`` in place through ``transform``."""
     with ZipFile(path) as archive:
         members = [(member, archive.read(member.filename)) for member in archive.infolist()]
     with ZipFile(path, "w") as archive:
@@ -152,30 +94,18 @@ def _text_workbook(
     phonetic: str = "",
     extra_entry: str = "",
 ) -> Path:
-    """Save a controlled workbook with rich-text header A1 and numeric row 2, 5.
+    """Save ``encoded.xlsx`` with a rich-text header at A1 and the data row 2, 5.
 
     Parameters
     ----------
-    tmp_path : Path
-        Pytest-owned directory for the workbook.
     encoding : str
-        The shared or inline text-storage case.
+        ``"shared"`` stores the A1 text in a shared-strings member; another value stores it inline.
     runs : tuple[str, ...]
-        Text runs concatenated into the first header entry.
+        Text runs that form the A1 text.
     phonetic : str
-        Optional pronunciation annotation, excluded from the resolved text budget.
+        Pronunciation annotation of the A1 text; it does not count toward the text limit.
     extra_entry : str
-        Optional separate shared-string entry, which has its own text budget.
-
-    Returns
-    -------
-    Path
-        Path to encoded.xlsx in the supplied temporary directory.
-
-    Notes
-    -----
-    Shared strings occupy a separate ZIP member; inline strings occupy the cell. Rich-text runs form
-    one resolved header. Fixture strings are trusted XML text.
+        Separate shared-string entry with its own text limit.
     """
     text = "".join(f"<r><t>{run}</t></r>" for run in runs)
     if phonetic:
@@ -234,39 +164,12 @@ class _ClosingWorkbook:
     """Expose controlled worksheets and record whether the reader closes the workbook."""
 
     def __init__(self, worksheets: Sequence[_RowsWorksheet]) -> None:
-        """Store controlled sheets and initialize the workbook closure marker.
-
-        Parameters
-        ----------
-        worksheets : Sequence[_RowsWorksheet]
-            Controlled worksheet objects returned to the reader in order.
-
-        Returns
-        -------
-        None
-            No value. Sets worksheets and initializes closed to false.
-
-        Notes
-        -----
-        The injected workbook avoids a real loader while preserving observable resource ownership.
-        """
+        """Store the worksheets and mark the workbook open."""
         self.worksheets = worksheets
         self.closed = False
 
     def close(self) -> None:
-        """Mark the controlled workbook as closed.
-
-        No input arguments.
-
-        Returns
-        -------
-        None
-            No value. Sets closed to true.
-
-        Notes
-        -----
-        The marker makes reader cleanup observable on success and failure.
-        """
+        """Mark the workbook closed."""
         self.closed = True
 
 
@@ -274,90 +177,23 @@ class _RowsWorksheet:
     """Yield controlled rows as values or as cell objects."""
 
     def __init__(self, rows: Sequence[Sequence[_CellValue]]) -> None:
-        """Retain controlled cell-value rows for later iteration.
-
-        Parameters
-        ----------
-        rows : Sequence[Sequence[_CellValue]]
-            Finite row sequence of controlled workbook cell values, including malformed validation
-            cases.
-
-        Returns
-        -------
-        None
-            No value. Stores rows without changing their order.
-
-        Notes
-        -----
-        The fixture retains the supplied values rather than normalizing them before reader
-        validation.
-        """
+        """Store the rows without normalizing them."""
         self._rows = rows
 
     def iter_rows(
         self, *, values_only: bool, **_: object
     ) -> Iterable[Sequence[_CellValue | SimpleNamespace]]:
-        """Expose controlled rows as values or simple cell-like objects.
-
-        Parameters
-        ----------
-        values_only : bool
-            Whether to return raw values instead of wrapping each value as a cell.
-        **_ : object
-            Unused workbook iteration controls accepted by the fixture.
-
-        Returns
-        -------
-        Iterable[Sequence[_CellValue | SimpleNamespace]]
-            Iterable of value sequences when values_only is true, or cell-like objects with value
-            attributes otherwise.
-
-        Notes
-        -----
-        This replacement models only the reader-facing iteration protocol; it does not parse XML or
-        interpret styles.
-        """
+        """Return the rows as values, or as cell-like objects with a ``value`` attribute."""
         if values_only:
             return iter(self._rows)
         return (tuple(SimpleNamespace(value=value) for value in row) for row in self._rows)
 
 
 def _workbook_loader(workbook: _ClosingWorkbook) -> Callable[..., _ClosingWorkbook]:
-    """Build a loader that returns one controlled workbook.
-
-    Parameters
-    ----------
-    workbook : _ClosingWorkbook
-        Controlled workbook instance for the reader to acquire and close.
-
-    Returns
-    -------
-    Callable[..., _ClosingWorkbook]
-        Callable that accepts reader keyword options and returns the supplied workbook.
-
-    Notes
-    -----
-    Injecting the dependency makes closure observable without a real file or OpenPyXL loader.
-    """
+    """Build a loader that ignores its options and returns ``workbook``."""
 
     def load_workbook(**_: object) -> _ClosingWorkbook:
-        """Return the captured controlled workbook without reading a file.
-
-        Parameters
-        ----------
-        **_ : object
-            Reader loader keyword arguments, deliberately unused by the injected dependency.
-
-        Returns
-        -------
-        _ClosingWorkbook
-            The same _ClosingWorkbook instance supplied to the factory.
-
-        Notes
-        -----
-        Ignoring loader options is intentional; the enclosing test checks reader validation and
-        cleanup.
-        """
+        """Return the captured workbook without reading a file."""
         return workbook
 
     return load_workbook
@@ -374,49 +210,13 @@ def _workbook_loader(workbook: _ClosingWorkbook) -> Callable[..., _ClosingWorkbo
 def test_input_limits_reject_boolean_nonpositive_and_infinite_values(
     field: str, value: bool | int | float, error: type[Exception]
 ) -> None:
-    """Check input limits reject boolean nonpositive and infinite values.
-
-    Parameters
-    ----------
-    field : str
-        InputLimits field with the invalid value supplied by this case.
-    value : bool | int | float
-        Raw input value supplied by the stated valid or invalid parameterized case.
-    error : type[Exception]
-        Expected exception class for this invalid input case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Counts require positive non-Boolean integers; compression ratios require finite positive
-    numbers. Each case names its invalid field.
-
-    Regression: Input limits must reject Boolean, nonpositive, and infinite values.
-    """
+    """Input limits reject Boolean, nonpositive, and infinite values and name the field."""
     with pytest.raises(error, match=field):
         replace(InputLimits(), **{field: value})
 
 
 def test_input_limits_mapping_is_read_only() -> None:
-    """Check input limits mapping is read only.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The mapping exposes the configured row limit twelve and rejects assignment.
-
-    Regression: Input-limit mappings must not permit mutation of recorded policy values.
-    """
+    """The input-limit mapping shows the configured values and rejects assignment."""
     values = InputLimits(maximum_rows=12).as_mapping()
     assert values["maximum_rows"] == 12
     with pytest.raises(TypeError):
@@ -424,45 +224,14 @@ def test_input_limits_mapping_is_read_only() -> None:
 
 
 def _two_member_archive(path: Path) -> None:
-    """Write a compressed ZIP archive with two distinct one-byte members.
-
-    Parameters
-    ----------
-    path : Path
-        Temporary archive destination.
-
-    Returns
-    -------
-    None
-        No value. Writes first.xml and second.xml at path.
-
-    Notes
-    -----
-    A one-member limit must reject this fixture before workbook parsing.
-    """
+    """Write a ZIP archive with the two members first.xml and second.xml."""
     with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr("first.xml", "x")
         archive.writestr("second.xml", "y")
 
 
 def _duplicate_member_archive(path: Path) -> None:
-    """Write a compressed ZIP archive with two entries named same.xml.
-
-    Parameters
-    ----------
-    path : Path
-        Temporary archive destination.
-
-    Returns
-    -------
-    None
-        No value. Writes duplicate member names at path.
-
-    Notes
-    -----
-    Only the writer's expected duplicate-name warning is suppressed; warning filters are restored on
-    exit.
-    """
+    """Write a ZIP archive with two members named same.xml."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
@@ -471,22 +240,7 @@ def _duplicate_member_archive(path: Path) -> None:
 
 
 def _compressible_archive(path: Path) -> None:
-    """Write a ZIP archive containing twenty thousand ``0`` characters.
-
-    Parameters
-    ----------
-    path : Path
-        Temporary archive destination.
-
-    Returns
-    -------
-    None
-        No value. Writes the compressed member large.xml at path.
-
-    Notes
-    -----
-    Repeated bytes give a high expansion ratio and a known uncompressed size of 20,000 bytes.
-    """
+    """Write a ZIP archive with one highly compressible member of 20,000 bytes."""
     with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr("large.xml", b"0" * 20_000)
 
@@ -512,31 +266,7 @@ def _compressible_archive(path: Path) -> None:
 def test_workbook_archive_preflight_rejects_members_and_expansion(
     tmp_path: Path, write_archive: Callable[[Path], None], limits: InputLimits, token: str
 ) -> None:
-    """Check workbook archive preflight rejects members and expansion.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    write_archive : Callable[[Path], None]
-        Fixture writer for the selected member-count or expansion violation.
-    limits : InputLimits
-        Resource policy exceeded by the controlled archive.
-    token : str
-        Expected regular-expression fragment in the parameter's error message.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Controlled ZIP fixtures exceed one declared member, ratio, or expanded-byte limit, or repeat the
-    same member name.
-
-    Regression: Archive preflight must reject duplicate, excessive, or expanding members.
-    """
+    """Archive preflight rejects too many, duplicate, or over-expanding members."""
     path = tmp_path / "workbook.xlsx"
     write_archive(path)
     with pytest.raises(ValueError, match=token):
@@ -545,24 +275,7 @@ def test_workbook_archive_preflight_rejects_members_and_expansion(
 
 @pytest.mark.parametrize("value", [np.array([[1 + 0j]]), np.array([[1 + 2j]], dtype=object)])
 def test_model_data_rejects_complex_before_float_conversion(value: np.ndarray) -> None:
-    """Check model data rejects complex before float conversion.
-
-    Parameters
-    ----------
-    value : numpy.ndarray
-        Raw input value supplied by the stated valid or invalid parameterized case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Both complex dtype and complex object entries are invalid, even with a zero imaginary part.
-
-    Regression: Complex workbook values must fail before real conversion.
-    """
+    """Model data rejects complex values, even with a zero imaginary part."""
     with pytest.raises(ValueError, match="real"):
         WorkbookModelData(value, [[2]], ("x",), ("y",))
     with pytest.raises(ValueError, match="real"):
@@ -570,22 +283,7 @@ def test_model_data_rejects_complex_before_float_conversion(value: np.ndarray) -
 
 
 def test_model_data_preserves_nan_and_owns_equal_real_samples() -> None:
-    """Check model data preserves NaN and owns equal real samples.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Missing numeric samples remain NaN. Valid real records compare by content and expose read-only
-    design arrays.
-
-    Regression: Workbook records must retain NaN samples and own immutable equal-valued arrays.
-    """
+    """Model data keeps NaN samples, owns read-only arrays, and compares by content."""
     result = WorkbookModelData([[np.nan]], [[2]], ("x",), ("y",))
     assert np.isnan(result.design_samples[0, 0])
     assert not result.design_samples.flags.writeable
@@ -598,46 +296,11 @@ def test_model_data_preserves_nan_and_owns_equal_real_samples() -> None:
 def test_missing_or_understated_dimensions_preserve_numeric_content(
     tmp_path: Path, dimension: str | None
 ) -> None:
-    """Check missing or understated dimensions preserve numeric content.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    dimension : str | None
-        Parameterized declared dimension or workbook metadata, including invalid cases.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Coordinates in the worksheet XML establish the actual 2-by-2 extent, independent of the optional
-    dimension declaration.
-
-    Regression: Incorrect dimension metadata must not hide stored numeric cells.
-    """
+    """A missing or understated dimension declaration does not hide stored cells."""
     path = _design_measure_workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Remove or understate the controlled worksheet dimension declaration.
-
-        Parameters
-        ----------
-        root : ET.Element
-            Parsed worksheet XML element from the controlled workbook.
-
-        Returns
-        -------
-        None
-            No value. Mutates the dimension metadata without moving stored cells.
-
-        Notes
-        -----
-        The captured dimension is None or A1:A1, while the actual cell extent remains A1:B2.
-        """
+        """Remove the dimension declaration, or set it to the captured value."""
         node = root.find("{*}dimension")
         assert node is not None
         if dimension is None:
@@ -648,6 +311,7 @@ def test_missing_or_understated_dimensions_preserve_numeric_content(
     _rewrite_worksheet(path, rewrite)
     info = preflight_workbook_worksheets(path, InputLimits())
     assert info[0].title == "Inputs"
+    # The cell coordinates, not the dimension declaration, give the 2-by-2 extent.
     assert info[0].maximum_row == 2 and info[0].maximum_column == 2
     result = read_workbook_model_data(path, has_header=True, quantity_columns=[1])
     assert_allclose(result.design_samples, [[2]], atol=1e-12)
@@ -660,49 +324,11 @@ def test_missing_or_understated_dimensions_preserve_numeric_content(
 def test_coordinate_preflight_rejects_sparse_extents_before_materialization(
     tmp_path: Path, coordinate: str, token: str
 ) -> None:
-    """Check coordinate preflight rejects sparse extents before materialization.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    coordinate : str
-        Sparse cell reference that exceeds the allowed row or column extent.
-    token : str
-        Expected regular-expression fragment in the parameter's error message.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    A999999 exceeds three rows and ZZZZ1 exceeds three columns despite the tiny number of stored
-    cells.
-
-    Regression: Sparse worksheet coordinates must fail extent limits before materialization.
-    """
+    """Sparse coordinates beyond the row or column limit fail before materialization."""
     path = _design_measure_workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Move the first stored cell reference beyond a declared worksheet limit.
-
-        Parameters
-        ----------
-        root : ET.Element
-            Parsed worksheet XML element; the captured coordinate selects the invalid extent.
-
-        Returns
-        -------
-        None
-            No value. Replaces the first cell's coordinate attribute.
-
-        Notes
-        -----
-        Sparse high coordinates must count toward extents before any large rectangular grid is
-        allocated.
-        """
+        """Move the first cell to the captured coordinate."""
         cell = root.find(".//{*}c")
         assert cell is not None
         cell.set("r", coordinate)
@@ -713,43 +339,11 @@ def test_coordinate_preflight_rejects_sparse_extents_before_materialization(
 
 
 def test_preflight_reports_uncached_formula_coordinates(tmp_path: Path) -> None:
-    """Check preflight reports uncached formula coordinates.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Both A2 and B2 contain formulas, but only A2 has blank cached content.
-
-    Regression: Formula preflight must distinguish all formulas from formulas without usable caches.
-    """
+    """Preflight reports all formula cells and, separately, those without a usable cache."""
     path = _design_measure_workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Add two formulas and erase only the first formula's numeric cache.
-
-        Parameters
-        ----------
-        root : ET.Element
-            Parsed worksheet XML element containing the controlled numeric data row.
-
-        Returns
-        -------
-        None
-            No value. Adds formulas at A2 and B2 and makes the A2 cache whitespace-only.
-
-        Notes
-        -----
-        Formula presence and usable cached numeric content are separate facts.
-        """
+        """Add formulas at A2 and B2 and blank the cached value of A2."""
         cells = root.findall(".//{*}row")[-1].findall("{*}c")
         for cell in cells:
             ET.SubElement(cell, f"{{{_MAIN_NAMESPACE}}}f").text = "1+1"
@@ -764,44 +358,11 @@ def test_preflight_reports_uncached_formula_coordinates(tmp_path: Path) -> None:
 def test_preflight_reports_formula_locations_without_explicit_cell_references(
     tmp_path: Path,
 ) -> None:
-    """Check preflight reports formula locations without explicit cell references.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Row and column sequence still locates the uncached first data formula at A2.
-
-    Regression: Formula locations must be inferred when cell references are omitted.
-    """
+    """Preflight infers formula locations when the cells have no reference attributes."""
     path = _design_measure_workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Remove cell references and create an uncached first-column formula.
-
-        Parameters
-        ----------
-        root : ET.Element
-            Parsed worksheet XML element containing the controlled data row.
-
-        Returns
-        -------
-        None
-            No value. Mutates the data-row cells and removes the first cache value.
-
-        Notes
-        -----
-        Ordered worksheet cells still imply coordinate A2 even without explicit reference
-        attributes.
-        """
+        """Remove the cell references and add an uncached formula at A2."""
         cells = root.findall(".//{*}row")[-1].findall("{*}c")
         for cell in cells:
             cell.attrib.pop("r")
@@ -816,46 +377,11 @@ def test_preflight_reports_formula_locations_without_explicit_cell_references(
 
 @pytest.mark.parametrize("cached", ["NaN", "Infinity", "invalid"])
 def test_preflight_rejects_unusable_numeric_formula_cache(tmp_path: Path, cached: str) -> None:
-    """Check preflight rejects unusable numeric formula cache.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    cached : str
-        Malformed or nonfinite cached numeric formula text.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    NaN, Infinity, and invalid text cannot serve as a finite numeric formula result at A2.
-
-    Regression: Nonfinite or malformed numeric formula caches must fail with the cell location.
-    """
+    """A NaN, infinite, or malformed formula cache fails with the cell location."""
     path = _design_measure_workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Add a formula with the captured malformed or nonfinite numeric cache.
-
-        Parameters
-        ----------
-        root : ET.Element
-            Parsed worksheet XML element containing the controlled first data cell.
-
-        Returns
-        -------
-        None
-            No value. Changes the first data cell's formula and cached text.
-
-        Notes
-        -----
-        A numeric formula cache must resolve to a finite real value; NaN, Infinity, and invalid text
-        do not.
-        """
+        """Add a formula at A2 with the captured cached text."""
         cell = root.findall(".//{*}row")[-1].findall("{*}c")[0]
         ET.SubElement(cell, f"{{{_MAIN_NAMESPACE}}}f").text = "1+1"
         cell.find("{*}v").text = cached
@@ -866,46 +392,18 @@ def test_preflight_rejects_unusable_numeric_formula_cache(tmp_path: Path, cached
 
 
 def test_streamed_cells_reject_before_broad_row_retention() -> None:
-    """Check streamed cells reject before broad row retention.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Two rows of three cells exceed the cell limit five at the second row.
-
-    Regression: Cell-limit failure must occur before consuming later streamed rows.
-    """
+    """The cell limit fails at the first excess row, before later rows are read."""
 
     class Sheet:
         """Expose two controlled rows and detect reading past the first excess cell budget."""
 
         def iter_rows(self, *, values_only: bool) -> Iterator[tuple[int, ...]]:
-            """Yield two three-cell rows and fail if the reader requests any later row.
-
-            Parameters
-            ----------
-            values_only : bool
-                Reader iteration mode; the controlled fixture returns values in either case.
-
-            Yields
-            ------
-            tuple[int, ...]
-                Integer tuples (1, 2, 3) and (4, 5, 6), then raises AssertionError.
-
-            Notes
-            -----
-            A five-cell budget must stop at row two before resuming this generator again.
-            """
+            """Yield (1, 2, 3) and (4, 5, 6), then raise AssertionError."""
             yield (1, 2, 3)
             yield (4, 5, 6)
             raise AssertionError("reader consumed rows past the first excess row")
 
+    # Two rows of three cells exceed the limit of five cells at the second row.
     rows = iter(iter_bounded_worksheet_rows(Sheet(), limits=InputLimits(maximum_cells=5)))
     assert next(rows) == (1, 2, 3)
     with pytest.raises(ValueError, match="maximum_cells"):
@@ -913,24 +411,7 @@ def test_streamed_cells_reject_before_broad_row_retention() -> None:
 
 
 def test_styled_read_only_cells_survive_bounded_iterator(tmp_path: Path) -> None:
-    """Check styled read only cells survive bounded iterator.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Requesting values_only=False keeps the fill color FF12AB34 and numeric value two together.
-
-    Regression: Bounded read-only iteration must preserve style-bearing cell objects.
-    """
+    """Bounded read-only iteration with ``values_only=False`` keeps the cell styles."""
     path = _design_measure_workbook(tmp_path)
     workbook = openpyxl.load_workbook(path)
     try:
@@ -959,28 +440,7 @@ def test_styled_read_only_cells_survive_bounded_iterator(tmp_path: Path) -> None
 def test_workbook_preflight_rejects_oversized_resolved_text(
     tmp_path: Path, encoding: str, runs: tuple[str, ...]
 ) -> None:
-    """Check workbook preflight rejects oversized resolved text.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    encoding : str
-        Shared-string or inline-string worksheet representation.
-    runs : tuple[str, ...]
-        Rich-text runs whose combined resolved text exceeds eight characters.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    A 64-character run and two combined 6-character runs both exceed eight characters.
-
-    Regression: Resolved rich-text strings must obey limits for both shared and inline storage.
-    """
+    """Resolved rich text over the length limit fails for shared and inline strings."""
     path = _text_workbook(tmp_path, encoding, runs)
     limits = InputLimits(maximum_string_length=8)
     with pytest.raises(ValueError, match="maximum_string_length"):
@@ -993,26 +453,8 @@ def test_workbook_preflight_rejects_oversized_resolved_text(
 def test_workbook_text_limit_resets_per_entry_and_excludes_phonetic_annotations(
     tmp_path: Path, encoding: str
 ) -> None:
-    """Check workbook text limit resets per entry and excludes phonetic annotations.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    encoding : str
-        Shared-string or inline-string worksheet representation.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The runs 1234 and 5678 combine to exactly eight characters, at the limit.
-
-    Regression: Text budgets must apply per resolved entry and exclude phonetic annotations.
-    """
+    """The text limit applies per resolved entry and excludes phonetic annotations."""
+    # The runs 1234 and 5678 form exactly eight characters, at the limit.
     path = _text_workbook(
         tmp_path, encoding, ("1234", "5678"), phonetic="pronunciation", extra_entry="unused!"
     )
@@ -1027,26 +469,8 @@ def test_workbook_text_limit_resets_per_entry_and_excludes_phonetic_annotations(
 def test_one_sheet_uses_zero_based_quantity_columns(
     tmp_path: Path, quantity_columns: int | tuple[int, ...]
 ) -> None:
-    """Check one sheet uses zero based quantity columns.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    quantity_columns : int | tuple[int, ...]
-        Zero-based measure-column selector, supplied as scalar one or a one-entry tuple.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Column one is the measure. Text "3" converts to 3, "bad" to NaN, and Booleans to 1 and 0.
-
-    Regression: One-sheet splitting must use zero-based columns and preserve numeric coercion rules.
-    """
+    """One sheet splits at zero-based quantity columns and converts text and Booleans."""
+    # Column 1 is the measure. Text "3" gives 3, "bad" gives NaN, and Booleans give 1 and 0.
     path = _write_workbook(
         tmp_path / "model.xlsx", [(("A", "B", "C"), (1, "3", True), (2, "bad", False))]
     )
@@ -1059,25 +483,7 @@ def test_one_sheet_uses_zero_based_quantity_columns(
 
 
 def test_two_sheets_are_design_then_measure(tmp_path: Path) -> None:
-    """Check two sheets are design then measure.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The first sheet supplies the two design columns, and the second supplies one measure column with
-    the same two rows.
-
-    Regression: Two-sheet reading must pair design rows with measure rows in sheet order.
-    """
+    """Two sheets give the design rows, then the paired measure rows, in sheet order."""
     path = _write_workbook(
         tmp_path / "model.xlsx", [(("x", "y"), (1, 2), (3, 4)), (("response",), (5,), (6,))]
     )
@@ -1089,25 +495,7 @@ def test_two_sheets_are_design_then_measure(tmp_path: Path) -> None:
 
 
 def test_quantity_columns_preserve_requested_order(tmp_path: Path) -> None:
-    """Check quantity columns preserve requested order.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Selecting columns two then zero gives measure names C, A and leaves column B as the design
-    output.
-
-    Regression: Quantity-column selection must preserve the caller's requested order.
-    """
+    """Quantity columns give the measures in the requested order."""
     path = _write_workbook(tmp_path / "model.xlsx", [(("A", "B", "C"), (1, 2, 3), (4, 5, 6))])
     data = read_workbook_model_data(path, has_header=True, quantity_columns=(2, 0))
     assert_allclose(data.design_samples, [[2], [5]])
@@ -1117,24 +505,7 @@ def test_quantity_columns_preserve_requested_order(tmp_path: Path) -> None:
 
 
 def test_headerless_workbook_retains_first_numeric_row(tmp_path: Path) -> None:
-    """Check headerless workbook retains first numeric row.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Without a header, both numeric rows are data; a one-row limit must reject the second row.
-
-    Regression: Headerless reading must retain the first numeric row and enforce row limits.
-    """
+    """Without a header, the first row is data and counts toward the row limit."""
     path = _write_workbook(tmp_path / "model.xlsx", [((1, 10), (2, 20))])
     result = read_workbook_model_data(path, has_header=False, quantity_columns=[1])
     assert_allclose(result.design_samples, [[1], [2]], rtol=1e-12)
@@ -1147,6 +518,8 @@ def test_headerless_workbook_retains_first_numeric_row(tmp_path: Path) -> None:
     ("sheets", "has_header", "quantity_columns", "expected"),
     [
         (
+            # Unparseable text gives NaN, and "inf" gives infinity. Each nonfinite cell makes its
+            # data row invalid and lists the row under its column.
             [(("A", "B", "C"), (1, "3", 10), (2, "bad", 20))],
             True,
             (2,),
@@ -1198,38 +571,7 @@ def test_workbook_import_reports_invalid_and_complete_data_rows(
     quantity_columns: tuple[int, ...],
     expected: dict[str, list[list[float]] | list[int] | list[list[int]]],
 ) -> None:
-    """Check that the workbook import reports invalid and complete data rows.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for the workbook.
-    sheets : Sequence[Sequence[Sequence[_CellValue]]]
-        Worksheet rows in workbook order: one sheet with measure columns, or a design sheet
-        and a measure sheet.
-    has_header : bool
-        Whether the first row of each sheet holds names.
-    quantity_columns : tuple[int, ...]
-        Zero-based measure columns of the one-sheet cases. The two-sheet case ignores them.
-    expected : dict
-        Expected matrices and the five row diagnostics, as zero-based data-row indices.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The text ``"bad"`` and ``"x"`` cannot be parsed, so they become NaN, and the text
-    ``"inf"`` becomes positive infinity. Each nonfinite cell makes its data row invalid for
-    its matrix and lists the row under its column. The complete rows are the rows without
-    such a cell. Data-row 0 is the first row after the header, so a header never shifts an
-    index.
-
-    Regression: the import must report the rows that complete-case fitting will drop, with
-    zero-based data-row indices that skip the header.
-    """
+    """The import reports invalid and complete rows as indices from the first data row."""
     path = _write_workbook(tmp_path / "model.xlsx", sheets)
     data = read_workbook_model_data(path, has_header=has_header, quantity_columns=quantity_columns)
     assert_array_equal(data.design_samples, expected["design"])
@@ -1263,28 +605,7 @@ def test_workbook_import_reports_invalid_and_complete_data_rows(
 def test_real_workbook_with_undefined_pairing_is_rejected(
     tmp_path: Path, sheets: list[tuple[tuple[int, ...], ...]], token: str
 ) -> None:
-    """Check real workbook with undefined pairing is rejected.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    sheets : list[tuple[tuple[int, ...], ...]]
-        Three-sheet or unequal-row workbook layout that cannot define paired data.
-    token : str
-        Expected regular-expression fragment in the parameter's error message.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Only one-sheet and two-sheet layouts with equal row counts define design-measure pairs.
-
-    Regression: Undefined sheet layouts must fail instead of inventing design-measure pairs.
-    """
+    """Three sheets, or two sheets with unequal row counts, fail instead of pairing rows."""
     path = _write_workbook(tmp_path / "model.xlsx", sheets)
     with pytest.raises(ValueError, match=token):
         read_workbook_model_data(path, has_header=False)
@@ -1305,77 +626,21 @@ def test_real_workbook_with_undefined_pairing_is_rejected(
 def test_quantity_validation_precedes_workbook_access(
     tmp_path: Path, value: int | float | complex | str | tuple[int, ...], error: type[Exception]
 ) -> None:
-    """Check quantity validation precedes workbook access.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    value : int | float | complex | str | tuple[int, ...]
-        Raw input value supplied by the stated valid or invalid parameterized case.
-    error : type[Exception]
-        Expected exception class for this invalid input case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Negative, fractional, nonfinite, complex, string, and duplicate selectors are invalid. The
-    absent path ensures filesystem errors cannot hide selector validation.
-
-    Regression: Quantity-column validation must occur before any workbook access.
-    """
+    """Invalid quantity columns fail before the reader accesses the workbook."""
+    # The absent file makes any workbook access fail with a different error.
     with pytest.raises(error, match="quantity_columns"):
         read_workbook_model_data(tmp_path / "absent.xlsx", has_header=True, quantity_columns=value)  # type: ignore[arg-type]
 
 
 def test_out_of_range_quantity_column_is_rejected(tmp_path: Path) -> None:
-    """Check out of range quantity column is rejected.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    A two-column workbook has indices zero and one; index two is outside its domain.
-
-    Regression: Out-of-range quantity selectors must fail instead of silently dropping an output.
-    """
+    """A quantity column beyond the last column fails instead of dropping a measure."""
     path = _write_workbook(tmp_path / "model.xlsx", [(("A", "B"), (1, 2))])
     with pytest.raises(ValueError, match="quantity_columns"):
         read_workbook_model_data(path, has_header=True, quantity_columns=2)
 
 
 def test_reader_closes_workbook_after_success(tmp_path: Path) -> None:
-    """Check reader closes workbook after success.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The injected loader supplies a controlled workbook, so closure is observed without depending on
-    an operating-system file lock.
-
-    Regression: Successful workbook reads must close the supplied workbook.
-    """
+    """A successful read closes the workbook from the supplied loader."""
     workbook = _ClosingWorkbook([_RowsWorksheet((("x",), (2,)))])
     data = read_workbook_model_data(
         tmp_path / "model.xlsx", has_header=True, workbook_loader=_workbook_loader(workbook)
@@ -1385,26 +650,8 @@ def test_reader_closes_workbook_after_success(tmp_path: Path) -> None:
 
 
 def test_supplied_loader_complex_cell_becomes_unavailable(tmp_path: Path) -> None:
-    """Check a ``numpy.complex64`` cell from a supplied loader becomes NaN without a warning.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    ``float(numpy.complex64(1 + 2j))`` gives 1.0 and drops ``2j`` with a ``ComplexWarning``.
-    A Python ``complex`` cell already gives NaN, so every complex form must give the same
-    unavailable marker.
-
-    Regression: A complex64 cell must not become the real number 1.0.
-    """
+    """A ``numpy.complex64`` cell becomes NaN, not its real part, without a warning."""
+    # float() of a complex64 keeps only the real part and gives a ComplexWarning.
     workbook = _ClosingWorkbook([_RowsWorksheet((("x",), (np.complex64(1 + 2j),)))])
     with warnings.catch_warnings():
         warnings.simplefilter("error", np.exceptions.ComplexWarning)
@@ -1439,31 +686,7 @@ def test_reader_closes_workbook_after_validation_failure(
     options: dict[str, int | InputLimits],
     token: str,
 ) -> None:
-    """Check reader closes workbook after validation failure.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-    worksheets : list[_RowsWorksheet]
-        Controlled sheets that trigger the selected reader validation failure.
-    options : dict[str, int | InputLimits]
-        Parameterized option mapping or control value for the stated validation case.
-    token : str
-        Expected regular-expression fragment in the parameter's error message.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Invalid column range, sheet count, row pairing, row limit, and text limit all occur after loader
-    acquisition and must release it.
-
-    Regression: Validation failures must still close the supplied workbook.
-    """
+    """Each validation failure after loading still closes the workbook."""
     workbook = _ClosingWorkbook(worksheets)
     with pytest.raises(ValueError, match=token):
         read_workbook_model_data(
@@ -1476,25 +699,7 @@ def test_reader_closes_workbook_after_validation_failure(
 
 
 def test_noncallable_loader_is_rejected_before_workbook_access(tmp_path: Path) -> None:
-    """Check noncallable loader is rejected before workbook access.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest-owned temporary directory for fixture files and generated output.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The integer three cannot load a workbook; the named type error must precede the absent-file
-    error.
-
-    Regression: A noncallable loader must fail before trying the workbook path.
-    """
+    """A noncallable workbook loader fails before the reader accesses the path."""
     with pytest.raises(TypeError, match="workbook_loader"):
         read_workbook_model_data(tmp_path / "absent.xlsx", has_header=True, workbook_loader=3)  # type: ignore[arg-type]
 
@@ -1511,74 +716,22 @@ _STRING = 'office:value-type="string"'
 
 
 def _text_cell(text: str, attributes: str = "") -> str:
-    """Return a text cell element with one paragraph.
-
-    Parameters
-    ----------
-    text : str
-        Paragraph text without markup.
-    attributes : str, default=""
-        Further cell attributes, such as a style name.
-
-    Returns
-    -------
-    str
-        ``table:table-cell`` element text.
-    """
+    """Return a string cell element with one paragraph of ``text``."""
     return f"<table:table-cell {_STRING} {attributes}><text:p>{text}</text:p></table:table-cell>"
 
 
 def _number_cell(value: str, attributes: str = "") -> str:
-    """Return a float cell element.
-
-    Parameters
-    ----------
-    value : str
-        Decimal text of ``office:value``.
-    attributes : str, default=""
-        Further cell attributes, such as a repeat count.
-
-    Returns
-    -------
-    str
-        ``table:table-cell`` element text.
-    """
+    """Return a float cell element with the decimal text ``value``."""
     return f'<table:table-cell office:value-type="float" office:value="{value}" {attributes}/>'
 
 
 def _row(*cells: str, attributes: str = "") -> str:
-    """Return a row element of cell elements without white space between them.
-
-    Parameters
-    ----------
-    *cells : str
-        Cell element texts.
-    attributes : str, default=""
-        Row attributes, such as a repeat count.
-
-    Returns
-    -------
-    str
-        ``table:table-row`` element text.
-    """
+    """Return a row element of the cells, without white space between them."""
     return f"<table:table-row {attributes}>{''.join(cells)}</table:table-row>"
 
 
 def _sheet(name: str, *rows: str) -> str:
-    """Return a named ``table:table`` element.
-
-    Parameters
-    ----------
-    name : str
-        Sheet name.
-    *rows : str
-        Row element texts.
-
-    Returns
-    -------
-    str
-        ``table:table`` element text.
-    """
+    """Return a ``table:table`` element with the sheet name and rows."""
     return f'<table:table table:name="{name}">{"".join(rows)}</table:table>'
 
 
@@ -1709,16 +862,10 @@ class _SheetCells:
 
     Attributes
     ----------
-    name : str
-        Sheet name.
-    maximum_row, maximum_column : int
-        Preflight extent.
-    formula_coordinates, uncached_formula_coordinates, error_coordinates : tuple[str, ...]
-        A1 coordinates of the formula, uncached formula, and error cells.
     rows : tuple[tuple[_ExpectedCell, ...], ...]
         Parser grid from cell A1.
     fills : Mapping[str, str]
-        ``#rrggbb`` fill of each filled cell of the grid, keyed by its A1 coordinate.
+        ``#rrggbb`` fill of each filled cell, keyed by its A1 coordinate.
     """
 
     name: str
@@ -1737,20 +884,8 @@ class _OpenDocumentCase:
 
     Attributes
     ----------
-    name : str
-        Case name of the reference vector.
-    content_xml : str
-        Text of ``content.xml``.
-    styles_xml : str | None
-        Text of ``styles.xml``, or ``None`` for no member.
-    mimetype : str
-        Text of ``mimetype``.
-    manifest_xml : str | None
-        Text of ``META-INF/manifest.xml``, or ``None`` for no member.
-    fill_worksheets : tuple[str, ...]
-        Sheets whose fills are resolved.
-    sheets : tuple[_SheetCells, ...]
-        Expected sheets of a valid case.
+    styles_xml, manifest_xml : str | None
+        Member texts, or ``None`` for no member.
     message : str | None
         Shared error message of a rejected case.
     parse_error : bool
@@ -1771,12 +906,16 @@ class _OpenDocumentCase:
 _SIMPLE_CONTENT = content_text(_sheet("Data", _row(_number_cell("1"))))
 _OPENDOCUMENT_CELL_CASES = (
     _OpenDocumentCase(
+        # A blank first row and column, joined paragraphs, expanded spaces, an annotated number,
+        # the error cell D3, and the formulas E3 and F3, of which F3 has no saved result. The
+        # styled blank area after the values does not grow the 7-by-7 extent.
         "values",
         _VALUES_CONTENT,
         fill_worksheets=("Values",),
         sheets=(_SheetCells("Values", 7, 7, ("E3", "F3"), ("F3",), ("D3",), _VALUES_ROWS),),
     ),
     _OpenDocumentCase(
+        # The sheets keep their document order.
         "two-sheets",
         content_text(
             _sheet("Zeta", _row(_number_cell("1"))) + _sheet("Alpha", _row(_number_cell("2")))
@@ -1787,6 +926,9 @@ _OPENDOCUMENT_CELL_CASES = (
         ),
     ),
     _OpenDocumentCase(
+        # ce1 resolves directly, ce2 through its parent Bad of styles.xml, and the blank F1 lies
+        # inside the extent. transparent, the cycle ce4/ce5, the missing parent of ce6, and the
+        # styled blank G2 beyond the extent give no fill.
         "fills",
         _FILLS_CONTENT,
         styles_xml=_STYLES_XML,
@@ -1858,6 +1000,7 @@ _OPENDOCUMENT_CELL_CASES = (
         message="the .ods sheet 'Wide' has a value beyond row 1,048,576 or column 16,384",
     ),
     _OpenDocumentCase(
+        # White space between the cells of a row fails in the parser.
         "whitespace-in-row",
         content_text(_sheet("Data", f"<table:table-row> {_number_cell('1')}</table:table-row>")),
         parse_error=True,
@@ -1866,19 +1009,7 @@ _OPENDOCUMENT_CELL_CASES = (
 
 
 def _cell_kind(cell: OpenDocumentCell) -> _ExpectedCell:
-    """Return the vector cell kind of one loaded cell.
-
-    Parameters
-    ----------
-    cell : OpenDocumentCell
-        Loaded cell.
-
-    Returns
-    -------
-    _ExpectedCell
-        ``("empty",)``, ``("number", value)``, ``("text", value)``, ``("bool", value)``,
-        ``("date-time",)``, or ``("error", value)``.
-    """
+    """Return the reference-vector cell kind of one loaded cell."""
     if cell.data_type == "e":
         return ("error", cell.value)
     if cell.data_type == "d":
@@ -1893,37 +1024,7 @@ def _cell_kind(cell: OpenDocumentCell) -> _ExpectedCell:
 def test_opendocument_cells_follow_the_reference_vector(
     tmp_path: Path, case: _OpenDocumentCase
 ) -> None:
-    """An ``.ods`` archive gives the contract values, records, and fills, or its shared error.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory that owns the archive.
-    case : _OpenDocumentCase
-        One case of ``G332-opendocument-cells.json``; the reference vector is written from
-        these cases.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    ``values`` keeps the blank first row and column, reads a whole number as ``100.0``, joins
-    two paragraphs with a line feed and expands ``text:s text:c="3"`` to three spaces, ignores
-    the annotation of a number, marks the error cell ``D3``, and records the formula cells
-    ``E3`` and ``F3``, of which ``F3`` has no saved result. Its styled blank area after the
-    values adds nothing to the extent of 7 rows and 7 columns. ``two-sheets`` keeps the
-    document order. ``fills`` resolves ``ce1`` directly, ``ce2`` through its common parent
-    ``Bad`` of ``styles.xml``, the blank ``F1`` inside the extent, and no fill for
-    ``transparent``, the cycle ``ce4``/``ce5``, the missing parent of ``ce6``, and the styled
-    blank ``G2`` beyond the extent. The other cases fail with the shared messages; white space
-    between the cells of a row fails in the parser.
-
-    Regression: an ``.ods`` value, error cell, uncached formula, fill, or format check differs
-    from the contract or from DesignOptRs.
-    """
+    """An ``.ods`` archive gives the reference values, records, and fills, or its shared error."""
     path = write_opendocument(
         tmp_path / "case.ods",
         case.content_xml,
@@ -1971,21 +1072,11 @@ def test_opendocument_cells_follow_the_reference_vector(
 
 
 def _ods_limit_case(tables: str) -> str:
-    """Return a ``content.xml`` text for one preflight-limit archive.
-
-    Parameters
-    ----------
-    tables : str
-        ``table:table`` elements.
-
-    Returns
-    -------
-    str
-        Complete document text.
-    """
+    """Return the ``content.xml`` text of one preflight-limit archive."""
     return content_text(tables)
 
 
+# Each archive below has a few hundred bytes but expands beyond its limits.
 _SMALL_LIMITS = InputLimits(maximum_columns=8, maximum_cells=40, maximum_string_length=16)
 _LONG_TEXT = "x" * 1_000
 
@@ -2015,6 +1106,7 @@ _LONG_TEXT = "x" * 1_000
                 "".join(
                     _sheet(
                         name,
+                        # Each sheet has 30 cells; the two hold 60, and the parser builds both.
                         _row(*[_number_cell("1")] * 6, attributes='table:number-rows-repeated="5"'),
                     )
                     for name in ("First", "Second")
@@ -2046,6 +1138,7 @@ _LONG_TEXT = "x" * 1_000
                     ),
                 )
             ),
+            # 1,000 characters repeated over 10 by 10 cells give 100,000 characters.
             InputLimits(maximum_string_length=1_000, maximum_archive_expanded_bytes=50_000),
             "workbook text exceeds maximum_archive_expanded_bytes",
         ),
@@ -2053,6 +1146,7 @@ _LONG_TEXT = "x" * 1_000
             _ods_limit_case(
                 _sheet("Grid", _row(_number_cell("1", 'table:number-columns-repeated="20000"')))
             ),
+            # The parser would truncate beyond column 16,384, so the grid rule raises here too.
             InputLimits(maximum_columns=20_000, maximum_cells=50_000),
             "the .ods sheet 'Grid' has a value beyond row 1,048,576 or column 16,384",
         ),
@@ -2062,41 +1156,10 @@ _LONG_TEXT = "x" * 1_000
 def test_opendocument_preflight_bounds_repeats_and_text_before_parsing(
     tmp_path: Path, content: str, limits: InputLimits, message: str
 ) -> None:
-    """The preflight rejects repeats and texts that expand beyond the limits, before parsing.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory that owns the archive.
-    content : str
-        Text of ``content.xml``.
-    limits : InputLimits
-        Limits of the case.
-    message : str
-        Expected error message.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each archive is a few hundred bytes. With 8 columns, 40 cells, and 16 characters: one value
-    repeated over 9 columns; a row of 6 values repeated 7 times (42 cells); two sheets of 5 by
-    6 values, each inside the per-sheet bound of 40 cells but 60 together, which matters because
-    the parser builds every sheet at once; and ``text:c="20"`` spaces in one cell. A
-    1,000-character text repeated over 10 columns and 10 rows holds 100,000 characters, above
-    the 50,000 total. One value repeated over 20,000 columns lies beyond the grid of 16,384
-    columns, which the parser would truncate without an error, so the grid rule raises even
-    with limits that admit the extent. ``preflight_opendocument_worksheets`` never parses, so
-    each rejection happens before the parser runs.
-
-    Regression: a short file expands beyond the limits, or the parser truncates a sheet
-    without an error.
-    """
+    """The preflight rejects repeats and texts that expand beyond the limits, before parsing."""
     path = write_opendocument(tmp_path / "limits.ods", content)
     with pytest.raises(ValueError) as raised:
+        # The preflight never parses, so each rejection precedes the parser.
         preflight_opendocument_worksheets(path, limits)
     assert str(raised.value) == message
 
@@ -2122,26 +1185,8 @@ _MODEL_DATA_ROWS: tuple[tuple[_CellValue, ...], ...] = (
 
 
 def test_opendocument_model_workbook_reads_like_the_xlsx_reader(tmp_path: Path) -> None:
-    """An ``.ods`` model-data workbook gives the matrices and names of the same ``.xlsx`` table.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory that owns both workbooks.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The ``model-data`` case of ``G332-opendocument-readers.json``. Column 1, ``q``, holds the
-    measures, so ``x1`` and ``x2`` are the designs. The text ``abc`` and the blank ``q`` cell
-    give NaN in both formats.
-
-    Regression: the two formats give different training data.
-    """
+    """An ``.ods`` model workbook gives the same matrices and names as the same ``.xlsx`` table."""
+    # The model-data case of G332-opendocument-readers.json.
     opendocument = read_workbook_model_data(
         write_opendocument(tmp_path / "model.ods", _MODEL_DATA_CONTENT),
         quantity_columns=(1,),

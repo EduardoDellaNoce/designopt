@@ -43,12 +43,12 @@ What a run prints, saves, and shows. A call of :func:`run`, and also direct exec
 one line per dimension: the number of admissible component counts, the two-component fraction
 (blank for an odd dimension), the box fraction, and the ratio of the complete ball to the box.
 It records the console output in a new ``RESULTS/component_ball_volume_fraction/<timestamp>``
-folder below the current folder and saves the figures ``volume_fraction.png`` (the fraction of
-each component count over the dimension) and ``volume_ratio_to_box.png`` (the same volumes
-divided by the box volume), and ``Results.json``, the settings and the printed values. Then
-it shows the figures and waits until their windows close. ``results_folder=None``, or the
-script option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, opens
-no window.
+folder below the current folder and saves two figures: ``volume_fraction.png`` (the fraction
+of each component count over the dimension) and ``volume_ratio_to_box.png`` (the same volumes
+divided by the box volume). It also saves ``Results.json``, the settings and the printed
+values. Then it shows the figures and waits until their windows close.
+``results_folder=None``, or the script option ``--no-save``, writes no file.
+``show_figures=False``, or ``--no-show``, opens no window.
 
 Interactive path. Import the module and evaluate one fraction or the table:
 
@@ -108,24 +108,15 @@ def unit_ball_log_volume(dimension: int) -> float:
         If ``dimension`` is not an integer (a Boolean or a float is not accepted).
     ValueError
         If ``dimension`` is below 1.
-
-    Notes
-    -----
-    The volume of the ``n``-dimensional ball of radius ``R`` is
-    ``V_n(R) = pi^(n/2) / Gamma(n/2 + 1) * R^n``. The logarithm avoids the overflow of the Gamma
-    function, which exceeds the float range near ``n = 340``. :func:`math.lgamma` evaluates
-    ``ln Gamma`` directly.
     """
     dimension = validate_integer(dimension, "dimension", minimum=1)
     return 0.5 * dimension * math.log(math.pi) - math.lgamma(0.5 * dimension + 1.0)
 
 
 def component_volume_fraction(dimension: int, n_components: int) -> float:
-    """Return the volume fraction of a ball that a product of equal component balls keeps.
+    """Return the fraction ``f(d, c)`` of a ball that a product of equal component balls keeps.
 
-    The ``dimension`` variables are split into ``n_components`` components of equal dimension
-    ``k = dimension / n_components``. Each component is a ball of radius ``R / sqrt(c)``, so
-    the product lies inside the complete ball of radius ``R``.
+    The module docstring derives the fraction.
 
     Parameters
     ----------
@@ -138,11 +129,10 @@ def component_volume_fraction(dimension: int, n_components: int) -> float:
     Returns
     -------
     float
-        ``f(d, c) = exp(c * ln V_k(1) - (d/2) ln c - ln V_d(1))`` in ``(0, 1]`` while the
-        result is representable; exactly 1.0 for ``n_components == 1``. The fraction falls
-        fastest for the box, ``n_components == dimension``: the box fraction is a normal float
-        up to ``dimension = 981`` (``3.36e-308``), subnormal from 982 (``1.63e-308``, below the
-        smallest normal float ``2.23e-308``), and 0.0 from 1031.
+        The fraction in ``(0, 1]`` while it is representable; exactly 1.0 for
+        ``n_components == 1``. The fraction falls fastest for the box,
+        ``n_components == dimension``: the box fraction is a normal float up to
+        ``dimension = 981`` (``3.36e-308``), subnormal from 982, and 0.0 from 1031.
 
     Raises
     ------
@@ -154,10 +144,8 @@ def component_volume_fraction(dimension: int, n_components: int) -> float:
 
     Notes
     -----
-    The fraction is ``V_k(R / sqrt(c))^c / V_d(R) = V_k(1)^c * c^(-d/2) / V_d(1)``; the radius
-    ``R`` cancels. Log-space evaluation keeps the relative error below ``3e-14`` for
-    ``dimension <= 72`` and below ``6e-13`` for ``dimension <= 981``, measured against
-    40-digit arithmetic.
+    Log-space evaluation keeps the relative error below ``3e-14`` for ``dimension <= 72`` and
+    below ``6e-13`` for ``dimension <= 981``, measured against 40-digit arithmetic.
     """
     dimension = validate_integer(dimension, "dimension", minimum=1)
     n_components = validate_integer(n_components, "n_components", minimum=1)
@@ -188,7 +176,8 @@ def volume_fraction_table(maximum_dimension: int) -> FloatArray:
     Parameters
     ----------
     maximum_dimension : int
-        Largest dimension ``m``; an integer in ``[1, 981]``.
+        Largest dimension ``m``; an integer in ``[1, 981]``. The limit
+        (:data:`MAXIMUM_TABLE_DIMENSION`) keeps every box fraction a normal positive float.
 
     Returns
     -------
@@ -204,11 +193,6 @@ def volume_fraction_table(maximum_dimension: int) -> FloatArray:
         If ``maximum_dimension`` is not an integer.
     ValueError
         If ``maximum_dimension`` lies outside ``[1, 981]``.
-
-    Notes
-    -----
-    The limit 981 keeps the box fraction ``f(d, d)``, the smallest entry of each column, a
-    normal positive float. The table holds about ``m ln m`` finite entries.
     """
     maximum_dimension = _checked_maximum_dimension(maximum_dimension)
     fraction = np.full((maximum_dimension, maximum_dimension), np.nan)
@@ -221,25 +205,7 @@ def volume_fraction_table(maximum_dimension: int) -> FloatArray:
 
 
 def _checked_maximum_dimension(maximum_dimension: int) -> int:
-    """Return ``maximum_dimension`` after the input checks.
-
-    Parameters
-    ----------
-    maximum_dimension : int
-        Candidate largest dimension.
-
-    Returns
-    -------
-    int
-        The validated value in ``[1, 981]``.
-
-    Raises
-    ------
-    TypeError
-        If ``maximum_dimension`` is not an integer.
-    ValueError
-        If ``maximum_dimension`` lies outside ``[1, 981]``.
-    """
+    """Return ``maximum_dimension`` after checking that it is an integer in ``[1, 981]``."""
     maximum_dimension = validate_integer(maximum_dimension, "maximum_dimension", minimum=1)
     if maximum_dimension > MAXIMUM_TABLE_DIMENSION:
         raise ValueError(
@@ -258,9 +224,7 @@ class BallVolumeFractionStudy(ImmutableArrayRecord):
     dimensions : IntArray
         Dimensions ``1, ..., m`` of shape ``(m,)``.
     fraction : FloatArray
-        Fractions of shape ``(m, m)``, as :func:`volume_fraction_table`: row ``c - 1`` is the
-        component count ``c``, column ``d - 1`` the dimension ``d``; NaN where ``c`` does not
-        divide ``d``.
+        Fractions of shape ``(m, m)``, laid out as in :func:`volume_fraction_table`.
     ratio_to_smallest : FloatArray
         Shape ``(m, m)``: each fraction divided by the smallest fraction of its column, which
         is the box fraction ``f(d, d)``. It equals ``V_c / V_box``, the volume of the product of
@@ -316,13 +280,11 @@ def run(
 
     Notes
     -----
-    The box fraction is the smallest fraction of every dimension, because the fraction falls
-    strictly with the component count over the divisors of each dimension (checked
-    numerically for every accepted dimension, up to 981). ``ratio_to_smallest`` is therefore
-    the volume ratio to the box, and its box entries are exactly 1. Each figure draws one line
-    per component count ``c`` over its admissible dimensions, colored by ``c`` from light to
-    dark blue, with a colorbar for ``c`` when ``maximum_dimension >= 2``. A figure that fails
-    to draw or save is closed before the error propagates.
+    The fraction falls strictly with the component count over the divisors of each dimension
+    (checked numerically for every accepted dimension). The box fraction is therefore the
+    smallest fraction of each dimension, ``ratio_to_smallest`` is the volume ratio to the box,
+    and its box entries are exactly 1. A figure that fails to draw or save is closed before the
+    error propagates.
     """
     maximum_dimension = _checked_maximum_dimension(maximum_dimension)
     for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
@@ -444,18 +406,7 @@ def _dimension_rows(study: BallVolumeFractionStudy) -> list[dict[str, int | floa
 
 
 def _print_rows(rows: list[dict[str, int | float | None]]) -> None:
-    """Print one line per dimension.
-
-    Parameters
-    ----------
-    rows : list of dict
-        Values of :func:`_dimension_rows`.
-
-    Returns
-    -------
-    None
-        No return value. The function prints to standard output with ``flush=True``.
-    """
+    """Print one line per dimension from the values of :func:`_dimension_rows`."""
     print("   d  counts       f(d, 2)       f(d, d)  V_ball/V_box", flush=True)
     for row in rows:
         two = row["two_component_fraction"]
@@ -470,7 +421,7 @@ def _print_rows(rows: list[dict[str, int | float | None]]) -> None:
 def _draw_series(
     axes: Axes, values: FloatArray, *, marker: str, marker_size: float, y_label: str
 ) -> None:
-    """Draw one line per component count over its admissible dimensions.
+    """Draw one line per component count over its admissible dimensions, with a colorbar.
 
     Parameters
     ----------
@@ -485,11 +436,6 @@ def _draw_series(
         Marker size in points.
     y_label : str
         Label of the logarithmic y-axis.
-
-    Returns
-    -------
-    None
-        The function adds the series, the colorbar, the axis labels, and the grid.
 
     Notes
     -----

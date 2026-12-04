@@ -1,7 +1,4 @@
-//! Per-output top-down request scheduling with combined limits, individual limits, and exterior exploration.
-//!
-//! Every request shares the same pre-round model and ledger. The workflow runner applies joint novelty and budgets afterwards.
-//! [`crate::TopDownModelType`] gives a matched default model and a regional selector for both selector slots.
+//! Top-down learning strategy that schedules limit and exploration requests per output: [`ScheduledTopDownStrategy`].
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,28 +15,46 @@ use designopt_core::{DesignOptError, DistanceMetric, PreparedDistanceMetric, Res
 use ndarray::{Array1, Array2, Axis};
 use rand::RngCore;
 
-/// Limit scheduling. Combined rounds request both limits of each bounded output.
+/// How a [`ScheduledTopDownStrategy`] requests the limits of each output.
+///
+/// A combined request targets both limits of one output at once. A split request targets one finite limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum IndividualLimitCadence {
+    /// Request no limit.
     Disabled,
+    /// Request one combined limit target per output with a finite limit, every iteration.
     CombinedOnly,
-    /// Split rounds request all finite upper limits first, then all finite lower limits.
+    /// Use split requests on iterations that are multiples of `n`, and combined requests otherwise. A split round
+    /// requests all finite upper limits first, then all finite lower limits. `n` is positive.
     Every(usize),
 }
 
-/// One typed regional request. One-sided exploration means the strict exterior; two-sided exploration means the closed interval.
+/// One request of a scheduled round to a [`ScheduledRegionalSelector`].
 pub struct ScheduledRegionalRequest<'a, 'b> {
+    /// Model, design box, ledger, and repeat policy of the round. Its requested count is `1`.
     pub base: &'a CandidateRequest<'b>,
+    /// Output and region to sample. A limit target is the closed interval between the given limits. An exploration
+    /// target with both limits is the closed interval; with one limit, it is the strict exterior beyond that limit.
     pub target: &'a SamplingTarget,
+    /// All response limits of the strategy.
     pub limits: &'a ResponseLimits,
+    /// Limit or exploration request.
     pub mode: RegionalSamplingMode,
+    /// Learning iteration.
     pub iteration: usize,
 }
 
-/// Replace a regional selector with ray, pool, optimal-acquisition, or application-specific native sampling.
+/// Selector of one design for a [`ScheduledRegionalRequest`], for example a ray sampler, a pool sampler, or an
+/// optimal-acquisition sampler.
+///
+/// A closure with the signature of [`ScheduledRegionalSelector::select`] implements this trait.
 pub trait ScheduledRegionalSelector {
-    /// Return bounded proposals and optional evidence for this target. Callback errors and numerical failures propagate.
+    /// Return the proposed designs, inside the box, with optional evidence.
+    ///
+    /// # Errors
+    ///
+    /// The error that stops the learning run.
     fn select(
         &mut self,
         request: &ScheduledRegionalRequest<'_, '_>,
@@ -54,7 +69,7 @@ where
         &mut dyn RngCore,
     ) -> Result<LearningWorkflowSelection>,
 {
-    /// Forward a typed regional request to its mutable collaborator.
+    /// Call the closure with the request and the random stream.
     fn select(
         &mut self,
         request: &ScheduledRegionalRequest<'_, '_>,
@@ -64,33 +79,57 @@ where
     }
 }
 
-/// Top-down scheduling with split cadence three and a dimension-based default pool per request.
-/// Each selector owns its settings. Requests carry the current model, region, ledger, and iteration.
-/// Custom collaborators retain captured settings. Their state is not serialized or rolled back after errors.
+/// Learning strategy that sends one request per output and target, each for one design.
+///
+/// Top-down learning trains the model where it decides whether a design meets the response limits. Each round
+/// builds a list of requests in output order: limit requests (see [`IndividualLimitCadence`]), then, on
+/// exploration rounds, one exploration request for the closed limit interval and one for each strict exterior
+/// beyond a finite limit. Every request of a round sees the same model and ledger; the workflow runner removes
+/// repeated designs and applies the budget after the round. [`crate::TopDownModelType`] gives a matched default
+/// model and selector.
+///
+/// The default selector draws a uniform pool, keeps its novel rows, and picks the best row by a score:
+/// [`gaussian_straddle_acquisition`] for a limit request, and the predicted standard deviation for an exploration
+/// request. A model without a standard deviation explores by the distance to the nearest training design, with
+/// each coordinate divided by its box side length; its limit requests need a custom selector, because the straddle
+/// score needs a standard deviation. An exploration request picks among the rows predicted in its
+/// region, and falls back to all rows when none is. A tie keeps the first row.
+///
+/// A custom selector keeps its own settings and state. Its state is not serialized or restored after an error.
 pub struct ScheduledTopDownStrategy<'a> {
+    /// Response limits, one pair per output.
     pub limits: ResponseLimits,
+    /// Limit request schedule. Default: `Every(3)`.
     pub individual_limit_cadence: IndividualLimitCadence,
+    /// Exploration rounds: iterations that are multiples of this positive value. Default: `None` (no exploration).
     pub exploration_cadence: Option<usize>,
+    /// Selector for limit requests. Default: `None` (the default selector).
     pub limit_selector: Option<&'a mut dyn ScheduledRegionalSelector>,
+    /// Selector for exploration requests. Default: `None` (the default selector).
     pub exploration_selector: Option<&'a mut dyn ScheduledRegionalSelector>,
+    /// Pool size of the default selector. Default: `None`, which uses
+    /// [`default_candidate_count`](crate::default_candidate_count). A larger pool finds a better row and costs more
+    /// predictions.
     pub candidate_count: Option<usize>,
+    /// Weight of the standard deviation in the default limit score, in `[0, inf]`. Default: `0.5`. A larger value
+    /// favors uncertain rows over rows near a limit.
     pub exploration_factor: f64,
+    /// Keep the pool and its scores in each selection. Default: `false`.
     pub retain_candidates: bool,
-    /// Let every default-selector request of one round rank one shared pool. Default: `false`.
+    /// Let all default-selector requests of one round rank one shared pool. Default: `false`.
     ///
-    /// `false` draws, filters, and predicts one independent pool per request, as DesignOptPy does.
-    /// `true` draws and filters one pool per round and predicts all outputs of it once.
-    /// Each default request then ranks that shared prediction for its own output and region.
-    /// This cuts the pool sampling, novelty filtering, and prediction of a round from one per request to one.
-    /// Tradeoff: the requests no longer see independent pools, so the search is less thorough.
-    /// Two requests can select the same row, and the round then evaluates fewer designs.
-    /// A seeded run draws fewer random numbers, so it proposes other designs than the default.
-    /// Custom selectors keep their own request calls.
+    /// `false` draws, filters, and predicts one independent pool per request. `true` draws and filters one pool
+    /// per round and predicts all its outputs once; each request ranks that prediction for its own output and
+    /// region. This cuts the pool work of a round from one per request to one. Tradeoff: the requests do not see
+    /// independent pools, so the search is less thorough. Two requests can select the same row, and the round
+    /// then evaluates fewer designs. A seeded run draws fewer random numbers, so it proposes other designs.
+    /// Custom selectors are not affected.
     pub share_round_pool: bool,
 }
 
 impl ScheduledTopDownStrategy<'_> {
-    /// Construct a scheduler from ordered response limits. Validate public option mutations at run entry.
+    /// Create a strategy with the given limits and the defaults that the field docs state. The run validates the
+    /// fields when it starts.
     pub fn new(limits: ResponseLimits) -> Self {
         Self {
             limits,
@@ -108,7 +147,7 @@ impl ScheduledTopDownStrategy<'_> {
 
 impl LearningWorkflowStrategy for ScheduledTopDownStrategy<'_> {
     type RoundState = ();
-    /// Validate limits, positive cadences and candidate count, and a nonnegative non-NaN exploration factor.
+    /// Check the limits, the positive cadences and pool size, and an exploration factor in `[0, inf]`.
     fn validate(&self, outputs: usize) -> Result<()> {
         self.limits.validate(outputs)?;
         if self.individual_limit_cadence == IndividualLimitCadence::Every(0)
@@ -121,7 +160,7 @@ impl LearningWorkflowStrategy for ScheduledTopDownStrategy<'_> {
         }
         Ok(())
     }
-    /// Skip an iteration only when neither limits nor exploration schedule a regional request.
+    /// Return `false` only when no limit request and no exploration request falls on this iteration.
     fn is_scheduled(&self, iteration: usize, outputs: usize) -> bool {
         let limit = self.individual_limit_cadence != IndividualLimitCadence::Disabled
             && self
@@ -136,9 +175,9 @@ impl LearningWorkflowStrategy for ScheduledTopDownStrategy<'_> {
                 .is_some_and(|cadence| cadence > 0 && iteration.is_multiple_of(cadence));
         limit || explore
     }
-    /// Return unit diagnostics because each regional selector owns its acquisition settings.
+    /// Return no state: each selector owns its settings.
     fn snapshot_state(&self) {}
-    /// Issue source-order per-output requests. Do not mutate the shared ledger between requests in this round.
+    /// Send the requests of the round in output order. The ledger does not change between the requests.
     fn propose(
         &mut self,
         base: &CandidateRequest<'_>,

@@ -290,7 +290,7 @@ impl FromValue for ConstraintResiduals {
     /// Output: the native residuals. The plain forms pass through `ConstraintResiduals::new`,
     /// so NaN and other invalid values fail with the constructor's errors.
     /// The plain forms let a host skip one nested constructor call per constraint evaluation.
-    /// Every other value fails with the object error, as before.
+    /// Every other value fails with the object error.
     fn read(value: &Value) -> BridgeResult<Self> {
         let family = |value: Option<&Value>| -> BridgeResult<Array1<f64>> {
             match value.filter(|value| !matches!(value, Value::None)) {
@@ -331,13 +331,11 @@ impl FromValue for ConstraintResiduals {
     }
 }
 impl FromValue for ConstrainedOptions {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         common(value, Self::default())
     }
 }
 impl FromValue for SqpCurvaturePolicy {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         match designopt_core::choice!(value.as_text()?, ["diagonal-shift", "strict"]) {
             Some("diagonal-shift") => Ok(Self::DiagonalShift),

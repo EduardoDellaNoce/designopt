@@ -1,10 +1,10 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Retain iteration data and assemble metrics for solution space optimization (SSO).
+"""Select retained iteration data and assemble run metrics of solution space optimization (SSO).
 
-Saved iteration records copy retained arrays. Disabled fields remain None.
-Metric helpers align phase indices, measures, counts, and elapsed seconds with those records.
+Every metric series has one entry per iteration record, in record order. A value that is
+undefined for an iteration is NaN, so every entry keeps its iteration position.
 """
 
 from __future__ import annotations
@@ -26,13 +26,11 @@ def _retained_fields(
     labels: DesignLabels,
     options: CommonSsoOptions,
 ) -> dict[str, Any]:
-    """Select retained arrays and metadata for a read-only iteration record.
+    """Select the retained arrays and metadata of an iteration record.
 
     Each retention flag of ``options`` fills one record field. ``save_evaluation`` retains the
-    complete evaluation and also fills ``evaluation_metadata``. Disabled fields remain ``None``.
-
-    The receiving record copies selected arrays so later caller edits cannot change saved data.
-    These are defensive copies; the constructor creates them.
+    complete evaluation and also fills ``evaluation_metadata``. Disabled fields are ``None``.
+    The function does not copy; the record constructor copies the selected arrays.
 
     Parameters
     ----------
@@ -124,9 +122,8 @@ def _phase_iteration_number(phases: Sequence[OptimizationPhase]) -> IntArray:
 def _change_ratio(values: FloatArray) -> FloatArray:
     """Return each row divided by its predecessor, or NaN where the ratio is undefined.
 
-    The predecessor of the first row is zero. The function divides elementwise and sets NaN
-    where the predecessor is zero, NaN, or infinite, and where the quotient is not finite.
-    Every other entry is the quotient.
+    The ratio is NaN where the predecessor is zero, NaN, or infinite, and where the quotient is
+    not finite.
 
     Parameters
     ----------
@@ -140,9 +137,8 @@ def _change_ratio(values: FloatArray) -> FloatArray:
 
     Notes
     -----
-    A ratio compares two measured values. A zero or nonfinite predecessor gives no finite
-    reference, so the ratio is undefined. NaN marks that state; ``+inf`` would read as a
-    measured, unbounded growth in ratio plots.
+    A zero or nonfinite predecessor gives no finite reference, so the ratio is undefined. NaN
+    marks that state; ``+inf`` would read as a measured, unbounded growth in ratio plots.
     """
     series = np.asarray(values, dtype=float)
     if series.shape[0] == 0:
@@ -168,8 +164,7 @@ def _stage_times(records: Sequence[SsoIterationRecord], stage: str) -> FloatArra
     -------
     FloatArray
         Seconds with shape ``(n_iterations,)``. An iteration that did not run the stage
-        (``None``) gives NaN in its row, so every row keeps its iteration position. A recorded
-        ``0.0`` stays ``0.0``.
+        (``None``) gives NaN; a recorded ``0.0`` stays ``0.0``.
     """
     values = (getattr(item.timings, stage) for item in records)
     return np.asarray([np.nan if value is None else value for value in values], dtype=float)
@@ -179,28 +174,25 @@ def _common_metric_fields(
     records: Sequence[SsoIterationRecord],
     full_measure: float | None,
 ) -> dict[str, Any]:
-    """Assemble phase, count, measure, and timing series shared by both solvers.
+    """Assemble the phase, count, measure, and timing series that box and component runs share.
 
-    ``full_measure`` is the caller's domain measure. Zero-measure domains
-    normalize to NaN. An unavailable domain measure makes the normalized series ``None``, so a
-    summary failure does not discard a completed run. Each change ratio starts with NaN, and it
-    is NaN after a zero or nonfinite predecessor; see :func:`_change_ratio`.
-    Geometry-specific and padding series remain with the caller.
+    The caller adds the geometry-specific and padding series.
 
     Parameters
     ----------
     records : Sequence[SsoIterationRecord]
         Chronological iteration records of one run.
     full_measure : float or None
-        Finite nonnegative measure of the design space, or ``None`` when it is unavailable.
+        Finite nonnegative measure of the design space. Zero gives NaN normalized measures.
+        ``None`` (unavailable) makes the normalized series ``None``, so that a summary failure
+        does not discard a completed run.
 
     Returns
     -------
     dict[str, Any]
-        Keyword arguments of the run-metrics record. They hold phase labels and indices,
-        counts, cumulative evaluations, purity, raw and normalized measures, change ratios,
-        growth rates, and per-stage and cumulative times. Every series has one entry per
-        record.
+        Keyword arguments of the run-metrics record: phase labels and indices, counts,
+        cumulative evaluations, purity, raw and normalized measures, change ratios (see
+        :func:`_change_ratio`), growth rates, and per-stage and cumulative times.
     """
     phases = tuple(item.phase for item in records)
     evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)

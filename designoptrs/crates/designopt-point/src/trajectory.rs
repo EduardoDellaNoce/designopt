@@ -42,10 +42,12 @@
 //! the public fields of that result.
 //!
 //! Gradient arrows: [`summary_gradient`] resolves the schematic gradient arrow of a result figure
-//! under a [`GradientPolicy`]. `Retained` selects the first saved gradient inside the plotted region
-//! and makes no objective call; `Reference` differentiates the plotted scalar at the start design
-//! with [`ReferenceGradientOptions`]; `None` draws no arrow. The plotting crate draws the returned
-//! [`SummaryGradient`] and calls no model itself.
+//! under a [`GradientPolicy`]. The plotting crate draws the returned [`SummaryGradient`] and calls
+//! no model itself. A retained gradient is the derivative of the solver's evaluator scalar at the
+//! record's `starting_point`; a least-squares record keeps `J^T r`, the gradient of half the
+//! residual sum of squares. It matches a figure background only when the background shows that
+//! scalar, or a positive multiple of it, which gives the same direction. An origin outside the
+//! plotted region would place the arrow at an undrawn design, so such a record is skipped.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -304,9 +306,9 @@ impl RetainedTrajectory for ConstrainedPatternSearchResult {
 
 /// Source of the schematic gradient arrow of a result figure.
 ///
-/// The names are the DesignOptPy `gradient_policy` values of `plot_point_optimization_results`:
-/// `"retained"`, `"reference"`, and `"none"`, exact. Write `GradientPolicy::None` with its enum
-/// path; a glob import of the variants would shadow `Option::None`.
+/// The names are `"retained"`, `"reference"`, and `"none"` ([`GradientPolicy::as_str`]). Write
+/// `GradientPolicy::None` with its enum path; a glob import of the variants would shadow
+/// `Option::None`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GradientPolicy {
@@ -315,7 +317,7 @@ pub enum GradientPolicy {
     /// evaluated it.
     Retained,
     /// A finite-difference gradient of the plotted scalar at the start design, clipped to the
-    /// plotted region. This is the default, the arrow of the DesignOptPy dashboard.
+    /// plotted region. Default.
     #[default]
     Reference,
     /// No arrow and no objective call.
@@ -323,7 +325,7 @@ pub enum GradientPolicy {
 }
 
 impl GradientPolicy {
-    /// Return the shared name: `"retained"`, `"reference"`, or `"none"`.
+    /// Return the name: `"retained"`, `"reference"`, or `"none"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Retained => "retained",
@@ -348,32 +350,32 @@ designopt_core::assert_choice_names!(GradientPolicy);
 ///
 /// [`summary_gradient`] passes them, with the plotted region as the bounds, to the nominal
 /// first-derivative sweep of [`crate::differentiation`], so every probe design stays inside the
-/// drawn region. DesignOptPy `ReferenceGradientOptions` has the same field names. Its `batched`
-/// switch has no field here: the sweep sends its probe rows in one `evaluate_rows` call when the
-/// objective returns true from [`Objective::accepts_row_batches`], the batch idiom of this crate.
+/// drawn region. The sweep sends its probe rows in one `evaluate_rows` call when the objective
+/// returns true from [`Objective::accepts_row_batches`].
 #[derive(Clone, Debug)]
 pub struct ReferenceGradientOptions {
-    /// Positive finite relative step, one value for all coordinates or one per coordinate; default
-    /// `Scalar(DEFAULT_GRADIENT_STEP)`, the cube root of the machine epsilon (about `6.06e-6`).
-    /// Coordinate `i` starts with the step `relative_step[i] * max(|x_i|, typical_x[i])`. The
-    /// name follows DesignOptPy: it is the step value, not a switch.
+    /// Positive finite relative step, one value for all coordinates or one per coordinate.
+    /// Coordinate `i` starts with the step `relative_step[i] * max(|x_i|, typical_x[i])`.
+    /// Default: `Scalar(`[`DEFAULT_GRADIENT_STEP`]`)`, the cube root of the machine epsilon (about
+    /// `6.06e-6`).
     pub relative_step: CoordinateControl,
     /// Positive finite typical magnitude of the design coordinates, one value or one per
-    /// coordinate; default `Scalar(1.0)`. It sets the step scale where `|x_i|` is smaller.
+    /// coordinate. It sets the step scale where `|x_i|` is smaller. Default: `Scalar(1.0)`.
     pub typical_x: CoordinateControl,
-    /// First-derivative stencil; default `Central` (DesignOptPy `"three-point"`). `Forward`
-    /// (`"two-point"`) uses one probe per coordinate instead of two and the value at the origin.
-    /// Tradeoff: its truncation error grows from `O(h^2)` to `O(h)`. Its matching step is
+    /// First-derivative stencil. Default: `Central`.
+    ///
+    /// `Forward` uses one probe per coordinate instead of two, plus the value at the origin.
+    /// Tradeoff: its truncation error grows from `O(h^2)` to `O(h)`. For a unit-scale design and
+    /// unit-scale derivatives, its relative error at the default step is near `6e-6`, against
+    /// about `4e-11` for the central stencil. Pair it with
     /// [`DEFAULT_FORWARD_GRADIENT_STEP`](crate::differentiation::DEFAULT_FORWARD_GRADIENT_STEP),
-    /// the square root of the machine epsilon, with a relative
-    /// error near `1e-8` instead of about `4e-11` for the central stencil at the default step; with
-    /// the default step the forward error is near `6e-6`.
+    /// the square root of the machine epsilon, for a relative error near `1e-8` in that case.
+    /// Larger derivatives, poor scaling, and noise give larger errors.
     pub stencil: FirstDerivativeStencil,
 }
 
 impl Default for ReferenceGradientOptions {
-    /// Return the DesignOptPy defaults: the relative step `DEFAULT_GRADIENT_STEP`, a typical
-    /// magnitude of 1, and the central stencil.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             relative_step: CoordinateControl::Scalar(DEFAULT_GRADIENT_STEP),
@@ -386,8 +388,12 @@ impl Default for ReferenceGradientOptions {
 impl ReferenceGradientOptions {
     /// Check that the step and the typical magnitudes are positive and finite.
     ///
-    /// Errors (`InvalidInput`): those of [`CoordinateControl::validate`]. The vector lengths are
-    /// checked when the gradient is computed, because the options do not know the dimension.
+    /// The vector lengths are checked when the gradient is computed, because the options do not
+    /// know the dimension.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput`: the errors of [`CoordinateControl::validate`].
     pub fn validate(&self) -> Result<()> {
         self.relative_step.validate("relative_step")?;
         self.typical_x.validate("typical_x")
@@ -410,7 +416,7 @@ pub struct SummaryGradient {
 }
 
 impl SummaryGradient {
-    /// Return the legend text of the arrow, shared with DesignOptPy:
+    /// Return the legend text of the arrow:
     /// `"retained gradient, iteration {k} (ascent, schematic)"` for a retained gradient, and
     /// `"gradient at the start (ascent, schematic)"` for the reference gradient.
     pub fn legend_label(&self) -> String {
@@ -421,45 +427,43 @@ impl SummaryGradient {
     }
 }
 
-/// Resolve the gradient arrow of a result figure under a policy (the DesignOptPy dashboard rule).
+/// Resolve the gradient arrow of a result figure under a policy.
 ///
-/// Inputs: the trajectory of a two-variable result; the policy; `region`, the plotted grid box (two
-/// finite intervals with `lower < upper`); the plotted scalar for `Reference` (pass the objective,
-/// or the merit when the figure background shows the merit), and no objective for the other
-/// policies; and the finite-difference options for `Reference` (`None` gives the defaults).
+/// Inputs: `trajectory` of a two-variable result; `policy`; `region`, the plotted grid box (two
+/// finite intervals with `lower < upper`); `objective`, the plotted scalar for `Reference` only
+/// (the objective, or the merit when the figure background shows the merit); and `options`, the
+/// finite-difference controls for `Reference` only (`None` gives the defaults).
 ///
 /// Output: `Ok(None)` for `GradientPolicy::None`, and for `Retained` without a usable record.
-/// `Retained` scans the rows after the initial row in order and takes the first retained gradient
-/// whose gradient and origin both have two finite entries, whose gradient is not zero, and whose
-/// origin lies in `region` (bounds included). It makes no objective call (`evaluations` 0). A
-/// gradient of another size, such as an empty one, is unavailable evidence, not a zero gradient,
-/// so it is skipped. `Reference` takes the start design (row 0) clipped to `region` as the origin
-/// and differentiates the objective there with the stencil of `options` and `region` as the
-/// bounds, so every probe stays in the drawn region; `evaluations` counts the rows this crate
-/// evaluated. The central stencil inside the region evaluates two probes per coordinate and no
-/// center (4 rows for two free coordinates); the forward stencil evaluates the center and one probe
-/// per coordinate (3 rows). DesignOptPy also evaluates the center for the central stencil.
+/// `Retained` takes the first row after the initial row whose retained gradient and origin both
+/// have two finite entries, whose gradient is not zero, and whose origin lies in `region` (bounds
+/// included). A gradient of another size, such as an empty one, is unavailable evidence, not a
+/// zero gradient, so it is skipped. `Retained` makes no objective call (`evaluations` 0).
+/// `Reference` clips the start design (row 0) to `region` and differentiates `objective` there,
+/// with `region` as the bounds of the sweep, so every probe stays in the drawn region.
+/// `evaluations` counts the rows that this call evaluated: inside the region, the central stencil
+/// evaluates two probes per coordinate and no center (4 rows), and the forward stencil evaluates
+/// the center and one probe per coordinate (3 rows).
 ///
 /// Convert the result for `designopt_plotting::point_optimization_results_svg` as
 /// `GradientArrow { origin: [g.origin[0], g.origin[1]], gradient: [g.gradient[0], g.gradient[1]],
-/// label: g.legend_label() }`. A caller computes the reference arrow only when the figure draws the
-/// objective contour, as DesignOptPy does; the retained arrow needs no contour.
+/// label: g.legend_label() }`. Compute the reference arrow only when the figure draws the
+/// objective contour. The retained arrow needs no contour.
 ///
-/// Theory: a retained gradient is the derivative of the solver's evaluator scalar at the record's
-/// `starting_point`; a least-squares record keeps `J^T r`, the gradient of half the residual sum
-/// of squares. It matches a figure background only when the background shows that scalar (or a
-/// positive multiple of it, which gives the same direction). An origin outside the plotted region
-/// would place the arrow at an undrawn design, so such a record is skipped.
+/// # Errors
 ///
-/// Errors (`InvalidInput`): `options` with another policy than `Reference` ("reference gradient
-/// options require the reference gradient policy"); an objective with `Retained` or
-/// `GradientPolicy::None` ("the retained and none gradient policies make no objective call: pass no
-/// objective"); `Reference` without an objective ("the reference gradient policy needs an
-/// objective"); invalid `options`; a trajectory with other than two design columns, without a row,
-/// or with another number of iterations or gradient entries than rows; a region that is not two
-/// finite intervals with `lower < upper`; a selected record whose iteration is not a whole number
-/// in `usize` range (the legend prints it). Errors of the objective and of the finite-difference
-/// sweep (`Evaluation`, `Numerical`) pass through.
+/// `InvalidInput` for:
+/// - `options` with a policy other than `Reference`;
+/// - an objective with `Retained` or `GradientPolicy::None`, or no objective with `Reference`;
+/// - invalid `options`;
+/// - a trajectory with other than two design columns, without a row, or with another number of
+///   iterations or gradient entries than rows;
+/// - a region that is not two finite intervals with `lower < upper`;
+/// - a selected record whose iteration is not a whole number in `usize` range (the legend prints
+///   it).
+///
+/// Errors of the objective and of the finite-difference sweep (`Evaluation`, `Numerical`) pass
+/// through.
 pub fn summary_gradient(
     trajectory: &PointTrajectory,
     policy: GradientPolicy,

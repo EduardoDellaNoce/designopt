@@ -91,11 +91,6 @@ fn planar_distance_ignores_redundancy_and_detects_changed_slopes() {
 }
 
 /// Vertices that keep the rounding margin inside a box or planar target have distance zero and solve no program.
-///
-/// The box `[0.4, 0.6]^2` lies inside the planar region `x + y <= 1.8` of the unit square. Its four corners
-/// need no program in the forward direction. The five planar vertices lie outside the box, so they keep their
-/// programs. Protects against a regression that loses the interior proof (nine programs again) or that skips a
-/// vertex outside the target (a wrong change or containment).
 #[test]
 fn vertices_inside_a_planar_target_solve_no_distance_program() {
     let policy = GeometryWorkPolicy::default();
@@ -114,6 +109,8 @@ fn vertices_inside_a_planar_target_solve_no_distance_program() {
         )
         .unwrap(),
     );
+    // The four box corners lie inside `x + y <= 1.8` and need no program.
+    // The five planar vertices lie outside the box, so they keep their programs.
     let evidence = geometry_change_evidence(&inner, &outer, &policy).unwrap();
     assert!(evidence.complete);
     assert!((evidence.change.unwrap() - 0.4).abs() < 1e-9);
@@ -216,7 +213,7 @@ fn corner_faces_preserve_redundancy_and_boundary_set_semantics() {
     );
 }
 
-/// Three-dimensional plane combinations with exactly dependent normals do not masquerade as unavailable changed geometry.
+/// Three-dimensional plane combinations with exactly dependent normals do not report unavailable changed geometry.
 #[test]
 fn general_dimensional_convex_comparison_handles_dependent_intersections() {
     let policy = GeometryWorkPolicy::default();
@@ -285,9 +282,7 @@ fn unavailable_convex_arithmetic_never_becomes_unchanged_geometry() {
     }
 }
 
-/// Read one reference vector of this crate.
-///
-/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+/// Read and parse one JSON file of `tests/data/reference-vectors`.
 fn reference_vector(name: &str) -> serde_json::Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -306,16 +301,10 @@ fn floats(value: &serde_json::Value) -> Array1<f64> {
 }
 
 /// The solver tolerance of the convex comparisons is also their containment allowance, and its domain is checked.
-///
-/// The vector `G034-subset-tolerance.json` comes from DesignOptPy: the container is the planar triangle `x + y <= 1`
-/// on the unit square, and the proposed box `[0, 0.5 + 5e-7] x [0, 0.5]` has the corner `(0.5000005, 0.5)` at
-/// infinity-norm distance `2.5e-7` from it. The default tolerance `1e-9` refuses containment; `1e-6` accepts it.
-/// The Booleans compare exactly. A convex comparison under `1e-6` reports that tolerance as its evidence. The
-/// tolerances `1e-11`, `0.01`, NaN, and infinity are input errors.
-///
-/// Regression: the allowance must follow the configured tolerance, and the default must not move.
 #[test]
 fn linear_program_tolerance_sets_the_containment_allowance() {
+    // The proposed box corner `(0.5000005, 0.5)` lies `2.5e-7` outside the triangle `x + y <= 1` (infinity norm).
+    // So the default tolerance `1e-9` refuses containment, and `1e-6` accepts it.
     let vector = reference_vector("G034-subset-tolerance.json");
     let domain = DesignBox::new(
         floats(&vector["bounds"]["lower"]),

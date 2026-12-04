@@ -15,8 +15,7 @@ use ndarray::{Array1, ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Feasibility options of the fixture: scalar-merit selection, penalty constant 0.5, and the
-/// record switch.
+/// Feasibility options of the fixture: scalar-merit selection, penalty constant 0.5, and the record switch.
 fn record_options(retain_evaluations: bool) -> PopulationFeasibilityOptions {
     let mut options = PopulationFeasibilityOptions {
         constraint_selection: ConstraintSelection::ScalarMerit,
@@ -27,10 +26,7 @@ fn record_options(retain_evaluations: bool) -> PopulationFeasibilityOptions {
     options
 }
 
-/// Run one domain method on the fixture: the sphere on `[-2, 2]^2` with the inequality
-/// `x0 + x1 - 1 <= 0` (tolerance 0), three generations, and `ChaCha8Rng` seed 8. `method`
-/// selects differential evolution (0), particle swarm (1), the genetic algorithm (2), or CMA-ES
-/// (3, mean `[1.5, 1.5]`). Populations have six members (CMA-ES: its default size).
+/// Run one domain population method on the constrained sphere fixture with seed 8.
 fn run_fixture(
     method: usize,
     feasibility: &PopulationFeasibilityOptions,
@@ -102,9 +98,7 @@ fn run_fixture(
     .unwrap()
 }
 
-/// Assert that a candidate's record explains its merit: the same design, the objective as the
-/// base and unconstrained objective, the merit as `objective`, the observed residuals, and the
-/// default squared penalty sum of those residuals. Comparisons are exact.
+/// Assert that a candidate's record explains its merit exactly.
 fn assert_record_explains(candidate: &FeasiblePopulationCandidate) {
     let record: &ObjectiveEvaluation = candidate.evaluation.as_ref().expect("a record");
     assert_eq!(record.point, candidate.point);
@@ -124,15 +118,7 @@ fn assert_record_explains(candidate: &FeasiblePopulationCandidate) {
 }
 
 #[test]
-/// With `retain_evaluations`, every record explains its aligned value.
-///
-/// Fixture: `run_fixture` with scalar-merit selection and penalty constant 0.5, for the domain
-/// differential evolution, particle swarm, genetic algorithm, and CMA-ES. Each population row and
-/// each initial row carries the record of its merit (`assert_record_explains`); the record of each
-/// generation is the record of its scalar-merit incumbent; `final_evaluation` is the record of the
-/// returned point; and each differential-evolution trial record holds its trial row. Exact.
-///
-/// Regression: a record does not explain its aligned value, or a stage loses its records.
+/// With `retain_evaluations`, every population record explains its aligned value.
 fn population_records_explain_each_population_value() {
     for method in 0..4 {
         let result = run_fixture(method, &record_options(true));
@@ -170,13 +156,7 @@ fn population_records_explain_each_population_value() {
 }
 
 #[test]
-/// Retaining the records changes no search result, and without the switch every record is None.
-///
-/// Fixture: `run_fixture` with scalar-merit selection and penalty constant 0.5, for the four domain
-/// population methods, with `retain_evaluations` true and false. The point, the objective, the
-/// status, the counts, and the final population designs and merits are equal exactly.
-///
-/// Regression: retention changes the search or its cost, or a default run keeps records.
+/// Retaining the records changes no search result, and without the switch every record is `None`.
 fn retained_evaluations_change_no_search_result() {
     for method in 0..4 {
         let kept = run_fixture(method, &record_options(true));
@@ -210,13 +190,6 @@ fn retained_evaluations_change_no_search_result() {
 
 #[test]
 /// An objective that the infeasible-objective skip did not evaluate has no record.
-///
-/// Fixture: feasible-first differential evolution with `InfeasibleObjectiveEvaluation::Skip` and
-/// records, `f(x) = x` on `[0, 4]`, the inequality `x - 3 <= 0`, the initial rows
-/// `[0.5], [1.0], [3.5], [2.0]`, and no generation. The infeasible row `[3.5]` has no record; the
-/// others have one.
-///
-/// Regression: a skipped objective gets an invented record, or an evaluated row loses its record.
 fn skipped_objectives_have_no_record() {
     let bounds = DesignBox::new(array![0.0], array![4.0]).unwrap();
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
@@ -259,10 +232,7 @@ fn skipped_objectives_have_no_record() {
 }
 
 #[test]
-/// Direct sampling and Pareto search keep no decomposition records, so `retain_evaluations` is
-/// an input error before any callback there.
-///
-/// Regression: an option without effect is accepted.
+/// `retain_evaluations` is an input error before any callback in direct sampling and Pareto search.
 fn retain_evaluations_is_rejected_by_sampling_and_pareto() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let calls = Cell::new(0usize);
@@ -311,14 +281,6 @@ fn retain_evaluations_is_rejected_by_sampling_and_pareto() {
 
 #[test]
 /// Nelder-Mead trial and iteration records align with the trials and the best vertex.
-///
-/// Fixture: `(x0 - 0.3)^2 + 2 * (x1 - 1)^2` on `[0, 1] x [0, 4]` from `[0.25, 3.0]`, the inequality
-/// `x0 + x1 - 3 <= 0`, which the start violates, five updates, and `retain_evaluations`. Each trial
-/// record holds the trial design and its value; each update record holds the record of its best
-/// vertex; a violated design has the default penalty `max(c, 0)^2`. Comparisons are exact.
-/// Without the switch, no record is kept.
-///
-/// Regression: a record does not explain its trial, or a record lacks the default penalty sum.
 fn nelder_mead_trial_records_align_with_trials() -> Result<()> {
     let bounds = PointBounds::new(array![0.0, 0.0], array![1.0, 4.0])?;
     for retain_evaluations in [true, false] {

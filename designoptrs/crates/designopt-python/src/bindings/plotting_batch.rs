@@ -1,8 +1,4 @@
-//! Bind the batch figures of several SSO runs: the batch comparison views, the one-option
-//! sensitivity view, the measure scale of their axes, and the text and folder rules of case IDs.
-//!
-//! Each function copies plain Python records and draws them; no function runs a batch. A batch
-//! run holds a run history with the field names of `sso_metric_views` (`SsoRunHistory`).
+//! Batch figures of several solution space optimization (SSO) runs, their measure scale, and the case ID rules.
 
 use super::native_error;
 use super::plotting::{PySvgPlot, check_keys, required};
@@ -17,13 +13,11 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-/// Parse a measure scale mapping over `BatchMeasureScale::default()` (the raw scale: no
-/// normalization, the labels "measure V" and "last measure V", the measure note, and no guide).
+/// Parse a measure scale mapping, with the keys that `batch_comparison_svgs` lists, over the raw scale.
 ///
-/// Keys: `normalization` (a finite positive divisor of the measures, or None), `history_label`,
-/// `final_label`, `notes` (caption lines, in order), and `measure_reference` (`(value, name)` of a
-/// dashed guide line, or None). Unknown keys raise `ValueError("unknown batch measure scale
-/// option: <name>")`; the native views check the values.
+/// The raw scale has no normalization, the labels "measure V" and "last measure V", the measure note, and
+/// no guide. `notes` holds caption lines, in order. Unknown keys raise `ValueError("unknown batch measure
+/// scale option: <name>")`; the views check the values.
 fn measure_scale(scale: Option<&Bound<'_, PyDict>>) -> PyResult<BatchMeasureScale> {
     let mut result = BatchMeasureScale::default();
     for (key, value) in scale.into_iter().flatten() {
@@ -43,7 +37,7 @@ fn measure_scale(scale: Option<&Bound<'_, PyDict>>) -> PyResult<BatchMeasureScal
     Ok(result)
 }
 
-/// Convert a native measure scale to the mapping that `measure_scale` reads, with every field.
+/// Convert a measure scale to the mapping that `measure_scale` reads, with every field.
 fn measure_scale_to_python<'py>(
     py: Python<'py>,
     scale: &BatchMeasureScale,
@@ -59,11 +53,11 @@ fn measure_scale_to_python<'py>(
 
 /// Return the measure scale of a component batch whose measures are divided by a box measure.
 ///
-/// Inputs: `normalization`, the box measure (the views reject a value that is not finite and
-/// positive), and `source`, where it comes from, such as "returned box measure". Output: the
-/// `BatchMeasureScale` mapping of the native `BatchMeasureScale::relative`: the labels "relative
-/// measure\nV / V_box" and "last relative measure\nV / V_box", the measure note and the note
-/// "V_box: <source>, <value>", and the guide `(1.0, "V = V_box")`.
+/// Inputs: `normalization`, the box measure (the views reject a value that is not finite and positive), and
+/// `source`, where it comes from, such as "returned box measure". Output: a measure scale mapping
+/// (`normalization`, `history_label`, `final_label`, `notes`, `measure_reference`) with the labels
+/// `"relative measure\nV / V_box"` and `"last relative measure\nV / V_box"`, the measure note and the note
+/// `"V_box: <source>, <value>"`, and the guide `(1.0, "V = V_box")`.
 #[pyfunction(name = "batch_measure_scale_relative", signature = (normalization, source))]
 fn py_batch_measure_scale_relative<'py>(
     py: Python<'py>,
@@ -73,9 +67,9 @@ fn py_batch_measure_scale_relative<'py>(
     measure_scale_to_python(py, &BatchMeasureScale::relative(normalization, source))
 }
 
-/// Parse the print options of the batch views over `BatchViewOptions::default()`: `column`
-/// ("full" or "single") and `max_points`. Unknown keys raise `ValueError("unknown batch view
-/// option: <name>")`.
+/// Parse the print options of the batch views, with the keys that `batch_comparison_svgs` lists.
+///
+/// Unknown keys raise `ValueError("unknown batch view option: <name>")`.
 fn view_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<BatchViewOptions> {
     let mut result = BatchViewOptions::default();
     for (key, value) in options.into_iter().flatten() {
@@ -92,7 +86,7 @@ fn view_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<BatchViewOption
     Ok(result)
 }
 
-/// Owned fields of one batch comparison run; the native `BatchFigureRun` borrows them.
+/// Owned fields of one batch comparison run; `BatchFigureRun` borrows them.
 struct RunRecord {
     id: String,
     family: String,
@@ -100,10 +94,7 @@ struct RunRecord {
     is_reference: bool,
 }
 
-/// Copy one batch run mapping. Every key is required: `id` (the case ID, drawn as typed),
-/// `family` (the reference ID of the case, or its own ID when it has none), `history` (a run
-/// history mapping with at least one iteration), and `is_reference` (the ID is the reference ID
-/// of some drawn case).
+/// Copy one batch run mapping; every key that `batch_comparison_svgs` lists for `runs` is required.
 fn run_record(value: &Bound<'_, PyAny>) -> PyResult<RunRecord> {
     let record = value.cast::<PyDict>()?;
     check_keys(record, &["id", "family", "history", "is_reference"])?;
@@ -117,13 +108,24 @@ fn run_record(value: &Bound<'_, PyAny>) -> PyResult<RunRecord> {
 
 /// Draw the batch comparison views of several runs and an optional box run.
 ///
-/// Inputs: `runs`, batch run mappings in case order (see `run_record`); `box_run`, the run history
-/// of the box run of a component batch, or None; `scale` (see `measure_scale`; None is the raw
-/// scale); `options` (see `view_options`). Output: a list of `{"name": str, "plot": SvgPlot}`:
-/// `PerformanceComparison-Evaluations`, `PerformanceComparison-Cost` (only when the finite totals
-/// of the runs take more than one distinct value), and `PerformanceComparisonFinal`; an empty list
-/// for no run and no box run. Errors (`ValueError`): the native scale, history, empty-measure,
-/// label, and record-limit errors.
+/// The function copies the records and draws them; it runs no batch. A run history mapping has the
+/// field names of `sso_metric_views`.
+///
+/// Inputs:
+/// - `runs`: run mappings in case order, each with the required keys `id` (the case ID, drawn as
+///   typed), `family` (the reference ID of the case, or its own ID), `history` (a run history with at
+///   least one iteration), and `is_reference` (the ID is the reference ID of a drawn case).
+/// - `box_run`: the run history of the box run of a component batch, or None.
+/// - `scale`: a measure scale mapping with the keys `normalization` (a finite positive divisor, or
+///   None), `history_label`, `final_label`, `notes`, and `measure_reference` (`(value, name)` of a
+///   dashed guide line, or None); None is the raw scale. See `batch_measure_scale_relative`.
+/// - `options`: `column` ("full", the default, or "single") and `max_points` (default 100000).
+///
+/// Output: a list of `{"name": str, "plot": SvgPlot}`: `PerformanceComparison-Evaluations`,
+/// `PerformanceComparison-Cost` (only when the finite totals of the runs take more than one distinct
+/// value), and `PerformanceComparisonFinal`; an empty list for no run and no box run. Errors
+/// (`ValueError`): invalid scale, history, label, or options, an empty measure, and more records
+/// than `max_points`.
 #[pyfunction(name = "batch_comparison_svgs", signature = (runs, *, box_run=None, scale=None, options=None))]
 fn py_batch_comparison_svgs<'py>(
     py: Python<'py>,
@@ -156,10 +158,9 @@ fn py_batch_comparison_svgs<'py>(
     named_plots(py, views)
 }
 
-/// Copy one sensitivity point mapping: `option_value`, `measure` (raw last measure before
-/// trimming), `evaluations` (total evaluations), and `purity` (last sample purity) are required;
-/// `started_rate` (growth rate of the first exploration iteration) is optional and None when
-/// absent. A nonfinite value is unavailable and draws nothing.
+/// Copy one sensitivity point mapping with the keys that `batch_sensitivity_svg` lists.
+///
+/// An absent `started_rate` is None. A nonfinite value is unavailable and draws nothing.
 fn sensitivity_point(value: &Bound<'_, PyAny>) -> PyResult<SensitivityPoint> {
     let record = value.cast::<PyDict>()?;
     check_keys(
@@ -186,13 +187,15 @@ fn sensitivity_point(value: &Bound<'_, PyAny>) -> PyResult<SensitivityPoint> {
 
 /// Draw the one-option sensitivity view of one selection.
 ///
-/// Inputs: `view`, a mapping with the native `SensitivityView` fields, all required:
-/// `option_name`, `reference_id`, `value_source` ("executed" or "declared"), `reference` (a
-/// sensitivity point), `individual` (the runs that change only this option, the reference
-/// included, sorted by option value), and `others` (the other related runs); see
-/// `sensitivity_point`. `scale` and `options` as for `batch_comparison_svgs`. Output: one figure
-/// with the last measure, the total evaluations, and the last purity against the option value.
-/// Errors (`ValueError`): the native scale, value-source, label, and record-limit errors.
+/// Inputs: `view`, a mapping with these required keys: `option_name`, `reference_id`,
+/// `value_source` ("executed" or "declared"), `reference` (a sensitivity point), `individual` (the
+/// runs that change only this option, the reference included, sorted by option value), and `others`
+/// (the other related runs). A sensitivity point holds `option_value`, `measure` (the raw last
+/// measure before trimming), `evaluations` (total evaluations), `purity` (last sample purity), and
+/// the optional `started_rate` (growth rate of the first exploration iteration); a nonfinite value
+/// draws nothing. `scale` and `options` as for `batch_comparison_svgs`. Output: one figure with the
+/// last measure, the total evaluations, and the last purity against the option value. Errors
+/// (`ValueError`): invalid scale, value source, or label, and more records than `max_points`.
 #[pyfunction(name = "batch_sensitivity_svg", signature = (view, *, scale=None, options=None))]
 fn py_batch_sensitivity_svg(
     view: &Bound<'_, PyDict>,
@@ -236,19 +239,21 @@ fn py_batch_sensitivity_svg(
     })
 }
 
-/// Return a case ID or option name as one portable, distinct folder name: percent-encoded UTF-8
-/// bytes (ASCII letters, digits, `-`, `_`, and `~` stay), `%45` for an empty name, a `%52` prefix
-/// for a Windows device name, and `%54`, 100 characters, `-`, and the SHA-256 digest for a result
-/// longer than 180 characters. Output: a nonempty ASCII name without `/`, `\`, or `.`.
+/// Return a case ID or option name as one portable, distinct folder name.
+///
+/// The name holds percent-encoded UTF-8 bytes (ASCII letters, digits, `-`, `_`, and `~` stay), `%45` for an
+/// empty name, a `%52` prefix for a Windows device name, and `%54`, 100 characters, `-`, and the SHA-256
+/// digest for a result longer than 180 characters. Output: a nonempty ASCII name without `/`, `\`, or `.`.
 #[pyfunction(name = "export_component", signature = (name))]
 fn py_export_component(name: &str) -> String {
     export_component(name)
 }
 
-/// Return a case ID or option name as figure text that reads as typed: a control character or a
-/// character that XML cannot hold becomes `?`, and a word joiner (U+2060) follows a `^` that the
-/// label markup would draw as a power. The batch views apply this rule to every drawn ID; use it
-/// for IDs in caller captions, such as the `notes` of a measure scale.
+/// Return a case ID or option name as figure text that reads as typed.
+///
+/// A control character or a character that XML cannot hold becomes `?`, and a word joiner (U+2060) follows
+/// a `^` that the label markup would draw as a power. The batch views apply this rule to every drawn ID; use
+/// it for IDs in your own captions, such as the `notes` of a measure scale.
 #[pyfunction(name = "identifier", signature = (text))]
 fn py_identifier(text: &str) -> String {
     identifier(text)

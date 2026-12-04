@@ -1,41 +1,42 @@
-//! Figures of the quadrotor product-family study (`uav_product_family`): the geometry of the study regions and
-//! catalogue hulls, and the assembly of every figure from the plain figure record `uav_results::UavFigureData`.
+//! Figures of the quadrotor product-family study ([`crate::uav_product_family`]): the geometry of
+//! the study regions and catalogue hulls, and every figure drawn from the figure record
+//! [`UavFigureData`].
 //!
-//! Behavior: [`write_family_figures`] builds the figures of a study from its figure data in a fixed order and
-//! hands each one to a sink at once, as a [`NamedPlot`] whose name is its relative path without
-//! extension. For each component, in design-column order, it draws the solution-space figure
-//! `component-<k>-<name>/solution-spaces`: one tile with all products, then one tile per product.
-//! Each tile shows, per product, the box solution space (dashed outline), the component solution
-//! space (solid outline, light fill), and with step 4 the compensation space (dotted outline,
-//! darker fill), in the product color, and the catalogue hull (black, wide, no fill). Components of
-//! two coordinates use 2D tiles; components of three coordinates use 3D scenes. The cost figure
-//! `component-<k>-<name>/cost-vs-number-of-designs` shows the family cost of each assignment of each
-//! family search against its number of component designs, a line through the cheapest cost of each
-//! number, and the component cost of the independent designs. With
-//! [`FigureSelection::assignment_figures`], each assignment of each family search that had a cost
-//! search gets a figure `component-<k>-<name>/<kind>/assignment-<n>`: the solution space of each
-//! product in the color of its group, the catalogue hull, and per group the group bounds (dashed),
-//! the start (cross), and the optimized design (circle, only with a finite cost). With step 6, the
-//! run-distribution figure `component-<k>-<name>/metaheuristic-run-distributions` shows histograms of
-//! the final costs, the finite-cost assignment counts (unit bins), and the run times of the GA runs,
-//! with the best and median costs and the median time. With
-//! [`FigureSelection::search_metric_figures`], the convergence figures of every SSO search come
-//! first: for each product `p`, the views of `designopt_plotting::sso_metric_views` of its box
-//! search (`product-<p>/box/<View>`), of its component search (`product-<p>/component/<View>`), and
-//! with step 4 of its A-space search (`product-<p>/compensation/<View>`), and its B-space work
-//! counts (`product-<p>/compensation/evaluations-per-iteration`).
+//! [`write_family_figures`] draws these figures for each component (the names and order are on
+//! that function):
 //!
-//! Theory: a planar region is the intersection of its envelope box and its retained cuts, so it
-//! is a convex polytope. Its vertices come from a complete vertex enumeration of its planes with
-//! the tolerance `1e-9` of DesignOptPy (every combination of planes, no work cap), and the planes
-//! that hold three or more vertices give the drawn facets (3D); the outline (2D) orders the
-//! vertices by angle. The catalogue hull is rebuilt from its facet half-spaces by
-//! [`catalogue_hull_vertices`] with the same enumeration, which tolerates the coplanar facets of a
-//! triangulated hull. `UavFigureData::from_study` reconstructs every region and hull once, and every
-//! figure reads the polytopes of the record, so a figure computes no hull and a saved record redraws
-//! the same figures. [`region_geometry`] states why the figures do not use `PlanarRegion::convex_hull`.
+//! - The solution space figure: one tile with all products, then one tile per product. A tile
+//!   shows, per product and in the product color, the box solution space (dashed outline), the
+//!   component solution space (solid outline, light fill), and with step 4 the
+//!   solution-compensation space (dotted outline, darker fill). The catalogue hull, the limit of
+//!   physical feasibility, is black. Components of two coordinates use 2D tiles; components of
+//!   three coordinates use 3D scenes.
+//! - The cost figure: the family cost of each assignment of each family search against its number
+//!   of component designs, a line through the cheapest cost of each number, and the component cost
+//!   of the independent designs.
+//! - Assignment figures (case figures): per searched assignment, the space of each product in the
+//!   color of its group, the catalogue hull, and per group the group bounds (dashed), the start
+//!   (cross), and the optimized design (circle, only with a finite cost).
+//! - With step 6, the run-distribution figure: histograms of the final costs, the finite-cost
+//!   assignment counts (unit bins), and the run times of the genetic algorithm (GA) runs, with
+//!   the best and median costs and the median time.
+//! - Convergence figures (case figures): the SSO metric views of each search of each product and,
+//!   with step 4, the B-space work counts.
 //!
-//! Limits:
+//! # Theory
+//!
+//! A planar region is the intersection of its envelope box and its retained cuts, so it is a
+//! convex polytope. Its vertices come from a complete vertex enumeration of its planes (every
+//! combination of planes, no work cap) with the tolerance `1e-9`; [`catalogue_hull_vertices`]
+//! states the algorithm. In 3D, the planes that hold three or more vertices give the drawn facets;
+//! in 2D, the outline orders the vertices by angle. The catalogue hull is rebuilt from its facet
+//! half-spaces with the same enumeration, which tolerates the coplanar facets of a triangulated
+//! hull. [`UavFigureData::from_study`] reconstructs every region and hull once, and every figure
+//! reads the polytopes of the record, so a figure computes no hull and a saved record redraws the
+//! same figures. [`region_geometry`] states why the figures do not use `PlanarRegion::convex_hull`.
+//!
+//! # Limits
+//!
 //! - A region that spans no area (2D) or volume (3D), or whose cuts are not representable in the
 //!   unit coordinates of its envelope, is not drawn. The call prints the number of regions that it
 //!   leaves out.
@@ -52,10 +53,7 @@
 //! Colors follow the color roles of the plotting crate: products take [`PRODUCT_COLORS`] (no
 //! green or red, which mean good and bad), the catalogue hull is [`HULL_COLOR`], and the legend
 //! keys of the kinds of space are neutral. [`UavFigureOptions`] sets the sizes and the display
-//! toggles. By default, 2D tiles are 420 x 360 pixels in three columns, 3D tiles 420 x 460 pixels
-//! in two columns, the cost figure 640 x 396 (landscape: width / height is the golden ratio), an
-//! assignment figure 480 x 480 (square, for its 3D view), and a run-distribution panel 400 x 247
-//! pixels (landscape). `figure_size` scales every size and every text size in proportion.
+//! toggles.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -120,18 +118,18 @@ const INDEPENDENT_MARKER: f64 = 14.0;
 /// Each side of the box of [`catalogue_hull_vertices`] lies this many component design widths beyond the design box.
 const HULL_BOX_WIDENING: f64 = 10.0;
 
-/// Line widths of the solution-space tiles in pixels (C2 of the figure contract): box, component, compensation, hull.
+/// Width of the box solution space outline of the solution space tiles, in pixels.
 const BOX_WIDTH: f64 = 2.5;
-/// Width of the component solution-space outline.
+/// Width of the component solution space outline.
 const COMPONENT_WIDTH: f64 = 1.7;
-/// Width of the compensation-space outline.
+/// Width of the solution-compensation space outline.
 const COMPENSATION_WIDTH: f64 = 1.1;
-/// Width of the catalogue hull in the solution-space tiles.
+/// Width of the catalogue hull in the solution space tiles.
 const HULL_TILE_WIDTH: f64 = 2.8;
 /// 3D views draw facet edges at this fraction of the 2D line width.
 const FACET_EDGE_SCALE: f64 = 0.3;
 
-/// The three family searches of the study, with the shared names of DesignOptPy.
+/// The three family searches of the study.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FamilyKind {
     /// The family search inside the box solution spaces (step 3).
@@ -146,7 +144,8 @@ impl FamilyKind {
     /// Every kind, in the drawing order of the figures: box, component, compensation.
     pub const ALL: [Self; 3] = [Self::Box, Self::Component, Self::Compensation];
 
-    /// Return the shared name: `"box"`, `"component"`, or `"compensation"`. It names the figure folders.
+    /// Return the stable name: `"box"`, `"component"`, or `"compensation"`. It names the figure
+    /// folders and the JSON values.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Box => "box",
@@ -155,7 +154,8 @@ impl FamilyKind {
         }
     }
 
-    /// Return the kind that a name selects under the choice-name rule of `designopt_core::choice_names` or `None`.
+    /// Return the kind that a name selects under the choice-name rule of
+    /// `designopt_core::choice_names`, or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["box", "component", "compensation"]) {
             Some("box") => Some(Self::Box),
@@ -190,7 +190,7 @@ impl FamilyKind {
 ///
 /// motor `Kv [rpm/V]`, `Peak current [A]`, `Mass [g]`; frame `Frame size [inch]`, `Mass [g]`; esc
 /// `Peak current [A]`, `Mass [g]`; battery `Capacity [mAh]`, `Discharge current [A]`, `Mass [g]`; propeller
-/// `Diameter [inch]`, `Pitch [inch]`, `Mass of four [g]`. DesignOptPy uses the same labels.
+/// `Diameter [inch]`, `Pitch [inch]`, `Mass of four [g]`.
 pub fn axis_labels(component: QuadrotorComponent) -> &'static [&'static str] {
     match component {
         QuadrotorComponent::Motor => &["Kv [rpm/V]", "Peak current [A]", "Mass [g]"],
@@ -470,24 +470,26 @@ fn solve(rows: &[&Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
     }
 }
 
-/// Return the drawable form of one solution-space region, or `None` when it cannot be drawn.
+/// Return the drawable form of one solution space region, or `None` when it cannot be drawn.
 ///
-/// Input: a region in the coordinates of one component with two or three coordinates. Only a planar region is
-/// reconstructed: the polytope of its envelope (`membership_box`) and its retained cuts (`cuts`, each the half-space
-/// `(x - anchor) . direction >= 0`). The vertices come from the tolerant vertex enumeration of
-/// [`catalogue_hull_vertices`] in the unit coordinates of the envelope (steps 2 and 3 there: combinations with
-/// `|det| <= 1e-10` are skipped, a point is kept when every plane holds within `1e-9`, and points within `1e-9`
-/// merge), so a vertex may lie on the envelope. The faces follow [`catalogue_hull_geometry`]: the outline in angular
-/// order (2D), or the vertices on each plane, coplanar planes merged (3D), so inner triangulation edges are not drawn.
+/// `region` lies in the coordinates of one component with two or three coordinates. Only a planar
+/// region is reconstructed: the polytope of its envelope (`membership_box`) and its retained cuts
+/// (each the half-space `(x - anchor) . direction >= 0`). The vertices come from the vertex
+/// enumeration of [`catalogue_hull_vertices`] (steps 2 and 3 there) in the unit coordinates of the
+/// envelope, so a vertex may lie on the envelope. The faces follow [`catalogue_hull_geometry`], so
+/// inner triangulation edges are not drawn.
 ///
-/// Output: `None` for another region kind, an envelope without positive widths, a cut that is not representable,
-/// or a region without area (2D: fewer than three vertices) or volume (3D: fewer than four faces).
+/// Return `None` for another region kind, an envelope without positive widths, a cut that is not
+/// representable, or a region without area (2D: fewer than three vertices) or volume (3D: fewer
+/// than four faces).
 ///
-/// Theory: DesignOptPy draws a region from `PlanarRegion.convex_hull(1e-9)`, which also accepts a vertex within
-/// `1e-9` of each plane. The native `PlanarRegion::convex_hull` checks its enumerated vertices again with the exact
-/// membership test of the region; vertices that lie on a cut within rounding fail that test, so it reports
-/// `HullConsistency` for the regions of a study (all 25 component regions of a `--fast-first-run`). The figures
-/// therefore use this enumeration, which keeps the DesignOptPy tolerance and needs no hull fit.
+/// # Notes
+///
+/// `PlanarRegion::convex_hull` checks its enumerated vertices again with the exact membership test
+/// of the region. Vertices that lie on a cut within rounding fail that test, so it reports
+/// `HullConsistency` for the regions of a study (all 25 component regions of a
+/// `--fast-first-run`). This enumeration accepts a vertex within `1e-9` of each plane and needs no
+/// hull fit.
 pub fn region_geometry(region: &Region) -> Option<Polytope> {
     let Region::Planar(planar) = region else {
         return None;
@@ -553,13 +555,14 @@ fn catalogue_unit_vertices(spaces: &HalfSpaces) -> Result<Vec<Vec<f64>>> {
 
 /// Return the extreme points of a catalogue hull, rebuilt from its facet half-spaces.
 ///
-/// Inputs: `hull`, a catalogue hull with two or three coordinates; `domain`, the component design box in the same
-/// coordinates, with positive finite widths.
-/// Output: the distinct vertices of the polytope `{x : (x - p_r) . n_r >= 0 for every facet row r}`, one row each,
-/// in physical coordinates, sorted lexicographically.
+/// `hull` has two or three coordinates; `domain` is the component design box in the same
+/// coordinates, with positive finite widths. The output holds the distinct vertices of the
+/// polytope `{x : (x - p_r) . n_r >= 0 for every facet row r}`, one per row, in physical
+/// coordinates, sorted lexicographically.
 ///
-/// Algorithm (a vertex enumeration of a bounded polytope), in the unit coordinates `u = (x - L) / W` of the design
-/// box widened by ten design widths `w` on each side (`L = lower - 10 w`, `U = upper + 10 w`, `W = U - L`):
+/// The algorithm is a vertex enumeration of a bounded polytope. It works in the unit coordinates
+/// `u = (x - L) / W` of the design box widened by ten design widths `w` on each side
+/// (`L = lower - 10 w`, `U = upper + 10 w`, `W = U - L`):
 /// 1. Planes: the `2 d` faces of the unit box (`-u_j <= 0`, `u_j <= 1`) and one plane per facet row: with inward
 ///    normal `n` and point `p`, `a = -(n W) / ||n W||` and `b = n . (L - p) / ||n W||`, so the row holds when
 ///    `a . u <= b`.
@@ -580,9 +583,12 @@ fn catalogue_unit_vertices(spaces: &HalfSpaces) -> Result<Vec<Vec<f64>>> {
 /// and every vertex lies at least `0.45` from the faces of the unit box. Work: at most `C(planes, d)` small solves
 /// (15180 for 40 facets in three coordinates).
 ///
-/// Errors: `InvalidInput` for a domain of another coordinate count, a hull without two or three coordinates, a
-/// design width that is not positive and finite, or a hull that is not bounded within ten design widths;
-/// `Numerical` for a facet normal that is not representable in unit coordinates.
+/// # Errors
+///
+/// `InvalidInput` for a domain of another coordinate count, a hull without two or three
+/// coordinates, a design width that is not positive and finite, or a hull that is not bounded
+/// within ten design widths; `Numerical` for a facet normal that is not representable in unit
+/// coordinates.
 pub fn catalogue_hull_vertices(hull: &CatalogueHull, domain: &DesignBox) -> Result<Array2<f64>> {
     let spaces = catalogue_spaces(hull, domain)?;
     let vertices = catalogue_unit_vertices(&spaces)?;
@@ -596,7 +602,10 @@ pub fn catalogue_hull_vertices(hull: &CatalogueHull, domain: &DesignBox) -> Resu
 /// [`catalogue_hull_vertices`]) form the face of that row; rows with the same vertex set form one face, so coplanar
 /// triangles merge, and a set of fewer than three vertices (an edge contact) is no face. Each face is ordered by
 /// angle around its mean in its plane. The construction needs no hull fit.
-/// Errors: the errors of [`catalogue_hull_vertices`].
+///
+/// # Errors
+///
+/// The errors of [`catalogue_hull_vertices`].
 pub fn catalogue_hull_geometry(hull: &CatalogueHull, domain: &DesignBox) -> Result<Polytope> {
     let spaces = catalogue_spaces(hull, domain)?;
     let vertices = catalogue_unit_vertices(&spaces)?;
@@ -605,10 +614,10 @@ pub fn catalogue_hull_geometry(hull: &CatalogueHull, domain: &DesignBox) -> Resu
 
 /// Return the cheapest finite cost of each count of component designs, in increasing count order.
 ///
-/// Input: `(count, cost)` pairs, such as the number of groups and the verified cost of each assignment of a family
-/// search. Output: one pair per distinct count with a finite cost, with the smallest cost of that count. Nonfinite
-/// costs are ignored, so a count without a finite cost has no pair; an empty input gives an empty vector. The pairs
-/// are the points of the cheapest-cost line of the cost figure.
+/// `points` holds `(count, cost)` pairs, such as the number of groups and the verified cost of each
+/// assignment of a family search. The output holds one pair per distinct count with a finite cost,
+/// with the smallest cost of that count; nonfinite costs are ignored. The pairs are the points of
+/// the cheapest-cost line of the cost figure.
 pub fn cheapest_per_design_count(points: &[(usize, f64)]) -> Vec<(usize, f64)> {
     let mut cheapest: Vec<(usize, f64)> = Vec::new();
     for &(count, cost) in points.iter().filter(|(_, cost)| cost.is_finite()) {
@@ -625,10 +634,10 @@ pub fn cheapest_per_design_count(points: &[(usize, f64)]) -> Vec<(usize, f64)> {
 /// [`UavFigureOptions::figure_size`] replaces. It is the full-width landscape size of
 /// `designopt_plotting::style::figure_size` (width / height is the golden ratio).
 const COST_FIGURE: [u32; 2] = [640, 396];
-/// Default size of one 2D solution-space tile in pixels. The tiles of a grid keep their size, because the tile
+/// Default size of one 2D solution space tile in pixels. The tiles of a grid keep their size, because the tile
 /// count sets the frame.
 const TILE_2D: [u32; 2] = [420, 360];
-/// Default size of one 3D solution-space tile in pixels, kept as [`TILE_2D`].
+/// Default size of one 3D solution space tile in pixels, kept as [`TILE_2D`].
 const TILE_3D: [u32; 2] = [420, 460];
 /// Default size of one assignment figure in pixels: the full-width square size of
 /// `designopt_plotting::style::figure_size`, because a 3D view fills a square region.
@@ -655,46 +664,40 @@ const SMALLEST_FIGURE_SIZE: [u32; 2] = [384, 320];
 /// Largest side of a panel in pixels: the panel limit of `svg_grid_with_title`.
 const LARGEST_PANEL_SIDE: u32 = 8192;
 
-/// Display settings of the UAV study figures. `Default` gives the study defaults: every element of every figure at
+/// Display settings of the UAV study figures. `Default` draws every element of every figure at
 /// the default sizes.
-///
-/// DesignOptPy has the record `UavFigureOptions` with the same field names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UavFigureOptions {
     /// Size of the cost figure in pixels, `[width, height]`; every other figure keeps its proportion to it.
     ///
-    /// `None` (default) keeps the default sizes: 2D solution-space tiles 420 x 360, 3D tiles 420 x 460, the cost
-    /// figure 640 x 396, an assignment figure 480 x 480, a run-distribution panel 400 x 247, and the compensation
-    /// work-count figure 640 x 396 pixels. The cost, work-count, and run-distribution sizes are landscape (width /
-    /// height is the golden ratio), the assignment figure is square, and the tiles keep their size, because the tile
-    /// count sets the frame of a solution-space figure. `Some([W, H])` scales every default width by `W / 640` and
-    /// every default height by `H / 396`, rounded to whole pixels, so the cost figure gets `W x H`.
+    /// `None` (default) keeps the default sizes: 2D solution space tiles 420 x 360 (three columns),
+    /// 3D tiles 420 x 460 (two columns), the cost figure 640 x 396, an assignment figure 480 x 480,
+    /// a run-distribution panel 400 x 247, and the work-count figure 640 x 396 pixels. The cost,
+    /// work-count, and run-distribution sizes are landscape (width / height is the golden ratio),
+    /// and the assignment figure is square for its 3D view. A solution space figure keeps the tile
+    /// size, so its frame grows with the tile count. `Some([W, H])` scales every default width by
+    /// `W / 640` and every default height by `H / 396`, rounded to whole pixels, so the cost figure
+    /// gets `W x H`.
     ///
-    /// The text scales with the figures: every text size (general text, tick labels, axis labels, titles, grid
-    /// titles, and legend entries) is its default size times `s = min(W / 640, H / 396)`, so `[1280, 792]` doubles
-    /// the text and `None` keeps it. The reference size of the rule is the default cost figure, so the default
-    /// figures keep the default text sizes. Reason: the layout bands of a figure (title, legend rows, tick labels, axis
-    /// labels) grow with their text, so a reduced figure with full-size text keeps a small data area, and its legend
-    /// can leave none. With scaled text, a figure at another base size is close to the default figure drawn larger
-    /// or smaller. The smaller of the two factors keeps text that fits the default figure inside the scaled figure in
-    /// both directions. Tradeoff: marker sizes and line widths keep their pixel values, so they are relatively larger
-    /// in a reduced figure. The SSO convergence views keep their own sizes and text sizes.
+    /// Every text size is its default times `s = min(W / 640, H / 396)`, so `[1280, 792]` doubles
+    /// the text. Reason: the layout bands of a figure (title, legend rows, tick labels, axis labels)
+    /// grow with their text, so a reduced figure with full-size text keeps a small data area. The
+    /// smaller factor keeps text that fits the default figure inside the scaled figure. Tradeoff:
+    /// marker sizes and line widths keep their pixel values, so they are relatively larger in a
+    /// reduced figure. The SSO convergence views keep their own sizes and text sizes.
     ///
-    /// [`UavFigureOptions::validate`] rejects a width below 384 or a height below 320 pixels and a size that makes
-    /// any figure or panel larger than 8192 pixels per side (the panel limit of a figure grid), so no figure fails in
-    /// the middle of a run. 384 x 320 is the smallest size at which every figure of a study draws: below it, a
-    /// run-distribution panel (400 x 247 at the default size) is narrower than 240 or lower than 200 pixels, the
-    /// panel minimum of `PlotOptions::validate`. Drawing the figures of a small study with step 4 at decreasing sizes
-    /// confirms that every figure, the 2D solution-space tiles included, draws at 384 x 320. The two limits apply
-    /// separately, so the rule stays simple; a narrower but much higher figure can still draw. At 384 x 320, every
-    /// panel is at least 240 x 200 pixels. DesignOptPy accepts any positive size and gives it in inches; 1 inch is
-    /// 100 pixels here.
+    /// [`UavFigureOptions::validate`] rejects a width below 384 or a height below 320 pixels, and a
+    /// size that makes any figure or panel larger than 8192 pixels per side (the panel limit of a
+    /// figure grid), so no figure fails in the middle of a run. Below 384 x 320, a run-distribution
+    /// panel is narrower than 240 or lower than 200 pixels, the panel minimum of
+    /// `PlotOptions::validate`. The two limits apply separately, so the rule stays simple.
     ///
-    /// PNG copies (`RunOptions::figure_formats` with `Png`) accept the same range. A PNG copy holds at most 16384
-    /// pixels per side and 16,777,216 pixels in total. A composed figure whose copy at 2 raster pixels per SVG pixel
-    /// exceeds these limits is written at the largest scale that fits, and its console line names that scale
-    /// (`RunOutput::write_svg`). For the five products of the quadrotor study at the default proportions, this
-    /// starts above 1206 x 746 pixels, with the 3D solution-space figure.
+    /// PNG copies ([`RunOptions::figure_formats`](crate::RunOptions::figure_formats) with `Png`)
+    /// accept the same range. A composed figure whose PNG copy would exceed the raster limits of
+    /// [`RunOutput::write_svg`](crate::RunOutput::write_svg) is written at the largest scale that
+    /// fits, and its console line names that scale. For the five products of the quadrotor study
+    /// at the default proportions, this starts above 1206 x 746 pixels, with the 3D solution space
+    /// figure.
     pub figure_size: Option<[u32; 2]>,
     /// Draw the dashed `Median` line in the final-cost and the runtime panels of the run-distribution figure.
     /// Default true.
@@ -724,12 +727,14 @@ impl Default for UavFigureOptions {
 impl UavFigureOptions {
     /// Reject a figure size that a figure cannot draw, before any figure is drawn.
     ///
-    /// Input: these settings. Output: `Ok(())` for `figure_size` `None`, or for a size of at least 384 x 320
-    /// pixels whose scaled figures and panels (the rule of [`UavFigureOptions::figure_size`], rounded to whole
-    /// pixels) are at most 8192 pixels per side.
-    /// Errors (`InvalidInput`): `figure_size {w}x{h} is smaller than 384 x 320 pixels, the smallest size at which
-    /// every figure draws` for a smaller width or height (a zero entry included); `figure_size {w}x{h} makes a figure
-    /// panel larger than 8192 pixels per side` for a panel above the upper limit.
+    /// `None` is accepted. A size passes when it is at least 384 x 320 pixels and its scaled figures
+    /// and panels (the rule of [`UavFigureOptions::figure_size`], rounded to whole pixels) are at
+    /// most 8192 pixels per side.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a smaller width or height (a zero entry included), or for a scaled panel
+    /// above 8192 pixels per side.
     pub fn validate(&self) -> Result<()> {
         let Some([width, height]) = self.figure_size else {
             return Ok(());
@@ -793,7 +798,7 @@ impl UavFigureOptions {
     }
 }
 
-/// Results of a completed study, the input of `UavFigureData::from_study`.
+/// Results of a completed study, the input of [`UavFigureData::from_study`].
 #[derive(Debug, Clone, Copy)]
 pub struct UavFigureInputs<'a> {
     /// Product definitions: bounds, product names, and cost parameters.
@@ -834,7 +839,7 @@ pub struct FigureSelection {
 /// Number of figures that one call of [`write_family_figures`] handed to its sink.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FigureCount {
-    /// Summary figures: the solution-space and cost figures of each component and, with step 6, its
+    /// Summary figures: the solution space and cost figures of each component and, with step 6, its
     /// run-distribution figure.
     pub summary: usize,
     /// Case figures: the assignment figures, the convergence figures, and the work-count figures.
@@ -972,7 +977,7 @@ fn has_compensation(component: &ComponentFigureData) -> bool {
         .any(|family| family.kind == FamilyKind::Compensation)
 }
 
-/// Draw the solution-space figure of one component: a tile of all products, then one tile per product.
+/// Draw the solution space figure of one component: a tile of all products, then one tile per product.
 fn solution_space_figure(
     data: &UavFigureData,
     figure: &ComponentFigureData,
@@ -1208,7 +1213,7 @@ fn solution_space_figure(
     )
 }
 
-/// Return the grid of the solution-space figure of a component: the default tile size in pixels and the column
+/// Return the grid of the solution space figure of a component: the default tile size in pixels and the column
 /// count. Two coordinates give 2D tiles of 420 x 360 pixels in three columns; three coordinates give 3D tiles of
 /// 420 x 460 pixels in two columns.
 const fn solution_space_grid(three_coordinates: bool) -> ([u32; 2], usize) {
@@ -1802,32 +1807,36 @@ fn search_metric_figures(
     Ok(count)
 }
 
-/// Build every figure of the study from its figure data in the drawing order of the figure contract and hand each
-/// to `sink` at once.
+/// Build every figure of the study from its figure data and hand each to `sink` at once.
 ///
-/// Inputs: the figure data of a completed study (`data`, from `UavFigureData::from_study` of a live run or from a
-/// saved `Results.json`); the case figures to draw (`selection`); the display settings (`options`: sizes, text sizes,
-/// and the median, runtime, and cost-title toggles); `sink` receives each figure as a [`NamedPlot`] whose name is its
-/// path below the run folder without extension, such as `component-1-motor/solution-spaces`; `progress` receives the
-/// progress lines. The binary saves each figure with `out.write_svg(&format!("{}.svg", name), &plot)`.
+/// `data` comes from [`UavFigureData::from_study`] of a live run or from a saved `Results.json`.
+/// `sink` receives each figure as a [`NamedPlot`] whose name is its path below the run folder
+/// without extension, such as `component-1-motor/solution-spaces`; the binary saves it as
+/// `<name>.svg`. `progress` receives the progress lines. The function saves nothing itself.
 ///
 /// Order and progress lines: with `selection.search_metric_figures`, first `Drawing the convergence figures of every
-/// SSO search.`, the convergence and work-count figures of each product (`search_metric_figures`), and
-/// `Convergence figures: {t:.1} s.`. When the data hold polytopes that are unavailable (a catalogue hull, a component
-/// space, or, with step 4, a compensation space), the call prints
+/// SSO search.`, the convergence and work-count figures of each one-based product `p`
+/// (`product-<p>/box/<View>`, `product-<p>/component/<View>`, and with step 4
+/// `product-<p>/compensation/<View>` and `product-<p>/compensation/evaluations-per-iteration`, where
+/// `<View>` is a view of `designopt_plotting::sso_metric_views`), and `Convergence figures: {t:.1} s.`.
+/// When the data hold polytopes that are unavailable (a catalogue hull, a component space, or, with
+/// step 4, a compensation space), the call prints
 /// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` Then, for each
-/// component of the data, in its order: `Drawing the figures of component {name}.`, the solution-space figure
+/// component of the data, in its order: `Drawing the figures of component {name}.`, the solution space figure
 /// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, with
 /// `selection.assignment_figures` the assignment figures of each family search (box, component, then compensation)
 /// as `component-<k>-<name>/<kind>/assignment-<n>` (`n` the one-based position of the assignment in its family;
 /// only an assignment with `searched` gets a figure), with step 6 the run-distribution figure
 /// `component-<k>-<name>/metaheuristic-run-distributions`, and `Figures of component {name}: {t:.1} s.`
 ///
-/// Output: the number of figures handed to the sink. The function draws only; it saves nothing itself.
-/// Errors: `InvalidInput` from [`UavFigureOptions::validate`], before any figure is drawn; `InvalidInput("the figures
-/// need 1 to 5 products and one space per product")` for figure data with another product count than 1 to
-/// `MAXIMUM_PRODUCTS` or a component without one space per product; the errors of the plot functions; the first error
-/// of `sink`, which stops the call.
+/// Return the number of summary and case figures handed to the sink.
+///
+/// # Errors
+///
+/// `InvalidInput`, before any figure is drawn, from [`UavFigureOptions::validate`], or for figure
+/// data with another product count than 1 to [`MAXIMUM_PRODUCTS`] or without one space (and, when
+/// present, one run history record) per product; the errors of the plot functions; the first error of `sink`, which
+/// stops the call.
 pub fn write_family_figures(
     data: &UavFigureData,
     selection: &FigureSelection,

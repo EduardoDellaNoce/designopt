@@ -1,17 +1,9 @@
-//! Short retry of a staged rename that Windows refuses. Included only by the owning private module.
-//!
-//! The tests supply the rename attempt, the Windows flag, and the wait, so they touch no file, do not sleep,
-//! and run the same way on every system.
+//! Short retry of a staged rename that Windows refuses, included only by the owning private module.
+//! The tests inject the attempt, the Windows flag, and the wait, so they touch no file and do not sleep.
 
 use super::*;
 
 /// A rename that Windows refuses twice with the access-denied error succeeds on the third attempt.
-///
-/// Fixture: an attempt that returns `io::Error::from_raw_os_error(5)` twice and then `Ok(7)`.
-/// The call must return `Ok(7)` after three attempts and two positive waits.
-///
-/// Regression: a virus scanner or the search indexer that briefly holds a staged file open must not make a
-/// figure, archive, or export publication fail on Windows.
 #[test]
 fn windows_access_denied_rename_succeeds_after_two_refusals() {
     let mut attempts = 0;
@@ -20,6 +12,7 @@ fn windows_access_denied_rename_succeeds_after_two_refusals() {
         true,
         |duration| waits.push(duration),
         || {
+            // A virus scanner or the search indexer can briefly hold a staged file open.
             attempts += 1;
             if attempts <= 2 {
                 Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
@@ -34,14 +27,7 @@ fn windows_access_denied_rename_succeeds_after_two_refusals() {
     assert!(waits.iter().all(|duration| !duration.is_zero()));
 }
 
-/// A lasting refusal returns the error of the rename after the documented bound of 1.91 s of waits.
-///
-/// Fixture: an attempt that always returns `io::Error::from_raw_os_error(5)`.
-/// The returned error must be that access-denied error, it must come after waits of 1910 ms in all, and the
-/// last attempt must follow the last wait.
-///
-/// Regression: a lasting refusal must not stall the caller, and the retry must not hide or replace the error
-/// that a single rename gives.
+/// A lasting refusal returns the original rename error after the documented bound of 1.91 s of waits.
 #[test]
 fn lasting_windows_refusal_returns_the_original_error_after_the_bound() {
     let mut attempts = 0;

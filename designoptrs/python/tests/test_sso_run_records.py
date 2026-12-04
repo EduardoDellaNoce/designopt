@@ -28,13 +28,7 @@ class SsoRunRecords(unittest.TestCase):
     """Check that the native records and options of solution space runs reach Python unchanged."""
 
     def test_box_run_reports_shared_stage_names_summary_and_metadata(self) -> None:
-        """A box run reports the shared stage names, the run summary, the generator state, and evaluator metadata.
-
-        The evaluator attaches one marker object to each evaluation. With `save_evaluation_metadata`, each
-        iteration record returns that object unchanged. The options echo the three new controls.
-        Regression: the old timing key `adapt_growth`, missing run-summary keys, or metadata that does not reach
-        Python.
-        """
+        """A box run reports the shared stage names, the run summary, the generator state, and evaluator metadata."""
         domain = DesignBox([-1.0], [1.0])
         marker = {"batch": "first"}
 
@@ -68,14 +62,7 @@ class SsoRunRecords(unittest.TestCase):
         self.assertFalse(defaults["save_evaluation_metadata"])
 
     def test_evaluator_snapshot_runs_once_before_the_first_batch(self) -> None:
-        """The snapshot callable sees the evaluator before any batch, and its object becomes the result key.
-
-        The evaluator counts its calls, and the snapshot returns that count in a new dictionary. Box and component
-        runs then report the dictionary itself with a count of zero; without the keyword the key is None, and an
-        exception of the callable propagates unchanged.
-        Regression: the `evaluator_snapshot` keyword is missing, the snapshot runs after a batch, or its object is
-        copied or lost.
-        """
+        """The evaluator snapshot runs once before the first batch, and its object becomes the result key."""
         domain = DesignBox([-1.0], [1.0])
         calls: list[int] = []
 
@@ -98,6 +85,7 @@ class SsoRunRecords(unittest.TestCase):
                                                   "maximum_consolidation_iterations": 1}
         box = optimize_box(evaluator, domain, domain, seed=3, options=options, evaluator_snapshot=snapshot)
         self.assertIs(box["evaluator_snapshot"], snapshots[0])
+        # A call count of zero proves the snapshot ran before any batch.
         self.assertEqual(snapshots[0], {"calls": 0})
         self.assertGreater(len(calls), 0)
         layout = ComponentLayout([[0]], 1)
@@ -120,19 +108,12 @@ class SsoRunRecords(unittest.TestCase):
         self.assertIs(raised.exception, failure)
 
     def test_component_records_report_removed_exclusions_and_their_typed_keys(self) -> None:
-        """Component trim and iteration records report `all_requested_exclusions_removed`, and the typed records name it.
-
-        A trim that removes the one rejected row reports True. An iteration with a trim reports a Boolean.
-        The typed records declare the signal, the evaluator metadata keys, and the good and physically feasible
-        sample counts that the runtime returns.
-        Regression: the converters forget the native method-based signal, or `ComponentIterationRecord` and
-        `ComponentOptimizationResult` omit `evaluation_metadata`, `evaluator_snapshot`, `number_good`, and
-        `number_physically_feasible`.
-        """
+        """Component records report `all_requested_exclusions_removed`, and the typed records declare the runtime keys."""
         domain = DesignBox([0.0], [1.0])
         layout = ComponentLayout([[0]], 1)
         regions = initialize_component_regions(domain, domain, layout)
         samples = np.array([[0.4], [0.5], [0.9]])
+        # The trim removes the one rejected row, so it reports True.
         trim = trim_components(regions, layout, samples, [True, True, False], [True, True, False], [0.0, 0.0, 1.0])
         self.assertEqual(trim["residual_exclusion_indices"], [])
         self.assertIs(trim["all_requested_exclusions_removed"], True)
@@ -160,10 +141,7 @@ class SsoRunRecords(unittest.TestCase):
                 self.assertLessEqual(keys, set(runtime))
 
     def test_box_trimming_starts_from_the_sample_bounding_box_without_a_candidate(self) -> None:
-        """Without a candidate box, trimming starts from the strict bounding box of the rows.
-
-        Regression: `trim_box` requires a candidate, or the residual exclusion rows are missing from the record.
-        """
+        """Without a candidate box, trimming starts from the strict bounding box of the rows."""
         samples = np.array([[0.1], [0.5], [0.9]])
         result = trim_box(samples, [True, True, False], [[2]])
         np.testing.assert_allclose(result["candidate_box"].lower, [0.1])
@@ -172,11 +150,7 @@ class SsoRunRecords(unittest.TestCase):
         self.assertTrue(result["all_requested_exclusions_removed"])
 
     def test_component_samplers_accept_the_partition_and_joint_controls(self) -> None:
-        """The joint sampler and the partial layout reach the native component samplers.
-
-        Regression: `sample_all_feasible`, the partial `ComponentLayout`, or the per-component proposal cap is
-        missing, or the renamed sampler keys `maximum_evaluations` and `maximum_refill_batch_size` are rejected.
-        """
+        """The joint sampler, the partial layout, and the proposal controls reach the native component samplers."""
         regions = [CandidateRegion.box_region(DesignBox([0.0], [1.0])), CandidateRegion.box_region(DesignBox([0.0], [1.0]))]
         layout = ComponentLayout([[0], [1]], 2)
         joint = sample_all_feasible(regions, layout, 20, seed=3, options={"maximum_refill_batch_size": 7})

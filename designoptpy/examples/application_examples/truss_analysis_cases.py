@@ -17,10 +17,10 @@ the fifth node) comes from an unverified model sketch; the lesson keeps it. The 
 spatial case, a tetrahedron with mixed supports, is adapted from a course example (Purdue
 University CE297, Chapter 6, https://engineering.purdue.edu/~aprakas/CE297/CE297-Ch6.pdf).
 
-A call of :func:`run`, and also direct execution, prints for each case the displacements,
-reactions, axial forces (tension positive), geometric strain, constitutive strain, stress,
-and the equilibrium residual. After the first case, it prints the hand-statics check beside
-the computed values. It records this console output in a new
+Output: a call of :func:`run`, and also direct execution, prints for each case the
+displacements, reactions, axial forces (tension positive), geometric strain, constitutive
+strain, stress, and the equilibrium residual. After the first case, it prints the
+hand-statics check beside the computed values. It records this console output in a new
 ``RESULTS/truss_analysis_cases/<timestamp>`` folder below the current folder and saves one
 figure per case, named after the case, for example ``two-bar-planar.png``. Each figure has
 three panels: the undeformed and the magnified deformed truss with its supports and loads,
@@ -38,6 +38,13 @@ for small motion. A bar without axial force can still show a small geometric str
 ends move across the bar, as the zero-force bars of the twelve-bar case show. The deformation
 figures magnify the displacements by ``deformation_scale`` for inspection; the scale changes
 no result.
+
+Hand check of the first case: the horizontal bar is 1000 mm long, and the inclined bar is
+2000 mm long with the direction ``[-1/2, sqrt(3)/2]`` toward its support. Vertical
+equilibrium of the free node gives ``sqrt(3) T2 / 2 = 1000 N``, so ``T2 = 2000 / sqrt(3) N``;
+horizontal equilibrium gives ``T1 = -T2 / 2 = -1000 / sqrt(3) N``. The extension
+``T L / (E A)`` of each bar then gives the free-node displacement
+``[-1 / (21 sqrt(3)), -1/7] mm`` and the stresses ``[-10 / sqrt(3), 20 / sqrt(3)] MPa``.
 """
 
 from __future__ import annotations
@@ -166,14 +173,13 @@ class TrussCase(ImmutableArrayRecord):
 def truss_cases() -> tuple[tuple[str, str, TrussModel], ...]:
     """Return the name, the title, and the model of each of the five truss cases.
 
-    No inputs.
-
     Returns
     -------
     tuple of (str, str, TrussModel)
         The cases in the order two-bar planar, six-bar planar, three-bar spatial, twelve-bar
-        spatial, and six-bar spatial. Each model has the area 100 mm^2 and Young's modulus
-        210000 MPa on every bar and a Boolean support mask (True fixes a coordinate at zero).
+        spatial, and six-bar spatial. Every bar has :data:`CROSS_SECTION_AREA` and
+        :data:`YOUNGS_MODULUS`. The supports are a Boolean mask: True fixes a coordinate at
+        zero.
     """
     return tuple(
         (
@@ -236,12 +242,6 @@ def run(
 
     Notes
     -----
-    Hand statics of the first case: the horizontal bar is 1000 mm long, and the inclined bar
-    is 2000 mm long with the direction ``[-1/2, sqrt(3)/2]`` toward its support. Vertical
-    equilibrium of the free node gives ``sqrt(3) T2 / 2 = 1000 N``, so
-    ``T2 = 2000 / sqrt(3) N``; horizontal equilibrium gives ``T1 = -T2 / 2 = -1000 / sqrt(3) N``.
-    The extension ``T L / (E A)`` of each bar then gives the free-node displacement
-    ``[-1 / (21 sqrt(3)), -1/7] mm`` and the stresses ``[-10 / sqrt(3), 20 / sqrt(3)] MPa``.
     A figure that fails to draw or save is closed before the error propagates.
     """
     if isinstance(deformation_scale, (bool, np.bool_)) or not isinstance(
@@ -342,19 +342,9 @@ def run(
 
 
 def _print_case(case: TrussCase) -> None:
-    """Print the response of one case and its equilibrium residual.
+    """Print the response of one solved case and its equilibrium residual.
 
-    Parameters
-    ----------
-    case : TrussCase
-        Solved case.
-
-    Returns
-    -------
-    None
-        The function prints a separator, the title, one row per node for the displacements
-        and reactions, one row each for the bar responses, and the largest absolute
-        coordinate of ``sum(reactions) + sum(loads)``.
+    The residual is the largest absolute coordinate of ``sum(reactions) + sum(loads)``.
     """
     result, model = case.result, case.model
     print("=" * 72, flush=True)
@@ -374,18 +364,9 @@ def _print_case(case: TrussCase) -> None:
 
 
 def _print_hand_check(case: TrussCase) -> None:
-    """Print the hand statics of the two-bar case beside the computed values.
+    """Print the hand statics of the solved two-bar planar case beside the computed values.
 
-    Parameters
-    ----------
-    case : TrussCase
-        Solved two-bar planar case.
-
-    Returns
-    -------
-    None
-        The function prints the hand-derived axial forces, free-node displacement, and
-        stresses next to the computed ones.
+    The module docstring derives the hand values.
     """
     root3 = math.sqrt(3.0)
     hand_forces = np.array([-1000.0 / root3, 2000.0 / root3])
@@ -422,11 +403,6 @@ def _draw_case(panels: list[Axes], case: TrussCase, deformation_scale: float) ->
         Solved case.
     deformation_scale : float
         Display magnification of the displacements in the first panel.
-
-    Returns
-    -------
-    None
-        The function draws into the three axes.
 
     Notes
     -----

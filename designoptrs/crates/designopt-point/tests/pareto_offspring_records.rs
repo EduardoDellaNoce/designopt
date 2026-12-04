@@ -8,15 +8,13 @@ use ndarray::{Array1, ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Return the two objectives `(x0, (1 + x1) * (1 - sqrt(x0 / (1 + x1))))`, a two-variable front
-/// of the ZDT1 type on `[0, 1]^2`.
+/// Return the two objectives of a ZDT1-type front on `[0, 1]^2`.
 fn front(x: ArrayView1<'_, f64>) -> Array1<f64> {
     let g = 1.0 + x[1];
     array![x[0], g * (1.0 - (x[0] / g).sqrt())]
 }
 
-/// Return Pareto options of the fixture: population 12, offspring 6, eight generations, and
-/// population snapshots in the records when `populations` is true.
+/// Return Pareto options of the fixture, with population snapshots in the records when `populations` is true.
 fn options(populations: bool) -> ParetoSearchOptions {
     ParetoSearchOptions {
         population_size: 12,
@@ -33,14 +31,6 @@ fn options(populations: bool) -> ParetoSearchOptions {
 
 #[test]
 /// Each retained Pareto record keeps the children of its generation with their objective vectors.
-///
-/// Fixture: `front` on `[0, 1]^2`, population 12, offspring 6, eight generations, and
-/// `ChaCha8Rng` seed 5, through `pareto_search` and `pareto_search_with_domain`. With population
-/// snapshots, every record holds six offspring rows inside the box, and each objective vector
-/// equals the callback value at its row exactly. Without snapshots, the field is `None`, and the
-/// archive is the same.
-///
-/// Regression: the records lose the evaluated offspring, or keep rows that were not evaluated.
 fn pareto_records_keep_the_evaluated_offspring() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
     let mut archives = Vec::new();

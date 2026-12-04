@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the requirement scores of the crash score landscape lesson.
-
-The lesson scores Latin hypercube designs of the two-variable crash. The call passes
-``results_folder=None`` and ``show_figures=False``, so the test writes no file and opens no
-window.
-"""
+"""Check the requirement scores of the crash score landscape lesson."""
 
 from __future__ import annotations
 
@@ -17,28 +12,11 @@ from examples.application_examples.engineering_applications import car_crash_2d
 
 
 def test_best_sampled_crash_score_meets_every_requirement() -> None:
-    """The score signs agree with the labels, and the best sampled design is good.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A good design scores the negative geometric mean of its margins, so it scores at most
-    zero; a bad design scores the norm of its violations, which is positive. About 6 percent
-    of the force box is good, so 500 samples hold good designs (35 with the default seed), and
-    the smallest score belongs to a good design. The raw model responses of that design must
-    then meet the limits ``E_rem <= 0``, ``0 <= a_max <= 313.92``, and ``F1 - F2 <= 0``.
-
-    Regression: a score sign that disagrees with the labels, or a bad design selected while
-    good designs exist.
-    """
+    """The score signs agree with the labels, and the best sampled design is good."""
+    # About 6 percent of the force box is good, so 500 samples hold good designs (35 here).
     result = run(number_samples=500, results_folder=None, show_figures=False)
     assert result.designs.shape == (500, 2)
+    # A good design scores minus the geometric mean of its margins; a bad one, the violation norm.
     assert np.all(result.scores[result.is_good] <= 0.0)
     assert np.all(result.scores[~result.is_good] > 0.0)
     assert result.scores[result.best_index] <= 0.0

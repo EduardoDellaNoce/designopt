@@ -1,13 +1,4 @@
-//! Number text in the general format of C `printf`, for progress records that both implementations write.
-//!
-//! Behavior: [`format_general`] writes a double-precision value with a given number of significant digits.
-//! Small and large magnitudes use exponent notation, the others use fixed notation, and trailing zeros are removed.
-//! The text equals the C conversion `%.<precision>g` and Python `'%.*g' % (precision, value)`.
-//!
-//! Theory: the C standard names this conversion the *general format*. It first rounds the value to the
-//! requested significant digits. The decimal exponent of that rounded value selects the notation, so the
-//! notation never shows more digits than were requested. DesignOptPy writes its progress records with
-//! `%.6g` and `%.3g`, so DesignOptRs uses the same rule to write the same record text.
+//! Number text in the general format of C `printf` (`%g`).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,25 +11,32 @@
 /// keeps the function total.
 const MAXIMUM_PRECISION: usize = 800;
 
-/// Return the text of `value` in the general format with `precision` significant digits (`%.<precision>g`).
+/// Return the text of `value` with `precision` significant digits in the general format (`%.<precision>g`).
 ///
-/// Behavior: the function rounds `value` to `precision` significant digits, ties to even on the exact binary value.
-/// Let `x` be the decimal exponent of the rounded value. When `x < -4` or `x >= precision`, the text uses
+/// The C standard names this conversion the *general format*. The text equals the C conversion
+/// `%.<precision>g` and Python `'%.*g' % (precision, value)`, so progress records read the same in every
+/// language. The function rounds `value` to `precision` significant digits, ties to even on the exact binary
+/// value. Let `x` be the decimal exponent of the rounded value. When `x < -4` or `x >= precision`, the text uses
 /// exponent notation: the mantissa without trailing zeros, then `e`, the exponent sign, and at least two exponent
-/// digits (`1.23457e+06`, `1e-05`, `1e+100`). Otherwise the text uses fixed notation with `precision - 1 - x`
-/// decimals, and the function removes trailing zeros and a trailing decimal point (`0.333333`, `10`, `0.0001`).
-/// Precision 0 counts as 1. NaN gives `nan`, the infinities give `inf` and `-inf`. A zero gives `0`, and a
-/// negative zero gives `-0`.
+/// digits. Otherwise the text uses fixed notation with `precision - 1 - x` decimals, without trailing zeros or a
+/// trailing decimal point. The rounded value selects the notation, so the text never shows more digits than
+/// requested.
 ///
-/// Theory: this is the *general format* of the C standard. Rust's `{:e}` formatting rounds once and gives the
-/// exponent `x` of the rounded value, so the notation choice uses the rounded value, as C requires. The fixed
-/// notation then rounds the exact value again at `precision - 1 - x` decimals, which keeps the same digits.
-/// Rust and C both round the exact binary value correctly, so the texts agree with C and with Python.
-/// The precision is capped at 800 digits. Every finite `f64` needs at most 767 significant digits, so the cap
-/// changes no text, and it avoids the panic of the Rust formatter above precision 65535.
+/// Every `f64` and every `usize` precision is valid; the function has no error and does not panic. Precision 0
+/// counts as 1. NaN gives `nan`, the infinities give `inf` and `-inf`, and a negative zero gives `-0`. A precision
+/// above 800 gives the same text as 800, because every finite `f64` has at most 767 significant digits.
 ///
-/// Inputs: any `f64` and any `usize` precision. Progress records use 6 and 3.
-/// Output: the formatted text. The function has no error and does not panic.
+/// # Examples
+///
+/// ```
+/// use designopt_core::format_general;
+///
+/// assert_eq!(format_general(1234567.0, 6), "1.23457e+06");
+/// assert_eq!(format_general(1.0e-5, 6), "1e-05");
+/// assert_eq!(format_general(1.0 / 3.0, 6), "0.333333");
+/// assert_eq!(format_general(10.0, 3), "10");
+/// assert_eq!(format_general(0.0001, 6), "0.0001");
+/// ```
 pub fn format_general(value: f64, precision: usize) -> String {
     if value.is_nan() {
         return "nan".to_owned();

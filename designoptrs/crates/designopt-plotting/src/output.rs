@@ -1,15 +1,9 @@
 //! Run folders, figure index pages, and the default viewer for programs that save SVG figures.
 //!
-//! A program that saves its results calls [`create_run_folder`] once. The function creates
-//! `PARENT/NAME/YYYY-MM-DD_HH-MM-SS` and adds `_001`, `_002`, and later suffixes when that folder
-//! already exists. [`write_gallery_index`] writes `index.html`, which shows every SVG and GIF file
-//! below the run folder through relative links, and plays each frame sequence of
-//! [`crate::animation`] with a slider. [`open_in_default_viewer`] starts the default program for a
-//! file and returns without waiting for it.
-//!
-//! The module uses the Rust standard library, and `serde_json` to read the manifest of a frame
-//! sequence. Times use Coordinated Universal Time (UTC), because the standard library cannot read
-//! the local time zone.
+//! A program that saves its results calls [`create_run_folder`] once and writes its figures into
+//! the new folder. [`write_gallery_index`] then writes `index.html`, which shows every SVG and GIF
+//! file below the run folder and plays each frame sequence of [`crate::animation`] with a slider.
+//! [`open_in_default_viewer`] starts the default program for a file and returns without waiting.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,35 +21,36 @@ use crate::{DesignOptError, Result, escape};
 /// Name of the figure index page that [`write_gallery_index`] writes into a folder.
 pub const GALLERY_INDEX_FILE: &str = "index.html";
 
-/// Create a new run folder `PARENT/NAME/YYYY-MM-DD_HH-MM-SS` for the current UTC time.
+/// Create a new run folder `PARENT/NAME/YYYY-MM-DD_HH-MM-SS` for the current time.
 ///
-/// Inputs: `parent` is the results folder, for example `RESULTS`. A relative parent starts at the
-/// current folder. `name` is one portable folder name, usually the program name.
-/// Output: the absolute path of the new, empty run folder.
+/// The time is Coordinated Universal Time (UTC), because the standard library cannot read the local
+/// time zone. Inputs: `parent` is the results folder, for example `RESULTS`. `name` is one portable
+/// folder name, usually the program name. Output: the absolute path of the new, empty run folder.
+/// Two runs in the same second get separate folders; [`create_run_folder_at`] gives the rules.
 ///
-/// The function creates missing parent folders. A timestamp folder that already exists receives the
-/// suffix `_001`, then `_002`, and so on, so two runs in the same second get separate folders.
-/// See [`create_run_folder_at`] for the rules and the errors.
+/// # Errors
+///
+/// The errors of [`create_run_folder_at`].
 pub fn create_run_folder(parent: impl AsRef<Path>, name: &str) -> Result<PathBuf> {
     create_run_folder_at(parent, name, SystemTime::now())
 }
 
 /// Create a new run folder `PARENT/NAME/YYYY-MM-DD_HH-MM-SS` for a supplied time.
 ///
-/// Inputs: `parent` is the results folder; a relative parent starts at the current folder.
-/// `name` is one portable folder name. `time` sets the timestamp, in UTC, with whole seconds.
-/// Output: the absolute path of the new, empty run folder.
+/// Inputs: `parent` is the results folder; a relative parent starts at the current folder, and
+/// missing folders are created. `name` is one portable folder name. `time` sets the timestamp, in
+/// UTC, with whole seconds. Output: the absolute path of the new, empty run folder.
 ///
 /// Folder creation is one operating-system call that fails when the folder exists. The function then
 /// tries the suffixes `_001`, `_002`, and so on. Thus concurrent callers never receive the same folder.
-/// This is the naming and collision rule of the DesignOptPy function `create_run_directory`.
-///
 /// The parent can contain links. The `NAME` level must be a real folder, not a symbolic link or a
 /// Windows junction (a folder redirection), so every created folder stays inside the parent.
 ///
-/// Errors: an input error when `name` is empty, `.`, `..`, or contains one of `< > : " | ? * / \`,
-/// when `time` is before 1970-01-01 UTC, or when the `NAME` level is a link.
-/// An I/O error when a folder cannot be created.
+/// # Errors
+///
+/// - `InvalidInput` when `name` is empty, `.`, `..`, or contains one of `< > : " | ? * / \`, when
+///   `time` is before 1970-01-01 UTC, or when the `NAME` level is a link.
+/// - `Io` when a folder cannot be created.
 pub fn create_run_folder_at(
     parent: impl AsRef<Path>,
     name: &str,
@@ -177,12 +172,12 @@ impl Section {
 /// Inputs: `folder` is an existing folder, usually a run folder. `title` is plain text for the page
 /// heading and the browser tab; the function escapes it.
 /// Output: `Some(path)` of the written `index.html`, or `None` when no SVG file, no GIF file, and no
-/// frame sequence exists below `folder`. `None` writes no file.
+/// frame sequence exists below `folder`. `None` writes no file. An existing `index.html` is replaced.
 ///
 /// The page shows each figure and links to its file. Links are relative, so the page keeps working
 /// after the folder moves. Files of `folder` come first, then each subfolder in sorted order.
 /// The search follows no links. A file is an SVG or GIF file when its extension is `svg` or `gif`
-/// in any letter case; GIF files are shown like SVG files.
+/// in any letter case.
 ///
 /// A folder (or `folder` itself) that holds [`crate::animation::FRAME_MANIFEST_FILE`] is a frame
 /// sequence of [`crate::animation::write_frame_sequence`]. The page shows it as one figure: its
@@ -193,11 +188,13 @@ impl Section {
 /// no external resource. A `<noscript>` note says that the frames are the SVG files of the folder.
 /// The frames of a sequence folder are not listed again, and its subfolders are not searched.
 /// The page uses the light or dark colors of the viewer's system setting.
-/// An existing `index.html` is replaced.
 ///
-/// Errors: an input error when a file or a folder below `folder` has a name that is not valid
-/// Unicode, because the page cannot link it, or when a manifest is unreadable, invalid, or names a
-/// missing file (the error names the manifest path). An I/O error when reading or writing fails.
+/// # Errors
+///
+/// - `InvalidInput` when a file or a folder below `folder` has a name that is not valid Unicode,
+///   because the page cannot link it, or when a manifest is unreadable, invalid, or names a missing
+///   file. The error names the manifest path.
+/// - `Io` when reading or writing fails.
 pub fn write_gallery_index(folder: impl AsRef<Path>, title: &str) -> Result<Option<PathBuf>> {
     let folder = folder.as_ref();
     let mut sections = Vec::new();
@@ -479,12 +476,14 @@ fn percent_encode(component: &str) -> String {
 /// so it does not block, and a viewer that starts and then fails is not detected.
 ///
 /// The command is `explorer.exe` on Windows, `open` on macOS, and `xdg-open` on other Unix systems.
-/// The viewer receives an absolute path. On Windows, `std::path::absolute` keeps the ordinary path
-/// form, because the extended form `\\?\C:\...` of `canonicalize` is not accepted by every viewer.
-/// The viewer's standard input and output are closed, so its messages do not mix with the console.
+/// The viewer receives an absolute path in the ordinary form, not the extended Windows form
+/// `\\?\C:\...`, which some viewers reject. The standard streams of the viewer are closed, so
+/// its messages do not mix with the console.
 ///
-/// Errors: an I/O error when the path does not exist, when no viewer command is known for the
-/// platform, or when the viewer process cannot start. The function never panics.
+/// # Errors
+///
+/// `Io` when the path does not exist, when no viewer command is known for the platform, or when the
+/// viewer process cannot start. The function never panics.
 pub fn open_in_default_viewer(path: impl AsRef<Path>) -> Result<()> {
     let path = std::path::absolute(path.as_ref())
         .map_err(|error| io_error("locate", path.as_ref(), error))?;

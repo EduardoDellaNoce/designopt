@@ -1,29 +1,15 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Apply the workflow options of ``solve`` around one selected solver.
+"""Run the workflow policies of :func:`~designoptpy.point.solve` around one selected solver.
 
-``solve`` calls these workflows when a caller requests evaluation logging, feasible-start recovery,
-best-feasible selection, or a refinement phase. Each workflow runs the selected solver unchanged
-and adds one policy before or after it:
+The module docstring of :mod:`designoptpy.point.workflow_dispatch` explains each policy, and
+:mod:`designoptpy.point.results` defines the accounting boundary. Each workflow here runs the
+selected solver unchanged and adds its policies before or after the solver call.
 
-- Evaluation logging wraps the objective and constraint callbacks with call recorders.
-- Feasible-start recovery minimizes the nonlinear constraint violation before the main solver
-  starts. It keeps the linear constraints as hard requirements.
-- Best-feasible selection compares the start, the retained history, and the final design.
-  When it returns an earlier design, the status describes that design and ``solver_status`` keeps
-  the termination of the solver run.
-- Refinement starts a second scalar solver from the design that the first solver returns.
-- A returned-design tolerance judges every returned design of the workflow with one residual
-  tolerance.
-- A constraint back-off solves a tightened problem, whose inequalities and bounds move inward,
-  and judges the returned design against the original constraints.
-
-Evaluation logs only record callback calls. They do not change the returned design or the counts.
-When a workflow returns, ``solve`` gives its retained phase and recovery results the caller's
-callbacks (:func:`_with_caller_callbacks`), so later inspection does not charge the finished run.
-
-Here, feasible means that the configured optimization constraints are satisfied.
+The module also defines two public tools: the violation measure that feasible-start recovery
+minimizes (:func:`nonlinear_constraint_violation`), and the bounds of a constraint back-off
+(:func:`backed_off_bounds`).
 """
 
 from __future__ import annotations
@@ -82,39 +68,38 @@ def nonlinear_constraint_violation(
 ) -> FloatArray:
     """Return the positive inequality violation plus the weighted squared equality violation.
 
-    For every design row, the function evaluates the nonlinear constraints once and returns
+    For each design row, the function evaluates the nonlinear constraints once and returns
     ``sum(max(c, 0)) + w * sum(h**2)``. Here ``c`` are the inequality residuals (satisfied when
     ``c <= 0``), ``h`` are the equality residuals (satisfied when ``h = 0``), and
-    ``w = equality_residual_weight``. A satisfied inequality adds zero. An equality adds its
-    squared deviation of either sign. An empty constraint group adds zero.
-
-    Theory: for ``w > 0`` the measure is zero exactly when every inequality and every equality
-    holds with zero tolerance. The linear inequality term keeps a large violation large, and the
-    squared equality term is smooth at ``h = 0``. The weight sets the exchange rate between the
-    two groups, so normalize the residuals of each group before you choose it. ``w = 0`` ignores
-    the equalities, also those whose square overflows; a zero measure then certifies only the
-    inequalities.
+    ``w = equality_residual_weight``. An empty constraint group adds zero.
 
     Parameters
     ----------
     points : ArrayLike
-        Design points with one sample per row to evaluate, shape (n_samples, n_variables), or
-        one design vector.
+        Design rows, shape (n_samples, n_variables), or one design vector.
     constraints : NonlinearConstraints
-        Constraint provider whose evaluate method calculates residuals for the supplied design rows.
+        Constraint source that evaluates the residuals of the rows.
     equality_residual_weight : float
-        Finite nonnegative multiplier ``w`` of the sum of squared equality residuals; default 1.
+        Finite nonnegative weight ``w`` of the squared equality residuals; default 1.
 
     Returns
     -------
     ndarray of shape (n_samples,)
-        Nonnegative violation measure of each sample. Finite residuals give a finite value
-        unless the sum overflows; an overflow gives positive infinity.
+        Nonnegative violation of each row. Finite residuals give a finite value unless the sum
+        overflows; an overflow gives positive infinity.
 
     Raises
     ------
     ValueError
         ``equality_residual_weight`` is negative, NaN, or infinite.
+
+    Notes
+    -----
+    For ``w > 0`` the measure is zero exactly when every constraint holds with zero tolerance. The
+    linear inequality term keeps a large violation large, and the squared equality term is smooth at
+    ``h = 0``. The weight sets the exchange rate between the two groups, so normalize the residuals
+    of each group before you choose it. ``w = 0`` ignores the equalities, also those whose square
+    overflows; a zero measure then certifies only the inequalities.
     """
 
     if not np.isfinite(equality_residual_weight) or equality_residual_weight < 0.0:
@@ -123,28 +108,24 @@ def nonlinear_constraint_violation(
 
 
 def _violation_measure(values: ConstraintValues, equality_residual_weight: float) -> FloatArray:
-    """Return positive inequality residuals plus weighted squared equality residuals per row.
-
-    This is the one violation measure of the workflows. :func:`nonlinear_constraint_violation`
-    and feasible-start recovery apply it to the nonlinear residuals; recovery keeps the linear
-    constraints as hard solver constraints. A satisfied inequality adds zero, and an equality
-    adds its squared deviation of either sign. With a positive equality weight, the measure is
-    zero exactly at residuals that satisfy every constraint with zero tolerance. A zero weight
-    ignores the equalities, so a zero measure then certifies only the inequalities. At a zero
-    weight the squares are not formed, so an equality whose square overflows cannot give
-    ``0 * inf = NaN``.
+    """Return :func:`nonlinear_constraint_violation` for residuals that are already evaluated.
 
     Parameters
     ----------
     values : ConstraintValues
-        Evaluated finite residuals, one row per design.
+        Finite residuals, one row per design.
     equality_residual_weight : float
         Finite nonnegative weight of the squared equality residuals.
 
     Returns
     -------
     ndarray of shape (n_samples,)
-        Nonnegative violation of each design row; positive infinity after an overflow.
+        Nonnegative violation of each row; positive infinity after an overflow.
+
+    Notes
+    -----
+    A zero weight skips the squares, so an equality whose square overflows cannot give
+    ``0 * inf = NaN``.
     """
     inequality = np.sum(np.maximum(values.inequality, 0.0), axis=1)
     if equality_residual_weight == 0.0:
@@ -155,27 +136,18 @@ def _violation_measure(values: ConstraintValues, equality_residual_weight: float
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _RecoveryViolation:
-    """Objective of feasible-start recovery: the nonlinear constraint violation of a problem.
+    """Recovery objective: the nonlinear constraint violation of a problem.
 
-    For each design row, the record returns the sum of positive nonlinear inequality residuals
-    plus ``equality_residual_weight`` times the sum of squared nonlinear equality residuals of
-    ``problem`` (:func:`_violation_measure`). A design that satisfies every nonlinear constraint
-    gives zero; a problem without nonlinear constraints gives zero everywhere. Recovery minimizes
-    this value to move an infeasible start toward the feasible set.
-
-    The linear constraints are not part of this objective. The recovery problem keeps them as
-    hard solver constraints instead, which is the standard phase-one formulation: SLSQP and SciPy
-    differential evolution satisfy linear rows exactly, so the objective measures only the
-    nonlinear part.
-
-    A module-level callable record replaces a local function, so a recovery result whose problem
-    has module-level callbacks can be saved with ``pickle``.
+    The value of each row is :func:`nonlinear_constraint_violation` of ``problem``, and zero for a
+    problem without nonlinear constraints. The linear constraints are not part of it: the recovery
+    problem keeps them as hard constraints (phase one). A module-level callable record, unlike a
+    local function, lets a recovery result with module-level callbacks be saved with ``pickle``.
 
     Attributes
     ----------
     problem : OptimizationProblem
-        Problem whose nonlinear constraints define the violation. During a workflow run its
-        callbacks are the counted (and possibly logged) callbacks of the run.
+        Problem whose nonlinear constraints define the violation. During a workflow run, its
+        callbacks are the counted, and possibly logged, callbacks of the run.
     equality_residual_weight : float
         Finite positive weight of the squared equality residuals; default 1. Recovery passes
         ``FeasibleStartOptions.equality_residual_weight``.
@@ -185,18 +157,7 @@ class _RecoveryViolation:
     equality_residual_weight: float = 1.0
 
     def __call__(self, points: FloatArray) -> FloatArray:
-        """Evaluate the nonlinear constraint violation at design rows.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_samples, n_variables), inside the problem dimension.
-
-        Returns
-        -------
-        ndarray of shape (n_samples,)
-            Finite nonnegative violation of each design row; zero without nonlinear constraints.
-        """
+        """Return the nonlinear constraint violation of each design row, shape (n_samples,)."""
         if self.problem.constraints is None:
             return np.zeros(as_points(points).shape[0], dtype=np.float64)
         return _violation_measure(
@@ -212,47 +173,43 @@ def backed_off_bounds(
     Each coordinate moves inward by its back-off ``s``, with ``d = backoff``:
 
     - Two finite bounds ``lb < ub``: ``lb + s <= x <= ub - s`` with the relative back-off
-      ``s = min(d, 1/2) * (ub - lb)``.
+      ``s = min(d, 1/2) * (ub - lb)``. A narrow coordinate thus keeps a feasible interval.
     - One finite bound: ``lb + d <= x`` or ``x <= ub - d``, the absolute back-off ``s = d``.
     - A fixed coordinate (``lb = ub``) and a coordinate without a finite bound stay unchanged.
 
-    The two-sided back-off is computed as ``s = share * ub - share * lb`` with
-    ``share = min(d, 1/2)``, then ``lb + s`` and ``ub - s``. This product form cannot overflow
-    for finite bounds, while the width ``ub - lb`` could. For ``d >= 1/2``, or when rounding makes
-    the moved bounds cross, both bounds become the midpoint ``lb / 2 + ub / 2``. The smallest
-    back-off is ``min(d, every two-sided s)``; it is ``d`` without a two-sided coordinate. A zero
-    back-off returns copies of the bounds and 0.0.
-
-    Theory: ``solve(constraint_backoff=d)`` solves the problem with these bounds and with each
-    inequality moved inward by ``d``, and it accepts that problem within the tolerance
-    ``t = s_min / 10`` by default. A design that meets the tightened problem within ``t`` meets
-    each original requirement with the margin ``s - t >= 0.9 s``, so a small model error or a
-    later rounding cannot make it infeasible. A two-sided bound uses a back-off relative to the
-    width, so a narrow coordinate keeps a feasible interval. Tradeoff: the tightened design can
-    cost more than a design on the original boundary; to first order, the extra cost is the sum
-    of each active back-off times its Lagrange multiplier.
+    For ``d >= 1/2``, or when rounding makes the moved bounds cross, both bounds become the midpoint
+    ``lb / 2 + ub / 2``. The smallest back-off is ``min(d, every two-sided s)``, so it is ``d``
+    without a two-sided coordinate. The module docstring of
+    :mod:`designoptpy.point.workflow_dispatch` explains how ``solve(constraint_backoff=d)`` uses
+    these bounds.
 
     Parameters
     ----------
     lower, upper : ArrayLike
-        Lower and upper bounds, one per design variable, with the rules of ``Bounds``: real,
-        not NaN, ``lower <= upper``, and infinite only outward (``-inf`` lower, ``+inf`` upper).
+        Lower and upper bounds, one per design variable, with the rules of ``Bounds``: real, not
+        NaN, ``lower <= upper``, and infinite only outward (``-inf`` lower, ``+inf`` upper).
     backoff : float
-        Finite nonnegative back-off ``d``, in units of the design variables for one-sided
-        bounds and as a fraction of the width for two-sided bounds.
+        Finite nonnegative back-off ``d``: a length in design-variable units for one-sided bounds,
+        and a fraction of the width for two-sided bounds.
 
     Returns
     -------
     tightened_lower, tightened_upper : FloatArray
-        Moved bounds, shape (n_variables,), with ``tightened_lower <= tightened_upper``.
+        New arrays of the moved bounds, shape (n_variables,), with
+        ``tightened_lower <= tightened_upper``. A zero back-off returns copies of the bounds.
     smallest_backoff : float
-        Smallest back-off ``s_min``, finite and nonnegative.
+        Smallest back-off ``s_min``, finite and nonnegative; 0.0 for a zero back-off.
 
     Raises
     ------
     ValueError
-        ``backoff`` is negative, NaN, or infinite; the bounds have different shapes; or the
-        bounds violate the rules of ``Bounds``.
+        ``backoff`` is negative, NaN, or infinite; the bounds have different shapes; or the bounds
+        violate the rules of ``Bounds``.
+
+    Notes
+    -----
+    The code computes ``s = share * ub - share * lb`` with ``share = min(d, 1/2)``. This form cannot
+    overflow for finite bounds, but the width ``ub - lb`` can.
 
     Examples
     --------
@@ -292,8 +249,7 @@ def backed_off_bounds(
 class _ShiftedInequality:
     """Separate inequality callback moved inward by a constraint back-off: ``c(x) + d``.
 
-    A module-level callable record replaces a local function, so a result whose problem has
-    module-level callbacks can be saved with ``pickle``.
+    A module-level callable record, unlike a local function, keeps a result picklable.
 
     Attributes
     ----------
@@ -307,18 +263,7 @@ class _ShiftedInequality:
     backoff: float
 
     def __call__(self, points: FloatArray, /) -> FloatArray:
-        """Return ``c(points) + d``.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_samples, n_variables).
-
-        Returns
-        -------
-        FloatArray
-            Shifted finite residuals, shape (n_samples, n_inequalities).
-        """
+        """Return ``c(points) + d``, shape (n_samples, n_inequalities)."""
         count = as_points(points).shape[0]
         residuals = _normalize_constraint_output(
             self.callback(points), sample_count=count, name="inequality"
@@ -330,7 +275,7 @@ class _ShiftedInequality:
 class _ShiftedCombined:
     """Combined constraint callback whose inequality group moves inward by a back-off.
 
-    The equality group stays unchanged. A module-level callable record keeps results picklable.
+    The equality group stays unchanged. A module-level callable record keeps a result picklable.
 
     Attributes
     ----------
@@ -344,19 +289,7 @@ class _ShiftedCombined:
     backoff: float
 
     def __call__(self, points: FloatArray, /) -> tuple[FloatArray, FloatArray | float]:
-        """Return ``(c(points) + d, h(points))``.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_samples, n_variables).
-
-        Returns
-        -------
-        tuple[FloatArray, FloatArray | float]
-            Shifted inequality residuals, shape (n_samples, n_inequalities), and the equality
-            output of the callback, unchanged.
-        """
+        """Return ``(c(points) + d, h(points))``; the equality output stays unchanged."""
         count = as_points(points).shape[0]
         inequality, equality = self.callback(points)
         residuals = _normalize_constraint_output(inequality, sample_count=count, name="inequality")
@@ -365,22 +298,21 @@ class _ShiftedCombined:
 
 @dataclass(frozen=True, slots=True)
 class _BackedOffConstraints(NonlinearConstraints):
-    """Nonlinear constraint source of a tightened problem; it records its back-off chain.
+    """Nonlinear constraint source of a tightened problem, with the record of its back-offs.
 
-    The inequality callbacks are :class:`_ShiftedInequality` or :class:`_ShiftedCombined`
-    wrappers, the equalities are unchanged, and ``tolerance`` is the back-off tolerance. A
-    tightened source can be tightened again, for example by a custom solver that calls ``solve``
-    with its own back-off inside a tightened phase. The record keeps every tightening, so that
-    :func:`_with_caller_callbacks` can rebuild the same tightened source over the caller's
-    callbacks.
+    The inequality callbacks are :class:`_ShiftedInequality` or :class:`_ShiftedCombined` wrappers,
+    the equalities are unchanged, and ``tolerance`` is the back-off tolerance. A tightened source
+    can be tightened again, for example by a custom solver that calls ``solve`` with its own
+    back-off inside a tightened phase. The record of every tightening lets
+    :func:`_with_caller_callbacks` rebuild the same source over the caller's callbacks.
 
     Attributes
     ----------
     backoffs : tuple[tuple[float, float], ...]
-        One ``(d, tolerance)`` pair per tightening, oldest first: the finite positive back-off
-        ``d`` of the inequalities and the acceptance tolerance of that tightened source. Two
-        pairs ``(d1, t1), (d2, t2)`` give the inequalities ``(c(x) + d1) + d2 <= 0`` with
-        tolerance ``t2``. Copies made with ``dataclasses.replace`` keep the record.
+        One ``(d, tolerance)`` pair per tightening, oldest first: the finite positive back-off of
+        the inequalities and the acceptance tolerance of that tightened source. Two pairs
+        ``(d1, t1), (d2, t2)`` give the inequalities ``(c(x) + d1) + d2 <= 0`` with tolerance
+        ``t2``. Copies made with ``dataclasses.replace`` keep the record.
     """
 
     backoffs: tuple[tuple[float, float], ...] = ()
@@ -394,8 +326,7 @@ def _backed_off_constraints(
     Parameters
     ----------
     source : NonlinearConstraints
-        Constraint source with residuals ``c(x) <= 0`` and ``h(x) = 0``. A tightened source
-        passes its back-off chain on.
+        Constraint source with residuals ``c(x) <= 0`` and ``h(x) = 0``.
     backoff : float
         Finite positive back-off ``d``.
     tolerance : float
@@ -404,9 +335,9 @@ def _backed_off_constraints(
     Returns
     -------
     _BackedOffConstraints
-        Source with ``c(x) + d <= 0``, the unchanged ``h(x) = 0``, and ``tolerance``. Its
-        wrappers call the callbacks of ``source``, so counts and logs record the residuals ``c``.
-        Its back-off chain is that of ``source`` followed by ``(backoff, tolerance)``.
+        Source with ``c(x) + d <= 0``, the unchanged ``h(x) = 0``, and ``tolerance``. Its wrappers
+        call the callbacks of ``source``, so counts and logs record the residuals ``c``. Its
+        back-off record is that of ``source`` followed by ``(backoff, tolerance)``.
     """
     previous = source.backoffs if isinstance(source, _BackedOffConstraints) else ()
     return _BackedOffConstraints(
@@ -425,11 +356,9 @@ def _backed_off_problem(
 ) -> OptimizationProblem:
     """Return the tightened problem of a constraint back-off.
 
-    The tightened problem has the bounds of :func:`backed_off_bounds`, the start rows clipped
-    into them, nonlinear inequalities ``c(x) + d <= 0`` (the separate ``inequality`` callback or
-    the inequality part of ``combined``), linear inequalities ``A x <= b - d``, and unchanged
-    equalities. Both constraint sources accept residuals within ``tolerance``, by default
-    ``s_min / 10`` with the smallest back-off ``s_min``.
+    The tightened problem has the bounds of :func:`backed_off_bounds`, the start rows clipped into
+    them, nonlinear inequalities ``c(x) + d <= 0``, linear inequalities ``A x <= b - d``, and
+    unchanged equalities. Both constraint sources accept residuals within ``tolerance``.
 
     Parameters
     ----------
@@ -438,7 +367,8 @@ def _backed_off_problem(
     backoff : float
         Finite positive back-off ``d``.
     tolerance : float | None
-        Acceptance tolerance of the tightened sources, or None for ``s_min / 10``.
+        Acceptance tolerance of the tightened sources, or None for ``s_min / 10`` with the smallest
+        back-off ``s_min``.
 
     Returns
     -------
@@ -471,7 +401,7 @@ def _backed_off_problem(
 def _caller_constraints(
     retained: NonlinearConstraints | None, caller: NonlinearConstraints | None
 ) -> NonlinearConstraints | None:
-    """Return the caller's constraint source in the form that a retained problem used.
+    """Return the caller's constraint source in the tightened form that a retained problem used.
 
     Parameters
     ----------
@@ -483,17 +413,16 @@ def _caller_constraints(
     Returns
     -------
     NonlinearConstraints | None
-        ``caller`` itself, or, when ``retained`` tightened the caller's source further, those
-        further back-offs and tolerances applied to ``caller`` in their order.
+        ``caller`` itself, or ``caller`` with the further back-offs and tolerances of ``retained``
+        applied in their order.
 
     Notes
     -----
-    The back-off chain of ``retained`` starts with the chain of the source that its run
-    received. Inside a tightened phase that source is itself tightened, so ``caller`` can hold a
-    chain too. Only the pairs after that common start are tightenings of ``caller``; the
-    function applies them. A chain that does not start with the caller's chain describes a
-    source that its run did not derive from ``caller``; the function then applies the whole
-    chain.
+    The back-off record of ``retained`` starts with the record of the source that its run received.
+    Inside a tightened phase, that source is itself tightened, so ``caller`` can hold a record too.
+    Only the pairs after that common start tighten ``caller``. A record that does not start with
+    the record of ``caller`` describes a source that its run did not derive from ``caller``; the
+    function then applies the whole record.
     """
     if caller is None or not isinstance(retained, _BackedOffConstraints):
         return caller
@@ -511,43 +440,23 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
 ) -> R:
     """Give the retained sub-results of a workflow result the callbacks of the caller's problem.
 
-    During a workflow run, every phase calls counted callbacks. A counted callback is a wrapper
-    that counts the rows of each call and enforces the evaluation budget of the run. The
-    accounting boundary of the run returns the caller's problem in ``result.problem``. The
-    retained sub-results, however, still hold problems with counted callbacks: the
-    ``search_result`` and ``refinement_result`` phases of a refinement workflow, and each
-    recovery ``feasibility_result``. A later call of such a callback, for example
-    ``merit_function`` for a plot, would charge the finished run. After a run that used its whole
-    evaluation budget, the call raises ``EvaluationBudgetExceededError``. A counted callback is
-    also a local function, so the result could not be saved with ``pickle``.
+    The retained sub-results are the ``search_result`` and ``refinement_result`` phases and each
+    recovery ``feasibility_result``. They hold problems with counted callbacks. The module docstring
+    of :mod:`designoptpy.point.workflow_dispatch` explains why they get the caller's callbacks. A
+    phase result keeps its own start, bounds, linear constraints, and metadata, and gets the
+    caller's objective and nonlinear constraints. A recovery result gets the violation of the
+    caller's constraints as its objective. A tightened phase, and its recovery result, keep the
+    tightened form (:func:`_caller_constraints`). Designs, values, statuses, histories, logs, and
+    counts do not change.
 
-    This function rebuilds the retained problems from the caller's problem. A phase result keeps
-    its own start, bounds, linear constraints, and metadata, and it receives the caller's
-    objective and nonlinear constraints. A recovery result receives the violation of the
-    caller's constraints as its objective. Designs, values, statuses, histories, logs, and
-    counts do not change, because the run is complete.
-
-    A retained problem describes the problem that its solver received. A tightened phase of a
-    constraint back-off, and its recovery result, solved the tightened problem: their constraint
-    source records the chain of back-offs and back-off tolerances (:class:`_BackedOffConstraints`).
-    The rebuild then applies the tightenings that the run added to the caller's constraints
-    (:func:`_caller_constraints`), and the phase keeps its tightened bounds and linear rows. The
-    top-level result keeps the caller's problem, because its verdict describes the original
-    constraints.
-
-    The rebuild is recursive. A custom ``SolverSpec`` solver can itself return a workflow
-    result, so a phase can hold its own phases and recovery results; they get the same callbacks.
-    This assumes the contract of ``SequentialOptimizationResult``: each phase solves the problem
-    of its parent from another start, possibly tightened by a back-off. The workflows already
-    assume that a solver result describes the problem that the solver received: they set its
-    ``problem`` field to the workflow problem. A custom solver that calls ``solve`` with its own
-    back-off inside a tightened phase adds its back-off to the chain of the tightened source that
-    it received. Its nested phases are therefore rebuilt with both back-offs, in their order.
+    The rebuild is recursive, because a custom ``SolverSpec`` solver can return a workflow result
+    with its own phases. It assumes the contract of ``SequentialOptimizationResult``: each phase
+    solves the problem of its parent from another start, possibly tightened by a back-off.
 
     Parameters
     ----------
     result : OptimizationResult | MultiobjectiveOptimizationResult
-        Workflow result that the accounting boundary returned.
+        Workflow result that the accounting boundary returned. Its ``problem`` is the caller's.
     problem : OptimizationProblem
         Problem that the caller passed to ``solve``.
 
@@ -559,19 +468,10 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
     """
 
     def recovery(retained: OptimizationResult) -> OptimizationResult:
-        """Give a retained recovery result the violation of the caller's constraints.
+        """Return a recovery result that measures the violation of the caller's constraints.
 
-        Parameters
-        ----------
-        retained : OptimizationResult
-            Recovery result whose objective calls the counted constraints of the run.
-
-        Returns
-        -------
-        OptimizationResult
-            Copy whose problem objective is the violation of the caller's constraints with the
-            equality weight of the recovery options, so that ``merit_function`` and
-            ``objective_value`` use one weight.
+        The copy keeps the equality weight of the recovery options, so ``merit_function`` and
+        ``objective_value`` use one weight.
         """
         weight = (
             1.0
@@ -598,23 +498,7 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
         )
 
     def phase(retained: OptimizationResult) -> OptimizationResult:
-        """Give a retained phase result the caller's objective and nonlinear constraints.
-
-        The function then rebuilds the sub-results that the phase itself retains with the same
-        rule: its recovery result, and its own phases when the phase is a nested workflow
-        result.
-
-        Parameters
-        ----------
-        retained : OptimizationResult
-            Search or refinement phase result whose problem holds counted callbacks.
-
-        Returns
-        -------
-        OptimizationResult
-            Copy whose problem, recovery result, and nested phases hold only the caller's
-            callbacks.
-        """
+        """Return a phase result with the caller's callbacks, also in its sub-results."""
         restored = replace(
             retained,
             problem=replace(
@@ -651,15 +535,14 @@ def _run_scalar_workflow(
     constraint_backoff: float = 0.0,
     backoff_tolerance: float | None = None,
 ) -> OptimizationResult:
-    """Run one scalar solver with the requested logging, recovery, and selection policies.
+    """Run one scalar solver with the requested logging, recovery, selection, and back-off policies.
 
-    Without recovery, selection, a returned-design tolerance, and a back-off, the function wraps
-    only the callbacks with loggers and calls the solver. The solver counts its own callback work
-    at the logged callbacks. The loggers keep the callback layout: each logged callback runs its
-    user callback once per call. Thus the counts equal the user-callback rows, and a logged run
-    reports the same design and counts as a plain solver call. Otherwise the function counts
-    recovery, the main solve, selection, and the final check as one solver call (the policy
-    path).
+    Without recovery, selection, a returned-design tolerance, or a back-off, the function only adds
+    the requested loggers and calls the solver, which counts its own work at the logged callbacks.
+    Each logged callback runs its user callback once per call, so the run reports the same design
+    and counts as a plain solver call. Any of those policies selects the policy path,
+    :func:`_run_scalar_policies`, which counts recovery, the solver, selection, and the final check
+    as one solver call.
 
     Parameters
     ----------
@@ -676,21 +559,19 @@ def _run_scalar_workflow(
     return_best_feasible : bool
         True selects the best feasible retained design after the solve.
     reuse_history_residuals : bool
-        True (default) lets the best-feasible selection reuse the constraint residuals that
-        gradient-method history records hold; False evaluates every candidate again.
+        True (default) lets the selection reuse the constraint residuals of gradient-method history
+        records; False evaluates every candidate again.
     recovery_generator : np.random.Generator | None
         Shared random generator for integer recovery, or None.
     evaluation_policy : EvaluationOptions
-        Merit policy of the solver options: their ``evaluation`` field, or the default policy
-        when the options have none. A result that records no policy (a custom solver) receives
-        it, as the final check of a direct solver call records it.
+        Merit policy of the solver options: their ``evaluation`` field, or the default policy. A
+        result that records no policy, such as that of a custom solver, receives it, as the final
+        check of a direct solver call records it.
     return_constraint_tolerance : float | None
         Residual tolerance of the returned-design decisions, or None (default) for the source
-        tolerances. A value selects the policy path, whose accounting boundary judges the
-        returned design with it.
+        tolerances.
     constraint_backoff : float
-        Finite nonnegative back-off; default 0.0 (no tightening). A positive value selects the
-        policy path, which solves the tightened problem (:func:`_backed_off_problem`).
+        Finite nonnegative back-off; default 0.0 (no tightening).
     backoff_tolerance : float | None
         Tolerance of the tightened problem, or None (default) for ``s_min / 10``.
 
@@ -735,20 +616,7 @@ def _run_scalar_workflow(
 def _recorded_policy(
     result: OptimizationResult, evaluation_policy: EvaluationOptions
 ) -> EvaluationOptions:
-    """Return the merit policy that a phase result records, or the policy of its options.
-
-    Parameters
-    ----------
-    result : OptimizationResult
-        Result of one solver call.
-    evaluation_policy : EvaluationOptions
-        Merit policy of the solver options.
-
-    Returns
-    -------
-    EvaluationOptions
-        ``result.evaluation_options`` when the solver recorded it, else ``evaluation_policy``.
-    """
+    """Return the merit policy that ``result`` records, else ``evaluation_policy``."""
     return evaluation_policy if result.evaluation_options is None else result.evaluation_options
 
 
@@ -770,50 +638,32 @@ def _run_scalar_policies(
 ) -> OptimizationResult:
     """Recover a feasible start, run the solver, and select the best retained feasible design.
 
-    The accounting decorator counts every callback row of these steps and qualifies the returned
-    design, with ``return_constraint_tolerance`` when it is set (the decorator reads the keyword).
-    The loggers wrap the counted callbacks inside this call. Thus the logs record the
-    recovery and main-solver calls but not the selection and final-check calls.
-    Recovery evidence stays on the result. ``feasible_start=None`` skips recovery.
+    The accounting boundary counts every callback row of these steps and makes the final check of
+    the returned design. It reads the keyword ``return_constraint_tolerance`` for that check. The
+    loggers wrap the counted callbacks inside this call, so the logs record the recovery and solver
+    calls but not the selection and final-check calls.
 
-    With a positive ``constraint_backoff``, recovery, the solver, and the best-feasible selection
-    run on the tightened problem (:func:`_backed_off_problem`). The shift wraps the counted and
-    logged callbacks, so counts and logs record the original residuals ``c``. The accounting
-    decorator also reads ``constraint_backoff``: the records of the result describe the
-    tightened problem, so it ignores them and judges the returned design with one counted query
-    of the original constraints.
+    With a positive ``constraint_backoff``, recovery, the solver, and the selection run on the
+    tightened problem (:func:`_backed_off_problem`). The shift wraps the counted and logged
+    callbacks, so counts and logs record the original residuals ``c``. The decorator also reads
+    ``constraint_backoff``: the records of the result describe the tightened problem, so the
+    decorator ignores them and judges the returned design with one counted query of the original
+    constraints.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem with counted callbacks, supplied by the accounting decorator.
-    run : Callable[[OptimizationProblem], OptimizationResult]
-        Bundled or custom scalar solver with its options bound.
-    log_evaluations : bool
-        True retains every objective and nonlinear constraint callback call.
-    log_history_limit : int | None
-        Nonnegative cap on the retained calls of each log, or None for no cap.
-    feasible_start : FeasibleStartOptions | None
-        Recovery settings, or None to skip recovery.
-    return_best_feasible : bool
-        True selects the best feasible retained design after the solve.
-    reuse_history_residuals : bool
-        True (default) lets the best-feasible selection reuse the constraint residuals that
-        gradient-method history records hold; False evaluates every candidate again.
-    recovery_generator : np.random.Generator | None
-        Shared random generator for integer recovery, or None.
-    evaluation_policy : EvaluationOptions
-        Merit policy of the solver options: their ``evaluation`` field, or the default policy
-        when the options have none. A result that records no policy (a custom solver) receives
-        it, as the final check of a direct solver call records it.
+        Problem with counted callbacks, supplied by the accounting boundary.
     return_constraint_tolerance : float | None
-        Residual tolerance of the best-feasible candidates and of the final check, or None
-        (default) for the source tolerances. Recovery keeps the source tolerances. With a
-        back-off, the selection judges the tightened problem with its own tolerance instead.
-    constraint_backoff : float
-        Finite nonnegative back-off; default 0.0 (no tightening).
-    backoff_tolerance : float | None
-        Tolerance of the tightened problem, or None (default) for ``s_min / 10``.
+        Residual tolerance of the selection candidates and of the final check, or None (default) for
+        the source tolerances. Recovery keeps the source tolerances. With a back-off, the selection
+        judges the tightened problem with its own tolerance instead.
+    run, log_evaluations, log_history_limit, feasible_start, return_best_feasible
+        As for :func:`_run_scalar_workflow`.
+    reuse_history_residuals, recovery_generator, evaluation_policy
+        As for :func:`_run_scalar_workflow`.
+    constraint_backoff, backoff_tolerance
+        As for :func:`_run_scalar_workflow`.
 
     Returns
     -------
@@ -877,78 +727,49 @@ def _run_sequential_workflow(
 ) -> SequentialOptimizationResult:
     """Run a search solver, then refine its returned design with a second scalar solver.
 
-    The function applies the same workflow policies to both phases. The refinement phase starts
-    from the design that the search phase returns. The function retains both phase results and
-    merges the derivative and subproblem counts and the callback logs. The accounting decorator
-    of this function fills the callback row and batch counts, because it observes every row of
-    both phases.
-
-    The top-level design, objective, status, ``solver_status``, ``success``, message, and
-    ``evaluation_options`` come from one phase, which ``returned_phase`` names. The rule of
-    :func:`_refinement_is_returned` selects it from the final checks of the two phases: the
-    refinement design is returned only when it qualifies and costs no more than a qualified
-    search design. Both phases are judged with one acceptance rule: the constraint tolerances of
-    the problem, or ``return_constraint_tolerance`` when it is set. Without that value, a phase
-    whose solver reports its final check costs the selection no callback row. With it, each phase
-    runs on the policy path, whose accounting boundary judges the phase design with the value:
-    a sampling or Bayesian phase reads its selected row, and under a finite budget a phase reuses
-    its own record or matching verified observations; otherwise the check costs one counted
-    constraint query. A phase whose custom solver leaves ``feasible`` unset
-    is checked at its design: each nonlinear constraint callback evaluates that design once, and
-    linear rows and bounds cost no callback row. The workflow counts these rows, and an
-    evaluation budget limits them like any other row. A refinement that fails
-    or ends at a costlier design therefore cannot replace a better qualified search design.
-    The top-level merit of the returned phase matches its ``objective_value``.
-    The combined result offsets refinement history identifiers by completed search iterations.
-    Each phase result keeps its original history identifiers, including sparse retained records.
+    Both phases run :func:`_run_scalar_workflow` with the same policies, and the refinement starts
+    from the design of the search. The top-level design, objective, status, ``solver_status``,
+    ``success``, message, and ``evaluation_options`` come from the phase that
+    :func:`_refinement_is_returned` selects from the verdicts of :func:`_phase_feasible`. The
+    accounting boundary fills the callback row and batch counts, because it observes every row of
+    both phases. The combined history offsets the refinement history identifiers by the completed
+    search iterations; each phase result keeps its own identifiers.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem with counted callbacks, supplied by the accounting decorator.
+        Problem with counted callbacks, supplied by the accounting boundary.
     search_run, refinement_run : Callable[[OptimizationProblem], OptimizationResult]
         Search and refinement solvers with their options bound.
-    log_evaluations : bool
-        True retains every objective and nonlinear constraint callback call.
-    log_history_limit : int | None
-        Nonnegative cap on the retained calls of each log, or None for no cap.
-    feasible_start : FeasibleStartOptions | None
-        Recovery settings, or None to skip recovery.
-    return_best_feasible : bool
-        True applies best-feasible selection to each phase.
-    reuse_history_residuals : bool
-        True (default) lets the best-feasible selection reuse the constraint residuals that
-        gradient-method history records hold; False evaluates every candidate again.
     search_generator, refinement_generator : np.random.Generator | None
         Shared random generators of the two phases, used for integer recovery, or None.
     search_policy, refinement_policy : EvaluationOptions
-        Merit policies of the phase options (their ``evaluation`` field, or the default
-        policy when the options have none). A phase result that records no policy receives
-        this policy, as the final check of a direct solver call would record it, so the
-        selection compares the phases on their configured policies.
+        Merit policies of the phase options, with the rule of ``evaluation_policy`` of
+        :func:`_run_scalar_workflow`. The selection compares the phases on these policies.
     return_constraint_tolerance : float | None
-        Residual tolerance of both phase verdicts, of the best-feasible candidates of both
-        phases, and of the final check of the returned design, or None (default) for the source
-        tolerances.
+        Residual tolerance of both phase verdicts, of the selection candidates of both phases, and
+        of the final check of the returned design, or None (default) for the source tolerances.
     refinement_backoff : float
         Constraint back-off of the refinement phase only; default 0.0 (no tightening). The
-        refinement phase then solves the tightened problem, and its own accounting boundary
-        judges its design with one counted query of the original constraints, which is its
-        verdict in the phase selection. The accounting decorator of this function reads the
-        keyword: under a finite budget, a returned refinement design keeps the verdict of that
-        query, so the tightened phase costs one query. The keyword is not named
+        refinement phase then solves the tightened problem, and its own accounting boundary judges
+        its design with one counted query of the original constraints. That verdict enters the
+        phase selection. The decorator of this function reads this keyword: under a finite budget, a
+        returned refinement design keeps the verdict of that query. The keyword is not named
         ``constraint_backoff``, because the combined result holds no record of the tightened
-        problem, so the decorator keeps its ordinary evidence rules for every other case.
+        problem; the decorator keeps its ordinary rules for every other case.
     backoff_tolerance : float | None
         Tolerance of the tightened refinement problem, or None (default) for ``s_min / 10``.
+    log_evaluations, log_history_limit, feasible_start, return_best_feasible
+        As for :func:`_run_scalar_workflow`; each policy applies to both phases.
+    reuse_history_residuals
+        As for :func:`_run_scalar_workflow`.
 
     Returns
     -------
     SequentialOptimizationResult
-        Combined result with both phase results and ``returned_phase``. Iterations, gradient
-        counts, Hessian counts, subproblem counts, histories, and logs cover both phases.
-        Gradient and Hessian counts are the sums of the phases, or None when either phase
-        reports them as unavailable.
+        Combined result with both phase results and ``returned_phase``. Iterations, subproblem
+        counts, histories, and logs cover both phases. Gradient and Hessian counts are the sums of
+        the phases, or None when either phase reports them as unavailable.
     """
     search = _run_scalar_workflow(
         problem,
@@ -1000,7 +821,7 @@ def _run_sequential_workflow(
         success=returned.success,
         message=returned.message,
         n_iterations=search.n_iterations + refinement.n_iterations,
-        # The accounting decorator replaces the row and batch counts with the rows it observed.
+        # The accounting boundary replaces the row and batch counts with the rows it observed.
         counts=EvaluationCounts(
             gradient=_sum_available_counts(search.counts.gradient, refinement.counts.gradient),
             hessian=_sum_available_counts(search.counts.hessian, refinement.counts.hessian),
@@ -1031,15 +852,13 @@ def _run_sequential_workflow(
 def _phase_feasible(
     problem: OptimizationProblem, result: OptimizationResult, tolerance: float | None = None
 ) -> bool | None:
-    """Return the final-check verdict of one phase result, checking it when the solver did not.
+    """Return the final-check verdict of one phase; check the design when the solver did not.
 
-    A bundled solver reports ``feasible`` itself. With a returned-design tolerance, the phase ran
-    on the policy path, so its accounting boundary already judged it with that tolerance. A
-    custom solver can leave it None, because the
-    workflow boundary makes the final check only after the phase selection. This function then
-    makes the same check at the phase design: the design lies in the domain, and every
-    constraint residual meets its tolerance. Each nonlinear constraint callback evaluates the
-    design once, and the workflow counts these rows; linear rows cost no callback row.
+    A bundled solver sets ``feasible`` itself; with a returned-design tolerance, the phase ran on
+    the policy path, whose boundary used that tolerance. A custom solver can leave ``feasible``
+    None. The function then checks the phase design: it must lie in the domain, and every residual
+    must meet its tolerance. Each nonlinear constraint callback evaluates the design once, and the
+    workflow counts these rows; linear rows cost no callback row.
 
     Parameters
     ----------
@@ -1053,8 +872,8 @@ def _phase_feasible(
     Returns
     -------
     bool | None
-        ``result.feasible`` when the solver set it. Otherwise True or False from the check, or
-        None when no design was evaluated (a NaN objective) or the budget denied the check.
+        ``result.feasible`` when the solver set it. Otherwise the verdict of the check, or None when
+        no design was evaluated (a NaN objective) or the budget denied the check.
     """
     if result.feasible is not None:
         return result.feasible
@@ -1081,40 +900,30 @@ def _refinement_is_returned(
 ) -> bool:
     """Decide whether a two-phase workflow returns its refinement design or its search design.
 
-    The refinement design is returned only when its final check passed (verdict True) and
-    one of these conditions holds:
+    The refinement design is returned only when its verdict is True and one of these conditions
+    holds:
 
-    - the search design did not pass its final check (verdict False or None);
-    - both phases report their objective on the same merit policy (equal effective
-      policies), and the refinement objective is at most the search objective;
-    - the phases use different merit policies. Their objective values are then on different
-      scales, so no cost comparison is made, and the qualified refinement design is returned.
+    - The search verdict is False or None.
+    - Both phases use the same effective merit policy, and the refinement objective is at most the
+      search objective. Equal costs keep the refinement, the later phase.
+    - The phases use different merit policies. Their objective values then have different scales,
+      so no cost comparison is possible.
 
-    Otherwise the search design is returned. This includes the case in which neither phase
-    passed its final check. Equal costs keep the refinement, the later phase.
+    Otherwise, including when neither phase passed, the search design is returned.
 
     Parameters
     ----------
     search, refinement : OptimizationResult
         Results of the search and refinement phases.
     search_feasible, refinement_feasible : bool | None
-        Final-check verdicts of the phases from :func:`_phase_feasible`; None is unavailable.
+        Verdicts of the phases from :func:`_phase_feasible`; None is unavailable.
     search_policy, refinement_policy : EvaluationOptions
-        Effective merit policies of the phases: the recorded ``evaluation_options``, or the
-        policy of the phase options when the result records none.
+        Effective merit policies of the phases (:func:`_recorded_policy`).
 
     Returns
     -------
     bool
         True when the workflow returns the refinement design.
-
-    Notes
-    -----
-    A local refinement starts at the search design, so it usually ends at no higher cost. This
-    is not guaranteed: a refinement can stop at a worse iterate, or end slightly outside a
-    constraint. The final checks of both phases use one rule (the constraint tolerances of the
-    problem, or the returned-design tolerance of the workflow), so a design returned by this rule
-    passes the same acceptance rule as the design it replaces.
     """
     if refinement_feasible is not True:
         return False
@@ -1137,36 +946,26 @@ def _run_pareto_workflow(
 ) -> MultiobjectiveOptimizationResult:
     """Run a Pareto solver with optional callback logs and initial feasibility recovery.
 
-    Recovery checks every initial point and recovers one start if any point is infeasible.
-    An initial matrix with shape ``(0, n_variables)`` requests a generated population and skips
-    recovery. The solver qualifies the generated archive before return.
-    The function keeps the complete nondominated archive because multiple objectives do not define
-    one selected optimum. The accounting decorator adds no final check for an archive, so logging
-    changes no
-    count. Recovery is an attempt, not a feasibility certificate: the Pareto phase starts from its
-    returned candidate. Check original residuals separately from the auxiliary recovery result.
+    Recovery runs only when an initial row is infeasible. An initial matrix of shape
+    ``(0, n_variables)`` requests a generated population and skips recovery. The workflow keeps the
+    complete nondominated archive, because several objectives define no single optimum. The
+    accounting boundary makes no final check of an archive, so logging changes no count.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem with counted callbacks, supplied by the accounting decorator.
+        Problem with counted callbacks, supplied by the accounting boundary.
     run : Callable[[OptimizationProblem], MultiobjectiveOptimizationResult]
         Pareto solver with its options bound.
-    log_evaluations : bool
-        True retains every objective and nonlinear constraint callback call.
-    log_history_limit : int | None
-        Nonnegative cap on the retained calls of each log, or None for no cap.
-    feasible_start : FeasibleStartOptions | None
-        Recovery settings, or None to skip recovery.
-    recovery_generator : np.random.Generator | None
-        Shared random generator for integer recovery, or None.
+    log_evaluations, log_history_limit, feasible_start, recovery_generator
+        As for :func:`_run_scalar_workflow`.
 
     Returns
     -------
     MultiobjectiveOptimizationResult
         Pareto result with the start used (``initial_feasible_design``), the logs, the recovery
-        result, and the recovery objective value in ``constraint_violation_feasible`` (None
-        without recovery).
+        result, and the recovery objective value in ``constraint_violation_feasible`` (None without
+        recovery). The recovery result does not certify the original constraints.
     """
     prepared, objective_logger, constraint_logger = _logged_problem(
         problem, enabled=log_evaluations, history_limit=log_history_limit
@@ -1193,23 +992,7 @@ def _run_pareto_workflow(
 
 
 def _problem_with_initial(problem: OptimizationProblem, initial: object) -> OptimizationProblem:
-    """Return a copy of a problem that starts from another initial design.
-
-    The copy keeps the objective, both constraint sources, bounds, and metadata. It validates the
-    new start against the bounds again.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Problem to copy.
-    initial : object
-        New finite initial design or starting population inside the bounds.
-
-    Returns
-    -------
-    OptimizationProblem
-        Copy of ``problem`` with ``initial_design`` replaced.
-    """
+    """Return a copy of a problem with another initial design, checked against the bounds."""
 
     return replace(problem, initial_design=as_float_array(initial, name="initial_design"))
 
@@ -1217,32 +1000,27 @@ def _problem_with_initial(problem: OptimizationProblem, initial: object) -> Opti
 def _logged_problem(
     problem: OptimizationProblem, *, enabled: bool, history_limit: int | None = None
 ) -> tuple[OptimizationProblem, ObjectiveLogger | None, ConstraintLogger | None]:
-    """Create an instance-local logged view of a problem when requested.
+    """Return a copy of a problem whose callbacks are logged, with its own loggers.
 
-    The function returns the original problem when logging is disabled. Otherwise it creates
-    independent objective and nonlinear constraint loggers. The logged constraints keep the
-    callback layout of the problem: a combined callback stays combined, and separate inequality
-    and equality callbacks stay separate. A solver therefore runs each user callback as often as
-    on the original problem. The function keeps affine (linear terms plus a constant) constraints
-    as coefficient arithmetic and preserves the nonlinear source tolerance. The logged view of a
-    tightened source keeps its back-off chain, so a source tightened over the view records every
-    tightening of the problem.
+    The logged constraints keep the callback layout of the problem (see
+    :class:`~designoptpy.point.ConstraintLogger`) and its nonlinear source tolerance. Linear
+    constraints stay coefficient arithmetic. The logged view of a tightened source keeps its
+    back-off record, so a source tightened over the view records every tightening of the problem.
 
     Parameters
     ----------
     problem : OptimizationProblem
         Problem whose callbacks to log.
     enabled : bool
-        Whether to log; False returns ``problem`` unchanged.
+        False returns ``problem`` unchanged and no loggers.
     history_limit : int | None
         Nonnegative cap on the retained calls of each logger; None retains every call.
 
     Returns
     -------
     tuple[OptimizationProblem, ObjectiveLogger | None, ConstraintLogger | None]
-        Logged copy of the problem, its objective logger, and its constraint logger. The
-        loggers are None when logging is off; the constraint logger is also None for a
-        problem without nonlinear constraints.
+        The logged problem, its objective logger, and its constraint logger. The loggers are None
+        when logging is off; the constraint logger is also None without nonlinear constraints.
     """
 
     if not enabled:
@@ -1273,25 +1051,14 @@ def _find_feasible_initial(
     options: FeasibleStartOptions,
     generator: np.random.Generator | None = None,
 ) -> tuple[OptimizationProblem, OptimizationResult | None]:
-    """Minimize the nonlinear violation when a start exceeds the configured tolerance.
+    """Return a problem with a feasible start, or with the start that phase-one recovery finds.
 
-    The function uses an accepted initial row when available under the requested
-    initial-population policy. Otherwise it chooses the initial row with the smallest summed
-    overall violation: positive inequalities and absolute equalities of every constraint source,
-    linear rows included (:meth:`ConstraintValues.total_violation`). From that row, it minimizes
-    the nonlinear positive inequalities plus the squared nonlinear equalities, weighted by
-    ``options.equality_residual_weight``. It keeps the linear constraints and integer variables
-    as hard requirements of the recovery problem. This is the phase-one formulation. The initial
-    ranking and the recovery objective therefore use distinct measures.
-
-    Continuous recovery uses Sequential Least Squares Programming (SLSQP). Integer recovery uses
-    SciPy differential evolution. Both adapters pass the linear rows to SciPy as constraints.
-
-    The function returns the original constrained problem with the selected recovery point as its
-    new start. It also returns the auxiliary violation problem result and its termination
-    evidence. That result tests its bound domain and the linear constraints; it does not certify
-    the original nonlinear residual constraints. The caller continues from the returned point
-    even when recovery stops without finding feasibility.
+    The function keeps an accepted initial row under the requested policy. Otherwise it starts
+    recovery from the initial row with the smallest summed violation of every constraint source,
+    linear rows included (:meth:`ConstraintValues.total_violation`). Recovery then minimizes
+    :class:`_RecoveryViolation` with the linear constraints and integer variables as hard
+    requirements: SciPy SLSQP for a continuous problem, SciPy differential evolution for an integer
+    problem. The ranking and the recovery objective therefore use different measures.
 
     Parameters
     ----------
@@ -1299,22 +1066,21 @@ def _find_feasible_initial(
         Problem whose initial designs are checked.
     all_initial_points_must_be_feasible : bool
         True (Pareto policy) keeps the initial rows only when all of them are feasible. False
-        (scalar policy) starts from the first feasible row when one exists.
+        (scalar policy, default) starts from the first feasible row when one exists.
     options : FeasibleStartOptions
-        Recovery work limits, random generator, and optional row limits.
+        Recovery work limits, random generator, and optional row limit.
     generator : np.random.Generator | None
         Workflow generator, used when ``options.rng`` is None.
 
     Returns
     -------
     problem : OptimizationProblem
-        ``problem`` unchanged or with a new start: the first feasible row, or the recovered
-        design.
+        ``problem`` unchanged, or a copy that starts from the first feasible row or from the
+        recovered design. The caller continues from it also when recovery found no feasible design.
     feasibility_result : OptimizationResult | None
         Result of the recovery solve, or None when no recovery ran. Its objective value is the
-        nonnegative nonlinear violation measure (positive nonlinear inequality residuals plus
-        weighted squared nonlinear equality residuals) at the recovered design. The measure
-        applies no tolerance, so only the original residuals with their source tolerances decide
+        nonlinear violation at the recovered design, without tolerance. It checks only the bounds
+        and the linear constraints; the original residuals with their source tolerances decide
         feasibility.
     """
 
@@ -1391,40 +1157,21 @@ def _return_best_feasible(
     reuse_history_residuals: bool = True,
     tolerance: float | None = None,
 ) -> OptimizationResult:
-    """Select the best feasible design among the start, retained history, and final result.
+    """Select the best feasible design among the start, the retained history, and the final design.
 
-    The function compares the scalar objectives of these candidates and checks their constraints
-    and domain. A candidate is feasible when its residuals meet their tolerances (the source
-    tolerances, or ``tolerance`` when it is set) and it lies in the problem domain: inside the
-    bounds, with integer values for the declared integer variables. The function chooses a
-    feasible candidate when it improves the result or replaces an infeasible result. The final
-    design counts as infeasible when it violates either rule, for
-    example a sampling sweep point outside the bounds. The function evaluates the candidate
-    constraints in one batch. It reuses those residuals for the final-design check and for the
-    residual record of a selected design.
+    A candidate is feasible when its residuals meet their tolerances (the source tolerances, or
+    ``tolerance``) and it lies in the problem domain: inside the bounds, with integer values for the
+    integer variables. A final design that violates either rule, for example a sampling point
+    outside the bounds, is infeasible. The function returns a feasible candidate when it has a lower
+    objective than the final design, or when the final design is infeasible. Evaluation logs add no
+    candidate and no callback call. The retained history limits the earlier candidates.
 
-    Residual reuse. The gradient methods (steepest descent, conjugate gradient, quasi-Newton,
-    modified Newton, L-BFGS, and trust region) keep in each ``GradientIteration.evaluation`` the
-    residuals of the same problem constraints at the record point. With
-    ``reuse_history_residuals`` (default True), a record whose evaluation point equals its point
-    gives its residuals without a new callback row, and so does the final design when it equals
-    the last record point. Only the other candidates, at least the start, enter the batch. The
-    stored residuals are used only when their columns and tolerances equal those of the batch;
-    otherwise their rows are evaluated too. This reuse is exact reuse of an observation at the
-    same design and assumes a deterministic constraint model; False evaluates every candidate
-    again, for a model that can change between calls. Records of other solvers hold no residuals
-    and enter the batch.
-
-    A selected design gets status BEST_FEASIBLE_SELECTED and success False. The solver did not
-    stop at that design, so its termination is not a convergence certificate for it.
-    ``solver_status`` keeps the termination of the solver run, for example INFEASIBLE when the
-    solver converged to a design that violates the constraints. This separation keeps the backend
-    output apart from the returned-design status. A result without selection keeps its status,
-    success, and solver status.
-
-    Evaluation logs are observations: they add no candidate and no callback call.
-    Thus a logged run returns the same design, objective, and counts as an unlogged run.
-    Retained history limits which earlier candidates remain available for selection.
+    The function evaluates the candidate constraints in one batch. With ``reuse_history_residuals``,
+    a ``GradientIteration`` record whose evaluation point equals its point gives its stored
+    residuals instead, and so does the final design when it equals the last record point. Only the
+    other candidates, at least the start, enter the batch. Stored residuals count only when their
+    columns and tolerances equal those of the batch (:func:`_same_residual_layout`); otherwise their
+    rows are evaluated too.
 
     Parameters
     ----------
@@ -1433,8 +1180,8 @@ def _return_best_feasible(
     result : OptimizationResult
         Solver result whose start, retained history, and final design are the candidates.
     reuse_history_residuals : bool
-        True (default) reuses the residuals of gradient-method history records at the same
-        design; False evaluates every candidate again.
+        True (default) reuses stored residuals at the same design. False evaluates every candidate
+        again, for a constraint model that can change between calls.
     tolerance : float | None
         Residual tolerance of every candidate, or None (default) for the source tolerances.
 
@@ -1442,10 +1189,12 @@ def _return_best_feasible(
     -------
     OptimizationResult
         ``result`` unchanged, or a copy with the selected design, its objective value, status
-        ``BEST_FEASIBLE_SELECTED``, and ``success`` False. ``solver_status`` keeps the solver
-        termination. A selected copy of a :class:`GradientOptimizationResult` has
-        ``projected_gradient_norm=None``, because that norm belongs to the solver design; a
-        trust-region copy keeps ``final_radius``, which describes the solver run.
+        BEST_FEASIBLE_SELECTED, and ``success`` False; ``solver_status`` keeps the termination of
+        the solver run. A selected :class:`GradientOptimizationResult` has
+        ``projected_gradient_norm=None``, because that norm belongs to the solver design. A
+        trust-region copy keeps ``final_radius``, which describes the run. A pattern-search,
+        constrained, or population copy gets the residuals of the selected design in
+        ``final_constraints``.
     """
 
     points = [result.initial_point, *(item.point for item in result.history), result.point]
@@ -1530,7 +1279,7 @@ def _return_best_feasible(
 
 
 def _same_residual_layout(record: ConstraintValues, batch: ConstraintValues) -> bool:
-    """Return whether stored residuals have the columns and tolerances of a fresh batch.
+    """Return whether stored residuals have the columns and tolerances of a new batch.
 
     Parameters
     ----------
@@ -1542,8 +1291,8 @@ def _same_residual_layout(record: ConstraintValues, batch: ConstraintValues) -> 
     Returns
     -------
     bool
-        True when both have the same inequality and equality column counts and equal
-        per-column tolerances (or both lack a tolerance).
+        True when both have the same inequality and equality column counts and equal per-column
+        tolerances, or both lack a tolerance.
     """
     if record.inequality.shape[1] != batch.inequality.shape[1]:
         return False
@@ -1562,19 +1311,8 @@ def _same_residual_layout(record: ConstraintValues, batch: ConstraintValues) -> 
 
 
 def _sum_available_counts(left: int | None, right: int | None) -> int | None:
-    """Combine sequential work counts while preserving unavailable evidence.
+    """Return ``left + right``, or None when either count is unavailable.
 
-    The function adds two known work counts, or returns None if either count is unavailable.
-    Missing evidence must not become a numeric estimate for the combined phases.
-
-    Parameters
-    ----------
-    left, right : int | None
-        Nonnegative work counts of two phases, or None when unavailable.
-
-    Returns
-    -------
-    int | None
-        ``left + right``, or None when either count is None.
+    A missing count must not become a numeric estimate for the combined phases.
     """
     return None if left is None or right is None else left + right

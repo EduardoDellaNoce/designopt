@@ -30,8 +30,7 @@ pub(crate) fn row_blocks(rows: usize, block_rows: usize) -> Vec<std::ops::Range<
 ///
 /// Theory: a matrix product computes each output row from its own query row only, with the same operation
 /// order whatever the other rows are. Blocking therefore keeps every value and bounds the temporary
-/// per-call arrays by the block size instead of the query count. A bitwise comparison of 40 000-row pools
-/// against row chunks of 1 to 20 000 rows confirmed this for the three models that use this helper.
+/// per-call arrays by the block size instead of the query count.
 pub(crate) fn predict_in_blocks(
     samples: ArrayView2<'_, f64>,
     outputs: usize,

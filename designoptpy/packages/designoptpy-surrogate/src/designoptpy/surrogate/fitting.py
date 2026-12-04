@@ -1,17 +1,35 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Keep estimator fitting options aligned with their observations.
+"""Fit options that stay aligned with their observations, and weighted standardization.
 
-The module subsets or appends row metadata with the corresponding training rows.
-It separates static options from row data and routes weights to the selected estimator
-fit keyword.
-It also computes the weighted standardization center and scale shared by the kernel
-learners.
+Fit metadata is the keyword data that an estimator fit receives besides the designs and
+responses, such as observation weights and row-specific offsets. :class:`FitMetadataPolicy`
+keeps two kinds apart. Static options do not depend on the rows. Row metadata has one entry
+per observation. Row filtering, cross-validation folds, and appended batches select or join
+the row metadata together with their rows. The separation keeps row filtering from changing
+the static options.
 
-Metadata is additional observation data or fitting controls, such as weights and
-row-specific offsets.
-A scikit-learn pipeline applies several processing steps before its final estimator.
+A scikit-learn pipeline applies several processing steps before its final estimator. Its fit
+receives step options as keywords of the form ``<step>__<name>``. The policy routes the
+observation weights to the final step explicitly. It does not change the global
+metadata-routing configuration of scikit-learn. The estimator reports metadata that it does
+not accept, so no metadata is discarded silently.
+
+Weighted standardization. The kernel learners subtract the weighted mean ``mu = sum(w * x)``
+from each design column and divide it by its weighted standard deviation. The kernel geometry
+then does not depend on the units of each design variable. The weights ``w`` sum to one. The
+variance uses the unbiased denominator of reliability weights,
+``sum(w * (x - mu)**2) / (1 - sum(w**2))``.
+Equal weights give the ordinary sample variance with denominator ``n - 1``. One effective
+observation (``sum(w**2) == 1``) has no spread. A column without spread keeps the scale 1, so
+it is only centered.
+
+An exactly constant column (every row holds the same value) gets that value as its center
+before any weighted sum. The weighted sum of a constant can differ from it by rounding, for
+example ``6.999999999999999`` for the value 7 with class-prior weights. The residuals would
+then give a scale near ``1e-15``, and an ordinary query change would grow by about ``1e15``.
+The exact test applies the zero-spread rule to such columns in every fold and in the final fit.
 """
 
 from __future__ import annotations
@@ -28,38 +46,28 @@ from designoptpy.surrogate.model_protocols import _real_numeric_array
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FitMetadataPolicy(ImmutableArrayRecord):
-    """Separate static fit options from observation-associated metadata.
+    """Static fit options and row metadata of an estimator fit.
+
+    The record stores snapshots of its fields (see
+    :class:`~designoptpy.core.arrays.ImmutableArrayRecord`). Objects that a snapshot does not
+    copy, such as functions, stay shared with the caller.
 
     Parameters
     ----------
-    static_options : mapping, optional
-        Keyword values independent of observations, such as routing controls.
-    row_metadata : mapping, optional
-        Arrays with one leading-axis entry per supplied observation. Filtering,
-        cross-validation, and appending preserve this association.
-    sample_weight_parameter : str, optional
-        Explicit estimator fit keyword for observation weights. Omission routes
-        to the final pipeline step when present, otherwise ``sample_weight``.
+    static_options : mapping, default={}
+        Fit keywords that do not depend on the observations.
+    row_metadata : mapping, default={}
+        Fit keywords whose values have one leading-axis entry per observation.
+    sample_weight_parameter : str or None, default=None
+        Fit keyword that receives the observation weights. None selects
+        ``<final step>__sample_weight`` for a pipeline, also inside a search wrapper or a
+        target transformer, and ``sample_weight`` otherwise.
 
     Raises
     ------
     ValueError
-        If a key appears in both mappings, or ``sample_weight_parameter`` is not a
-        nonempty string.
-
-    Notes
-    -----
-    Pipeline routing is explicit keyword routing and does not change sklearn's
-    global metadata-routing configuration. Unsupported requested metadata is
-    reported by the estimator instead of silently discarded.
-
-    Metadata is additional observation data or fitting controls. A mapping stores names
-    as keys and data as values.
-    A pipeline applies several processing steps before its final estimator. Keyword
-    routing sends named arguments to that estimator.
-    Fields cannot be reassigned, and supported nested containers receive read-only
-    copies. These retained values are immutable through ordinary access. Unsupported
-    objects remain shared and can still be mutable, meaning their state can change.
+        If a key appears in both mappings, or ``sample_weight_parameter`` is not a nonempty
+        string.
     """
 
     static_options: Mapping[str, object] = field(default_factory=dict)
@@ -67,21 +75,7 @@ class FitMetadataPolicy(ImmutableArrayRecord):
     sample_weight_parameter: str | None = None
 
     def __post_init__(self) -> None:
-        """Validate metadata routing and retain independent immutable options.
-
-        No call-time inputs.
-
-        The method reads ``static_options``, ``row_metadata``, and
-        ``sample_weight_parameter``. Static and row-aligned option names must be
-        disjoint. A supplied weight-routing name is nonempty text. The method stores
-        independent read-only metadata. Keeping the two option groups separate prevents
-        filtering sample rows from corrupting static settings.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Check that the two option groups are disjoint, then store snapshots."""
         if set(self.static_options) & set(self.row_metadata):
             raise ValueError("fit_metadata keys must identify either static or row options")
         if self.sample_weight_parameter is not None and (
@@ -91,31 +85,24 @@ class FitMetadataPolicy(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
     def subset(self, indices: np.ndarray, total_rows: int) -> FitMetadataPolicy:
-        """Select row metadata while retaining static fitting controls.
+        """Return a policy whose row metadata holds only the selected rows.
 
         Parameters
         ----------
         indices : ndarray
-            Integer indices or Boolean mask in the source observation order.
+            Zero-based integer indices or a Boolean mask, in the source row order.
         total_rows : int
-            Number of source observations before filtering.
+            Number of source rows.
 
         Returns
         -------
         FitMetadataPolicy
-            Metadata aligned with selected rows, with read-only copies of supported containers.
+            New policy with the selected row metadata and the same static options.
 
         Raises
         ------
         ValueError
-            If a row-metadata value does not match the source row count.
-
-        Notes
-        -----
-        A Boolean mask selects rows where its value is True. Integer indices identify
-        rows, beginning at zero.
-        Supported containers are copied to prevent ordinary writes to retained metadata.
-        Values with unsupported types remain shared with the caller.
+            If a row-metadata value is a scalar or its leading axis is not ``total_rows``.
         """
         selected: dict[str, object] = {}
         for key, value in self.row_metadata.items():
@@ -126,22 +113,24 @@ class FitMetadataPolicy(ImmutableArrayRecord):
         return FitMetadataPolicy(self.static_options, selected, self.sample_weight_parameter)
 
     def appended(self, other: FitMetadataPolicy) -> FitMetadataPolicy:
-        """Append compatible row metadata for retained and new observations.
+        """Return a policy whose row metadata holds these rows followed by the rows of ``other``.
 
         Parameters
         ----------
         other : FitMetadataPolicy
-            Metadata for the new observations, with matching row-associated keys.
+            Metadata of the new rows, with the same row-metadata keys, static options, and
+            ``sample_weight_parameter``.
 
         Returns
         -------
         FitMetadataPolicy
-            Concatenated row metadata and the selected static controls.
+            New policy with the row metadata joined along the leading axis.
 
         Raises
         ------
         ValueError
-            If either batch omits metadata retained by its counterpart.
+            If the row-metadata keys, the static options, or ``sample_weight_parameter``
+            differ.
         """
         if set(self.row_metadata) != set(other.row_metadata):
             raise ValueError("fit_metadata append must preserve row-associated keys")
@@ -161,31 +150,25 @@ class FitMetadataPolicy(ImmutableArrayRecord):
         )
 
     def keywords(self, estimator: object, sample_weight: FloatArray | None) -> dict[str, object]:
-        """Build estimator keywords with deliberate pipeline weight routing.
+        """Return the fit keywords of one estimator: static options, row metadata, and weights.
 
         Parameters
         ----------
         estimator : object
-            Estimator or search wrapper about to be fitted.
+            Estimator, pipeline, search wrapper, or target transformer about to be fitted. It
+            selects the default weight keyword (see ``sample_weight_parameter``).
         sample_weight : ndarray or None
-            Validated weight vector aligned with its observations.
+            Validated weights aligned with the rows. None adds no weight keyword.
 
         Returns
         -------
         dict
-            Static options, row metadata, and requested observation weights.
+            New mapping from keyword name to value.
 
         Raises
         ------
         ValueError
             If the weight keyword already names a static option or row metadata.
-
-        Notes
-        -----
-        A pipeline applies several processing steps before its final estimator.
-        Routing names the final step in the weight keyword so that step receives the
-        observation weights. A target transformer forwards its fit options to its regressor,
-        so routing looks through it.
         """
         result = dict(self.static_options) | dict(self.row_metadata)
         if sample_weight is not None:
@@ -202,29 +185,25 @@ class FitMetadataPolicy(ImmutableArrayRecord):
 
 
 def observation_weights(value: ArrayLike | None, rows: int) -> FloatArray | None:
-    """Validate nonnegative finite weights associated with observation rows.
+    """Return validated observation weights.
 
     Parameters
     ----------
     value : array_like or None
-        Weight vector; None means unweighted fitting.
+        Weight of each row, before any row filtering. None means an unweighted fit.
     rows : int
-        Expected observation count before filtering.
+        Number of rows.
 
     Returns
     -------
-    ndarray or None
-        Validated row weights.
+    ndarray of shape (rows,) or None
+        The weights as float64, or None for ``value=None``. A float64 input is not copied.
 
     Raises
     ------
     ValueError
-        If weights are not aligned, finite, nonnegative, or all zero.
-
-    Notes
-    -----
-    Weights stay associated with source rows before filtering. Nonnegative finite
-    weights with positive total weight define a valid weighted fit.
+        If the weights are not real numbers, do not have shape ``(rows,)``, are not finite
+        and nonnegative, or are all zero.
     """
     if value is None:
         return None
@@ -242,45 +221,24 @@ def observation_weights(value: ArrayLike | None, rows: int) -> FloatArray | None
 def _weighted_standardization(
     samples: FloatArray, weights: FloatArray
 ) -> tuple[FloatArray, FloatArray]:
-    """Return the weighted column center and scale used to standardize designs.
+    """Return the weighted center and scale of each design column.
+
+    The module docstring gives the formulas and the constant-column rule.
 
     Parameters
     ----------
     samples : ndarray of shape (n_samples, n_dimensions)
-        Finite training designs.
+        Finite training designs, at least one row.
     weights : ndarray of shape (n_samples,)
         Nonnegative observation weights that sum to one.
 
     Returns
     -------
     center : ndarray of shape (n_dimensions,)
-        Weighted column means ``mu = sum(w * x)``. An exactly constant column gets its
-        constant value.
+        Weighted column means. An exactly constant column gets its value.
     scale : ndarray of shape (n_dimensions,)
-        Weighted column standard deviations. An exactly constant column, or a column
-        without weighted spread, gets 1.
-
-    Notes
-    -----
-    Steps. The function first finds the exactly constant columns: every training row
-    holds the same value. It gives each one the center equal to that value and the scale
-    1, so the column is only centered. It then computes the weighted mean and the
-    weighted standard deviation of the other columns.
-
-    The variance uses the unbiased denominator of reliability weights:
-    ``sum(w * (x - mu)**2) / (1 - sum(w**2))`` for weights that sum to one.
-    Equal weights give the ordinary sample variance with denominator ``n - 1``. A column
-    with zero variance keeps scale 1, so it is only centered. One effective observation
-    (``sum(w**2) == 1``) has no spread.
-    Standardization makes the Gaussian kernel geometry independent of the units of each
-    design variable.
-
-    Why constant columns come first. The weighted sum ``sum(w * x)`` of a constant can
-    differ from the constant by rounding, for example ``6.999999999999999`` for the
-    value 7 with class-prior weights. The residuals then give a scale near ``1e-15``,
-    and dividing by it would magnify an ordinary query change by about ``1e15``. The
-    exact test applies the zero-spread rule to these columns in every fold and in the
-    final fit.
+        Weighted column standard deviations. A constant column or a column without
+        weighted spread gets 1.
     """
     constant = np.all(samples == samples[0], axis=0)
     center = np.where(constant, samples[0], weights @ samples)

@@ -1,48 +1,52 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Approximate a feasible nondominated archive with evolutionary population search.
+"""Evolutionary search for a feasible Pareto front of several minimized objectives.
 
-The function accepts finite bounds and an objective callback returning at least two columns per
-design row. It returns feasible archive designs and objectives, final population data, counts,
-stopping evidence, and archive history. It minimizes the objective columns directly without
-scalarization. It projects initial designs and offspring through the problem's design-domain
-rules. The convergence test is the archive stall: the archive changed by at most
-``front_tolerance`` for ``max_stall_iterations`` generations. This stop reports CONVERGED, and
-success requires a nonempty archive after the final check. The stall test checks only that random
-variation found no material archive change. It proves neither a complete front nor Pareto
-stationarity (no feasible direction that improves every objective to first order). An optional
-hypervolume target adds a second success: the run stops with OBJECTIVE_THRESHOLD when the
-hypervolume of its archive reaches the target, and the checked archive must still reach it. An
-iteration-budget stop reports MAX_ITERATIONS with success False; a nonempty archive
-(``feasible`` True) then still marks usable tradeoffs.
+The search minimizes two or more objective columns directly, without scalarization. A design
+dominates another when it is no worse in every objective and better by more than ``front_tolerance``
+in at least one. The "no worse" test is exact (weak dominance). This keeps the relation acyclic: a
+chain of dominances cannot return to its first row. A nondominated design has no dominating design,
+and the nondominated designs form the Pareto front.
+
+Ranking (constrained domination, as in NSGA-II, the Non-dominated Sorting Genetic Algorithm II):
+
+- Feasible members are ranked by nondominated sorting: rank 0 holds the nondominated members,
+  and rank k the members that are nondominated once the lower ranks are removed.
+- Infeasible members rank after every feasible member, by their summed constraint violation.
+  Every violated constraint adds to the sum, so repairing one of several violations improves the
+  rank. Violations that are close share a rank.
+- Within a front, the crowding distance favors members in sparse regions of objective space.
+  Boundary members get infinite distance; an interior member gets the sum of its normalized
+  neighbor gaps over the objectives.
+
+Each generation selects parents by binary tournament (lower rank, then larger crowding distance),
+builds children by convex crossover and Gaussian mutation, and projects them to the domain. The
+combined parents and children are ranked, and the best ``population_size`` survive (environmental
+selection). A separate archive keeps the feasible nondominated designs evaluated so far: the
+initial population and every child. A size limit keeps the members with the largest crowding
+distance.
+
+The convergence test is the archive stall: the archive objective set changed by at most
+``front_tolerance`` in ``max_stall_iterations`` successive generations. The change is the
+Hausdorff distance between successive archives in raw objective units, and a change of archive
+size counts as a change. A stall shows only that random variation found no material change. It
+proves neither a complete front nor Pareto stationarity (no feasible direction that improves
+every objective to first order). Dominance and the stall use raw objective units, while crowding
+normalizes each objective span; give the objectives coherent scales.
 
 The hypervolume of an archive is the measure of the objective-space region that the archive
 dominates up to a reference point. It grows when the archive moves toward smaller objectives or
-covers more of the front, so a target on it is a checkable success criterion.
-:func:`pareto_hypervolume` computes it exactly.
+covers more of the front, so a hypervolume target is a checkable success criterion.
+:func:`pareto_hypervolume` computes it exactly, without sampling. One objective gives the largest
+distance to the reference point, and two objectives give a sum of rectangles (a sweep). Three or
+more objectives use hypervolume by slicing objectives (HSO): the region is cut into slices along
+the last objective, and each cross-section is the hypervolume of the rows that reach the slice.
+Its work grows like ``n**(m - 1) * log(n)`` for n rows and m objectives, so it suits small
+archives or few objectives. :class:`HypervolumeOptions` selects faster forms of the same measure.
 
-A design dominates another when it is no worse in every objective and significantly better in at
-least one. The function ranks feasible members by Pareto dominance and crowding distance.
-Crowding distance favors objective-space coverage within each rank. It ranks infeasible members
-after feasible members using the summed overall constraint violation. Tournament selection,
-convex crossover, and Gaussian mutation produce offspring. The function ranks combined parents
-and offspring to choose survivors. It keeps a separate feasible nondominated archive, optionally
-limited by crowding distance. The search stops when the archive hypervolume reaches an optional
-target, or after successive archive changes remain within front_tolerance. ParetoIteration
-records the evaluated offspring and their raw objectives, the post-selection population, its
-(n_population, n_objectives) values, violations, the updated archive, its hypervolume when a
-target is set, and the archive change (``front_change``) and stall count
-(``stall_iterations``) that the stall test reads.
-
-When the problem ``evaluation_budget`` denies a callback batch, the run returns MAX_EVALUATIONS
-with ``success`` False instead of raising. A denied initial population leaves no evaluated design:
-the result holds the initial population without objective values or residuals, an empty archive,
-and ``feasible`` None. A denied offspring batch keeps the population and archive of the last
-completed generation; the interrupted generation has no record. A denied final archive check keeps
-the unchecked archive with ``feasible`` None and keeps the loop status in ``solver_status``.
-
-A finite objective span above the largest float raises ``ValueError``; rescale the objectives.
+After the loop, the returned archive is checked again with new constraint rows, bounds, and
+integer restrictions. Rows that fail this final check are removed.
 
 Examples
 --------
@@ -59,8 +63,6 @@ Examples
 >>> bool(np.all(nondominated_mask(result.pareto_objectives)))
 True
 >>> archive_after_first_generation = result.history[0].pareto_designs
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -99,59 +101,46 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True)
 class HypervolumeOptions:
-    """Select faster forms of the exact hypervolume computation of :func:`pareto_hypervolume`.
+    """Faster forms of the exact hypervolume computation of :func:`pareto_hypervolume`.
 
-    Both options are off by default, and the default computation (hypervolume by slicing
-    objectives) stays bit-identical. Each option computes the same measure in exact arithmetic.
-    Its floating-point value can differ in the last bits, because the terms of the sum and their
-    order change. A value within rounding of a hypervolume target can therefore reach the target
-    with one form and miss it with the other. The forms can also differ in availability (None),
-    as each attribute states.
+    Both options are off by default, and the default slicing computation stays bit-identical. Each
+    option computes the same measure in exact arithmetic. Its floating-point value can differ in the
+    last bits, because the terms of the sum and their order change. A value within rounding of a
+    hypervolume target can therefore reach the target with one form and miss it with the other. The
+    forms can also differ in availability (None), as each attribute states.
 
     Attributes
     ----------
-    remove_contained_rows : bool
-        Default False. True removes, in every cross-section of the slicing at every depth, the
-        boxes that another box of the same cross-section contains, and reuses the previous
+    remove_contained_rows : bool, default=False
+        True removes from every cross-section, at every depth of the slicing, the
+        boxes that another box of the same cross-section contains. It reuses the previous
         cross-section measure when the remaining boxes did not change. A contained box adds no
-        measure, and the cross-sections of successive slices are nested, so a contained box adds
-        nothing to a later slice either. The recursion drops the last coordinate before each
-        cross-section, so rows that are mutually nondominated in all objectives can still be
-        contained there. Availability: a contained box no longer contributes a thin slice, so an
-        input whose only slice below the normal float64 range comes from a contained box gives a
-        value instead of None.
-    incremental_three_objective_sweep : bool
-        Default False. True replaces the slicing of three objectives (also the last three
-        coordinates of the recursion for more objectives) by a dimension sweep: the boxes enter
-        the cross-section in the order of their last extent, and the cross-section area is
-        updated by the newly covered area of each box instead of a new two-dimensional sweep per
-        slice. The cross-section is a staircase, the boxes of the cross-section that no other
-        box contains, sorted by their first extent. The sweep makes ``O(n log n)``
-        comparisons; each staircase insertion into a Python list moves up to ``n`` references,
-        so the worst case is ``O(n**2)`` fast memory moves. Availability: the value is None when
-        an area term of the update has positive factors and a product below the normal float64
-        range, or when a slice product is below that range.
+        measure, and the cross-sections of successive slices are nested, so it adds nothing to a
+        later slice either. Rows that are mutually nondominated in all objectives can still be
+        contained in a cross-section, because the recursion drops the last coordinate. Availability:
+        a contained box no longer contributes a thin slice, so an input whose only slice below the
+        normal float64 range comes from a contained box gives a value, not None.
+    incremental_three_objective_sweep : bool, default=False
+        True replaces the slicing of three objectives (also the last three
+        coordinates of the recursion for more objectives) by a dimension sweep: the boxes enter in
+        the order of their last extent, and the cross-section area grows by the newly covered area
+        of each box, instead of a new two-dimensional sweep per slice. The work is ``O(n log n)``
+        comparisons; the staircase insertions into a Python list move up to ``n`` references each,
+        so the worst case is ``O(n**2)`` fast memory moves. Availability: the value is None when an
+        area term has positive factors and a product below the normal float64 range, or when a slice
+        product is below that range.
+
+    Raises
+    ------
+    TypeError
+        An option is not a boolean.
     """
 
     remove_contained_rows: bool = False
     incremental_three_objective_sweep: bool = False
 
     def __post_init__(self) -> None:
-        """Validate that both options are booleans.
-
-        The method has no explicit inputs. It reads the fields documented on
-        :class:`HypervolumeOptions`.
-
-        Returns
-        -------
-        None
-            The method validates this HypervolumeOptions instance. It returns no value.
-
-        Raises
-        ------
-        TypeError
-            An option is not a boolean.
-        """
+        """Validate the fields; the class docstring states their domains."""
         for name in ("remove_contained_rows", "incremental_three_objective_sweep"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
@@ -159,97 +148,85 @@ class HypervolumeOptions:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ParetoSearchOptions(ImmutableArrayRecord):
-    """Configure feasibility-aware nondominated population search.
-
-    The defaults are 100 members, 100 generations, and the same offspring count as the
-    population. The variation defaults are crossover_rate=0.8, per-coordinate mutation_rate=0.2,
-    and mutation_scale=0.1 of the bound width. The search stops after ten successive archive
-    changes no larger than front_tolerance=1e-6. history_limit and archive_size_limit are absent
-    by default. Archive caps select representative points through crowding distance rather than
-    certifying a complete front. No hypervolume target is set by default.
+    """Options of :func:`pareto_search`.
 
     Attributes
     ----------
-    history_limit : int | None
-        Maximum retained iteration records after stride thinning; None retains all selected records.
-        A positive integer when supplied.
-    history_stride : int
-        The history retains the first and latest iterations and every stride-th iteration; it
-        defaults to the full trace. A positive integer.
-    archive_size_limit : int | None
-        Optional maximum representative nondominated archive size, selected
-        by crowding distance. None retains every nondominated point.
-    max_iterations : int
-        Maximum number of algorithm iterations. A nonnegative integer.
-    population_size : int
-        Number of candidate solutions maintained in the population. An integer of at least two.
-    offspring_size : int | None
-        Number of offspring generated per iteration, or ``None`` to match
-        ``population_size``. A positive integer when supplied.
-    crossover_rate : float
-        Probability that a pair of parents produces offspring by crossover
-        rather than being copied through unchanged.
-    mutation_rate : float
-        Per-coordinate probability of random mutation applied to offspring.
-    mutation_scale : float
-        Standard deviation (relative to the search-space extent) used when
-        drawing mutation perturbations. Finite and nonnegative.
-    max_stall_iterations : int
-        Number of consecutive iterations without front improvement allowed
-        before the search stops. A positive integer.
-    front_tolerance : float
-        Strict-dominance margin in each raw objective coordinate, also used as
-        the maximum front-change distance counted as an unchanged archive.
-        Front change is the larger maximum nearest-neighbor Euclidean distance
-        in the two directions between raw objective fronts. Different front sizes
-        count as changed. Crowding selection separately normalizes objective spans.
-        Scaling an objective changes dominance and stalling; use coherent objective
-        scales when choosing this shared tolerance.
-    rng : Generator | int | None
-        Random generator of the method's draws: a NumPy Generator, a nonnegative integer seed,
-        or None for fresh operating-system entropy. The solver converts it with
-        ``numpy.random.default_rng``. An integer seed creates a new generator at each solve.
-    stop_callback : ParetoStopCallback | None
-        Optional callback called after each iteration. A true return value requests termination.
-    hypervolume_reference_point : FloatArray | None
-        Reference point of the hypervolume target: one finite value per objective, in raw
-        objective units. Rows that are not strictly below it in every objective add no
-        hypervolume. Give it together with ``hypervolume_target``. Default None (no target).
-    hypervolume_target : float | None
-        Positive finite hypervolume, in the product of the objective units. After an archive
-        update, including the initial archive, an archive hypervolume of at least this value stops
-        the run with OBJECTIVE_THRESHOLD. The final hypervolume belongs to the checked archive, and
-        success requires that it still reaches the target. Give it together with
-        ``hypervolume_reference_point``. Default None (no target).
-    hypervolume_options : HypervolumeOptions
-        Form of the exact hypervolume computation of the target test. The default keeps the
-        slicing computation bit-identical; see :class:`HypervolumeOptions` for the faster forms
-        and their rounding and availability tradeoffs.
-    skip_infeasible_objectives : bool
-        Default False evaluates the objective and then the constraints of every design. True
-        evaluates the constraints first and the objective only at the feasible designs, because
-        ranking, selection, and the archive read only the violation of an infeasible design. The
-        objective rows of infeasible designs are then unavailable (NaN) in
-        ``population_objectives`` and ``final_population_objectives``, and ``counts.objective``
-        counts only the evaluated rows. Contract: the objective callback must be row-independent,
-        that is, the value of a row must not depend on the other rows of the batch, because the
-        batch then holds only the feasible rows. With such a callback the designs, the random
-        stream, the ranks, the survivors, and the archive stay the same. Other signals change: a
-        budget can deny another batch, a non-finite objective at an infeasible design no longer
-        raises, the callback order becomes constraints first, and a ``stop_callback`` that reads
-        the unavailable objective rows can stop in another generation. Until the first feasible
-        design, the objective column count is unknown, so the objective matrices then have zero
-        columns. In the mapped Pareto workflow, the objective and the constraints share one
-        cached model response, so the option adds model rows there; keep it off.
-    offspring_sampling : {'per_child', 'batched'}
-        Order of the random draws of the offspring. The default ``'per_child'`` builds one child
-        at a time and draws a crossover factor, a tie break, or a mutation step only when the
-        child needs it. ``'batched'`` draws the tournaments, tie breaks, crossover decisions and
-        factors, mutation masks, and normal steps of all children as arrays, and discards the
-        draws that a child does not need. Both give the same offspring distribution; the
-        batched form makes about ten array operations per generation instead of about ten
-        small calls per child. Tradeoff: the random stream changes, so a seeded run and an
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th generation record, at least
+        1.
+    history_limit : int | None, default=None
+        Keep only this many of the most recent records, at least 1. None keeps all.
+    archive_size_limit : int | None, default=None
+        Largest archive size, at least 1. A larger archive keeps the rows with the largest crowding
+        distance: representative points, not a complete front. None keeps every
+        nondominated row.
+    max_iterations : int, default=100
+        Largest number of generations, at least 0.
+    population_size : int, default=100
+        Number of members, at least 2.
+    offspring_size : int | None, default=None
+        Children per generation, at least 1. None uses ``population_size``.
+    crossover_rate : float, default=0.8
+        Probability in [0, 1] that a child is a convex combination of its two parents instead of a
+        copy of the first parent.
+    mutation_rate : float, default=0.2
+        Probability in [0, 1] that each coordinate of a child mutates.
+    mutation_scale : float, default=0.1
+        Standard deviation of a mutation step as a fraction of the bound width, finite and at least
+        0.
+    max_stall_iterations : int, default=10
+        Successive stalled generations that stop the run with CONVERGED, at least 1.
+    front_tolerance : float, default=1e-6
+        Finite and at least 0, default 1e-6, in raw objective units. It is the margin of a strict
+        improvement in the dominance test, and the largest archive change that counts as a stall.
+        Scaling an objective therefore changes dominance and stalling.
+    rng : Generator | int | None, default=None
+        Random generator of the method: a NumPy Generator, a seed (integer at least 0), or None for
+        operating-system entropy. An integer seed creates a new generator at each solve.
+    stop_callback : ParetoStopCallback | None, default=None
+        Called after each generation, before the target and stall tests. A True return stops
+        the run with STOPPED.
+    hypervolume_reference_point : FloatArray | None, default=None
+        Reference point of the hypervolume target, one finite value per objective, in raw objective
+        units. A row that is not strictly below it in every objective adds no hypervolume. Give it
+        together with ``hypervolume_target``. None sets no target.
+    hypervolume_target : float | None, default=None
+        Positive finite hypervolume, in the product of the objective units. An archive that reaches
+        it after an update, the initial archive included, stops the run with OBJECTIVE_THRESHOLD.
+        Give it together with ``hypervolume_reference_point``. None sets no target.
+    hypervolume_options : HypervolumeOptions, default=HypervolumeOptions()
+        Form of the hypervolume computation of the target test; the default record selects the
+        slicing computation.
+    skip_infeasible_objectives : bool, default=False
+        False evaluates the objective and then the constraints of every design. True
+        evaluates the constraints first and the objective only at the feasible designs, because the
+        ranking, the selection, and the archive read only the violation of an infeasible design. The
+        objective rows of infeasible designs are then NaN (unavailable) in ``population_objectives``
+        and ``final_population_objectives``, and ``counts.objective`` counts only the evaluated
+        rows. Contract: the value of an objective row must not depend on the other rows of its
+        batch. With such a callback the designs, the random stream, the ranks, the survivors, and
+        the archive stay the same. Other signals change: a budget can deny another batch, a
+        non-finite objective at an infeasible design no longer raises, the callback order becomes
+        constraints first, and a ``stop_callback`` that reads the unavailable rows can stop in
+        another generation. Until the first feasible design, the objective column count is unknown,
+        so the objective matrices have zero columns. In the mapped Pareto workflow the objective and
+        the constraints share one cached model response, so the option adds model rows there; keep
+        it off.
+    offspring_sampling : {"per_child", "batched"}, default="per_child"
+        Order of the random draws of the children, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`. ``"per_child"`` builds one child at a time and
+        draws a value only when the child needs it. ``"batched"`` draws every value for all children
+        as arrays and discards the values that a child does not use. Both give the same offspring
+        distribution; the batched form makes about ten array operations per generation instead of
+        about ten small calls per child. Tradeoff: the random stream changes, so a seeded run and an
         ``initial_rng_state`` replay give another run than with the default.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain, only one of the two
+        hypervolume-target fields is given, or the reference point is not a finite nonempty vector.
     """
 
     history_stride: int = 1
@@ -272,28 +249,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     offspring_sampling: Literal["per_child", "batched"] = "per_child"
 
     def __post_init__(self) -> None:
-        """Validate population, variation, archive, retention, and hypervolume-target controls.
-
-        The method requires nonnegative finite mutation scale and front tolerance.
-        These values define mutation spread, significant dominance, and archive-change stopping.
-        The method freezes the validated configuration before the solver generates candidates.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`ParetoSearchOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this ParetoSearchOptions instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError, ValueError
-            A Pareto search control has an unsupported type or value. Only one of the two
-            hypervolume-target controls is given, the target is not positive and finite, or the
-            reference point is not a finite nonempty vector.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
@@ -347,70 +303,52 @@ class ParetoSearchOptions(ImmutableArrayRecord):
 def pareto_search(
     problem: OptimizationProblem, *, options: ParetoSearchOptions | None = None
 ) -> MultiobjectiveOptimizationResult:
-    """Approximate a bounded feasible Pareto front with evolutionary population comparisons.
+    """Approximate the feasible Pareto front of a bounded problem with evolutionary search.
 
-    The function requires at least two finite objective columns per evaluated design row. It
-    projects supplied and sampled initial designs, ranks them by feasibility and dominance, and
-    evolves bounded offspring. It returns the feasible nondominated archive, final population,
-    residuals, counts, and generation history. It rechecks the returned archive against bounds,
-    integer restrictions, and original residual constraints, and removes rows failing this
-    independent final check. Two stops are a success when the checked archive is nonempty: the
-    archive stall, the convergence test of this search (CONVERGED), and an optional hypervolume
-    target (``options.hypervolume_target``) that the checked archive still reaches
-    (OBJECTIVE_THRESHOLD). The stall test checks only that the archive stopped changing. It
-    proves neither a complete front nor Pareto stationarity. With a target, a stall before the
-    target still reports CONVERGED; a caller that requires the target reads OBJECTIVE_THRESHOLD.
-    An iteration-budget stop reports MAX_ITERATIONS; a nonempty archive (``feasible`` True) then
-    marks usable tradeoffs without convergence. A batch that the problem ``evaluation_budget``
-    denies ends the run with MAX_EVALUATIONS (see the module docstring); this budget stop is
-    never a success either.
-
-    A design dominates another when it is no worse in every objective and better in at least one.
-    The archive stores feasible tradeoffs found so far.
-    Crowding distance measures nearby objective gaps and favors less crowded tradeoffs.
+    The module docstring explains the method and its limits.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem containing the objective, constraints, bounds, and initial design.
+        Objective with at least two finite columns per design row, optional constraints, finite
+        bounds, and at most ``population_size`` initial designs. The constraint sources keep their
+        tolerances.
     options : ParetoSearchOptions | None
-        Population size, generation budget, mutation scale, archive
-        tolerance, and random generator controls; source constraints retain their tolerances.
-        :class:`ParetoSearchOptions` defaults apply when omitted.
+        None uses ``ParetoSearchOptions()``.
 
     Returns
     -------
     MultiobjectiveOptimizationResult
-        Nondominated feasible designs/objectives, final population data,
-        termination status, evaluation counts, and generation archive history.
+        The checked archive, the final population, the counts, and the generation records.
         ``success`` is True only for CONVERGED or OBJECTIVE_THRESHOLD with a nonempty checked
-        archive. Status:
+        archive. :class:`~designoptpy.point.OptimizationStatus` defines each status. This search
+        uses:
 
-        - CONVERGED: the archive changed by at most ``front_tolerance`` for
-          ``max_stall_iterations`` generations (the archive stall), and rows passed the final
-          check.
-        - OBJECTIVE_THRESHOLD: the archive hypervolume reached the target, and the checked
-          archive still reaches it.
+        - CONVERGED: the archive stall, with rows left after the final check. With a target, a stall
+          before the target also reports CONVERGED; a caller that requires the target reads
+          OBJECTIVE_THRESHOLD.
+        - OBJECTIVE_THRESHOLD: the archive hypervolume reached the target, and the checked archive
+          still reaches it.
         - FINAL_OBJECTIVE_THRESHOLD_FAILED: the target was reached, but the final check removed
-          rows and the hypervolume of the remaining archive is below the target.
-        - INFEASIBLE: the run stalled or reached the target, but the final check removed every
-          row.
-        - STOPPED, MAX_ITERATIONS, or MAX_EVALUATIONS (the evaluation budget denied a batch).
+          rows, and the remaining archive is below the target.
+        - INFEASIBLE: the run stalled or reached the target, but the final check removed every row.
+        - STOPPED, MAX_ITERATIONS, or MAX_EVALUATIONS. A nonempty archive (``feasible`` True) then
+          still holds usable tradeoffs.
 
-        With a target, ``final_hypervolume`` holds the hypervolume of the returned archive and
-        each history record holds the hypervolume of its archive. After a denied initial
-        population, ``final_population_objectives`` has zero columns,
-        ``final_population_constraints`` is None, and ``qualification_available`` is False.
-        After a denied final archive check, ``qualification_available`` is False and
-        ``solver_status`` keeps the loop status.
+        A denied offspring batch keeps the population and archive of the last completed generation;
+        the interrupted generation has no record. A denied initial population gives an empty
+        archive, ``final_population_objectives`` with zero columns, and
+        ``final_population_constraints=None``. A denied final check keeps the unchecked archive;
+        ``qualification_available`` is then False, and ``solver_status`` keeps the loop status. With
+        a target, ``final_hypervolume`` and each record hold the hypervolume of their archive.
 
     Raises
     ------
     ValueError
         The bounds are not finite, there are more initial designs than ``population_size``, the
-        objective has fewer than two columns, the hypervolume reference point has another length
-        than the objective rows, or the span of an objective column in a ranked front exceeds the
-        float64 range (rescale the objectives).
+        objective has fewer than two columns or changes its column count, the reference point has
+        another length than the objective rows, or the span of an objective column in a ranked front
+        exceeds the float64 range (rescale the objectives).
     """
 
     options = ParetoSearchOptions() if options is None else options
@@ -493,19 +431,9 @@ def pareto_search(
         raise ValueError("hypervolume_reference_point must hold one value per objective column.")
 
     def archive_hypervolume(archive: FloatArray) -> float | None:
-        """Return the hypervolume of archive objective rows, or None without a target.
+        """Return the hypervolume of archive objective rows; 0 for an empty archive.
 
-        Parameters
-        ----------
-        archive : FloatArray
-            Archive objective rows, shape (n_archive, n_objectives).
-
-        Returns
-        -------
-        float | None
-            Hypervolume up to the reference point. None without a target, and None when the
-            measure exceeds the float64 range. An empty archive, also one whose objective
-            column count is not known yet, has the hypervolume 0.
+        None without a target, and None when :func:`pareto_hypervolume` gives None.
         """
         if reference_point is None:
             return None
@@ -514,18 +442,7 @@ def pareto_search(
         return pareto_hypervolume(archive, reference_point, options=options.hypervolume_options)
 
     def reaches_target(hypervolume: float | None) -> bool:
-        """Return whether an available hypervolume reaches the configured target.
-
-        Parameters
-        ----------
-        hypervolume : float | None
-            Archive hypervolume. None is unavailable and never reaches a target.
-
-        Returns
-        -------
-        bool
-            True when a target is set and the hypervolume is at least the target.
-        """
+        """Return whether a target is set and an available hypervolume reaches it."""
         return target is not None and hypervolume is not None and hypervolume >= target
 
     # The hypervolume is a function of the archive rows, so an unchanged archive reuses it.
@@ -747,32 +664,27 @@ def pareto_search(
 
 
 def nondominated_mask(objectives: ArrayLike, *, tolerance: float = 0.0) -> np.ndarray:
-    """Return the minimization nondominance mask for an objective-row matrix.
+    """Return the mask of the nondominated rows of a minimization objective matrix.
 
-    The function requires finite rows and a finite nonnegative strict-improvement tolerance.
-    A competing row must be exactly no worse in every objective and better beyond
-    tolerance in at least one.
-    Equal rows stay nondominated.
-    Exact weak dominance keeps the comparison relation acyclic while tolerance
-    controls significant improvement.
-
-    Weak dominance means no worse in every objective.
-    Acyclic means these comparisons cannot return through a chain to the starting row.
+    The module docstring defines dominance. Equal rows do not dominate each other, so both stay
+    nondominated.
 
     Parameters
     ----------
     objectives : array_like
-        Objective values with one sample per row, one objective per column.
+        Finite objective values, one row per sample and one column per objective.
     tolerance : float
-        Nonnegative margin for strict improvement. Another row must be no
-        worse in every objective with exact weak dominance and better by more
-        than this margin in at least one objective to dominate a candidate.
+        Margin of a strict improvement, finite and at least 0, default 0.
 
     Returns
     -------
     np.ndarray
-        One-dimensional Boolean mask with ``True`` for each nondominated input
-        row and ``False`` for each dominated row.
+        Boolean mask, shape (n_samples,), True for each nondominated row.
+
+    Raises
+    ------
+    ValueError
+        ``objectives`` is not a nonempty finite matrix, or ``tolerance`` is negative or not finite.
     """
 
     values = as_float_array(objectives, name="objectives")
@@ -797,32 +709,25 @@ def _dominator_counts(
 ) -> np.ndarray:
     """Count, for each candidate row, the competitor rows that dominate it.
 
-    A competitor dominates a candidate when it is exactly no worse in every objective (weak
-    dominance) and better by more than ``tolerance`` in at least one objective. A row never
-    dominates itself, because ``value < value - tolerance`` is false for ``tolerance >= 0``.
-    Equal rows therefore do not dominate each other.
-
-    The function builds the pairwise relation one objective column at a time: a weak matrix
-    accumulates ``competitor <= candidate`` with a logical and, and a strict matrix accumulates
-    ``competitor < candidate - tolerance`` with a logical or. A pair is a dominance when both
-    hold. The work is ``O(n_competitors * n_candidates * n_objectives)`` comparisons in
-    ``n_objectives`` array passes per block. Blocks of competitor rows keep each pairwise matrix
-    at about ``_DOMINANCE_BLOCK_PAIRS`` entries.
+    The relation is built one objective column at a time: a weak matrix accumulates
+    ``competitor <= candidate`` with a logical and, and a strict matrix accumulates
+    ``competitor < candidate - tolerance`` with a logical or. A pair is a dominance when both hold.
+    A row never dominates itself, because ``value < value - tolerance`` is false. Blocks of
+    competitor rows keep each pairwise matrix at about ``_DOMINANCE_BLOCK_PAIRS`` entries.
 
     Parameters
     ----------
     competitors : FloatArray
-        Objective rows that can dominate, shape (n_competitors, n_objectives).
+        Rows that can dominate, shape (n_competitors, n_objectives).
     candidates : FloatArray
-        Objective rows that can be dominated, shape (n_candidates, n_objectives).
+        Rows that can be dominated, shape (n_candidates, n_objectives).
     tolerance : float
-        Nonnegative margin of strict improvement.
+        Margin of a strict improvement, at least 0.
 
     Returns
     -------
     np.ndarray
-        Integer count of dominating competitors per candidate, shape (n_candidates,). Zero
-        marks a candidate that no competitor dominates.
+        Integer count of dominating competitors per candidate, shape (n_candidates,).
     """
     counts = np.zeros(candidates.shape[0], dtype=np.int64)
     if competitors.shape[0] == 0 or candidates.shape[0] == 0:
@@ -854,66 +759,48 @@ def pareto_hypervolume(
 ) -> float | None:
     """Return the hypervolume that minimized objective rows dominate up to a reference point.
 
-    The hypervolume is the measure (length, area, volume, and so on) of the objective-space region
-    of the points ``z`` with ``row <= z <= reference_point`` in every objective, for at least one
-    row. A row that is not strictly below the reference point in every objective adds nothing. An
-    input without such a row gives 0. The value grows when rows move toward smaller objectives or
-    cover more of a front, so it measures the quality of a Pareto archive.
-
-    The computation is exact up to floating-point rounding; it uses no sampling.
-
-    - One objective: the largest distance to the reference point.
-    - Two objectives: the rows are sorted by their distance in the last objective, and the
-      covered area is a sum of rectangles (a sweep).
-    - Three or more objectives: the region is cut into slices along the last objective. The rows
-      that reach a slice cover it, and its cross-section is the hypervolume of those rows in the
-      other objectives. This method is hypervolume by slicing objectives (HSO). Its work grows
-      like ``n**(m-1) log n`` for ``n`` rows and ``m`` objectives, so it suits small archives
-      or few objectives.
-
-    :class:`HypervolumeOptions` selects two faster forms of the same measure: removal of
-    contained boxes from every cross-section, and an incremental dimension sweep for three
-    objectives. Both are off by default.
+    The hypervolume is the measure of the points ``z`` with ``row <= z <= reference_point`` for at
+    least one row. A row that is not strictly below the reference point in every objective adds
+    nothing, and an input without such a row gives 0. The module docstring describes the exact
+    computation; :class:`HypervolumeOptions` selects faster forms of it.
 
     Parameters
     ----------
     objectives : array_like of shape (n_rows, n_objectives)
-        Finite minimized objective rows. Integer data must have magnitudes of at most ``2**53``,
-        so that its float64 conversion is exact.
+        Finite minimized objective rows. Integer data must have magnitudes of at most ``2**53``, so
+        that its float64 conversion is exact.
     reference_point : array_like of shape (n_objectives,)
-        Finite reference point, in the units of the objectives, with the same integer rule.
+        Finite reference point in the units of the objectives, with the same integer rule.
     options : HypervolumeOptions | None
-        Form of the computation. None uses the defaults of :class:`HypervolumeOptions`, the
-        slicing computation.
+        Form of the computation. None uses the slicing computation.
 
     Returns
     -------
     float | None
-        Hypervolume in the product of the objective units. None means unavailable: a distance to
-        the reference point or the measure exceeds the float64 range, or a scaled distance, a
-        partial product, or the measure falls below the normal float64 range, where measure can
-        be lost.
+        Hypervolume in the product of the objective units. None means unavailable: a distance to the
+        reference point or the measure exceeds the float64 range, or a scaled distance, a partial
+        product, or the measure falls below the normal float64 range, where measure can be lost.
 
     Raises
     ------
     ValueError
-        The objectives are not a finite matrix with at least one column, the reference point is
-        not a finite vector with one value per objective, or integer data exceeds ``2**53`` in
+        The objectives are not a finite matrix with at least one column, the reference point is not
+        a finite vector with one value per objective, or integer data exceeds ``2**53`` in
         magnitude.
 
     Notes
     -----
-    Before the products, the distances to the reference point of each objective are scaled by a
-    power of two, so that their largest value lies in [0.5, 1). A power-of-two scaling is exact,
-    so it changes no rounding, and the scale factor returns exactly at the end. It keeps a thin
-    box from underflowing in an intermediate product: one row at the distances ``2**-600``,
-    ``2**-600``, and ``2**500`` from the reference point has the hypervolume ``2**-700``, but
-    the unscaled cross-section ``2**-1200`` is below the smallest float64 value. The same
-    scaling prevents an intermediate overflow. It cannot help a row whose distance is more than
-    about ``2**1021`` times smaller than the largest distance of its objective, or a slice whose
-    product falls below the normal float64 range. Such a contribution would be lost or rounded
-    without a bound, so the function returns None instead of a value that is too small. Tradeoff:
-    a front with one such extreme row gives None, even when that row adds a negligible share.
+    The distances to the reference point of each objective are scaled by a power of two, so that
+    their largest value lies in [0.5, 1). A power-of-two scaling is exact, so it changes no
+    rounding, and the scale factor returns exactly at the end. It keeps a thin box from underflowing
+    in an intermediate product: one row at the distances ``2**-600``, ``2**-600``, and ``2**500``
+    has the hypervolume ``2**-700``, but the unscaled cross-section ``2**-1200`` is below the
+    smallest float64 value. The same scaling prevents an intermediate overflow. It cannot help a row
+    whose distance is more than about ``2**1021`` times smaller than the largest distance of its
+    objective, or a slice whose product falls below the normal float64 range. Such a contribution
+    would be lost or rounded without a bound, so the function returns None instead of a value that
+    is too small. Tradeoff: a front with one such extreme row gives None, even when that row adds a
+    negligible share.
 
     Examples
     --------
@@ -953,29 +840,15 @@ def pareto_hypervolume(
 
 
 def _exact_float_values(value: ArrayLike | None, name: str) -> FloatArray:
-    """Convert real data to float64 and reject integers that the conversion would round.
+    """Return a float64 copy of real data and reject integers that the conversion would round.
 
-    Parameters
-    ----------
-    value : array_like | None
-        Real data. Integer data must have magnitudes of at most ``2**53``.
-    name : str
-        Argument name used in errors.
-
-    Returns
-    -------
-    FloatArray
-        Independent float64 copy with the input shape.
+    A float64 value has a 53-bit significand, so it represents every integer of magnitude at most
+    ``2**53`` exactly and rounds some larger integers.
 
     Raises
     ------
     ValueError
         The data is missing or complex, or integer data exceeds ``2**53`` in magnitude.
-
-    Notes
-    -----
-    A float64 value has a 53-bit significand. It represents every integer of magnitude at most
-    ``2**53`` exactly, and it rounds some larger integers.
     """
     if value is None:
         raise ValueError(f"{name} is required.")
@@ -993,35 +866,33 @@ def _exact_float_values(value: ArrayLike | None, name: str) -> FloatArray:
 def _dominated_measure(extents: FloatArray, options: HypervolumeOptions) -> float | None:
     """Return the measure of the union of the origin-anchored boxes ``[0, extents[i]]``.
 
+    The boxes are sorted by their last extent in descending order. Between the levels ``L[i]`` and
+    ``L[i+1]`` of the last coordinate, exactly the boxes ``0..i`` reach the slice. The slice measure
+    is its thickness times the union measure of those boxes in the other coordinates. In two
+    dimensions, that cross-section is the running maximum of the first extent.
+
     Parameters
     ----------
     extents : FloatArray
         Positive box extents, shape (n_boxes, n_dimensions), with at least one box and one
         dimension.
     options : HypervolumeOptions
-        Form of the computation: plain slicing (default), removal of contained boxes from each
-        cross-section, or the incremental sweep for three dimensions.
+        Form of the computation.
 
     Returns
     -------
     float | None
-        Measure of the union of the boxes. None when a positive slice product falls below the
-        normal float64 range, because its contribution can be lost.
+        Measure of the union. None when a positive slice product falls below the normal float64
+        range, because its contribution can be lost.
 
     Notes
     -----
-    The boxes are sorted by their last extent in descending order. Between the levels ``L[i]``
-    and ``L[i+1]`` of the last coordinate, exactly the boxes ``0..i`` reach the slice. The slice
-    measure is its thickness times the union measure of those boxes in the other coordinates. In
-    two dimensions, that cross-section is the running maximum of the first extent.
-
-    With ``options.remove_contained_rows``, the slice loop keeps only the boxes of the
-    cross-section that no other box of the same cross-section contains. Each box enters the
-    cross-section before the slice of its level is measured, also when it ties with the next
-    level. A new box that a kept box contains changes nothing, and the slice reuses the previous
-    cross-section measure. Otherwise the new box removes the kept boxes that it contains. With
-    ``options.incremental_three_objective_sweep``, three dimensions use
-    :func:`_three_dimension_sweep`.
+    With ``options.remove_contained_rows``, the slice loop keeps only the boxes of the cross-section
+    that no other box of it contains. Each box enters the cross-section before the slice of its
+    level is measured, also when it ties with the next level. A new box that a kept box contains
+    changes nothing, and the slice reuses the previous cross-section measure. Otherwise the new box
+    removes the kept boxes that it contains. With ``options.incremental_three_objective_sweep``,
+    three dimensions use :func:`_three_dimension_sweep`.
     """
     if extents.shape[1] == 1:
         return float(np.max(extents[:, 0]))
@@ -1071,29 +942,18 @@ def _dominated_measure(extents: FloatArray, options: HypervolumeOptions) -> floa
 
 
 def _three_dimension_sweep(extents: FloatArray) -> float | None:
-    """Return the measure of a union of three-dimensional origin-anchored boxes by a sweep.
+    """Return the measure of a union of origin-anchored boxes in three dimensions by a sweep.
 
-    Behavior. The function takes positive box extents of shape (n_boxes, 3). It returns the
-    measure of the union of the boxes ``[0, extents[i]]``, or None when a term of the
-    computation falls below the normal float64 range, where measure can be lost.
-
-    Theory. This is the dimension-sweep method for three dimensions. The boxes enter in the
-    descending order of their last extent. The cross-section of the slice below the level of a
-    box is the union of the rectangles ``[0, x] x [0, y]`` of the boxes that entered so far. The
-    function keeps this cross-section as a staircase: the rectangles that no other rectangle
-    contains, sorted by ascending ``x``, which then have descending ``y``. Its area is the sum
-    of ``(x_j - x_previous) * y_j``. A new rectangle ``(a, b)`` that a staircase rectangle
-    contains adds no area. Otherwise it covers the new area ``(x_j - x_previous) * (b - y_j)``
-    above each staircase rectangle that it contains, plus ``(a - x_last) * (b - y_next)`` up to
-    its own ``a``. Here ``x_last`` is the right edge of the last contained rectangle (or of the
-    rectangle before them), and ``y_next`` is the height of the next staircase rectangle (0 when
-    none). The contained rectangles then leave the staircase. Each slice adds its thickness
-    times the current area. The work is ``O(n log n)`` comparisons with binary searches,
-    instead of one two-dimensional sweep per slice.
-
-    Availability. An area term whose two factors are positive but whose product is below the
-    normal float64 range has lost measure, so the function returns None. A slice product below
-    that range also gives None, as in the slicing computation.
+    The boxes enter in the descending order of their last extent. The cross-section below the level
+    of a box is the union of the rectangles ``[0, x] x [0, y]`` of the boxes that entered so far.
+    The function keeps it as a staircase: the rectangles that no other rectangle contains, sorted by
+    ascending ``x``, which then have descending ``y``. A new rectangle ``(a, b)`` that a staircase
+    rectangle contains adds no area. Otherwise it adds ``(x_j - x_previous) * (b - y_j)`` above each
+    staircase rectangle that it contains, plus ``(a - x_last) * (b - y_next)`` up to its own ``a``.
+    Here ``x_last`` is the right edge of the last contained rectangle (or of the rectangle before
+    them), and ``y_next`` is the height of the next staircase rectangle (0 when none). The contained
+    rectangles then leave the staircase. Each slice adds its thickness times the current area.
+    Binary searches keep the work at ``O(n log n)`` comparisons.
 
     Parameters
     ----------
@@ -1103,7 +963,8 @@ def _three_dimension_sweep(extents: FloatArray) -> float | None:
     Returns
     -------
     float | None
-        Measure of the union of the boxes, or None when a term falls below the normal range.
+        Measure of the union. None when an area term with two positive factors, or a slice product,
+        falls below the normal float64 range, because measure can be lost.
     """
     ordered = extents[np.argsort(-extents[:, -1], kind="stable")]
     levels = ordered[:, -1]
@@ -1149,26 +1010,21 @@ def _three_dimension_sweep(extents: FloatArray) -> float | None:
 def _initial_population(
     problem: OptimizationProblem, population_size: int, generator: Generator
 ) -> FloatArray:
-    """Fill missing initial population rows with bounded uniform samples.
-
-    The function appends samples to the supplied designs, then projects every row through the
-    problem's domain rules. It returns population_size rows while preserving valid supplied
-    seeds.
+    """Return the supplied designs and uniform samples of the missing rows, projected to the domain.
 
     Parameters
     ----------
     problem : OptimizationProblem
         Problem with finite bounds and at most ``population_size`` initial designs.
     population_size : int
-        Positive number of population rows.
+        Number of population rows, at least 1.
     generator : Generator
         Random generator of the uniform draws.
 
     Returns
     -------
     FloatArray
-        Projected population, shape (population_size, n_variables): the supplied designs
-        first, then the samples. Projection clips to the bounds and rounds integer coordinates.
+        Projected population, shape (population_size, n_variables), supplied designs first.
     """
     remaining = population_size - problem.initial_design.shape[0]
     sampled = generator.uniform(
@@ -1180,28 +1036,14 @@ def _initial_population(
 
 
 def _objective_values(problem: OptimizationProblem, points: FloatArray) -> FloatArray:
-    """Return a finite objective matrix with one row per supplied design.
+    """Return a finite copy of the objective matrix, one row per design.
 
-    For one design, the function normalizes a one-dimensional response to one objective row.
-    It rejects other shape mismatches or NaN or infinite values and returns a copy.
-    Each column remains a separate minimization objective.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Problem whose objective callback is evaluated.
-    points : FloatArray
-        Design rows, shape (n_samples, n_variables).
-
-    Returns
-    -------
-    FloatArray
-        Finite objective copy, shape (n_samples, n_objectives).
+    A one-dimensional response for one design becomes one row.
 
     Raises
     ------
     ValueError
-        The output does not have one row per design or holds NaN or infinity.
+        The output does not have one row per design, or holds NaN or infinity.
     """
     raw = as_float_array(problem.objective(points), name="objective")
     if raw.ndim == 1 and points.shape[0] == 1:
@@ -1221,11 +1063,8 @@ def _feasible_objective_values(
 ) -> FloatArray:
     """Evaluate the objective only at the feasible designs of a batch.
 
-    The function reads the feasibility of each row from its evaluated constraints, with the
-    tolerance of each constraint source, as the ranking does. It sends only the feasible rows to
-    the objective callback, in their batch order. The rows of infeasible designs are unavailable
-    (NaN). This skip is valid because the ranking, the selection, and the archive read only the
-    violation of an infeasible design; it requires a row-independent objective callback.
+    Feasibility uses the tolerance of each constraint source, as the ranking does. The feasible rows
+    go to the objective callback in their batch order.
 
     Parameters
     ----------
@@ -1241,15 +1080,14 @@ def _feasible_objective_values(
     Returns
     -------
     FloatArray
-        Objective rows, shape (n_samples, n_objectives): finite at feasible designs and NaN at
-        infeasible designs. Without a feasible row, the width is ``objective_columns``, or zero
-        while the count is unknown.
+        Objective rows, shape (n_samples, n_objectives): finite at feasible designs and NaN
+        (unavailable) at infeasible designs. Without a feasible row, the width is
+        ``objective_columns``, or zero while the count is unknown.
 
     Raises
     ------
     ValueError
-        The objective output of the feasible rows has another row count or holds NaN or
-        infinity.
+        The objective output of the feasible rows has another row count or holds NaN or infinity.
     """
     feasible = constraints.feasible()
     if not np.any(feasible):
@@ -1261,24 +1099,9 @@ def _feasible_objective_values(
 
 
 def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
-    """Return evaluated constraint residuals or empty families for every design row.
+    """Return the constraint residuals of every design row, with the tolerance of each source.
 
-    The function evaluates the linear rows and the nonlinear callbacks of the problem. Without
-    constraint sources, it returns an empty record with the same sample count. Each residual
-    column keeps the
-    feasibility tolerance of its source.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Problem whose constraint sources are evaluated.
-    points : FloatArray
-        Design rows, shape (n_samples, n_variables).
-
-    Returns
-    -------
-    ConstraintValues
-        Inequality and equality residuals with n_samples rows and per-column tolerances.
+    Without constraint sources, the record is empty with the same sample count.
     """
     return problem.evaluate_constraints(points)
 
@@ -1292,17 +1115,12 @@ def _offspring(
     options: ParetoSearchOptions,
     generator: Generator,
 ) -> FloatArray:
-    """Generate projected offspring from rank-and-crowding tournament parents.
+    """Generate projected children one at a time from tournament parents.
 
-    The function applies optional coordinatewise convex crossover and independent Gaussian
-    mutation decisions. It scales the mutation deviation by the corresponding design-bound width.
-    It projects each completed child to the problem's bounded design domain.
-
-    For each child, two tournaments select parents a and b. With probability
-    ``crossover_rate`` the child is ``f * a + (1 - f) * b`` with one uniform factor f in
-    ``[0, 1)`` per coordinate; otherwise it is a copy of a. Each coordinate then mutates with
-    probability ``mutation_rate`` by a normal draw with standard deviation
-    ``mutation_scale * width``.
+    For each child, two tournaments select parents a and b. With probability ``crossover_rate`` the
+    child is ``f * a + (1 - f) * b`` with one uniform factor f in [0, 1) per coordinate; otherwise
+    it is a copy of a. Each coordinate then mutates with probability ``mutation_rate`` by a normal
+    step with standard deviation ``mutation_scale * width``.
 
     Parameters
     ----------
@@ -1315,7 +1133,7 @@ def _offspring(
     crowding : FloatArray
         Crowding value per member, shape (n_population,); larger is better within a rank.
     offspring_size : int
-        Nonnegative number of children.
+        Number of children, at least 0.
     options : ParetoSearchOptions
         Crossover rate, mutation rate, and mutation scale.
     generator : Generator
@@ -1353,37 +1171,12 @@ def _batched_offspring(
     options: ParetoSearchOptions,
     generator: Generator,
 ) -> FloatArray:
-    """Generate projected offspring with array draws for all children at once.
+    """Generate projected children with array draws for all children at once.
 
-    The function applies the rules of :func:`_offspring` to every child: two tournaments of
-    two members drawn with replacement, the lower rank and then the larger crowding winning, a
-    fair tie break; convex crossover with probability ``crossover_rate``; and Gaussian mutation
-    of each coordinate with probability ``mutation_rate``. It draws every random value for
-    every child in fixed array calls and discards the values that a child does not use, for
-    example the crossover factors of a copied child. The offspring distribution is the same as
-    with :func:`_offspring`; the random stream is different.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Problem with finite bounds.
-    population : FloatArray
-        Current population, shape (n_population, n_variables).
-    ranks : np.ndarray
-        Integer rank per member, shape (n_population,); lower is better.
-    crowding : FloatArray
-        Crowding value per member, shape (n_population,); larger is better within a rank.
-    offspring_size : int
-        Nonnegative number of children.
-    options : ParetoSearchOptions
-        Crossover rate, mutation rate, and mutation scale.
-    generator : Generator
-        Random generator of every draw.
-
-    Returns
-    -------
-    FloatArray
-        Projected children, shape (offspring_size, n_variables).
+    The rules are those of :func:`_offspring`. Every random value for every child is drawn in fixed
+    array calls, and the values that a child does not use are discarded, for example the crossover
+    factors of a copied child. The offspring distribution is the same; the random stream is not. The
+    parameters and the return value are those of :func:`_offspring`.
     """
     dimension = problem.bounds.dimension
     # Axis 1 is the tournament (parent a or b), axis 2 the two sampled members.
@@ -1412,26 +1205,10 @@ def _batched_offspring(
 
 
 def _tournament(ranks: np.ndarray, crowding: FloatArray, generator: Generator) -> int:
-    """Choose one of two sampled members by rank and crowding distance.
+    """Return the index of the better of two members drawn with replacement.
 
-    The function prefers lower rank, then larger crowding distance.
-    If both comparisons tie, it selects either member with equal probability.
-    This selection favors dominance while preserving objective-space diversity.
-    The two members are drawn with replacement, so they can be the same member.
-
-    Parameters
-    ----------
-    ranks : np.ndarray
-        Integer rank per member, shape (n_population,).
-    crowding : FloatArray
-        Crowding value per member, shape (n_population,).
-    generator : Generator
-        Random generator of the draws.
-
-    Returns
-    -------
-    int
-        Index of the selected member, in ``[0, n_population)``.
+    The lower rank wins, then the larger crowding distance; a full tie is broken with probability
+    one half. The two draws can give the same member.
     """
     candidates = generator.integers(0, ranks.size, size=2)
     first, second = int(candidates[0]), int(candidates[1])
@@ -1448,39 +1225,30 @@ def _constrained_ranking(
     constraint_tolerance: float | None,
     front_tolerance: float,
 ) -> tuple[np.ndarray, FloatArray]:
-    """Return member ranks and crowding values with feasible members first.
+    """Return member ranks and crowding values, feasible members first.
 
-    The function ranks feasible rows by successive nondominated fronts and computes crowding within
-    each front. It places infeasible rows after all feasible ranks and orders them by their
-    overall constraint violation. Close violation values share a dense rank; their crowding value
-    is negative violation.
-
-    The overall violation of this constrained-domination rule is the sum of the positive
-    inequality and absolute equality excesses (``ConstraintValues.total_violation``). Every
-    violated constraint adds to it, so a member that repairs one of several violations ranks
-    better even when the largest violation stays the same.
-
-    Two sorted violations are close when ``numpy.isclose`` accepts them with its default
-    tolerances. A dense rank increases by one at each new violation level, without gaps.
+    Feasible rows get nondominated-sorting ranks and crowding distances. Infeasible rows rank after
+    every feasible row by their summed violation (``ConstraintValues.total_violation``). Sorted
+    violations that ``numpy.isclose`` accepts with its default tolerances share a dense rank: the
+    rank grows by one at each new violation level, without gaps.
 
     Parameters
     ----------
     objectives : FloatArray
-        Finite objective rows, shape (n_population, n_objectives).
+        Objective rows, shape (n_population, n_objectives); finite at feasible rows.
     constraints : ConstraintValues
         Residuals of the same rows.
     constraint_tolerance : float | None
-        Feasibility tolerance for every column, or None to use the tolerance of each source.
+        Feasibility tolerance of every column, or None for the tolerance of each source.
     front_tolerance : float
-        Nonnegative strict-improvement margin of the dominance test.
+        Margin of a strict improvement in the dominance test, at least 0.
 
     Returns
     -------
     ranks : np.ndarray
-        Integer rank per row, starting at zero. Infeasible rows rank after every feasible row.
+        Integer rank per row, starting at zero.
     crowding : FloatArray
-        Crowding distance of feasible rows (infinite at front boundaries), and the negative
-        overall violation of infeasible rows.
+        Crowding values, as :func:`_crowding_values` returns them.
     """
     feasible = constraints.feasible(constraint_tolerance)
     violation = constraints.total_violation(constraint_tolerance)
@@ -1506,11 +1274,7 @@ def _crowding_values(
     ranks: np.ndarray,
     constraint_tolerance: float | None,
 ) -> FloatArray:
-    """Return the crowding value of each member for its rank.
-
-    The function computes the crowding distance of each feasible front, with the front members
-    in row order. An infeasible member gets its negative overall violation, so a smaller
-    violation is better within a dense violation rank.
+    """Return the crowding value of each member within its rank.
 
     Parameters
     ----------
@@ -1521,13 +1285,14 @@ def _crowding_values(
     ranks : np.ndarray
         Integer rank per row from :func:`_constrained_ranking`, shape (n_population,).
     constraint_tolerance : float | None
-        Feasibility tolerance for every column, or None to use the tolerance of each source.
+        Feasibility tolerance of every column, or None for the tolerance of each source.
 
     Returns
     -------
     FloatArray
-        Crowding distance of feasible rows (infinite at front boundaries), and the negative
-        overall violation of infeasible rows, shape (n_population,).
+        Crowding distance of each feasible row within its front (infinite at the front boundaries),
+        and the negative summed violation of each infeasible row, so that a smaller violation is
+        better within its rank. Shape (n_population,).
 
     Raises
     ------
@@ -1545,38 +1310,30 @@ def _crowding_values(
 
 
 def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
-    """Assign successive integer Pareto-front ranks to objective rows.
+    """Return the nondominated-sorting rank of each objective row, starting at zero.
 
-    The function uses finite validated objective rows and a nonnegative strict-improvement
-    tolerance. Rank zero holds the rows that no row dominates. Rank ``k`` holds the rows that
-    are nondominated once the ranks below ``k`` are removed. This rule is successive removal of
-    nondominated fronts (nondominated sorting).
-
-    The function first counts the dominators of every row. The rows with no dominator form
-    the first front. After each front, it subtracts from every unranked row the number of its
-    dominators in that front; the unranked rows whose count reaches zero form the next front.
-    Exact weak dominance makes the relation acyclic, so each step finds a front until every
-    row has a rank. The work is ``O(n**2 * m)`` comparisons for ``n`` rows and ``m``
-    objectives, in array passes per objective column and one Python step per front. The
-    pairwise comparisons run in blocks, so the storage stays bounded; the full quadratic
-    dominance graph is never stored.
+    The function counts the dominators of every row. The rows without a dominator form the first
+    front. After each front, it subtracts from every unranked row its dominators in that front; the
+    rows whose count reaches zero form the next front. The relation is acyclic, so each step finds a
+    front. The work is ``O(n**2 * m)`` comparisons for n rows and m objectives, in blocks, so the
+    full quadratic dominance graph is never stored.
 
     Parameters
     ----------
     objectives : FloatArray
-        Finite matrix with one design per row and one objective per column.
+        Finite objective rows, shape (n_rows, n_objectives).
     tolerance : float
-        Validated nonnegative margin for strict improvement in any objective.
+        Margin of a strict improvement, at least 0.
 
     Returns
     -------
     np.ndarray
-        Integer front ranks aligned with the original rows, starting at zero.
+        Integer rank of each row, shape (n_rows,).
 
     Raises
     ------
     FloatingPointError
-        Ranking fails to identify a removable front while rows remain unranked.
+        No front was found while rows remain unranked.
     """
     ranks = np.full(objectives.shape[0], -1, dtype=np.int64)
     # An overflow of ``value - tolerance`` to -inf correctly makes no strict improvement.
@@ -1598,35 +1355,27 @@ def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
 
 
 def _crowding_distance(objectives: FloatArray) -> FloatArray:
-    """Compute objective-space crowding for one nondominated front.
+    """Return the NSGA-II crowding distance of each row of one front.
 
-    The function uses the Non-dominated Sorting Genetic Algorithm II (NSGA-II) distance rule. It
-    gives boundary members infinite distance and sums normalized neighboring gaps for interior
-    members. It includes every positive resolved span, regardless of objective units. For at most
-    two members, every member gets infinite distance. Larger distance favors wider
-    objective-space coverage within the same rank.
-
-    The span is the plain difference of the largest and smallest column values. Two finite
-    objectives of opposite sign near the float64 limit give a span above the largest float, so
-    the subtraction overflows to infinity. The numeric-domain policy uses plain formulas and owned
-    errors outside ordinary engineering magnitudes. The function therefore raises an error instead
-    of rescaling the column.
+    Boundary rows get infinite distance. An interior row gets the sum over the objectives of the gap
+    between its two neighbors, divided by the span of the objective. A constant objective adds
+    nothing. For at most two rows, every row gets infinite distance.
 
     Parameters
     ----------
     objectives : FloatArray
-        Finite objective-row matrix for one nondominated front.
+        Finite objective rows of one front, shape (n_rows, n_objectives).
 
     Returns
     -------
     FloatArray
-        Dimensionless distances aligned with input rows. Boundary rows have
-        infinite distance. Constant columns contribute no interior distance.
+        Dimensionless distances, shape (n_rows,).
 
     Raises
     ------
     ValueError
-        The span of an objective column exceeds the float64 range.
+        The span of an objective column exceeds the float64 range. The function does not rescale the
+        column; the caller must rescale the objectives.
     """
     count, objective_count = objectives.shape
     if count <= 2:
@@ -1659,42 +1408,35 @@ def _update_archive(
     front_tolerance: float,
     archive_size_limit: int | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Merge new feasible observations into the nondominated archive.
+    """Merge the feasible new rows into the nondominated archive.
 
-    The function ignores infeasible new rows and removes duplicate design and objective pairs. It
-    keeps only nondominated rows under front_tolerance. If archive_size_limit is exceeded, it
-    retains the highest crowding distances with stable ordering. It returns the archive designs
-    and their aligned objectives.
-
-    The update is incremental. The archive rows are mutually nondominated, and whether one row
-    dominates another depends on these two rows only. An archive row can therefore lose its place
-    only to a new row, and only a pair with a new row needs a test: each archive row competes
-    with the new rows, and each new row competes with every row. The result equals a full
-    nondominance test of all rows, at ``O((n_archive + n_new) * n_new)`` pair comparisons instead
-    of ``O((n_archive + n_new)**2)``.
+    Duplicate (design, objective) pairs are removed. Only rows that no other row dominates stay. The
+    archive rows are mutually nondominated, and dominance between two rows depends only on these two
+    rows, so only the pairs with a new row need a test. The result equals a full test, at
+    ``O((n_archive + n_new) * n_new)`` pair comparisons instead of ``O((n_archive + n_new)**2)``.
 
     Parameters
     ----------
     archive_designs, archive_objectives : FloatArray
         Current archive, shapes (n_archive, n_variables) and (n_archive, n_objectives). The rows
-        must be mutually nondominated under ``front_tolerance``, as every earlier call with the
-        same tolerance leaves them.
+        must be mutually nondominated under ``front_tolerance``.
     new_designs, new_objectives : FloatArray
         New observations, shapes (n_new, n_variables) and (n_new, n_objectives).
     new_constraints : ConstraintValues
         Residuals of the new observations.
     constraint_tolerance : float | None
-        Feasibility tolerance for every column, or None to use the tolerance of each source.
+        Feasibility tolerance of every column, or None for the tolerance of each source.
     front_tolerance : float
-        Nonnegative strict-improvement margin of the dominance test.
+        Margin of a strict improvement in the dominance test, at least 0.
     archive_size_limit : int | None
-        Positive maximum archive size, or None for no limit.
+        Largest archive size, at least 1; the rows with the largest crowding distance stay, in
+        stable order. None for no limit.
 
     Returns
     -------
     tuple[FloatArray, FloatArray]
-        Archive designs and objectives. When no new row is feasible, these are the input
-        arrays; otherwise they are new copies with at most ``archive_size_limit`` rows.
+        Archive designs and objectives. Without a feasible new row, these are the input arrays;
+        otherwise they are new arrays.
     """
     feasible = new_constraints.feasible(constraint_tolerance)
     if not np.any(feasible):
@@ -1718,25 +1460,16 @@ def _update_archive(
 
 
 def _front_change(previous: FloatArray, current: FloatArray) -> float:
-    """Return the symmetric nearest-neighbor distance between two objective fronts.
+    """Return the Hausdorff distance between two archive objective sets, in raw objective units.
 
-    If shapes differ or the previous front is empty, the function returns positive infinity.
-    Otherwise, it takes the larger maximum nearest-neighbor Euclidean distance in the two
-    directions. It uses raw objective coordinates without crowding's per-objective
-    normalization.
-    This set-distance check detects archive changes without depending on row
-    ordering. This set distance is the Hausdorff distance.
-
-    Parameters
-    ----------
-    previous, current : FloatArray
-        Archive objective rows of successive generations, shape (n_archive, n_objectives).
+    The distance is the larger of the two largest nearest-neighbor Euclidean distances, one in each
+    direction, so it does not depend on the row order.
 
     Returns
     -------
     float
-        Nonnegative distance in objective units, or positive infinity when the archive size
-        changed or the previous archive is empty.
+        Distance at least 0, or positive infinity when the archive size changed or the previous
+        archive is empty.
     """
     if previous.shape != current.shape or previous.size == 0:
         return np.inf

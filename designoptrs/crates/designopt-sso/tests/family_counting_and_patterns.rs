@@ -26,12 +26,7 @@ fn counts(value: &Value) -> Vec<u128> {
         .collect()
 }
 
-/// The Bell result gives the DesignOptPy number, final Stirling row, and complete table.
-///
-/// Every case of `G057-stirling-table.json` (`n = 0..6`) matches exactly. `stirling_numbers` and
-/// `bell_number` return the row and the number of the same result. A Bell number above `u128` is an error.
-/// Regression: a missing table, a leading `S(n, 0)` zero in the row, a wrong `n = 0` convention, or a
-/// silently wrapped count.
+/// The Bell result gives the DesignOptPy number, final Stirling row, and table, and a count above `u128` is an error.
 #[test]
 fn bell_result_matches_reference_vectors() {
     let file = reference_vectors("G057-stirling-table.json");
@@ -64,11 +59,7 @@ fn bell_result_matches_reference_vectors() {
     ));
 }
 
-/// Both pattern orders give the DesignOptPy rows, with and without singletons.
-///
-/// Every case of `G058-commonality-pattern-order.json` (`n = 0..4`, both switches) matches exactly,
-/// for the lazy iterator and the collecting function.
-/// Regression: the order switch has no effect, or the unsorted order is not Boolean-product order.
+/// Both pattern orders give the DesignOptPy rows, with and without singletons, for the iterator and the collecting function.
 #[test]
 fn pattern_order_matches_reference_vectors() {
     let file = reference_vectors("G058-commonality-pattern-order.json");

@@ -19,12 +19,11 @@
 //!
 //! A plain run saves `Console Output.txt` and `component_sharing.svg` (the circles, the two bound boxes, and the
 //! verified group designs) into a new run folder `RESULTS/product_family_component_sharing/YYYY-MM-DD_HH-MM-SS` below
-//! the current folder, then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes
-//! no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder. Options:
-//! `--number-variants N` (1 to 5, default 3), `--evaluation-budget N` (explicit pattern checks of the validation and,
-//! separately, processed assignments of the optimization; default 8), and `--solver-iterations N` (iteration limit of
-//! native sequential quadratic programming in the score search and in each cost subproblem; default 5).
-//! `--help` lists them.
+//! the current folder, then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes no
+//! file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder. Options: `--number-variants N` (1
+//! to 5, default 3), `--evaluation-budget N` (explicit pattern checks of the validation and, separately, processed
+//! assignments of the optimization; default 8), and `--solver-iterations N` (iteration limit of sequential quadratic
+//! programming in the score search and in each cost subproblem; default 5). `--help` lists them.
 //!
 //! Printed product numbers are one-based ("product 1"). Arrays, pattern masks, and assignment group labels are
 //! zero-based, as the library returns them; mask `101` selects products 1 and 3.
@@ -58,7 +57,7 @@ use ndarray::{Array1, Array2, ArrayView1, Axis};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Domain message of `--number-variants`, the DesignOptPy message of `number_variants`.
+/// Domain message of `--number-variants`.
 const VARIANTS_MESSAGE: &str = "number_variants must be an integer from 1 through 5";
 /// Domain message of `--evaluation-budget`.
 const BUDGET_MESSAGE: &str = "evaluation_budget must be a nonnegative integer";
@@ -73,7 +72,7 @@ struct Arguments {
     number_variants: usize,
     /// Explicit pattern checks of the validation, and processed assignments of the optimization.
     evaluation_budget: usize,
-    /// Positive iteration limit of the native sequential quadratic programming solves.
+    /// Positive iteration limit of the sequential quadratic programming solves.
     solver_iterations: usize,
     run: RunOptions,
 }
@@ -145,7 +144,7 @@ fn point(values: ArrayView1<'_, f64>) -> String {
     format!("({})", coordinates.join(", "))
 }
 
-/// Return the native sequential quadratic programming controls with `iterations` iterations.
+/// Return the sequential quadratic programming controls with `iterations` iterations.
 /// The method is named explicitly, because the `Default` of `ContinuousSearchOptions` is differential evolution.
 fn solver(iterations: usize) -> ContinuousSearchOptions {
     ContinuousSearchOptions {
@@ -226,7 +225,7 @@ fn main() -> Result<()> {
     let budget = arguments.evaluation_budget;
     let iterations = arguments.solver_iterations;
     let mut run = arguments.run;
-    // The DesignOptPy counterpart displays INFO records, so library INFO records appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let regions = circle_regions(count)?;
@@ -273,7 +272,7 @@ fn main() -> Result<()> {
         point(inclusive.upper().view())
     );
 
-    // Step 2: validate the commonality patterns from the singletons upward. The native search draws no random
+    // Step 2: validate the commonality patterns from the singletons upward. The search draws no random
     // number; the seeded generator only satisfies the signature.
     let mut rng = ChaCha8Rng::seed_from_u64(4);
     let commonality = validate_component_commonality(

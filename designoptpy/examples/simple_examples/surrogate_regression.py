@@ -3,10 +3,40 @@
 
 """Compare polynomial and Gaussian-process regression on one response.
 
-Both approximations learn the same observations and are checked at withheld interval midpoints.
+Both surrogates learn the same observations of the oscillatory quadratic
+``x**2 + 0.1 * sin(8 * x)`` at evenly spaced designs in ``[-1, 1]``. The validation designs are
+the midpoints between adjacent training designs, so the validation uses points absent from
+training. A polynomial model fits coefficients of the variables raised to integer powers. A
+Gaussian process predicts from the covariance between observed and queried designs. Its length
+scale sets how far apart two designs can be and still have correlated responses.
 
-A Gaussian process models unknown responses through covariance between observed and queried designs.
-A polynomial model combines variables raised to integer powers.
+The default Gaussian-process fit has two stages. First, it compares five kernel families and four
+trend (mean-basis) families by 5-fold cross-validation and keeps the pair with the smallest
+held-out error. Second, it fits the continuous settings of that pair by maximizing the marginal
+likelihood of the data. The marginal likelihood can have several local optima; the
+``optimizer_starts`` option adds starting points at extra cost. This lesson fixes one pair
+instead: the squared-exponential kernel and the constant trend (``kernel_candidates=None`` and
+``basis_candidates=None``). Only the second stage runs, so the lesson makes one fit instead of
+101. The reason is the small sample. Four folds withhold two of the nine designs each and
+the fifth withholds one, which leaves gaps of 0.5 in an oscillation with a period of about
+0.79. The held-out error then favors the quadratic trend, and the final fit treats the
+oscillation as noise: its validation root-mean-square error (RMSE) is about 0.073, close to
+the polynomial. The fixed pair follows the oscillation, with an RMSE of about 0.009. To see the
+default selection, pass ``gaussian_model=GaussianProcessSurrogate()``; ``selected_kernel`` and
+``selected_basis`` report the chosen families.
+
+A call of :func:`run`, and also direct execution, prints the validation RMSE of both models,
+the reference RMSE of a constant prediction, and the fitted Gaussian-process settings. The RMSE
+is ``sqrt(mean((prediction - truth) ** 2))``, in the units of the response. The constant
+prediction of the training mean ignores the design. Its RMSE, about 0.31 here, is the reference
+that a useful surrogate must clearly beat. The run then draws one figure with two panels. The
+upper panel shows the Gaussian-process prediction with its band of two standard deviations and
+the training points (the library view ``plot_surrogate_sections``), the polynomial prediction,
+and the true response. The lower panel shows each prediction minus the true response, so the
+small Gaussian-process errors are visible, with the band of two predicted standard deviations
+around zero. The run records the console output and the figure in a new
+``RESULTS/surrogate_regression/<timestamp>`` folder below the current folder. The script option
+``--no-save`` writes no file, and ``--no-show`` opens no figure window.
 
 Read tutorials 01 and 02 first. Tutorial 03 continues with surrogate models: it trains a
 surrogate of a three-variable distance by two-stage active learning and checks its labels.
@@ -54,17 +84,11 @@ def run(
     show_figures: bool = True,
     keep_figures: bool = False,
 ) -> dict[str, float]:
-    """Return prediction errors for polynomial and Gaussian-process models.
+    """Fit both surrogates to :func:`true_response`, print and return their validation errors.
 
-    The function fits both to the same oscillatory quadratic, :func:`true_response`.
-    It checks them on withheld interval midpoints, so validation uses points absent from
-    training.
-    The function prints the errors and the fitted Gaussian-process settings. It then draws
-    one figure with two panels. The upper panel shows the Gaussian-process prediction with its
-    band of two standard deviations and the training points (the library view
-    ``plot_surrogate_sections``), the polynomial prediction, and the true response. The lower
-    panel shows each prediction minus the true response, so the small Gaussian-process errors
-    are visible, with the band of two predicted standard deviations around zero.
+    The function draws the figure that the module docstring describes. With
+    ``results_folder=None`` and both figure options false, it draws no figure. A figure that
+    fails to draw or save is closed before the error propagates.
 
     Parameters
     ----------
@@ -73,16 +97,16 @@ def run(
         The validation grid has one midpoint between each adjacent training pair.
     polynomial_degree : int, default=4
         Nonnegative maximum total degree of the fitted polynomial.
-    gaussian_model : GaussianProcessSurrogate, optional
-        Gaussian-process settings to fit. The supplied object is fitted in place.
-        Omitted fixes the squared-exponential kernel and constant trend.
-        Passing ``GaussianProcessSurrogate()`` enables the full family search.
+    gaussian_model : GaussianProcessSurrogate or None, default=None
+        Gaussian-process settings to fit. The supplied object is fitted in place. None
+        fixes the squared-exponential kernel and the constant trend.
+        ``GaussianProcessSurrogate()`` selects the full family search.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped run folder,
         ``<results_folder>/surrogate_regression/<timestamp>``. A relative path starts
         at the current folder. The run folder holds ``Console Output.txt``, a copy of the
         console output, and the figure as ``figure.png``, a Portable Network Graphics (PNG)
-        file. None writes no file. Source files are never copied.
+        file. None writes no file.
     show_figures : bool, default=True
         Show the figure in a window after the run folder closes. Without ``keep_figures``,
         the call waits until the user closes the window, and then closes the figure.
@@ -108,33 +132,6 @@ def run(
     ValueError
         If number_training_samples is not an integer of at least two. The check runs before
         the run folder is created, so an invalid count writes no file.
-
-    Notes
-    -----
-    A Gaussian process predicts from covariance between designs. A polynomial model fits
-    coefficients of variable powers.
-    The RMSE is ``sqrt(mean((prediction - truth) ** 2))``: the square root of the mean
-    squared prediction error, in the units of the response.
-    The constant prediction of the training mean ignores the design. Its RMSE, about 0.31
-    here, is the reference that a useful surrogate must clearly beat.
-    The default Gaussian-process fit has two stages. First, it compares five kernel
-    families and four trend (mean-basis) families by 5-fold cross-validation and keeps
-    the pair with the smallest held-out error. Second, it fits the continuous settings of
-    that pair by maximizing the marginal likelihood of the data.
-    This lesson fixes one pair instead: the squared-exponential kernel and the constant
-    trend (``kernel_candidates=None`` and ``basis_candidates=None``). Only the second stage
-    runs, so the lesson makes one fit instead of 101. The reason is the small sample.
-    Each fold withholds two of the nine designs, which leaves gaps of 0.5 in an oscillation
-    with a period of about 0.79. The held-out error then favors the quadratic trend, and
-    the final fit treats the oscillation as noise: its validation RMSE is about 0.073,
-    close to the polynomial. The fixed pair follows the oscillation, with an RMSE of about
-    0.009. To see the default selection, remove the two arguments; ``selected_kernel`` and
-    ``selected_basis`` report the chosen families.
-    The length scale sets how far apart two designs can be and still have correlated
-    responses. The marginal likelihood can have several local optima; the
-    ``optimizer_starts`` option adds starting points at extra cost.
-    With ``results_folder=None`` and both figure options false, no figure is drawn.
-    A figure that fails to draw or save is closed before the error propagates.
     """
     if (
         isinstance(number_training_samples, bool)

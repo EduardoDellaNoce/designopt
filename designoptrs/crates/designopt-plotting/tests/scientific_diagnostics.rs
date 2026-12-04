@@ -19,16 +19,7 @@ fn check_xml(plot: &SvgPlot) {
     }
 }
 
-/// Marching tetrahedra keep the crossing coordinates and the triangle count of a near-level field.
-///
-/// Fixture: one voxel with the axes `[0, 1]`, level 0, and the values in `[z, y, x]` order (x
-/// fastest) -1e-20, 1, 1, -1e-20, -1e-20, -1e-20, -1e-20, -1e-20: six corners just below the level
-/// and two above. Expected: three triangles, and the extraction succeeds with
-/// `max_primitives = 3`.
-///
-/// Regression: crossings computed from the other end of their edges, which round differently at
-/// extreme fractions; that gave four triangles here, so the limit of three turned a success into
-/// an input error (a changed result signal).
+/// Marching tetrahedra keep the crossing coordinates and triangle count of a near-level field.
 #[test]
 fn near_level_isosurface_keeps_its_triangle_count() {
     let values = Array3::from_shape_vec(
@@ -36,6 +27,8 @@ fn near_level_isosurface_keeps_its_triangle_count() {
         vec![-1e-20, 1.0, 1.0, -1e-20, -1e-20, -1e-20, -1e-20, -1e-20],
     )
     .unwrap();
+    // Six corners lie just below the level and two above, which gives three triangles.
+    // Crossings computed from the far edge end gave four, so the limit of three failed.
     let axis = [0.0, 1.0];
     let limits = FieldLimits {
         max_primitives: 3,
@@ -144,14 +137,7 @@ fn data_clip(svg: &str) -> (f64, f64, f64, f64) {
     (value("x"), value("y"), value("width"), value("height"))
 }
 
-/// `equal_aspect: Some(true)` gives `diagnostic_svg` one screen scale on both axes, and `None`
-/// keeps the figure of `Some(false)`.
-///
-/// Fixture: one line from (0, 0) to (16, 14) with explicit limits `[0, 16]` and `[0, 14]`. With
-/// one scale, the data clip rectangle has the ratio 16 / 14 within 1 % (the margins settle over the
-/// layout passes, so a few pixels may differ). With `None`, the SVG text equals that of `Some(false)`.
-/// Regression: the option ignored by `diagnostic_svg` (an input without effect, which stretches
-/// ellipses), or `None` changing current figures.
+/// `equal_aspect: Some(true)` gives one screen scale, and `None` keeps the figure of `Some(false)`.
 #[test]
 fn diagnostic_equal_aspect_option_sets_one_screen_scale() {
     let series = [Series2d {
@@ -168,6 +154,7 @@ fn diagnostic_equal_aspect_option_sets_one_screen_scale() {
         ..PlotOptions::default()
     };
     let one_scale = diagnostic_svg(&series, &[], &[], &options(Some(true))).unwrap();
+    // The margins settle over the layout passes, so the ratio holds within 1 %, not exactly.
     let (_, _, width, height) = data_clip(&one_scale.svg);
     assert!(
         ((width / height) / (16.0 / 14.0) - 1.0).abs() <= 0.01,

@@ -14,15 +14,6 @@ about the x, y, and z axes, applied as ``Rz @ Ry @ Rx``; its box is
 ``[-3, 7] x [-3, 5] x [-3, 9]``. Both shapes lie completely inside their boxes. One random
 generator draws the two-dimensional samples first and the three-dimensional samples second.
 
-A call of :func:`run`, and also direct execution, prints for each shape the inside count,
-the sampled inside fraction, and the expected fraction with its formula. It records this
-console output in a new ``RESULTS/ellipse_classification/<timestamp>`` folder below the
-current folder and saves two figures, ``ellipse_2d.png`` and ``ellipsoid_3d.png``: the shape
-boundaries with the inside and outside samples. Then it shows the figures and waits until
-their windows close. ``results_folder=None``, or the script option ``--no-save``, writes no
-file. ``show_figures=False``, or ``--no-show``, shows no window. ``keep_figures=True`` keeps
-the figures open after the call for interactive inspection.
-
 Theory: subtract the center from a sample, rotate the difference into the local axes of the
 shape, divide each local coordinate by its semi-axis, and sum the squares. This sum is the
 normalized squared radius. It equals one on the boundary, so a sample with a value of at
@@ -32,6 +23,17 @@ ellipse and ``(4/3) * pi * 4 * 3 * 5 / 960`` for the ellipsoid. A Latin hypercub
 sample in each of ``number_samples`` equal intervals of every coordinate (a stratum), so its
 fraction estimates the ratio with stratified samples. Finite samples illustrate the boundary
 equation; they do not certify the boundary or the coverage of the shape.
+
+A call of :func:`run`, and also direct execution, prints for each shape the inside count,
+the sampled inside fraction, and the expected fraction with its formula. With the default
+seed, the sampled fractions are 0.472 (ellipse) and 0.258 (ellipsoid), against the exact
+ratios 0.4712389 and 0.2617994. The call records this console output in a new
+``RESULTS/ellipse_classification/<timestamp>`` folder below the current folder and saves two
+figures, ``ellipse_2d.png`` and ``ellipsoid_3d.png``: the shape boundaries with the inside
+samples (green circles) and the outside samples (red crosses). Then it shows the figures and
+waits until their windows close. ``results_folder=None``, or the script option ``--no-save``,
+writes no file. ``show_figures=False``, or ``--no-show``, shows no window.
+``keep_figures=True`` keeps the figures open after the call for interactive inspection.
 """
 
 from __future__ import annotations
@@ -158,9 +160,7 @@ def run(
 
     Notes
     -----
-    With the default seed, the sampled fractions are 0.472 (ellipse) and 0.258
-    (ellipsoid), against the exact ratios 0.4712389 and 0.2617994. A figure that fails to
-    draw or save is closed before the error propagates.
+    A figure that fails to draw or save is closed before the error propagates.
     """
     number_samples = validate_integer(number_samples, "number_samples", minimum=1)
     for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
@@ -249,24 +249,7 @@ def run(
 
 
 def _print_fraction(name: str, inside: BoolArray, expected: float, formula: str) -> None:
-    """Print the inside count, the sampled inside fraction, and the expected fraction.
-
-    Parameters
-    ----------
-    name : str
-        Printed shape name.
-    inside : numpy.ndarray of bool
-        Inside label of each sample.
-    expected : float
-        Exact measure ratio of the shape to its box, in ``(0, 1]``.
-    formula : str
-        Printed formula of ``expected``.
-
-    Returns
-    -------
-    None
-        The function prints one line.
-    """
+    """Print the inside count, the sampled inside fraction, and the expected fraction."""
     count = int(np.count_nonzero(inside))
     print(
         f"{name}: {count} of {inside.size} samples inside, sampled fraction "
@@ -276,25 +259,7 @@ def _print_fraction(name: str, inside: BoolArray, expected: float, formula: str)
 
 
 def _draw_ellipse(axes: Axes, classification: EllipseClassification) -> None:
-    """Draw the ellipse boundary and the classified two-dimensional samples.
-
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Empty destination axes, created inside the figure style.
-    classification : EllipseClassification
-        Result whose two-dimensional samples and labels are drawn.
-
-    Returns
-    -------
-    None
-        The function adds the artists, labels, legend, and title to ``axes``.
-
-    Notes
-    -----
-    Green circles mark inside samples and red crosses outside samples, so the classes stay
-    apart also without color.
-    """
+    """Draw the ellipse boundary and the classified two-dimensional samples on ``axes``."""
     from designoptpy.core.plotting.geometry import plot_ellipse_2d
     from designoptpy.core.plotting.style import item_color
 
@@ -321,22 +286,8 @@ def _draw_ellipse(axes: Axes, classification: EllipseClassification) -> None:
 
 
 def _draw_ellipsoid(axes: Axes3D, classification: EllipseClassification) -> None:
-    """Draw the ellipsoid surface and the classified three-dimensional samples.
+    """Draw the ellipsoid surface and the classified three-dimensional samples on ``axes``.
 
-    Parameters
-    ----------
-    axes : mpl_toolkits.mplot3d.axes3d.Axes3D
-        Empty destination 3-D axes, created inside the figure style.
-    classification : EllipseClassification
-        Result whose three-dimensional samples and labels are drawn.
-
-    Returns
-    -------
-    None
-        The function adds the surface, the samples, labels, legend, and title to ``axes``.
-
-    Notes
-    -----
     The surface faces are nearly transparent and its edges thin, so inside samples stay
     visible through the surface.
     """
@@ -368,19 +319,8 @@ def _draw_ellipsoid(axes: Axes3D, classification: EllipseClassification) -> None
 def _draw_samples(axes: Axes | Axes3D, samples: FloatArray, inside: BoolArray) -> None:
     """Draw inside samples as green circles and outside samples as red crosses.
 
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes or mpl_toolkits.mplot3d.axes3d.Axes3D
-        Destination axes; the sample width selects two or three coordinates.
-    samples : numpy.ndarray of shape (n_samples, 2) or (n_samples, 3)
-        Sample rows.
-    inside : numpy.ndarray of bool, shape (n_samples,)
-        Inside label of each row.
-
-    Returns
-    -------
-    None
-        The function adds two line artists, labeled with their counts.
+    The two marker shapes keep the classes apart also without color. The legend labels hold
+    the counts.
     """
     from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR
 

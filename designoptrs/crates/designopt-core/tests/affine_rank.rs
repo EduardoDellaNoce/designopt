@@ -21,12 +21,7 @@ fn points(case: &Value) -> Array2<f64> {
     Array2::from_shape_fn((shape[0], shape[1]), |(i, j)| rows[i][j].as_f64().unwrap())
 }
 
-/// `compute_affine_rank` returns the rank of every DesignOptPy reference case exactly, and None for the
-/// unavailable cases (an overflowing length, an overflowing offset, and an infinite singular value of finite
-/// offsets). The comparison is exact, as the file description states.
-///
-/// Regression: a rank that ignores overflow, counts rounding-level directions, or reports an unavailable rank
-/// as zero.
+/// `compute_affine_rank` matches every DesignOptPy reference rank exactly and gives None for an unavailable rank.
 #[test]
 fn affine_rank_matches_designoptpy_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -52,8 +47,6 @@ fn affine_rank_matches_designoptpy_reference_vectors() {
 }
 
 /// `compute_affine_rank` rejects a matrix without columns and a matrix with a NaN or an infinite entry.
-///
-/// Regression: a nonfinite point accepted as an unavailable rank, or a matrix without coordinates given rank 0.
 #[test]
 fn affine_rank_rejects_nonfinite_points() {
     for invalid in [

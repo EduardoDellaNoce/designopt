@@ -1,4 +1,4 @@
-//! Line-search trial progress view of one retained line search.
+//! Line-search trial progress view.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,11 +16,13 @@ use std::fmt::Write;
 /// One trial of a line search.
 #[derive(Clone, Debug)]
 pub struct LineSearchTrial<'a> {
-    /// Trial multiplier; nonfinite values omit and count the trial.
+    /// Trial multiplier of the search direction; a nonfinite value omits the trial and counts it
+    /// as skipped.
     pub step_size: f64,
-    /// Observed scalar, or `None` when the proposal was not evaluated.
+    /// Observed scalar of the search at this step, or `None` when the trial was not evaluated.
     pub objective_value: Option<f64>,
-    /// Saved phase name, for example `LineSearchPhase::as_str()` of `designopt-point`.
+    /// Saved phase name, for example `LineSearchPhase::as_str()` of `designopt-point`. It selects
+    /// the marker; see [`line_search_progress_svg`].
     pub phase: &'a str,
 }
 
@@ -64,7 +66,8 @@ impl LineSearchSelection {
         }
     }
 
-    /// Return the selection kind that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
+    /// Return the selection kind that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["accepted", "criterion-unmet", "no-motion-fallback"]) {
             Some("accepted") => Some(Self::Accepted),
@@ -141,13 +144,15 @@ impl LineSearchTrace<'_> {
     }
 
     /// Return the step sizes of a reference curve: `discretization` equally spaced values from 0 to
-    /// the maximum step (the largest of the finite trial steps, the returned step, and zero), as
-    /// NumPy `linspace(0, maximum_step, discretization)`.
+    /// the maximum step (the largest of the finite trial steps, the returned step, and zero).
     ///
     /// The caller evaluates its objective at `starting_point + step * search_direction` for each
     /// value and passes the values as `curve` to [`line_search_progress_svg`].
     ///
-    /// Errors: an input error when `discretization < 2` or `search_step_size` is not finite.
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when
+    /// `discretization < 2` or `search_step_size` is not finite.
     pub fn curve_step_sizes(&self, discretization: usize) -> Result<Vec<f64>> {
         if discretization < 2 {
             return Err(invalid("curve discretization must be at least 2"));
@@ -159,8 +164,8 @@ impl LineSearchTrace<'_> {
     }
 }
 
-/// Return `count >= 2` values from 0 to `end` with the NumPy `linspace` rounding: value `i` is
-/// `i * (end / (count - 1))`, and the last value is `end` exactly.
+/// Return `count >= 2` values from 0 to `end`: value `i` is `i * (end / (count - 1))`, and the last
+/// value is `end` exactly.
 fn linspace(end: f64, count: usize) -> Vec<f64> {
     let step = end / (count - 1) as f64;
     let mut values: Vec<f64> = (0..count).map(|i| i as f64 * step).collect();
@@ -170,7 +175,7 @@ fn linspace(end: f64, count: usize) -> Vec<f64> {
 
 /// Return the phase category of a saved phase name: case-folded names that start with `bracket`
 /// are `bracketing`; `backtracking` or `armijo`, `backtracking`; `section`, `sectioning`; other
-/// names keep their spelling with `_` replaced by a space (DesignOptPy rule).
+/// names keep their spelling with `_` replaced by a space.
 pub(crate) fn phase_category(phase: &str) -> String {
     let folded = phase.to_lowercase();
     if folded.starts_with("bracket") {
@@ -195,49 +200,58 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
     }
 }
 
-/// Draw the trials of one retained line search: step size against objective value, with the
-/// selected step and an optional reference curve.
+/// Draw the trials of one line search: step size against objective, with the selected step.
 ///
-/// Inputs: `trace` holds at least one trial, the returned and the design step (finite), the
-/// completion flag, and the record objective. `curve`, when given, holds at least two objective
-/// values along the search direction at the steps `trace.curve_step_sizes(curve.len())`, evaluated
-/// by the caller (DesignOptPy samples 100). `frame: None` draws the static view; `frame: Some(j)`
-/// draws animation frame `j < trials.len()`. `plot.width` and `plot.height` are the size of the
-/// panel, `plot.max_points` bounds the records, and a nonempty `plot.title` sets the figure title.
-/// `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
-/// `plot.equal_aspect` are not used, because the view names and limits its own panel.
+/// Backtracking tests sufficient decrease and sectioning refines an interval; neither phase implies
+/// that a trial was accepted. The selected step and its kind come from
+/// [`LineSearchTrace::selection`]. A rejected search leaves the design unchanged, so the view marks
+/// it in red, the color of rejection.
 ///
-/// Output: one panel with the horizontal axis "step size α" from 0 to the maximum step and the
-/// vertical axis "objective". Each trial is a marker of its phase category, legend "{phase}
-/// trial": bracketing cyan circles, sectioning yellow squares, backtracking purple downward
-/// triangles, other phases (`quadratic interpolation`, `zero length`, or a custom label with `_`
-/// as a space) grey diamonds. A faint dotted vertical guide marks every trial step ("trial step
-/// size"). The selected trial leaves its phase group: an accepted step is a large green filled
-/// circle with a green dashed reference line "accepted step, {α}"; a step selected with its
-/// criterion unmet is a large open green circle with a grey reference "selected step, {α}"; a
-/// no-motion fallback is a red cross with a grey reference "selected no-motion step, {α}". Without
-/// a matching trial, the selection marker sits at the selected step and the record objective. The
-/// blue curve is "objective along the search direction". The legend title is "iteration {k}: {n}
-/// trials". Frame `j` reveals trials `0..=j` and their guides, rings the newest trial when finite
-/// ("current trial"), and titles the legend "iteration {k}, trial {j+1} of {n}: {phase}" with the
-/// saved phase name of trial `j`; the reference line is drawn in every frame and its legend entry
-/// reads "(end result)"; the selection marker appears when its trial is revealed, or in the last
-/// frame without a matching trial, and its legend entry reads "(at end)". Animate a trace with the
-/// slider label "trial".
+/// `curve`, when given, holds at least two objective values that the caller evaluated at the steps
+/// of [`LineSearchTrace::curve_step_sizes`]. `frame: None` draws the static view; `frame: Some(j)`
+/// draws trial `j`, and an animation of a trace uses the slider label "trial". `plot.width` and
+/// `plot.height` set the panel size, `plot.max_points` bounds the drawn records, and a nonempty
+/// `plot.title` sets the figure title. The view names and limits its own axes, so the axis labels
+/// and limits, `color_label`, and `equal_aspect` of `plot` have no effect. The
+/// [crate docs](crate) state the rules that all progress views share.
 ///
-/// Counts: `plotted` counts the revealed trials with a finite step and a finite objective, the
-/// shown selection marker without a matching trial, and the finite curve values. `skipped` counts
-/// revealed trials with a nonfinite step (no guide), trials without an available or finite
-/// objective (their guide stays), and nonfinite curve values, which break the curve.
+/// # Panel
 ///
-/// Errors (`InvalidInput`): "line-search trace needs at least one trial", a nonfinite returned or
-/// design step, "curve needs at least two values", a phase name that is not bounded valid XML
-/// text, a frame outside the trials, more records than `plot.max_points`, and the errors of
-/// `plot.validate()`.
+/// The axes are "step size α", from 0 to the maximum step, and "objective". Each trial is a
+/// marker of its phase category, with the legend "{phase} trial": bracketing cyan circles,
+/// sectioning yellow squares, backtracking purple downward triangles, and other phases grey
+/// diamonds. A faint dotted vertical guide marks each trial step ("trial step size"). The selected
+/// trial leaves its phase group:
+/// - [`LineSearchSelection::Accepted`]: a large green filled circle and a green dashed line
+///   "accepted step, {α}";
+/// - [`LineSearchSelection::CriterionUnmet`]: a large open green circle and a grey line "selected
+///   step, {α}";
+/// - [`LineSearchSelection::NoMotionFallback`]: a red cross and a grey line "selected no-motion
+///   step, {α}".
 ///
-/// Theory: backtracking tests sufficient decrease; sectioning refines an interval; neither phase
-/// implies that a trial was accepted. A rejected search leaves the design unchanged, so the view
-/// marks it as a fallback with red, the color of rejection.
+/// Without a matching trial, the selection marker sits at the selected step and the record
+/// objective. The blue curve is "objective along the search direction". The legend title is
+/// "iteration {k}: {n} trials". Frame `j` reveals trials `0..=j`, rings the newest finite trial
+/// ("current trial"), and titles the legend "iteration {k}, trial {j+1} of {n}: {phase}". Every
+/// frame draws the reference line, marked "(end result)". The selection marker appears with its
+/// trial, or in the last frame without a matching trial, marked "(at end)".
+///
+/// # Counts
+///
+/// `plotted` counts the revealed trials with a finite step and objective, a selection marker
+/// without a matching trial, and the finite curve values. `skipped` counts revealed trials with a
+/// nonfinite step (no guide), trials without a finite objective (their guide stays), and nonfinite
+/// curve values, which break the curve.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when:
+/// - the trace has no trial, or `search_step_size` or `design_step_size` is not finite;
+/// - `curve` has fewer than two values;
+/// - a phase name is too long or holds characters that XML forbids;
+/// - `frame` is not below the trial count;
+/// - the drawn records exceed `plot.max_points`;
+/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
 pub fn line_search_progress_svg(
     trace: &LineSearchTrace<'_>,
     curve: Option<&[f64]>,

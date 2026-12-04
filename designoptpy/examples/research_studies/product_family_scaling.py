@@ -7,7 +7,8 @@ Terms. A product family has ``n`` product variants. They can share component val
 assignment scheme assigns each variant to one sharing group; the variants of one group share one
 component value. A scheme is therefore a set partition of the ``n`` variants. A commonality
 pattern (partial-commonality pattern) is one Boolean row of length ``n``; a true entry selects a
-variant of one sharing group. A pattern is valid when its variants can share one value.
+variant of one sharing group. A pattern is valid when its variants can share one value. A
+restricted assignment scheme is a scheme whose every group equals a valid pattern.
 
 What a call does. :func:`run` counts, for ``n = 1 ... maximum_variants``:
 
@@ -15,8 +16,7 @@ What a call does. :func:`run` counts, for ``n = 1 ... maximum_variants``:
    matrix with one row per scheme and one 8-byte number per variant;
 2. the ``2**n - 1`` nonempty commonality patterns;
 3. for each run, random validity labels of the patterns
-   (:func:`random_valid_commonality_patterns`) and the number of restricted assignment schemes:
-   the schemes whose every group equals a valid pattern.
+   (:func:`random_valid_commonality_patterns`) and the number of restricted assignment schemes.
 
 It skips the enumeration of an ``n`` whose Bell number is above ``maximum_assignments`` or
 whose pattern count is above ``maximum_patterns``. It prints one table row per ``n`` as the work
@@ -24,11 +24,9 @@ occurs and draws the counts on a logarithmic axis (:func:`plot_assignment_scalin
 
 By default, a call records the study in a new ``RESULTS/product_family_scaling/<timestamp>``
 folder below the current folder: ``Console Output.txt``, a copy of the console output, the figure
-``assignment_scaling.png``, and ``Results.json``, the settings and every count. The file is
-replaced after each enumerated ``n`` (a checkpoint with ``complete`` false) and written a last
-time with ``complete`` true. After the run folder closes, the call shows the figure.
-``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
-``keep_figures=True`` keeps the figure open after the call.
+``assignment_scaling.png``, and ``Results.json``, the settings and every count. After the run
+folder closes, the call shows the figure. :func:`run` lists the options that write no file, open
+no window, or keep the figure.
 
 Theory.
 
@@ -37,11 +35,10 @@ Theory.
    ``B(n) = S(n, 1) + ... + S(n, n)``. It grows faster than any exponential ``c**n``: ``B(6) =
    203``, ``B(9) = 21147``, and ``B(15) = 1382958545``. Complete enumeration of all schemes is
    therefore possible only for small families.
-2. Restricted enumeration. ``designoptpy.sso.family.restricted_assignment_schemes`` builds
-   group labels variant by variant (depth-first search) and drops a partial scheme as soon as one
-   of its groups cannot grow into an allowed pattern. At a finished scheme, every group must equal
-   an allowed pattern exactly. The search therefore visits only schemes that can still succeed,
-   which removes most partitions when few patterns are allowed.
+2. Restricted enumeration. ``designoptpy.sso.family.restricted_assignment_schemes`` prunes a
+   partial scheme as soon as one of its groups cannot grow into an allowed pattern (the module
+   docstring of ``designoptpy.sso.family.assignments`` describes this pruned depth-first
+   search). It removes most partitions when few patterns are allowed.
 3. Validity model. The study uses a random validity model, not a physical feasibility check. A
    group of variants that cannot share one value cannot be part of a larger sharing group either
    (the subset condition of shared-component feasibility). The labels respect this condition:
@@ -123,20 +120,12 @@ class RandomPatternValidity(ImmutableArrayRecord):
 
     @property
     def number_of_draws(self) -> int:
-        """Return the number of random draws of the labeling.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Nonnegative number of drawn patterns, ``int(drawn.sum())``.
-        """
+        """Return the number of drawn patterns, a nonnegative integer."""
         return int(np.count_nonzero(self.drawn))
 
 
 def _checked_probability(value: object, name: str) -> float:
-    """Return a probability in ``[0, 1]`` as a float, or raise the documented error.
+    """Return a probability in ``[0, 1]`` as a float.
 
     Parameters
     ----------
@@ -196,11 +185,14 @@ def random_valid_commonality_patterns(
         Acceptance probability of one draw, a finite number in ``[0, 1]``. Zero rejects every
         drawn row and one accepts every drawn row.
     skip_failed_supersets : bool, default=True
-        Reject a superset of a failed row without a draw. ``False`` draws every row that
-        selects two or more variants, independently of the other rows.
+        Reject a superset of a failed row without a draw (the subset condition in the module
+        docstring). ``False`` draws every row that selects two or more variants, independently
+        of the other rows, so the accepted fraction among the drawn rows is close to
+        ``probability``.
     rng : numpy.random.Generator, int, or None, default=None
         Source of the draws, converted once with ``numpy.random.default_rng``. A Generator is
-        used directly and advances by one float per drawn row. None uses fresh entropy.
+        used directly and advances by one float per drawn row, in the processing order. The
+        same seed and the same input give the same labels. None uses fresh entropy.
 
     Returns
     -------
@@ -218,18 +210,9 @@ def random_valid_commonality_patterns(
 
     Notes
     -----
-    Subset condition: a group of variants that cannot share one component value cannot be part
-    of a larger group that shares one. Labeling smaller rows first lets a failed row reject
-    every row that contains it. The accepted fraction is therefore below ``probability``; the
-    ``drawn`` and ``pruned`` flags show why. With ``skip_failed_supersets=False``, every
-    multi-variant row is drawn independently, and the accepted fraction among the drawn rows is
-    close to ``probability``.
-
-    The draws consume the generator in the processing order, one float per drawn row, so the
-    same seed and the same input give the same labels. Because ``u`` lies in ``[0, 1)``, the
-    test ``u < probability`` accepts one draw with the probability ``probability`` exactly,
-    also at 0 and 1. The superset tests cost ``O(n_patterns * n_failed * n_variants)``
-    operations.
+    Because ``u`` lies in ``[0, 1)``, the test ``u < probability`` accepts one draw with the
+    probability ``probability`` exactly, also at 0 and 1. The superset tests cost
+    ``O(n_patterns * n_failed * n_variants)`` operations.
     """
     matrix = np.asarray(patterns)
     numeric = np.issubdtype(matrix.dtype, np.number) and not np.iscomplexobj(matrix)
@@ -295,7 +278,7 @@ class ProductFamilyScalingResult(ImmutableArrayRecord):
     Attributes
     ----------
     settings : ProductFamilyScalingSettings
-        Every study keyword after the defaults (see :class:`ProductFamilyScalingSettings`).
+        Every study keyword after the defaults.
     variants : IntArray, shape (k,)
         Variant counts ``1 ... maximum_variants``.
     bell_counts : tuple of int
@@ -339,14 +322,9 @@ class ProductFamilyScalingResult(ImmutableArrayRecord):
 
     @property
     def mean_restricted_counts(self) -> FloatArray:
-        """Return the mean restricted scheme count over the runs of each variant count.
+        """Return the mean restricted scheme count of each variant count, shape ``(k,)``.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        FloatArray, shape (k,)
-            Mean over the runs; NaN where the enumeration was skipped.
+        NaN marks a variant count whose enumeration was skipped.
         """
         return np.array(
             [
@@ -357,19 +335,7 @@ class ProductFamilyScalingResult(ImmutableArrayRecord):
 
 
 def _float_or_nan(value: int) -> float:
-    """Return an integer as a float64 number, or NaN above the float64 range.
-
-    Parameters
-    ----------
-    value : int
-        Nonnegative integer of any size.
-
-    Returns
-    -------
-    float
-        ``float(value)``, or NaN when ``value`` exceeds the largest float64 number (about
-        1.8e308).
-    """
+    """Return a nonnegative integer as a float64 number, or NaN above the float64 range."""
     try:
         return float(value)
     except OverflowError:
@@ -404,9 +370,8 @@ def plot_assignment_scaling(result: ProductFamilyScalingResult) -> Figure:
     Notes
     -----
     The two lines have no good or bad meaning, so they use item colors. Each line has its own
-    line style and marker, so the lines stay apart in grayscale print. The x ticks are integers
-    (``MaxNLocator(integer=True)``: every integer for a small family, at most 11 ticks
-    otherwise). When drawing fails, the function closes the figure and raises the error again.
+    line style and marker, so the lines stay apart in grayscale print. When drawing fails, the
+    function closes the figure and raises the error again.
     """
     if result.variants.size == 0:
         raise ValueError("the scaling result holds no variant count to plot.")
@@ -465,36 +430,12 @@ def plot_assignment_scaling(result: ProductFamilyScalingResult) -> Figure:
 
 
 def _run_mean(counts: tuple[int, ...] | None) -> str:
-    """Return the mean of one count tuple with one decimal, or ``-`` for a skipped entry.
-
-    Parameters
-    ----------
-    counts : tuple of int or None
-        Counts of the runs, or ``None``.
-
-    Returns
-    -------
-    str
-        ``f"{mean:.1f}"`` or ``"-"``.
-    """
+    """Return the mean of the run counts with one decimal, or ``"-"`` for a skipped entry."""
     return "-" if counts is None else f"{np.mean(counts):.1f}"
 
 
 def _skip_status(assignment_limit: bool, pattern_limit: bool) -> str:
-    """Return the status text of one table row.
-
-    Parameters
-    ----------
-    assignment_limit : bool
-        True when the Bell count is above the assignment limit.
-    pattern_limit : bool
-        True when the pattern count is above the pattern limit.
-
-    Returns
-    -------
-    str
-        ``"enumerated"`` or the reason of the skip.
-    """
+    """Return the status text of one table row: ``"enumerated"`` or the reason of the skip."""
     if assignment_limit and pattern_limit:
         return "skipped: Bell count and pattern count above their limits"
     if assignment_limit:
@@ -508,32 +449,28 @@ def _state_json_value(value: object) -> RunResultsValue:
     """Return the JSON form of one NumPy integer array or integer of a bit-generator state.
 
     ``json.dumps`` calls this function (its ``default`` hook) for each value that has no JSON
-    form of its own.
+    form of its own. The states of NumPy's MT19937, Philox, and SFC64 bit generators hold
+    unsigned integer arrays.
 
     Parameters
     ----------
     value : object
-        A value of ``generator.bit_generator.state`` that is not a plain Python value. The
-        states of NumPy's MT19937, Philox, and SFC64 bit generators hold unsigned integer
-        arrays. A NumPy integer scalar is accepted too.
+        A value of ``generator.bit_generator.state`` that is not a plain Python value: a NumPy
+        integer array or a NumPy integer scalar.
 
     Returns
     -------
     RunResultsValue
         An integer array as nested lists of Python integers with the same shape, or a NumPy
-        integer as a Python integer. Python integers have no size limit and JSON writes them
-        digit by digit, so the text keeps every bit.
+        integer as a Python integer. JSON writes Python integers digit by digit, so the text
+        keeps every bit, and ``generator.bit_generator.state = json.loads(text)`` replays the
+        stream exactly.
 
     Raises
     ------
     TypeError
         If ``value`` is neither a NumPy integer array nor a NumPy integer (the error that
         ``json.dumps`` expects from its hook).
-
-    Notes
-    -----
-    The state setters of the bit generators accept lists for their arrays, so
-    ``generator.bit_generator.state = json.loads(text)`` replays the stream exactly.
     """
     if isinstance(value, np.ndarray) and np.issubdtype(value.dtype, np.integer):
         integers: RunResultsValue = value.tolist()
@@ -579,8 +516,7 @@ def _scaling_results(
         The plain ``results`` mapping. ``initial_rng_state`` is JSON text with sorted keys,
         because a bit-generator state holds a key named ``state``, which the results writer
         reserves. The text keeps the exact integers, also the 128-bit integers of PCG64 and
-        the integer arrays of MT19937, Philox, and SFC64 (as lists; :func:`_state_json_value`).
-        ``generator.bit_generator.state = json.loads(text)`` restores the start state.
+        the integer arrays of other bit generators (:func:`_state_json_value`).
     """
     return {
         "complete": complete,
@@ -601,18 +537,7 @@ def _scaling_results(
 
 
 def _close_figure(figure: Figure | None) -> None:
-    """Close one pyplot figure, if any.
-
-    Parameters
-    ----------
-    figure : matplotlib.figure.Figure or None
-        Figure to close; ``None`` does nothing.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Close one pyplot figure; ``None`` does nothing."""
     if figure is not None:
         import matplotlib.pyplot as plt
 
@@ -651,7 +576,9 @@ def run(
     n_runs : int, default=1
         Positive number of random labelings per variant count.
     validity_probability : float, default=0.5
-        Acceptance probability of one draw before pruning, a finite number in ``[0, 1]``.
+        Acceptance probability of one draw before pruning, a finite number in ``[0, 1]``. With
+        1, every pattern is valid and the restricted count equals ``B(n)``; with 0, only the
+        singletons are valid and the count is 1.
     maximum_assignments : int, default=5000
         Positive largest Bell count to enumerate.
     maximum_patterns : int, default=10000
@@ -664,8 +591,9 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new run folder ``<results_folder>/product_family_scaling/<timestamp>``. A
         relative path starts at the current folder. The run folder receives ``Console
-        Output.txt``, ``assignment_scaling.png``, and ``Results.json`` (the settings and every
-        count; replaced after each enumerated ``n``). None writes no file.
+        Output.txt``, ``assignment_scaling.png``, and ``Results.json``. ``Results.json`` is
+        replaced after each enumerated ``n`` (a checkpoint with ``complete`` false) and written
+        a last time with ``complete`` true. None writes no file.
     show_figures : bool, default=True
         Show the figure after the run folder closes and wait until the user closes its window
         (without ``keep_figures``).
@@ -693,9 +621,7 @@ def run(
     -----
     The enumeration has no budget. Its count is at most ``B(n) <= maximum_assignments``, so it
     always completes; an incomplete enumeration would be a defect and raises
-    ``AssertionError``. Each singleton pattern is valid, so each enumerated count is at least 1.
-    With ``validity_probability=1`` every pattern is valid and the restricted count equals
-    ``B(n)``; with 0 only the singletons are valid and the count is 1.
+    ``AssertionError``.
     """
     started = time.perf_counter()
     maximum_variants = validate_integer(maximum_variants, "maximum_variants", minimum=1)

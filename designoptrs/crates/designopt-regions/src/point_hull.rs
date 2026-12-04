@@ -1,27 +1,4 @@
-//! Convex hulls of point matrices without a design domain.
-//!
-//! Behavior: these functions take a plain point matrix with one point per row. They need no `DesignBox`,
-//! no labels, and no region object, so a caller can build, inspect, and query a hull directly.
-//! [`compute_convex_hull`] returns the facets of the hull and its measure. [`find_facet_reference_point_normal`]
-//! returns a reference point and a unit normal for caller-supplied facets. [`find_convex_hull_facet_normal_inside`]
-//! combines both, turns every normal into the hull, and returns the facet offsets that keep every input point inside.
-//! [`is_in_convex_hull_with_facet_normal`] classifies query points against such facets.
-//! [`is_in_convex_hull_linear_programming`] classifies query points with one linear program per query instead,
-//! which also works for point sets of lower dimension, such as a segment in three coordinates.
-//! `ConvexHullRegion` keeps the stateful, domain-bound form of the same hull.
-//!
-//! Theory: a facet is one flat boundary piece of the hull, here a simplex of `d` input rows in `d` coordinates.
-//! Each facet lies in a plane with a unit normal `n` and a reference point `p` on the plane. The inward half-space
-//! of the facet is the set of points `q` with `(q - p) . n >= 0` for the inward normal. A convex hull is the
-//! intersection of the inward half-spaces of all its facets, so a point is inside when it passes every facet.
-//! The affine rank of a point set is the dimension of the smallest affine subspace (point, line, plane, ...) that
-//! contains it. Facets exist only when the affine rank equals the coordinate count `d`. A point set of lower rank
-//! has zero measure and no facets, but the linear-programming test still decides membership: a point lies in the
-//! hull exactly when it is a convex combination of the hull points, that is, when nonnegative weights that sum
-//! to one reproduce it (barycentric weights). Rounding moves computed planes slightly. The facet tests therefore
-//! form each projection `(q - p) . n` with a fixed-order projection: the coordinate products are added one
-//! coordinate at a time, from zero, in coordinate order. A row then gets the same rounded projection in every
-//! call and every batch, so the offsets that place a plane at an input point keep that point inside later.
+//! Convex hulls, facet normals, and membership tests of plain point matrices.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -194,10 +171,10 @@ impl FacetMembershipOptions {
 /// Options of the linear-programming membership test [`is_in_convex_hull_linear_programming`].
 #[derive(Debug, Clone, Serialize)]
 pub struct LinearProgrammingMembershipOptions {
-    /// Finite nonnegative feasibility tolerance. Default `1e-9`. The solver uses `max(tolerance, 1e-10)` as its
+    /// Finite nonnegative feasibility tolerance. Default: `1e-9`. The solver uses `max(tolerance, 1e-10)` as its
     /// relative feasibility and optimality tolerance, so queries within it of the hull boundary can go either way.
     pub tolerance: f64,
-    /// Solve each program with the hull vertices only. Default false: every hull point is a column.
+    /// Solve each program with the hull vertices only. Default: `false` (every hull point is a column).
     ///
     /// True first reduces the points to the facet vertices of [`compute_convex_hull`], which needs points that
     /// span every coordinate. The vertices describe the same convex set with fewer columns, so each program is
@@ -207,7 +184,7 @@ pub struct LinearProgrammingMembershipOptions {
 }
 
 impl Default for LinearProgrammingMembershipOptions {
-    /// Return the DesignOptPy defaults: tolerance `1e-9` and every hull point as a column.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             tolerance: 1e-9,
@@ -217,7 +194,11 @@ impl Default for LinearProgrammingMembershipOptions {
 }
 
 impl LinearProgrammingMembershipOptions {
-    /// Require a finite nonnegative tolerance.
+    /// Check the options.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a negative or nonfinite tolerance.
     pub fn validate(&self) -> RegionResult<()> {
         if !self.tolerance.is_finite() || self.tolerance < 0.0 {
             return Err(RegionError::InvalidInput(
@@ -246,11 +227,33 @@ pub struct LinearProgrammingMembership {
 
 /// Construct the convex hull of a point matrix and return its facet indices and measure.
 ///
-/// Inputs: `points` with one point per row, finite, at least one column; and `policy`, whose `maximum_facets`
-/// limits the live facets as in a `ConvexHullRegion` fit. Output: [`ConvexHullFacets`] with `(n_facets, d)`
-/// zero-based row indices and the measure in `[0, +inf]`.
+/// The point-matrix hull functions take a plain point matrix with one point per row. They need no
+/// `DesignBox`, no labels, and no region object. This function returns the facets and the measure.
+/// [`find_facet_reference_point_normal`] returns a reference point and a unit normal for supplied facets.
+/// [`find_convex_hull_facet_normal_inside`] combines both, turns every normal into the hull, and returns
+/// the facet offsets that keep every input point inside. [`is_in_convex_hull_with_facet_normal`] classifies
+/// query points against such facets. [`is_in_convex_hull_linear_programming`] uses one linear program per
+/// query instead, which also works for point sets of lower dimension, such as a segment in three
+/// coordinates. [`ConvexHullRegion`](crate::ConvexHullRegion) keeps the stateful, domain-bound form of the same hull.
 ///
-/// Steps:
+/// A facet is one flat boundary piece of the hull, here a simplex of `d` input rows in `d` coordinates. It
+/// lies in a plane with a unit normal `n` and a reference point `p`. The inward half-space of the facet is
+/// the set of points `q` with `(q - p) . n >= 0` for the inward normal. A convex hull is the intersection
+/// of the inward half-spaces of all its facets, so a point is inside when it passes every facet. The affine
+/// rank of a point set is the dimension of the smallest affine subspace (point, line, plane, ...) that
+/// contains it. Facets exist only when the affine rank equals `d`. A point set of lower rank has zero measure
+/// and no facets, but a point still lies in its hull exactly when nonnegative weights that sum to one
+/// (barycentric weights) reproduce it from the points. Rounding moves computed planes slightly, so the facet
+/// tests form each projection `(q - p) . n` in a fixed order: from zero, one coordinate at a time. A row then
+/// gets the same rounded projection in every call and batch, so an offset that places a plane at an input
+/// point keeps that point inside later.
+///
+/// `policy.maximum_facets` limits the live facets as in a `ConvexHullRegion` fit. The result holds
+/// `(n_facets, d)` zero-based row indices and the measure in `[0, +inf]`. Facet order and the triangulation
+/// of a flat face are not part of the contract.
+///
+/// # Algorithm
+///
 /// 1. Rank test on the unique rows in lexicographic order (rows that compare equal, with `-0.0 == 0.0`, are one
 ///    row) with `designopt_core::compute_affine_rank`. The rank counts singular values above
 ///    `(max(rows, d) * eps) * s_max` of the offsets from the first unique row.
@@ -261,13 +264,14 @@ pub struct LinearProgrammingMembership {
 ///    an edge, are dropped. No facet has zero volume, also above three coordinates. The measure is the sum of the
 ///    cones from an interior point to the facets, times the box spans.
 ///
-/// Facet order and the triangulation of a flat face are not part of the contract.
-/// Errors: `InvalidInput` for a nonfinite entry, zero columns, or an invalid policy. `GeometryUnavailable` with
+/// # Errors
+///
+/// `InvalidInput` for a nonfinite entry, zero columns, or an invalid policy. `GeometryUnavailable` with
 /// `ArithmeticUnavailable` when the rank is unavailable (point offsets or the coordinate range exceed the float64
 /// range) or a measure is NaN; with `Degenerate` when the rank is below `d` (the message states `d` and the
 /// rank), which includes fewer than `d + 1` distinct rows; with `Degenerate`, `HullConsistency`, or
 /// `ArithmeticUnavailable` when the construction is unreliable; and with `WorkLimit` above `maximum_facets`.
-/// Numeric domain: finite float64 values of engineering scale. Nearly degenerate points can be unavailable.
+/// Finite float64 values of engineering scale are supported. Nearly degenerate points can be unavailable.
 pub fn compute_convex_hull(
     points: ArrayView2<'_, f64>,
     policy: &GeometryWorkPolicy,
@@ -383,9 +387,11 @@ pub fn compute_convex_hull(
 /// right singular vector of the smallest singular value: the unique direction perpendicular to every edge.
 /// Normal signs are arbitrary; [`find_convex_hull_facet_normal_inside`] orients them.
 ///
-/// Check order: first the reference points of all facets, then, facet by facet, its edges, its rank, and its
-/// normal. The error names the first failing facet with the first check that it fails.
-/// Errors: `InvalidInput` for nonfinite vertices, zero columns, a facet width other than `d`, or an index at or
+/// # Errors
+///
+/// The checks run in this order: the reference points of all facets, then, facet by facet, its edges, its
+/// rank, and its normal. The error names the first failing facet with the first check that it fails.
+/// `InvalidInput` for nonfinite vertices, zero columns, a facet width other than `d`, or an index at or
 /// above the vertex count. `ArithmeticUnavailable` for a nonfinite reference point or a normal whose length is
 /// not finite or not above `eps`. `Degenerate` for a zero or nonfinite edge or a unit-edge rank below `d - 1`.
 pub fn find_facet_reference_point_normal(
@@ -563,7 +569,7 @@ fn fixed_order_projection(
 /// fixed-order projection, so with these offsets every input point classifies inside for any nonnegative
 /// tolerance. For a valid hull the offsets are at the rounding level.
 ///
-/// Theory: both reference-point choices name a point on the same facet plane. The normals come from the facet
+/// Both reference-point choices name a point on the same facet plane. The normals come from the facet
 /// edges, and the point mean lies strictly inside the hull, so the normals, their orientation, the facet indices,
 /// and the measure do not depend on the choice. The choice changes only the rounding. A vertex reference is an
 /// input row, so the plane passes exactly through that row. A center reference is rounded by the division and
@@ -574,7 +580,10 @@ fn fixed_order_projection(
 /// the hull range; center references usually have a smaller range. Pass the range of `points` as
 /// [`FacetMembershipOptions::coordinate_range`] to remove the second effect. Labels can therefore differ between
 /// the choices only for queries within the rounding allowance of a facet plane.
-/// Errors: those of steps 1 and 2, and `ArithmeticUnavailable` for a projection that is not finite.
+///
+/// # Errors
+///
+/// Those of steps 1 and 2, and `ArithmeticUnavailable` for a projection that is not finite.
 pub fn find_convex_hull_facet_normal_inside(
     points: ArrayView2<'_, f64>,
     face_point_preference: FacePointPreference,
@@ -714,11 +723,14 @@ impl FacetTerms<'_> {
 /// the Euclidean norm of their positive deficits); the labels do not change. Without scoring, the labels and the
 /// largest deficit are folded per row, so no `n_queries x n_facets` matrix is formed. With scoring,
 /// `options.membership_batch_size` bounds the rows of one deficit matrix: consecutive row batches of at most this
-/// many rows each form their own matrix and go to the scorer separately.
+/// many rows each form their own matrix and go to the scorer separately. An empty query gives empty labels and
+/// scores; with scoring, the scorer receives one `(0, n_facets)` matrix.
 ///
-/// Theory of the automatic tolerance `K * spacing(max(|q - p| . |n|, |n| . w, tiny))`, with `K = max(10, d + 2)`
+/// # Automatic tolerance
+///
+/// The automatic tolerance is `K * spacing(max(|q - p| . |n|, |n| . w, tiny))`, with `K = max(10, d + 2)`
 /// and `w` the per-coordinate range of `options.coordinate_range`, or else the range `max - min` of the facet
-/// reference points: a computed dot product of `d` terms with rounded differences has a forward error of at most
+/// reference points. A computed dot product of `d` terms with rounded differences has a forward error of at most
 /// `gamma_(d+1) * |q - p| . |n|`, with `gamma_k = k*u/(1 - k*u)` and the unit roundoff `u = eps/2`.
 /// `K * spacing(L)` exceeds this bound for every practical dimension, so a query exactly on a facet plane
 /// classifies inside. The term `|n| . w` covers the rounding of the facet data and keeps the allowance positive at
@@ -726,21 +738,23 @@ impl FacetTerms<'_> {
 /// to use. Each facet uses its own scale, so a wide coordinate does not relax a thin facet. Local differences make
 /// the tolerance independent of a common translation of all coordinates.
 ///
-/// Theory of batch independence: every deficit uses the fixed-order projection of its own row and facet, so it
-/// does not depend on the other rows of a call or of a batch. The built-in scorers score each row from its own
+/// # Batch independence
+///
+/// Every deficit uses the fixed-order projection of its own row and facet, so it does not depend on the other
+/// rows of a call or of a batch. The built-in scorers score each row from its own
 /// deficits. Labels and scores are therefore the same for every batch size. A custom scorer of
 /// [`is_in_convex_hull_with_facet_normal_with_callbacks`] must also score each row from its own deficits.
 ///
-/// Numeric domain: finite float64 values of engineering scale. A projection, an automatic allowance, or a deficit
-/// that is not finite is `ArithmeticUnavailable`, never a label. Rows are checked in row order and, within a row,
-/// facets in facet order. An explicit tolerance needs no automatic allowance, so it also works where
-/// `|q - p| . |n|` or the reference range overflows. An empty query gives empty labels and scores; with scoring,
-/// the scorer receives one `(0, n_facets)` matrix.
-/// Errors: `InvalidInput` for shapes, nonfinite values, zero facets, zero columns, a zero normal row, an invalid
+/// # Errors
+///
+/// `InvalidInput` for shapes, nonfinite values, zero facets, zero columns, a zero normal row, an invalid
 /// tolerance, an offset vector without one finite nonnegative value per facet, a coordinate range without one
 /// finite nonnegative value per coordinate or together with an explicit tolerance, or a batch size of zero; the
-/// errors of the shared deficit scorer with scoring (invalid weights); and the `ArithmeticUnavailable` errors
-/// above. With several batches, an earlier batch is scored before the deficits of a later batch are checked.
+/// errors of the shared deficit scorer with scoring (invalid weights). `ArithmeticUnavailable`, never a label,
+/// for a projection, an automatic allowance, or a deficit that is not finite. Rows are checked in row order
+/// and, within a row, facets in facet order. With several batches, an earlier batch is scored before the
+/// deficits of a later batch are checked. An explicit tolerance needs no automatic allowance, so it also works
+/// where `|q - p| . |n|` or the reference range overflows.
 pub fn is_in_convex_hull_with_facet_normal(
     facet_points: ArrayView2<'_, f64>,
     inward_normals: ArrayView2<'_, f64>,
@@ -766,7 +780,10 @@ pub fn is_in_convex_hull_with_facet_normal(
 /// Each scorer is called at most once per batch of `options.membership_batch_size` rows, with the rows of its
 /// group in that batch, and not for a batch without such rows. None gives one batch with every row, so each
 /// scorer is called at most once. A scorer must score each row from its own deficits. Labels do not change.
-/// Errors: those of [`is_in_convex_hull_with_facet_normal`]; `InvalidInput` when a callback is supplied while
+///
+/// # Errors
+///
+/// Those of [`is_in_convex_hull_with_facet_normal`]; `InvalidInput` when a callback is supplied while
 /// `options.scoring.enabled` is false, so no supplied input is ignored; and the errors of the callbacks.
 pub fn is_in_convex_hull_with_facet_normal_with_callbacks(
     facet_points: ArrayView2<'_, f64>,
@@ -940,7 +957,10 @@ pub fn is_in_convex_hull_with_facet_normal_with_callbacks(
 /// infeasible result gives false and `1`. Every other end (pivot cap, numerical failure) gives false and NaN.
 /// A NaN score is inconclusive; it does not prove that the query is outside. No warning is emitted: the NaN
 /// score is the signal. The solver tolerance `max(tolerance, 1e-10)` decides queries near the boundary.
-/// Errors: `InvalidInput` for invalid options, policy, or points, or unequal widths; with `hull_vertices_only`,
+///
+/// # Errors
+///
+/// `InvalidInput` for invalid options, policy, or points, or unequal widths; with `hull_vertices_only`,
 /// the errors of [`compute_convex_hull`] (for example `Degenerate` for points of lower rank); and
 /// `ArithmeticUnavailable` when an offset from the first hull point exceeds the float64 range.
 pub fn is_in_convex_hull_linear_programming(

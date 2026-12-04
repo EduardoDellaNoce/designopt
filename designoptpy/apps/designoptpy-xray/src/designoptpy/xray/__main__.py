@@ -1,9 +1,9 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Start the X-Ray command-line application with ``python -m designoptpy.xray``.
+"""Run :func:`designoptpy.xray.gui.main` for ``python -m designoptpy.xray``.
 
-Delegate argument parsing and window management to gui.main.
+The return value of ``main`` becomes the process exit status.
 """
 
 from designoptpy.xray.gui import main

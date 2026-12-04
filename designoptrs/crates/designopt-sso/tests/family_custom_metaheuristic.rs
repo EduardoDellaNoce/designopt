@@ -10,10 +10,9 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::Cell;
 
-/// Three one-dimensional product boxes. Only products 0 and 1 overlap, so the assignment `[0, 0, 1]`
-/// (two groups) is the cheapest feasible one, `[0, 1, 2]` is feasible, and the other three are
-/// certified infeasible.
+/// Three one-dimensional product boxes; only 0 and 1 overlap, so `[0, 0, 1]` is the cheapest feasible assignment.
 fn three_intervals() -> Vec<DesignBox> {
+    // `[0, 1, 2]` is also feasible, and the other three assignments are certified infeasible.
     [[0.0, 1.0], [0.5, 1.5], [2.0, 3.0]]
         .into_iter()
         .map(|[lower, upper]| DesignBox::new(array![lower], array![upper]).unwrap())
@@ -64,18 +63,13 @@ impl AssignmentMetaheuristic for FixedProposals {
     }
 }
 
-/// A custom search receives the reduced label bounds, its objective decodes reduced and full labels,
-/// equivalent labelings reuse the memo, and the call reports the selection and the output text.
-///
-/// The proposals are reduced `[0, 1]` (assignment `[0, 0, 1]`, cost 2), reduced `[1, 0]` (`[0, 1, 0]`,
-/// certified infeasible), full `[5, 5, 9]` (again `[0, 0, 1]`), reduced `[1, 2]` (`[0, 1, 2]`, cost 3),
-/// and reduced `[0, 0]` (`[0, 0, 0]`, certified infeasible). The selected `[0, 0, 1]` is requested
-/// once more, so six entries are processed, four assignments are solved, and two entries are memo hits.
-/// Regression: the outer search cannot be replaced, the bounds or the label decoding differ from
-/// DesignOptPy, or an equivalent labeling is solved again.
+/// A custom search receives reduced label bounds, decodes reduced and full labels, reuses the memo, and reports its selection.
 #[test]
 fn custom_search_receives_reduced_bounds_and_returns_its_selection() {
     let boxes = three_intervals();
+    // Reduced `[0, 1]` and full `[5, 5, 9]` both mean `[0, 0, 1]` (cost 2), `[1, 0]` and `[0, 0]` are certified
+    // infeasible, and `[1, 2]` means `[0, 1, 2]` (cost 3). With the repeated selection, six entries run, four
+    // assignments are solved, and two entries are memo hits.
     let mut search = FixedProposals {
         proposals: vec![
             vec![0, 1],
@@ -153,13 +147,9 @@ impl AssignmentMetaheuristic for IgnoresErrors {
 }
 
 /// Invalid outer-search labels are input errors of the family call, also when the search ignores them.
-///
-/// Out-of-bounds reduced labels and a label vector of the wrong width give the DesignOptPy messages.
-/// The later objective call returns the error again and does no work, so the cost never runs. Invalid
-/// selected labels are an input error too.
-/// Regression: invalid labels pass silently, or an ignored error is lost.
 #[test]
 fn invalid_custom_labels_are_returned_as_input_errors() {
+    // The later objective call returns the error again and does no work, so the cost never runs.
     let boxes = three_intervals();
     let run = |execution: &mut FamilyExecution<'_>, cost_calls: &Cell<usize>| {
         optimize_product_family_with_execution(
@@ -237,12 +227,7 @@ fn invalid_custom_labels_are_returned_as_input_errors() {
     assert_eq!(cost_calls.get(), 0);
 }
 
-/// A metaheuristic and the custom search must come together in every family entry point.
-///
-/// The custom search without a metaheuristic, a metaheuristic with the exhaustive search, shared runs,
-/// or the box component traversal, and explicit assignments with the custom search are input errors
-/// before any model call.
-/// Regression: a supplied metaheuristic is silently ignored, or the custom search runs without one.
+/// A metaheuristic and the custom search must come together in every family entry point, before any model call.
 #[test]
 fn a_metaheuristic_requires_the_custom_search() {
     let boxes = three_intervals();

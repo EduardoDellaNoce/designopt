@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test the research tuning table of the truss topologies.
-
-The table gives three SSO settings of research runs for 17 pairs of a study and a library
-topology. The tests protect the transcribed values and the rejection of every other pair.
-The cases are also the reference vector ``G286-truss-topology-tuning.json`` of the plan.
-"""
+"""Test the research tuning table of the truss topologies."""
 
 from __future__ import annotations
 
@@ -14,6 +9,8 @@ import pytest
 
 from designoptpy.truss import TrussTopologyTuning, truss_topology_tuning
 
+# Research values; some differ from the teaching catalogues. They are also the reference
+# vector G286-truss-topology-tuning.json.
 # (name, study): (maximum_iterations_per_phase, growth_rate, trimming_passes)
 _RESEARCH_VALUES = {
     ("2-bar-planar", "bar-properties"): (150, 0.01, "reduced"),
@@ -40,29 +37,7 @@ _RESEARCH_VALUES = {
     ("name", "study"), list(_RESEARCH_VALUES), ids=[f"{s}:{n}" for n, s in _RESEARCH_VALUES]
 )
 def test_topology_tuning_returns_the_research_values_of_each_study(name: str, study: str) -> None:
-    """Verify that each supported pair returns its research values exactly.
-
-    Parameters
-    ----------
-    name : str
-        Case value: a library topology name.
-    study : str
-        Case value: a research study name.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The expected values are the research table. Several of them differ from the teaching
-    catalogues, for example ``18-bar-planar`` has 300 iterations per phase here and 200 in
-    ``bar_property_truss_study``.
-
-    Regression: a transcription error, or values of a teaching catalogue copied into the
-    research table.
-    """
+    """Each supported pair returns its transcribed research values exactly."""
     iterations, growth_rate, trimming_passes = _RESEARCH_VALUES[(name, study)]
     assert truss_topology_tuning(name, study=study) == TrussTopologyTuning(
         name=name,
@@ -87,29 +62,8 @@ def test_topology_tuning_returns_the_research_values_of_each_study(name: str, st
 def test_topology_tuning_rejects_unsupported_pairs_and_names(
     name: str, study: str, listed_name: str
 ) -> None:
-    """Verify that every pair outside the table raises ValueError with a helpful message.
-
-    Parameters
-    ----------
-    name : str
-        Case value: a topology name, valid or not.
-    study : str
-        Case value: a study name, valid or not.
-    listed_name : str
-        Case value: a name that the message must contain.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    An untuned pair lists the tuned topologies of its study, so the crane jib without movable
-    nodes names ``6-bar-planar``. ``"18-Bar-2D"`` is an older spelling; the message lists the
-    library spelling. An unknown study names the valid studies.
-
-    Regression: a silent default for an untuned topology, or aliases creeping back.
-    """
+    """A pair outside the table raises ValueError that names the valid choices."""
+    # An untuned pair lists the tuned topologies of its study, an alias lists the library
+    # spelling, and an unknown study lists the valid studies.
     with pytest.raises(ValueError, match=listed_name):
         truss_topology_tuning(name, study=study)

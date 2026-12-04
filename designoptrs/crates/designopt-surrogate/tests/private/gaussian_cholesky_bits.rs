@@ -1,11 +1,10 @@
-//! Bit-identity fixtures of the tiled Cholesky factorization. Included only by the owning private module.
+//! Bit identity of the tiled Cholesky factorization. Included only by the owning private module.
 
 use super::*;
 
-/// Return a symmetric positive definite squared-exponential kernel matrix with a small diagonal jitter.
-/// The strict upper triangle holds unrelated finite values, which the factorization must neither read nor change.
-/// Inputs: the size and a seed of the point coordinates. Output: an `n` by `n` matrix.
+/// Return an `n` by `n` positive definite squared-exponential kernel matrix with jitter, from seeded points.
 fn kernel_matrix(n: usize, seed: u64) -> DMatrix<f64> {
+    // The strict upper triangle holds unrelated finite values, which the factorization must neither read nor change.
     let mut state = seed;
     let mut next = || {
         state = state
@@ -38,11 +37,9 @@ fn same_factorization(matrix: &DMatrix<f64>) -> bool {
 }
 
 /// The tiled factor keeps the bits of `Cholesky::new` for sizes below, at, and across tile and panel edges.
-///
-/// Regression: a reordered subtraction or a separate partial sum would change the factor's rounding, and
-/// with it the seeded Gaussian-process likelihoods, hyperparameters, and fit diagnostics.
 #[test]
 fn tiled_factor_keeps_the_bits_of_the_column_algorithm() {
+    // Other rounding changes the seeded Gaussian-process likelihoods, hyperparameters, and fit diagnostics.
     for n in [0, 1, 3, 4, 5, 15, 16, 17, 21, 37, 70] {
         assert!(
             same_factorization(&kernel_matrix(n, n as u64 + 1)),
@@ -51,9 +48,7 @@ fn tiled_factor_keeps_the_bits_of_the_column_algorithm() {
     }
 }
 
-/// The tiled factorization fails for the same matrices as `Cholesky::new`: a negative, a zero, and a NaN pivot.
-///
-/// Regression: a changed pivot test would flip the covariance-factorization failure signal of a fit.
+/// The tiled factorization fails for the same negative, zero, and NaN pivots as `Cholesky::new`.
 #[test]
 fn tiled_factor_fails_at_the_same_pivots() {
     for n in [2, 19, 37] {

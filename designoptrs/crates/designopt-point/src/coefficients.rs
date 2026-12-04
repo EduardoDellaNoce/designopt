@@ -1,7 +1,24 @@
-//! Recover affine and quadratic callback models with bounded physical probes.
+//! Recover affine and quadratic models of a callback from probes in a bounded physical domain.
 //!
-//! Each callback receives design rows and returns stable output groups. Independent validation
-//! compares sampled levels and changes. Finite agreement does not prove a polynomial identity.
+//! The callback receives design rows and returns output groups whose count and widths stay fixed.
+//! Affine recovery ([`extract_affine_coefficients`]) probes the center and one positive
+//! displacement per free coordinate. Quadratic recovery ([`extract_quadratic_coefficients`])
+//! adds the negative displacements and one positive probe per coordinate pair. Odd differences
+//! give the linear terms, second differences give the diagonal terms, and paired differences give
+//! the cross terms. A coordinate with zero scale stays at its center, so its coefficients are zero
+//! and its effect enters the constant.
+//!
+//! The probes define an interpolation. It determines the model exactly when the callback is
+//! affine or quadratic, and only approximates it otherwise. Every interpolation equation needs
+//! every probe row, so a partial probe set determines no model. Validation
+//! ([`validate_affine_coefficients`], [`validate_quadratic_coefficients`]) compares the model
+//! with the callback at independent designs. Agreement at finitely many designs does not prove a
+//! polynomial identity.
+//!
+//! The recovery uses the actual represented probe offsets, not the nominal ones, so rounding of
+//! the probe coordinates does not bias the coefficients. Products and quotients keep the binary
+//! exponent apart from the mantissa, so an intermediate underflow cannot erase a representable
+//! mixed coefficient.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,17 +30,22 @@ use ndarray::{Array1, Array2, Array3, ArrayView2, Axis, Slice};
 
 use crate::programming::ProgramBounds;
 
-/// One callback batch with its output groups and metadata. The type lives in `designopt-core`,
-/// which also uses it for finite-difference callbacks. Recovery and validation require finite values.
-/// Final program qualification also permits signed infinite residuals.
+/// One callback batch with its output groups and metadata (re-exported from `designopt-core`).
+///
+/// Recovery and validation require finite values. The final qualification of a program also
+/// accepts signed infinite residuals.
 pub use designopt_core::FunctionEvaluation;
 
-/// Evaluate grouped callback outputs for a nonempty batch of finite design rows.
+/// Callback that evaluates grouped outputs for a nonempty batch of finite design rows.
 ///
-/// Group count and widths must remain fixed across recovery and validation. Mutable captures are allowed.
+/// The group count and the group widths must stay fixed across recovery and validation. Every
+/// `FnMut(ArrayView2<f64>) -> Result<FunctionEvaluation>` closure implements this trait, so the
+/// callback can hold mutable state.
 pub trait CoefficientFunction {
-    /// Return output groups with exactly `points.nrows()` rows, or a callback error.
-    /// Recovery and validation require finite values; final program qualification accepts non-NaN residuals.
+    /// Return output groups with exactly `points.nrows()` rows each, or a callback error.
+    ///
+    /// Recovery and validation require finite values; the final qualification of a program
+    /// accepts residuals that are not NaN.
     fn evaluate(&mut self, points: ArrayView2<'_, f64>) -> Result<FunctionEvaluation>;
 }
 
@@ -37,37 +59,39 @@ where
     }
 }
 
-/// Select the physical probe domain, bounded callback batch size, row cap, and evidence retention.
+/// Options of coefficient recovery and validation: the probe domain, the batch size, the row cap,
+/// and the evidence retention.
 #[derive(Clone, Debug)]
 pub struct CoefficientProbeOptions {
-    /// Optional physical callback bounds. Omission uses origin/unit low-level probes.
+    /// Physical bounds of the probes. `None` (default) probes around the origin with unit steps.
     pub bounds: Option<ProgramBounds>,
-    /// Optional finite center vector. It must fit the supplied bounds.
+    /// Finite probe center; the probes must fit the bounds. `None` (default) uses the origin
+    /// without bounds. With bounds, it uses the midpoint of each finite interval, the fixed value
+    /// of equal bounds, a point one unit inside a single finite bound, and zero otherwise.
     pub center: Option<Array1<f64>>,
-    /// Optional finite nonnegative half-steps. Zero restricts that coordinate to its center.
+    /// Finite nonnegative half-steps; zero fixes that coordinate at its center. `None` (default)
+    /// uses 1 without bounds. With bounds, it uses the largest symmetric step inside the bounds
+    /// (1 when no bound limits it).
     pub scale: Option<Array1<f64>>,
-    /// Positive maximum row count per callback call, including validation calls.
+    /// Positive maximum row count per callback call, also in validation. Default: `256`.
     pub batch_size: usize,
-    /// Retain physical points, callback groups, and per-batch metadata when true.
+    /// Keep the physical points, the callback groups, and the per-batch metadata in the evidence.
+    /// Default: `true`.
     pub retain_probes: bool,
-    /// Optional cap on the design rows of one operation: the probe rows of one recovery, or the four designs of one validation.
+    /// Cap on the design rows of one operation, or `None` (default) for no cap.
     ///
-    /// Let `n_free` count the coordinates with a positive scale. Affine recovery needs `n_free + 1` rows.
-    /// Quadratic recovery needs `(n_free + 1) * (n_free + 2) / 2` rows. Validation needs 4 rows.
-    /// The operation compares these rows with the cap after the probe geometry checks and before any callback runs.
-    /// It returns `DesignOptError::InvalidInput` when they exceed the cap.
-    /// `None` (default) sets no cap. `Some(0)` rejects every operation with a callback.
-    /// Rows count once per operation: batching and output columns do not change the count.
-    /// Fixed coordinates add no probe rows. An absent recovery callback returns before the check.
-    ///
-    /// A partial probe set cannot determine the interpolation equations, so the operation refuses before it
-    /// evaluates any row instead of returning an incomplete model. To recover a model with fewer rows,
-    /// fix coordinates with a zero scale or use the affine model.
+    /// Let `n_free` count the coordinates with a positive scale. Affine recovery needs
+    /// `n_free + 1` rows, quadratic recovery `(n_free + 1) * (n_free + 2) / 2` rows, and
+    /// validation 4 rows. Batching and output columns do not change the count. An operation whose
+    /// rows exceed the cap returns [`DesignOptError::InvalidInput`] before any callback runs,
+    /// because a partial probe set determines no model (see the [module docs](self)). `Some(0)`
+    /// rejects every operation with a callback. To recover a model with fewer rows, fix
+    /// coordinates with a zero scale or use the affine model.
     pub max_evaluations: Option<usize>,
 }
 
 impl Default for CoefficientProbeOptions {
-    /// Use origin/unit probes unless bounds are supplied, batches of 256 rows, retained evidence, and no row cap.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             bounds: None,
@@ -80,16 +104,16 @@ impl Default for CoefficientProbeOptions {
     }
 }
 
-/// Count actual submitted callback rows and callback calls for one route and phase.
+/// Callback rows and calls of one recovery or one validation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CoefficientEvaluationCounts {
-    /// Actual design rows submitted to the callback.
+    /// Design rows sent to the callback.
     pub rows: usize,
-    /// Actual callback calls. Each call contains at most the configured batch size.
+    /// Callback calls. Each call holds at most `batch_size` rows.
     pub batches: usize,
 }
 
-/// Retain callback coordinates, grouped output values, and optional per-batch application evidence.
+/// Retained callback samples: the design rows, the grouped outputs, and the per-batch metadata.
 #[derive(Clone, Debug)]
 pub struct CoefficientEvaluation {
     /// Physical design rows in evaluation order.
@@ -100,47 +124,48 @@ pub struct CoefficientEvaluation {
     pub batch_metadata: Vec<BTreeMap<String, String>>,
 }
 
-/// Describe probe geometry and observed callback work independently from model validation.
+/// Evidence of one coefficient recovery: the probe geometry and the callback work.
 ///
-/// The geometry fields `center`, `scale`, and `bounds` hold `4 * dimension` floats: center, scale, and the two
-/// bound vectors. They do not depend on `retain_probes`.
+/// The geometry fields `center`, `scale`, and `bounds` hold `4 * dimension` floats and do not
+/// depend on `retain_probes`.
 #[derive(Clone, Debug)]
 pub struct CoefficientRecoveryEvidence {
     /// Physical center used for recovery.
     pub center: Array1<f64>,
-    /// Requested physical half-steps. Actual represented offsets define recovered coefficients.
+    /// Requested physical half-steps. The represented offsets define the recovered coefficients.
     pub scale: Array1<f64>,
     /// Coordinates whose positive half-step is nonzero and representable.
     pub free_coordinates: Vec<usize>,
-    /// Declared probe domain. Absent probe bounds appear as negative and positive infinity in every coordinate.
+    /// Declared probe domain. Without probe bounds, every coordinate shows negative and positive
+    /// infinity.
     ///
-    /// In evidence that an extractor returns, every probe `center ± scale` lies inside `bounds` up to rounding,
-    /// so a caller can place independent designs in the same domain. Probe options with `bounds: Some(e.bounds)`,
-    /// `center: Some(e.center)`, and `scale: Some(e.scale)` reproduce the same probe rows, because an explicit
-    /// center and scale take precedence and infinite bounds clamp nothing. The fields are public, so evidence
-    /// that a caller builds by hand carries no such guarantee.
+    /// In evidence that an extractor returns, every probe `center ± scale` lies inside `bounds`
+    /// up to rounding. Probe options with `bounds: Some(e.bounds)`, `center: Some(e.center)`, and
+    /// `scale: Some(e.scale)` reproduce the same probe rows. Evidence built by hand carries no
+    /// such guarantee.
     pub bounds: ProgramBounds,
-    /// Output indices whose zero coefficients are unresolved at the center value's spacing, per group.
-    /// The finite model remains available. An empty group entry means no resolution warning.
+    /// Per group, the output indices whose zero coefficients are unresolved: a large constant
+    /// can hide a dependence below its floating-point spacing. The model stays available. An
+    /// empty entry means no warning.
     pub unresolved_outputs: Vec<Vec<usize>>,
-    /// Actual callback work during coefficient recovery only.
+    /// Callback work of this recovery only.
     pub counts: CoefficientEvaluationCounts,
-    /// Optional callback samples, independent from validation evidence.
+    /// Callback samples of this recovery, or `None` when `retain_probes` is false.
     pub evaluation: Option<CoefficientEvaluation>,
     /// Wall-clock seconds for this recovery call.
     pub elapsed_seconds: f64,
 }
 
-/// Store one recovered model per output group and shared recovery evidence.
+/// One recovered model per output group, and the recovery evidence.
 #[derive(Clone, Debug)]
 pub struct CoefficientRecovery<T> {
-    /// Models in callback group order. An absent callback produces one zero-width model.
+    /// Models in callback group order. Without a callback, one model with zero outputs.
     pub models: Vec<T>,
     /// Probe geometry, observed work, and optional callback values.
     pub evidence: CoefficientRecoveryEvidence,
 }
 
-/// Store `linear * x + constant`, with one coefficient row per output column.
+/// Affine model `linear * x + constant`, with one coefficient row per output.
 #[derive(Clone, Debug)]
 pub struct AffineCoefficients {
     /// Finite `(output_count, variable_count)` coefficient matrix.
@@ -150,18 +175,24 @@ pub struct AffineCoefficients {
 }
 
 impl AffineCoefficients {
-    /// Evaluate finite design rows and return one finite output row per design.
+    /// Return one output row per design row of `points`.
     ///
-    /// Reject inconsistent public coefficient fields, dimension mismatches, and arithmetic overflow.
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] when the coefficient shapes and the design
+    /// columns disagree, and [`DesignOptError::Numerical`] for a nonfinite coefficient or design
+    /// value, or for arithmetic overflow.
     pub fn evaluate(&self, points: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         evaluate_model(points, &self.linear, &self.constant, None)
     }
 }
 
-/// Store `x^T quadratic[o] x + linear[o] * x + constant[o]` for each output `o`.
+/// Quadratic model `x^T quadratic[o] x + linear[o] * x + constant[o]` for each output `o`.
+///
+/// The quadratic term has no one-half factor.
 #[derive(Clone, Debug)]
 pub struct QuadraticCoefficients {
-    /// Symmetric finite `(output_count, variable_count, variable_count)` coefficients, without a one-half factor.
+    /// Symmetric finite `(output_count, variable_count, variable_count)` coefficients.
     pub quadratic: Array3<f64>,
     /// Finite `(output_count, variable_count)` coefficient matrix.
     pub linear: Array2<f64>,
@@ -170,18 +201,25 @@ pub struct QuadraticCoefficients {
 }
 
 impl QuadraticCoefficients {
-    /// Evaluate finite design rows and return one finite output row per design, without a one-half factor.
+    /// Return one output row per design row of `points`.
     ///
-    /// Reject inconsistent public coefficient fields, dimension mismatches, and arithmetic overflow.
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] when the coefficient shapes and the design
+    /// columns disagree, and [`DesignOptError::Numerical`] for a nonfinite coefficient or design
+    /// value, or for arithmetic overflow.
     pub fn evaluate(&self, points: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         evaluate_model(points, &self.linear, &self.constant, Some(&self.quadratic))
     }
 }
 
-/// Retain an independent sampled consistency check, without claiming global polynomial degree.
+/// Evidence of one validation: a sampled consistency check at independent designs.
+///
+/// A pass does not prove that the callback is affine or quadratic.
 #[derive(Clone, Debug)]
 pub struct CoefficientValidationEvidence {
-    /// True only when all sampled levels and constant-independent changes pass the tolerance.
+    /// True only when all sampled levels and changes (which do not depend on the constant) meet
+    /// the tolerance.
     pub passed: bool,
     /// Finite nonnegative relative and absolute comparison tolerance.
     pub tolerance: f64,
@@ -189,32 +227,38 @@ pub struct CoefficientValidationEvidence {
     pub maximum_level_error: f64,
     /// Largest normalized change discrepancy after callback-rounding allowance.
     pub maximum_variation_error: f64,
-    /// Actual callback work during validation only.
+    /// Callback work of this validation only.
     pub counts: CoefficientEvaluationCounts,
-    /// Optional independent physical points and observed values.
+    /// Validation designs and callback values, or `None` when `retain_probes` is false.
     pub evaluation: Option<CoefficientEvaluation>,
-    /// Optional coefficient predictions at the same points and in the same group order.
+    /// Model predictions at the same designs and in the same group order, or `None` when
+    /// `retain_probes` is false.
     pub predictions: Option<Vec<Array2<f64>>>,
-    /// Explanation of sampled agreement or mismatch, without a polynomial proof claim.
+    /// Explanation of the sampled agreement or mismatch.
     pub message: String,
     /// Wall-clock seconds for this validation call.
     pub elapsed_seconds: f64,
 }
 
-/// Recover affine coefficients from the center and one positive physical probe per movable coordinate.
+/// Recover an affine model per output group from the center and one positive probe per free
+/// coordinate.
 ///
-/// Supply a positive dimension and optional batched callback. Return original-coordinate models and probe evidence.
-/// Fixed coordinates receive zero coefficients because their separate effects cannot be identified in the restricted domain.
-/// For a non-affine callback, these samples define an interpolant. Call validation separately to check independent samples.
-/// The recovery needs `n_free + 1` probe rows, where `n_free` counts the coordinates with a positive scale.
-/// The evidence reports the resolved center, scale, free coordinates, and declared probe bounds.
-/// An absent callback returns the zero-width model and this evidence without callback work and without the row-cap check.
+/// `dimension` is the positive design dimension. The models use the original coordinates. The
+/// recovery needs `n_free + 1` probe rows, where `n_free` counts the coordinates with a positive
+/// scale. For a callback that is not affine, the probes define an interpolant; call
+/// [`validate_affine_coefficients`] to check it. Without a callback, the function returns one
+/// model with zero outputs and the geometry evidence, with no callback work and no row-cap check.
 ///
-/// Errors: `InvalidInput` for invalid probe geometry, including a probe offset that rounding materially changes.
-/// `InvalidInput` with the text `coefficient recovery needs {required} probe rows, which exceeds max_evaluations
-/// ({maximum})` when the probe rows exceed `options.max_evaluations`. The geometry errors take precedence,
-/// and both errors return before any callback runs. `Evaluation` for a callback failure or a changed output schema.
-/// `Numerical` for nonfinite coefficient arithmetic.
+/// # Errors
+///
+/// All input errors return before any callback runs.
+/// - [`DesignOptError::InvalidInput`] for invalid probe geometry, including a probe offset that
+///   rounding materially changes.
+/// - [`DesignOptError::InvalidInput`] when the probe rows exceed
+///   [`CoefficientProbeOptions::max_evaluations`]. The geometry errors come first.
+/// - [`DesignOptError::Evaluation`] for invalid callback output or a changed output schema.
+///   Callback errors pass through.
+/// - [`DesignOptError::Numerical`] for nonfinite coefficient arithmetic.
 pub fn extract_affine_coefficients(
     function: Option<&mut dyn CoefficientFunction>,
     dimension: usize,
@@ -264,20 +308,19 @@ pub fn extract_affine_coefficients(
     })
 }
 
-/// Recover symmetric quadratic, linear, and constant coefficients from bounded physical callback probes.
+/// Recover a symmetric quadratic model per output group from probes at the center, in both
+/// directions of each free coordinate, and at each positive coordinate pair.
 ///
-/// Supply a positive dimension and optional callback. Return one model per stable output group and recovery evidence.
-/// Probe the center, both coordinate directions, and each positive coordinate pair. Fixed coordinates stay unchanged.
-/// The model uses `x^T Q x`, without a one-half factor. Independent validation remains a separate optional operation.
-/// The recovery needs `(n_free + 1) * (n_free + 2) / 2` probe rows, where `n_free` counts the coordinates with a
-/// positive scale. The evidence reports the resolved center, scale, free coordinates, and declared probe bounds.
-/// An absent callback returns the zero-width model and this evidence without callback work and without the row-cap check.
+/// `dimension` is the positive design dimension. The recovery needs
+/// `(n_free + 1) * (n_free + 2) / 2` probe rows, where `n_free` counts the coordinates with a
+/// positive scale. Call [`validate_quadratic_coefficients`] to check the model at independent
+/// designs. Without a callback, the function returns one model with zero outputs and the geometry
+/// evidence, with no callback work and no row-cap check.
 ///
-/// Errors: `InvalidInput` for invalid probe geometry, including a positive or negative probe offset that rounding
-/// materially changes. `InvalidInput` with the text `coefficient recovery needs {required} probe rows, which exceeds
-/// max_evaluations ({maximum})` when the probe rows exceed `options.max_evaluations`. The geometry errors take
-/// precedence, and both errors return before any callback runs. `Evaluation` for a callback failure or a changed
-/// output schema. `Numerical` for nonfinite coefficient arithmetic.
+/// # Errors
+///
+/// The errors of [`extract_affine_coefficients`]; the geometry check also covers the negative
+/// probe offsets.
 pub fn extract_quadratic_coefficients(
     function: Option<&mut dyn CoefficientFunction>,
     dimension: usize,
@@ -402,18 +445,23 @@ pub fn extract_quadratic_coefficients(
     })
 }
 
-/// Compare affine predictions with callback levels and changes at three independent bounded sample patterns.
+/// Compare affine models with the callback at the center and three off-center designs.
 ///
-/// Supply one model per callback group, the original probe controls, and a finite nonnegative tolerance.
-/// Return separate validation counts and optional values. A sampled mismatch returns `passed = false`, not solver success.
-/// The validation evaluates 4 design rows: the center and three off-center patterns.
+/// `models` holds one model per callback group; `options` are the probe options of the recovery;
+/// `tolerance` is a finite nonnegative relative and absolute tolerance. The validation evaluates
+/// 4 design rows. A sampled mismatch gives `passed = false`, not an error.
 ///
-/// Errors: `InvalidInput` for an invalid tolerance, no models, or invalid probe geometry. `InvalidInput` with the
-/// text `coefficient validation needs 4 rows, which exceeds max_evaluations ({maximum})` when
-/// `options.max_evaluations` is below 4. These errors return before any callback runs, in this order.
-/// `InvalidInput` for model shapes that disagree with the design dimension, also before any callback.
-/// `Evaluation` for a callback failure or an output schema that differs from the models.
-/// `Numerical` for nonfinite prediction or change arithmetic.
+/// # Errors
+///
+/// All input errors return before any callback runs, in this order:
+/// - [`DesignOptError::InvalidInput`] for an invalid tolerance, no models, or invalid probe
+///   geometry;
+/// - [`DesignOptError::InvalidInput`] when [`CoefficientProbeOptions::max_evaluations`] is below 4;
+/// - [`DesignOptError::InvalidInput`] for model shapes that disagree with the design dimension.
+///
+/// Returns [`DesignOptError::Evaluation`] for invalid callback output or an output schema that
+/// differs from the models, and [`DesignOptError::Numerical`] for nonfinite prediction or change
+/// arithmetic. Callback errors pass through.
 pub fn validate_affine_coefficients(
     function: &mut dyn CoefficientFunction,
     models: &[AffineCoefficients],
@@ -427,15 +475,13 @@ pub fn validate_affine_coefficients(
     validate_models(function, &references, options, tolerance)
 }
 
-/// Compare quadratic predictions with independent callback samples, using the `x^T Q x` convention.
+/// Compare quadratic models with the callback at the center and three off-center designs.
 ///
-/// Supply stable grouped models, original probe controls, and a finite nonnegative tolerance.
-/// Return sampled evidence only. Agreement at finitely many designs cannot prove global quadratic dependence.
-/// The validation evaluates 4 design rows: the center and three off-center patterns.
+/// The inputs and the sampled designs are those of [`validate_affine_coefficients`].
 ///
-/// Errors: the same as [`validate_affine_coefficients`]. The 4 validation rows must fit `options.max_evaluations`,
-/// or the function returns `InvalidInput` with the text `coefficient validation needs 4 rows, which exceeds
-/// max_evaluations ({maximum})` before any callback runs.
+/// # Errors
+///
+/// The errors of [`validate_affine_coefficients`].
 pub fn validate_quadratic_coefficients(
     function: &mut dyn CoefficientFunction,
     models: &[QuadraticCoefficients],

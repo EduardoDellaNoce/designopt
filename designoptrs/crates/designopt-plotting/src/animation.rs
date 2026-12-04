@@ -1,24 +1,26 @@
 //! Animation of SVG views: numbered frame sequences with a manifest, and optional GIF export.
 //!
-//! Behavior: [`write_frame_sequence`] calls a render closure once per written frame, in ascending
-//! frame order, and writes each SVG frame before the next call. It writes the frames as
+//! [`write_frame_sequence`] calls a render closure once per written frame, in ascending frame
+//! order, and writes each SVG frame before the next call. It writes the frames as
 //! `NAME/frame_0000.svg`, `NAME/frame_0001.svg`, ... (zero-based, at least four digits) and a
 //! manifest [`FRAME_MANIFEST_FILE`] into a staging folder, and then replaces an earlier `NAME`
 //! folder as one set. [`crate::output::write_gallery_index`] shows such a folder as one figure with
 //! a slider and a play button. With the Cargo feature `gif-export`, `GifWriter` and `write_gif`
-//! render the same frames to pixels and write one animated GIF file. `write_gif` builds and
-//! rasterizes its frames on several threads (`GifOptions::workers`) and writes them in frame
-//! order, so the file does not depend on the thread count. No video is written.
+//! render the same frames to pixels and write one animated GIF file. No video is written.
 //!
-//! Theory: a view computes its layout from the whole data record, not from the shown frame, so
-//! every frame has one width and height; the writers reject a sequence whose frames differ in size,
+//! A view computes its layout from the whole data record, not from the shown frame, so every
+//! frame has one width and height. The writers reject a sequence whose frames differ in size,
 //! because a slider or a GIF cannot show them at one scale. Streaming keeps at most one frame in
 //! memory (one small batch of frames per call when a GIF uses several threads), so long runs do
-//! not need memory in proportion to the frame count. The staged publication
-//! keeps an earlier result whole when a render, a write, or a validation fails; it does not provide
-//! crash durability, as `SvgPlot::write` does not. GIF frames hold at most 256 colors: the encoder
-//! quantizes each rendered frame with the NeuQuant method (a self-organizing color map), so smooth
-//! color ramps can show bands.
+//! not need memory in proportion to the frame count. The staged publication keeps an earlier
+//! result whole when a render, a write, or a validation fails; it does not provide crash
+//! durability.
+//!
+//! GIF frames hold at most 256 colors: the encoder quantizes each rendered frame with the NeuQuant
+//! method (a self-organizing color map), so smooth color ramps can show bands. The GIF writer
+//! builds and rasterizes frames on several threads and writes them in frame order. Each frame
+//! depends only on its index, and the renderer and the quantizer are deterministic, so the file is
+//! byte-identical for every thread count (determinism under scheduling); only the time changes.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,26 +40,24 @@ pub const FRAME_SEQUENCE_SCHEMA: &str = "designopt.frame-sequence/1";
 /// Playback and selection options of a frame sequence.
 #[derive(Clone, Debug)]
 pub struct AnimationOptions {
-    /// Playback rate of the index slider in frames per second, finite and positive. Default 5.0,
-    /// as DesignOptPy `AnimationOptions.frames_per_second`.
+    /// Playback rate of the index slider in frames per second, finite and positive. Default: 5.0.
     pub frames_per_second: f64,
-    /// Zero-based frame shown first; `None` shows the last written frame (DesignOptPy
-    /// `initial_frame=-1`). It must be one of the written frames.
+    /// Zero-based frame shown first; it must be one of the written frames. Default: `None` (the
+    /// last written frame).
     pub initial_frame: Option<usize>,
-    /// Zero-based frames to write, nonempty and without duplicates; `None` writes every frame. The
-    /// writer renders and lists them in ascending frame order, so the slider always moves forward
-    /// in time. DesignOptPy's slider covers every frame and `selected_frames` picks only exported
-    /// images; here the written frames are the frames of the slider.
+    /// Zero-based frames to write, nonempty and without duplicates. The written frames are the
+    /// frames of the slider. The writer renders and lists them in ascending frame order, so the
+    /// slider always moves forward in time. Default: `None` (every frame).
     pub selected_frames: Option<Vec<usize>>,
-    /// Text beside the slider. Default "frame" (the line-search view uses "trial").
+    /// Text beside the slider, such as "trial" for a line-search view. Default: `"frame"`.
     pub slider_label: String,
-    /// Heading of the sequence in `index.html`; empty uses the relative folder path.
+    /// Heading of the sequence in `index.html`; empty uses the relative folder path. Default:
+    /// empty.
     pub title: String,
 }
 
 impl Default for AnimationOptions {
-    /// Return 5 frames per second, the last frame first, every frame, the slider label "frame",
-    /// and no title.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             frames_per_second: 5.0,
@@ -70,10 +70,15 @@ impl Default for AnimationOptions {
 }
 
 impl AnimationOptions {
-    /// Validate the frame rate (finite, positive), the selection (nonempty, no duplicates), and
-    /// the two texts (at most 4096 bytes, no characters that XML forbids).
+    /// Check the options against the domains that the field docs state.
     ///
     /// The frame range checks need the frame count; [`write_frame_sequence`] makes them.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a frame rate that is not finite and positive, an empty
+    /// or repeating selection, or a slider label or title over 4096 bytes or with a character that
+    /// XML 1.0 forbids.
     pub fn validate(&self) -> Result<()> {
         if !self.frames_per_second.is_finite() || self.frames_per_second <= 0.0 {
             return Err(invalid("frames_per_second must be finite and positive"));
@@ -263,29 +268,29 @@ fn io_error(action: &str, path: &Path, error: impl std::fmt::Display) -> DesignO
 
 /// Write the frames of one view as a numbered SVG sequence with a manifest, as one set.
 ///
-/// Inputs: `parent` is an existing folder, for example a run folder. `name` is one portable folder
-/// name, such as `"gradient_progress"`. `frame_count` is the number of frames of the view (at least
-/// one), usually `data.frame_count()` of a progress view. `options` sets the rate, the first frame,
-/// the selection, and the texts. `render(k)` returns the SVG of zero-based frame `k`; it is called
-/// once per written frame, in ascending frame order, only after every check below has passed.
+/// `parent` is an existing folder, for example a run folder. `name` is one portable folder name,
+/// such as `"gradient_progress"`. `frame_count` is the number of frames of the view (at least
+/// one), usually `data.frame_count()` of a progress view. `render(k)` returns the SVG of zero-based
+/// frame `k`; it is called once per written frame, in ascending frame order, only after every
+/// input check has passed. The folder `parent/name` then holds `frame_{k:0w$}.svg` for each
+/// written frame `k`, with `w = max(4, digits(frame_count - 1))`, and [`FRAME_MANIFEST_FILE`] with
+/// the schema [`FRAME_SEQUENCE_SCHEMA`], the title, the frame count, the frame rate, the slider
+/// label, the initial position, and the list of frames and files.
 ///
-/// Output: the written [`FrameSequence`]. The folder `parent/name` then holds
-/// `frame_{k:0w$}.svg` for each written frame `k`, with `w = max(4, digits(frame_count - 1))`, and
-/// [`FRAME_MANIFEST_FILE`] with the schema [`FRAME_SEQUENCE_SCHEMA`], the title, the frame count, the
-/// frame rate, the slider label, the initial position, and the list of frames and files.
+/// After success, an existing `parent/name` moves to a temporary backup, the new folder takes its
+/// name, and the backup is removed; a failed rename restores the backup. A `render` error, a write
+/// error, or a size error leaves an existing `parent/name` unchanged and removes the staging
+/// folder.
 ///
-/// Every frame and the manifest are written into a temporary sibling folder first; each frame is
-/// written before the next `render` call, so memory does not grow with the frame count. After
-/// success, an existing `parent/name` moves to a temporary backup, the new folder takes its name,
-/// and the backup is removed; a failed rename restores the backup. A `render` error, a write error,
-/// or a size error leaves an existing `parent/name` unchanged and removes the temporary folder.
-/// Crash durability is not provided.
+/// # Errors
 ///
-/// Errors: an input error before any `render` call when `frame_count` is zero, `options` are invalid
-/// or out of range, `name` is not portable, or `parent` is not an existing folder; an input error
-/// when a frame is not a generated SVG document or has another root size than the first frame
-/// ("frame {k} is {w}x{h} pixels; frame sequences need one size"); the error of `render`; an I/O
-/// error when staging, writing, or publication fails.
+/// - [`DesignOptError::InvalidInput`], before any `render` call, when `frame_count` is zero,
+///   `options` are invalid or out of range, `name` is not portable, or `parent` is not an existing
+///   folder.
+/// - [`DesignOptError::InvalidInput`] when a frame is not a generated SVG document or has another
+///   root size than the first frame.
+/// - The error of `render`.
+/// - [`DesignOptError::Io`] when staging, writing, or publication fails.
 pub fn write_frame_sequence<F>(
     parent: impl AsRef<Path>,
     name: &str,
@@ -431,33 +436,29 @@ mod gif_export {
     #[derive(Clone, Debug)]
     pub struct GifOptions {
         /// Delay of every frame in milliseconds: finite, positive, at most 655350 (65535
-        /// hundredths). `None` (default): `round_ties_even(1000 / frames_per_second)`.
-        /// DesignOptPy `gif_options["duration"]`.
+        /// hundredths). Default: `None` (`round_ties_even(1000 / frames_per_second)`).
         pub frame_delay_milliseconds: Option<f64>,
-        /// Repeats after the first play; 0 (default) repeats forever. DesignOptPy and Pillow
-        /// `loop`.
+        /// Repeats after the first play; 0 repeats forever. Default: 0.
         pub loop_count: u16,
-        /// Text of one comment extension, written as UTF-8 bytes, or `None` (default).
-        /// DesignOptPy `gif_options["comment"]`.
+        /// Text of one comment extension, written as UTF-8 bytes, at most 65535 bytes. Default:
+        /// `None` (no comment).
         pub comment: Option<String>,
-        /// Raster pixels per SVG pixel, finite in `(0, 8]`. Default 1.0 (one GIF pixel per SVG
+        /// Raster pixels per SVG pixel, finite in `(0, 8]`. Default: 1.0 (one GIF pixel per SVG
         /// pixel).
         pub scale: f64,
-        /// NeuQuant sampling speed, `1..=30`. Default 10; 1 gives the best colors and is the
-        /// slowest. A faster speed samples fewer pixels and can choose worse colors.
+        /// NeuQuant sampling speed, `1..=30`. 1 gives the best colors and is the slowest; a faster
+        /// speed samples fewer pixels and can choose worse colors. Default: 10.
         pub quantization_speed: i32,
         /// Threads that build, rasterize, and quantize the frames of
-        /// [`GifWriter::write_frames`], which [`write_gif`] and `azimuth_rotation_gif` use.
-        /// Default: [`WorkerCount::available`], every thread that the system reports.
-        /// [`WorkerCount::ONE`] builds and writes each frame on the calling thread before the
-        /// next one. The written file is byte-identical for every count; only the run time and the
-        /// memory change (see [`GifWriter::write_frames`]).
+        /// [`GifWriter::write_frames`] and [`write_gif`]. [`WorkerCount::ONE`] builds and writes
+        /// each frame on the calling thread before the next one. The written file is
+        /// byte-identical for every count; only the run time and the memory change. Default:
+        /// [`WorkerCount::available`], every thread that the system reports.
         pub workers: WorkerCount,
     }
 
     impl Default for GifOptions {
-        /// Return the rate-based delay, an infinite loop, no comment, scale 1, speed 10, and
-        /// every available thread.
+        /// Return the defaults that the field docs state.
         fn default() -> Self {
             Self {
                 frame_delay_milliseconds: None,
@@ -471,8 +472,12 @@ mod gif_export {
     }
 
     impl GifOptions {
-        /// Validate an explicit delay (finite, positive, at most 655350 ms), the scale (finite in
-        /// `(0, 8]`), the quantization speed (`1..=30`), and the comment (at most 65535 bytes).
+        /// Check the options against the domains that the field docs state.
+        ///
+        /// # Errors
+        ///
+        /// [`DesignOptError::InvalidInput`] for an explicit delay, scale, quantization speed, or
+        /// comment outside its domain.
         pub fn validate(&self) -> Result<()> {
             if let Some(delay) = self.frame_delay_milliseconds
                 && !(delay.is_finite() && delay > 0.0 && delay <= MAX_DELAY_MILLISECONDS)
@@ -616,19 +621,19 @@ mod gif_export {
     }
 
     impl GifWriter {
-        /// Validate `frames_per_second` (finite, positive) and `options`, check that the parent
-        /// folder exists, and open a temporary sibling file of `path`. The canvas size comes from
-        /// the first frame.
+        /// Open a GIF writer on a temporary sibling file of `path`.
         ///
-        /// The resolved delay, `options.frame_delay_milliseconds` or else
+        /// `frames_per_second` is finite and positive. The canvas size comes from the first
+        /// frame. The resolved delay, `options.frame_delay_milliseconds` or else
         /// `round_ties_even(1000 / frames_per_second)` milliseconds, must be at most 655350 ms,
         /// because the GIF delay field holds 16 bits of hundredths; a rate below about 0.0015
         /// frames per second exceeds it.
         ///
-        /// Errors: an input error with the DesignOptPy message "GIF delay must be positive,
-        /// finite, and at most 655350 milliseconds" for a delay out of range, another input error
-        /// for other invalid options or a missing parent folder, and an I/O error when the
-        /// temporary file cannot be created.
+        /// # Errors
+        ///
+        /// [`DesignOptError::InvalidInput`] for a delay out of range, other invalid options, or a
+        /// missing parent folder; [`DesignOptError::Io`] when the temporary file cannot be
+        /// created.
         pub fn create(
             path: impl AsRef<Path>,
             frames_per_second: f64,
@@ -682,10 +687,12 @@ mod gif_export {
         /// quantized to at most 256 colors, and written with the delay of the writer.
         /// [`GifWriter::write_frames`] does the same work for many frames on several threads.
         ///
-        /// Errors: an input error when the frame is not a generated SVG document, has another root
-        /// size than the first frame, or needs a raster side above 16384 pixels or more than
-        /// 16,777,216 pixels; an I/O error, naming the zero-based frame index, when parsing,
-        /// rendering, or encoding fails.
+        /// # Errors
+        ///
+        /// [`DesignOptError::InvalidInput`] when the frame is not a generated SVG document, has
+        /// another root size than the first frame, or needs a raster side above 16384 pixels or
+        /// more than 16,777,216 pixels; [`DesignOptError::Io`], naming the zero-based frame index,
+        /// when parsing, rendering, or encoding fails.
         pub fn write_frame(&mut self, plot: &SvgPlot) -> Result<()> {
             let index = self.frames;
             let (shape, raster) = frame_size(plot, index, self.options.scale)?;
@@ -703,33 +710,30 @@ mod gif_export {
 
         /// Build, rasterize, quantize, and write `count` frames on `GifOptions::workers` threads.
         ///
-        /// Inputs: `count`, the number of frames to add (zero adds none), and `render`, which
-        /// returns the SVG of frame `k` of this call for each `k` in `0..count`. `render` must be
-        /// safe to call from several threads at once (`Fn + Sync`). A renderer that is not, such
-        /// as one that changes its own state, gives its frames to [`GifWriter::write_frame`].
-        /// Output: `Ok(())` after the frames are written in the order of `k`.
+        /// `render(k)` returns the SVG of frame `k` of this call for each `k` in `0..count`; zero
+        /// adds no frame. `render` must be safe to call from several threads at once
+        /// (`Fn + Sync`); a renderer that is not, such as one that changes its own state, gives
+        /// its frames to [`GifWriter::write_frame`]. The frames are written in the order of `k`,
+        /// and the file is byte-identical for every worker count (see [`crate::animation`]).
         ///
-        /// Behavior: with one worker, the method calls `render(k)` and [`GifWriter::write_frame`]
-        /// for each `k` in turn on the calling thread. With `n` workers, it takes the frames in
-        /// batches of `4 n` frames. The threads build, rasterize, and quantize the frames of one
-        /// batch (`designopt_core::parallel::map_ordered`). Then the calling thread checks them
-        /// and writes them in frame order, and the next batch starts.
+        /// With one worker, the method calls `render(k)` and [`GifWriter::write_frame`] for each
+        /// `k` in turn. With `n` workers, the threads build, rasterize, and quantize a batch of
+        /// `4 n` frames; then the calling thread checks and writes them in frame order. The memory
+        /// stays at most one batch of quantized frames (one byte per pixel) and, per thread, one
+        /// frame in work (its SVG text, parsed tree, and RGBA raster), whatever `count` is. A batch
+        /// ends with its slowest frame, so frames of similar cost, such as the views of one turn,
+        /// keep the threads busy.
         ///
-        /// Theory: each frame depends only on its index, and the SVG renderer and the NeuQuant
-        /// quantizer are deterministic, so a frame has the same pixels and palette on every thread.
-        /// The encoder receives the frames in frame order. The file is therefore byte-identical for
-        /// every worker count; only the time changes. This property is called determinism under
-        /// scheduling. The batches bound the memory: at most one batch of quantized frames (one
-        /// byte per pixel) and, per thread, one frame in work (its SVG text, its parsed tree, and
-        /// its RGBA raster of four bytes per pixel), whatever `count` is. A batch ends with its
-        /// slowest frame, so threads can wait at the end of a batch. Frames of similar cost, such
-        /// as the views of one turn, keep this wait short.
+        /// # Errors
         ///
-        /// Errors: the error of the first frame in frame order that fails, as a plain loop of
-        /// `render` and [`GifWriter::write_frame`] returns it; a message names the position of
-        /// the frame in the file. With several workers, `render` can run for later frames of the
-        /// same batch before the error returns; their results are dropped. A panic in `render`
-        /// reaches the caller when its batch ends.
+        /// The error of the first frame in frame order that fails, as a plain loop of `render` and
+        /// [`GifWriter::write_frame`] returns it; a message names the position of the frame in the
+        /// file. With several workers, `render` can run for later frames of the same batch before
+        /// the error returns; their results are dropped.
+        ///
+        /// # Panics
+        ///
+        /// A panic in `render` reaches the caller when its batch ends.
         pub fn write_frames<F>(&mut self, count: usize, render: F) -> Result<()>
         where
             F: Fn(usize) -> Result<SvgPlot> + Sync,
@@ -845,9 +849,13 @@ mod gif_export {
 
         /// Finish the file and publish it at the target path by rename.
         ///
-        /// Errors: an input error for zero frames; an I/O error when the trailer or the rename
-        /// fails. Dropping a writer without `finish` removes the temporary file and keeps an
-        /// existing file at the target path.
+        /// Dropping a writer without `finish` removes the temporary file and keeps an existing
+        /// file at the target path.
+        ///
+        /// # Errors
+        ///
+        /// [`DesignOptError::InvalidInput`] for zero frames; [`DesignOptError::Io`] when the
+        /// trailer or the rename fails.
         pub fn finish(self) -> Result<GifSummary> {
             let Some(encoder) = self.encoder else {
                 return Err(invalid("GIF export needs at least one frame"));
@@ -878,18 +886,17 @@ mod gif_export {
 
     /// Render frames `0..frame_count` with `render` and write them as one GIF file in frame order.
     ///
-    /// Inputs: the target `path` (its folder must exist), the number of frames (at least one), the
-    /// frame rate of the default delay, the GIF options, and the render closure, which is called
-    /// only after every check of [`GifWriter::create`] has passed. `options.workers` threads
-    /// build, rasterize, and quantize the frames in batches ([`GifWriter::write_frames`]), so
-    /// `render` must be safe to call from several threads at once (`Fn + Sync`); a renderer that
-    /// is not writes its frames through [`GifWriter::write_frame`].
-    /// Output: the [`GifSummary`] of the published file. The file is byte-identical for every
-    /// worker count.
+    /// The folder of `path` must exist and `frame_count` is at least one. `frames_per_second`
+    /// sets the default delay. `render` is called only after every check of
+    /// [`GifWriter::create`] has passed, on `options.workers` threads
+    /// ([`GifWriter::write_frames`]), so it must be `Fn + Sync`; a renderer that is not writes its
+    /// frames through [`GifWriter::write_frame`]. A failed export keeps an existing file at `path`
+    /// and removes the temporary file.
     ///
-    /// Errors: an input error for zero frames and the errors of [`GifWriter`] and of `render`, for
-    /// the first frame in frame order that fails. A failed export keeps an existing file at
-    /// `path` and removes the temporary file.
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for zero frames, and the errors of [`GifWriter`] and of
+    /// `render` for the first frame in frame order that fails.
     pub fn write_gif<F>(
         path: impl AsRef<Path>,
         frame_count: usize,

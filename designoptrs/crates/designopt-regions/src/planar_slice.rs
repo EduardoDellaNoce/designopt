@@ -1,21 +1,4 @@
 //! Exact vertices, facets, and measure of a planar region or of one fixed-coordinate slice of it.
-//!
-//! Behavior: `PlanarRegion::convex_hull_evidence` fixes the coordinates that `PlanarHullOptions::fixed_variables`
-//! names and reconstructs the rest of the region in the free coordinates. It returns the vertices (rows in the free
-//! physical coordinates), the facets (rows of indices into the vertices), and the measure in the free coordinates.
-//! An empty slice is complete with no vertex and measure zero. A slice of lower dimension than its free coordinates
-//! (a segment in a plane, for example) returns its vertices, no facet, and measure zero. A feasible slice with every
-//! coordinate fixed is one point with zero coordinates and measure one, the counting measure of a point.
-//! A work cap or unavailable arithmetic gives no arrays and an explicit status. Invalid inputs return `InvalidInput`.
-//!
-//! Theory: in the unit coordinates `u` of the membership envelope, each cut is the half-space `c · u >= t`, and the
-//! slice is the bounded polytope of these half-spaces and the unit box. At a vertex of a polytope in `a` active
-//! coordinates, `a` independent boundary planes meet. So the method solves every choice of `a` rows of the plane
-//! matrix and keeps the solutions that satisfy every row. This is vertex enumeration. The hull of the vertices is
-//! the polytope, because a bounded convex polytope is the convex hull of its vertices. The work is the binomial
-//! count of plane choices, so `maximum_candidates` caps it before any solve. The native incremental hull of
-//! `ConvexHullRegion` gives the facets and the volume, so facet triangulations can differ from DesignOptPy, which
-//! uses Qhull; the vertex set and the measure agree.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,23 +16,24 @@ use serde::Serialize;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-/// Inputs of `PlanarRegion::convex_hull_evidence`.
+/// Options of [`PlanarRegion::convex_hull_evidence`](crate::PlanarRegion::convex_hull_evidence).
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanarHullOptions {
-    /// Nonnegative dimensionless plane tolerance in unit-envelope coordinates. Default `1e-9`.
+    /// Nonnegative dimensionless plane tolerance in unit-envelope coordinates. Default: `1e-9`.
     /// A solved point is kept when every cut accepts it within this tolerance. The unit-box faces use a separate
     /// allowance of `10 * eps`.
     pub tolerance: f64,
     /// One value per design coordinate; NaN marks a free coordinate. `None` keeps every coordinate free.
-    /// A fixed value must lie inside the domain `bounds`. Default `None`.
+    /// A fixed value must lie inside the domain `bounds`. Default: `None`.
     pub fixed_variables: Option<Array1<f64>>,
-    /// Cap on the plane choices examined, `binomial(rows, active)`. Default `Some(1_000_000)`, the default
-    /// `GeometryWorkPolicy::maximum_combinations`. `None` disables the cap. `Some(0)` is an input error.
+    /// Cap on the plane choices examined, `binomial(rows, active)`. Default: `Some(1_000_000)`, the default
+    /// of [`GeometryWorkPolicy::maximum_combinations`](crate::GeometryWorkPolicy::maximum_combinations).
+    /// `None` disables the cap. `Some(0)` is an input error.
     pub maximum_candidates: Option<usize>,
 }
 
 impl Default for PlanarHullOptions {
-    /// Plane tolerance `1e-9`, every coordinate free, and at most one million plane choices.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             tolerance: 1e-9,
@@ -158,11 +142,17 @@ impl PlanarRegion {
     /// Reconstruct the vertices, facets, and measure of this region, or of one fixed-coordinate slice of it,
     /// and report whether the reconstruction completed.
     ///
-    /// Inputs: `options.tolerance` (finite, at least 0), `options.fixed_variables` (one value per coordinate,
-    /// NaN for a free coordinate, fixed values inside the domain `bounds`), and `options.maximum_candidates`
-    /// (positive, or `None` for no cap).
+    /// The method fixes the coordinates that [`PlanarHullOptions::fixed_variables`] names and reconstructs the
+    /// rest of the region in the free coordinates. In the unit coordinates `u` of the membership envelope, each
+    /// cut is the half-space `c · u >= t`, and the slice is the bounded polytope of these half-spaces and the
+    /// unit box. At a vertex of a polytope in `a` active coordinates, `a` independent boundary planes meet. So
+    /// the method solves every choice of `a` plane rows and keeps the solutions that satisfy every row: vertex
+    /// enumeration. The hull of the vertices is the polytope, because a bounded convex polytope is the convex
+    /// hull of its vertices. The work is the binomial count of plane choices, so `maximum_candidates` caps it
+    /// before any solve. The native incremental hull of [`ConvexHullRegion`] gives the facets and the volume.
+    /// The vertex set and the measure are unique; the facet triangulation is one of several valid ones.
     ///
-    /// Output (`PlanarHullEvidence`):
+    /// The result ([`PlanarHullEvidence`]):
     /// - A region without evidence and without an explicit envelope (`!measure_is_defined()`) returns status
     ///   `Undefined` before the inputs are validated.
     /// - The slice uses the membership envelope, not the tightened sampling box. Fixed values outside the envelope
@@ -176,15 +166,14 @@ impl PlanarRegion {
     /// - Otherwise the hull of the vertices gives the hull vertices, the simplicial facets, and the measure: the unit
     ///   hull volume times the product of the free envelope widths.
     ///
-    /// Limits: more than `maximum_candidates` plane choices, or a hull that exceeds the facet cap of the default
-    /// `GeometryWorkPolicy`, gives `WorkLimit`. A cut whose normalized form is not finite, a nonfinite solution of a
-    /// plane choice of full numerical rank, or a failed hull of the vertices gives `ArithmeticUnavailable`.
-    /// Both return no arrays and no measure, with `complete` false.
+    /// - More than `maximum_candidates` plane choices, or a hull that exceeds the facet cap of the default
+    ///   [`GeometryWorkPolicy`](crate::GeometryWorkPolicy), gives `WorkLimit`. A cut whose normalized form is
+    ///   not finite, a nonfinite solution of a plane choice of full numerical rank, or a failed hull of the
+    ///   vertices gives `ArithmeticUnavailable`. Both return no arrays and no measure, with `complete` false.
     ///
-    /// Errors: `InvalidInput` for a negative or nonfinite tolerance, `maximum_candidates == Some(0)`, a fixed vector
-    /// of the wrong length, or a fixed value outside the domain.
+    /// # Algorithm
     ///
-    /// Algorithm: the cuts become rows `c · u >= t` in unit-envelope coordinates of the active coordinates. A cut
+    /// The cuts become rows `c · u >= t` in unit-envelope coordinates of the active coordinates. A cut
     /// without active coefficients either empties the slice (`t > tolerance * r`, with `r` the projection scale of
     /// the domain) or is dropped. A cut that every unit-box point satisfies is dropped without tolerance. Each other
     /// row is scaled by `max(max|c|, |t|)`. The plane rows are the kept cuts, then `u_j >= 0`, then `u_j <= 1`.
@@ -192,8 +181,13 @@ impl PlanarRegion {
     /// rows, or with an exactly zero LU pivot, is skipped. A solution is a vertex when it lies in the unit box within
     /// `10 * eps`, every kept cut accepts it within `tolerance`, and its matrix has full numerical rank (more than
     /// `max(rows, cols) * eps` times the largest singular value; the same rule decides the affine rank). The vertices
-    /// are clipped to `[0, 1]`, deduplicated exactly, and sorted. The existing `vertices` and `convex_hull` methods
-    /// keep their own rules; this method does not change them.
+    /// are clipped to `[0, 1]`, deduplicated exactly, and sorted. [`vertices`](Self::vertices) and
+    /// [`convex_hull`](Self::convex_hull) use their own rules.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a negative or nonfinite tolerance, `maximum_candidates == Some(0)`, a fixed vector
+    /// of the wrong length, or a fixed value outside the domain.
     pub fn convex_hull_evidence(
         &self,
         options: &PlanarHullOptions,
@@ -253,7 +247,7 @@ impl PlanarRegion {
         Ok(fixed)
     }
 
-    /// Reconstruct the slice for validated inputs (steps 3 to 12 of `convex_hull_evidence`).
+    /// Reconstruct the slice for validated inputs (the algorithm of `convex_hull_evidence`).
     ///
     /// Output: the vertices, the facets, and the measure. A work cap or unavailable arithmetic returns
     /// `RegionError::GeometryUnavailable` with its status.
@@ -345,7 +339,7 @@ impl PlanarRegion {
         Ok((hull_points, facets, unit_volume * free_measure))
     }
 
-    /// Reduce the cuts to unit-envelope rows `c · u >= t` in the active coordinates (step 5).
+    /// Reduce the cuts to unit-envelope rows `c · u >= t` in the active coordinates.
     ///
     /// Inputs: `origin` (envelope lower bounds with the fixed values), the active coordinates, and the plane
     /// tolerance. Output: `Some((rows, thresholds))`, each row scaled by `max(max|c|, |t|)`, or `None` when a cut
@@ -402,7 +396,7 @@ impl PlanarRegion {
     }
 }
 
-/// Enumerate the unit vertices of the rows `c · u >= t` and the unit box in `active` coordinates (steps 7 to 9).
+/// Enumerate the unit vertices of the rows `c · u >= t` and the unit box in `active` coordinates.
 ///
 /// Inputs: the scaled cut rows and thresholds, the active count (at least one), and the options (plane tolerance
 /// and candidate cap). Output: the unique vertices clipped to `[0, 1]`, sorted lexicographically.
@@ -487,7 +481,7 @@ fn slice_vertices(
     Ok(vertices)
 }
 
-/// Fit the hull of full-rank unit vertices with the native incremental hull (step 12).
+/// Fit the hull of full-rank unit vertices with the native incremental hull.
 ///
 /// Inputs: the unit vertices as a matrix and as sorted rows (the same values). Output: the sorted positions of the
 /// hull vertices among the rows, the facets as rows of indices into those positions, and the unit hull volume.

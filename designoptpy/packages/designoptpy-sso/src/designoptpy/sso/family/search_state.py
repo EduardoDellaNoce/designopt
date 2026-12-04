@@ -1,14 +1,20 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Store product-family results, verification evidence, and the per-call search memo.
+"""Result records, verification evidence, and the per-call search memo of product-family searches.
 
-Every family operation returns one of these records. A common-design result distinguishes three
-outcomes: a verified feasible design, a proof of infeasibility, and an unresolved search miss.
-A bounded subproblem result carries its verification evidence: the point that the workflow
-returned, and the reason why it rejected each other point. Within one call, a search memo keeps
-the conclusive answers, so a repeated query does not repeat its numerical work. Nothing is reused
-across calls.
+Every family operation returns one of these records. A common-design search has three outcomes
+(:class:`SearchOutcome`): a verified shared design (a witness), a proof of infeasibility, or a
+search miss. A witness and a proof are conclusive answers. A search miss is not: a bounded
+search can fail to find a design that exists.
+
+A bounded subproblem result carries its verification evidence (:class:`SubproblemEvidence`): the
+point that the workflow returned, and the reason why it rejected each other point.
+:mod:`.search_adapters` describes the verification.
+
+Within one call, a search memo stores the conclusive answers under canonical keys, so a repeated
+query does not repeat its numerical work. Reuse of a completed solve by its input key is
+memoization. Nothing is reused across calls, so a changed problem never meets an obsolete answer.
 """
 
 from __future__ import annotations
@@ -67,11 +73,11 @@ _REJECTION_REASONS = frozenset(
 
 
 class SearchOutcome(Enum):
-    """Distinguish verified feasibility, certified infeasibility, and unresolved search.
+    """Outcome of a common-design search.
 
-    FEASIBLE identifies a verified shared design. CERTIFIED_INFEASIBLE supports rejecting groups
-    that contain the proven-infeasible subset. SEARCH_MISS gives no mathematical infeasibility
-    claim, so it cannot justify that pruning.
+    FEASIBLE: a verified shared design exists. CERTIFIED_INFEASIBLE: a proof shows that no shared
+    design exists, so every group that contains this subset is infeasible too. SEARCH_MISS: the
+    search found neither; this proves nothing, so it never prunes a group.
     """
 
     FEASIBLE = "feasible"
@@ -85,19 +91,20 @@ class SubproblemCheck(ImmutableArrayRecord):
 
     The checks run in a fixed order and stop at the first failure. The order is:
 
-    1. A finite design of the bound width.
+    1. A finite design.
     2. The exact bounds.
     3. The linear rows ``A @ x <= b`` and ``E @ x = e``, when the subproblem has them: every
        residual finite, and each inequality and absolute equality residual at most the
        feasibility tolerance.
     4. Region membership, when the subproblem has a membership check.
-    5. The nonlinear inequalities and equalities, within the feasibility tolerance.
+    5. The nonlinear residuals: every equality residual finite, then each inequality and
+       absolute equality residual at most the feasibility tolerance.
     6. A finite recomputed cost.
 
     Attributes
     ----------
     design : FloatArray | None
-        Checked design, or ``None`` when the solver proposed no design.
+        Checked design, or ``None`` when the point had no finite design.
     accepted : bool
         Whether the point passed every check and has a finite recomputed cost. An accepted
         proposal that does not lower the cost stays accepted, while the start is returned.
@@ -107,7 +114,7 @@ class SubproblemCheck(ImmutableArrayRecord):
         that is NaN or infinite, for example after an overflowing product),
         ``"linear-inequality"`` (a linear inequality residual above the tolerance),
         ``"linear-equality"`` (an absolute linear equality residual above the tolerance),
-        ``"membership"``, ``"invalid-nonlinear-residual"`` (a nonfinite equality residual),
+        ``"membership"``, ``"invalid-nonlinear-residual"`` (an infinite equality residual),
         ``"nonlinear-inequality"``, ``"nonlinear-equality"``, or ``"invalid-cost"``.
     cost : float | None
         Recomputed finite cost of an accepted point; ``None`` otherwise.
@@ -133,21 +140,9 @@ class SubproblemCheck(ImmutableArrayRecord):
     linear_equality: FloatArray | None = None
 
     def __post_init__(self) -> None:
-        """Check that acceptance, reason, and cost agree; then store read-only arrays.
+        """Check that acceptance, reason, and cost agree; store flat read-only array copies.
 
-        No call-time inputs.
-
-        The method reads ``accepted``, ``rejection_reason``, ``cost``, and optional
-        ``design``, ``inequality``, ``equality``, ``linear_inequality``, and
-        ``linear_equality`` arrays. An accepted check needs finite
-        cost and no rejection reason; a rejected check needs a documented reason. The method
-        flattens provided arrays and stores independent read-only copies. These checks
-        report consistency without reevaluating the candidate's constraints.
-
-        Returns
-        -------
-        None
-            No return value.
+        The check is about consistency only; it does not evaluate the constraints again.
         """
         accepted = bool(self.accepted)
         if accepted and (
@@ -196,20 +191,7 @@ class SubproblemEvidence:
     reason: str | None = None
 
     def __post_init__(self) -> None:
-        """Require a known source that names an accepted check.
-
-        No call-time inputs.
-
-        The method reads ``source`` and optional ``candidate`` and ``incumbent`` checks.
-        Source is candidate, incumbent, or none. A selected source requires its
-        corresponding accepted check. This prevents selection evidence from naming
-        a rejected or absent candidate; it does not rerun feasibility verification.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Require a known source that names an accepted check; the checks do not run again."""
         object.__setattr__(
             self,
             "source",
@@ -248,7 +230,27 @@ class CommonDesignResult(ImmutableArrayRecord):
         Search outcome. ``None`` infers ``FEASIBLE`` for a feasible result and ``SEARCH_MISS``
         otherwise. An inferred search miss does not prune groups that contain these members.
     reason : str | None
-        Optional stable diagnostic reason for the outcome.
+        Stable diagnostic name of the step that decided the outcome, or ``None``. The steps are
+        those of the :mod:`~designoptpy.sso.family.common_design` module docstring. The built-in
+        searches use these names:
+
+        - ``"no-regions"``: no region was supplied.
+        - ``"disjoint-bounds"``: the common bounds are empty (step 1).
+        - ``"existing-design"``: a verified known design or retained sample (steps 2 and 4).
+        - ``"score-search-proposal"``, ``"score-search-start"``: the verified solver proposal or
+          start (step 3).
+        - ``"score-search-disabled"``, ``"score-search-miss"``: a search miss without or after
+          the score search.
+        - ``"linear-program"``: the verified point of the linear-program test (step 5).
+          ``linear_program.decision`` tells which point it is.
+        - ``"linear-program-certificate"``: a checked Farkas certificate of emptiness.
+        - ``"cancelled"``: ``CommonDesignOptions.cancellation`` stopped the search. The result
+          keeps a verified retained witness, if one exists.
+        - ``"certified-infeasible-subset"``: a family workflow ran no search, because the
+          members contain a certified-infeasible subset.
+
+        A caller-supplied :class:`~designoptpy.sso.family.CommonDesignFinder` can use other
+        names.
     certificate : object | None
         Optional proof or diagnostic object for certified infeasibility.
     evidence : SubproblemEvidence | None
@@ -277,7 +279,9 @@ class CommonDesignResult(ImmutableArrayRecord):
     TypeError
         outcome is neither a SearchOutcome nor None.
     ValueError
-        The outcome, design, bounds, evaluations, or pooled-row fields are inconsistent.
+        ``evaluations`` is negative, ``pooled_member_rows`` lies outside ``[0, pooled_rows]``,
+        ``feasible`` disagrees with ``outcome``, a feasible result has no design, or the bounds
+        are not a pair of ordered finite vectors of the design width.
     """
 
     feasible: bool
@@ -295,22 +299,10 @@ class CommonDesignResult(ImmutableArrayRecord):
     pooled_member_rows: int = field(default=0, kw_only=True)
 
     def __post_init__(self) -> None:
-        """Check outcome consistency, then store read-only copies of the design and bounds.
+        """Infer or check the outcome, then store read-only copies of the design and bounds.
 
-        No call-time inputs.
-
-        The method reads ``evaluations``, the pooled-row counts, ``feasible``, ``outcome``,
-        optional ``design``, and optional paired bounds. Evaluations are nonnegative, and
-        ``0 <= pooled_member_rows <= pooled_rows``. The method infers an absent outcome from
-        feasibility; a supplied outcome must agree with it. Feasibility requires a finite
-        design. Bounds are ordered equal-width finite vectors and match a retained design. The
-        method stores independent read-only evidence. This validates representation; it does
-        not establish the truth of a caller-supplied infeasibility certificate.
-
-        Returns
-        -------
-        None
-            No return value.
+        The check covers representation only. It does not verify a caller-supplied
+        infeasibility certificate.
         """
         if self.evaluations < 0:
             raise ValueError("evaluations must be nonnegative")
@@ -349,30 +341,12 @@ class CommonDesignResult(ImmutableArrayRecord):
 
     @property
     def certified_infeasible(self) -> bool:
-        """Return whether this result carries an infeasibility proof.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        bool
-            True only for CERTIFIED_INFEASIBLE. An ordinary failed or bounded search
-            does not satisfy this predicate.
-        """
+        """Whether ``outcome`` is ``CERTIFIED_INFEASIBLE``: the result carries a proof."""
         return self.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
 
     @property
     def search_miss(self) -> bool:
-        """Return whether the bounded search ended without a conclusive result.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        bool
-            True only for SEARCH_MISS. This status retains uncertainty about existence
-            of a feasible common design.
-        """
+        """Whether ``outcome`` is ``SEARCH_MISS``: the search was not conclusive."""
         return self.outcome is SearchOutcome.SEARCH_MISS
 
 
@@ -380,14 +354,11 @@ class CommonDesignResult(ImmutableArrayRecord):
 class SubproblemResult(ImmutableArrayRecord):
     """Result of one continuous bounded subproblem of a product-family search.
 
-    A family search solves one such subproblem per assignment, or per common-design refinement.
-    A bounded optimizer proposes the shared designs, and the workflow verifies the start and
-    the proposal. A solver returns this record as a proposal. Its reported cost is not
-    evidence, so the workflow ignores it and recomputes the cost. The workflow returns this
-    record with the verified design, its recomputed cost, and the evidence. An unavailable
-    design carries infinite cost, so it cannot outrank a finite feasible candidate. Solver
-    output stays the caller's object and is not inspected. This record differs from the
-    point-optimization ``OptimizationResult`` of ``designoptpy.point``.
+    A solver returns this record as a proposal; its reported cost is not evidence. The workflow
+    returns this record with the verified design, its recomputed cost, and the evidence (see
+    :mod:`.search_adapters`). An unavailable design carries infinite cost, so it cannot outrank a
+    finite feasible candidate. This record differs from the point-optimization
+    ``OptimizationResult`` of ``designoptpy.point``.
 
     Attributes
     ----------
@@ -397,15 +368,15 @@ class SubproblemResult(ImmutableArrayRecord):
         Reported cost of a proposal, or recomputed cost of a verified design; positive infinity
         when ``design`` is ``None``.
     output : object | None
-        Optional raw output of the underlying optimizer or metaheuristic. It describes the
-        solver run, not necessarily the returned design.
+        Optional raw output of the underlying optimizer or metaheuristic, stored as given and
+        not inspected. It describes the solver run, not necessarily the returned design.
     evidence : SubproblemEvidence | None
         Verification evidence set by the family workflow; ``None`` in a solver proposal.
 
     Raises
     ------
     ValueError
-        The design is not a vector or cost is NaN.
+        The design is not a vector, or the cost of a retained design is NaN.
 
     Notes
     -----
@@ -422,18 +393,7 @@ class SubproblemResult(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Store a read-only design copy and set the cost of a missing design to infinity.
 
-        No call-time inputs.
-
-        The method reads optional ``design`` and ``cost``. A supplied design is a vector, and a
-        non-finite one is not retained; cost cannot be NaN unless the design is not retained. The
-        method sets cost to positive infinity when no design
-        is retained. It stores independent read-only arrays. A retained design with infinite
-        cost remains representable; storage alone does not verify its feasibility.
-
-        Returns
-        -------
-        None
-            No return value.
+        A retained design can keep an infinite cost; storage does not verify feasibility.
         """
         design = (
             None if self.design is None else as_vector(self.design, name="design", finite=False)
@@ -451,20 +411,7 @@ class SubproblemResult(ImmutableArrayRecord):
 def _retained(
     result: SubproblemResult, *, keep_solver_output: bool, keep_evidence: bool
 ) -> SubproblemResult:
-    """Return ``result`` with only the diagnostic fields that the caller keeps.
-
-    Parameters
-    ----------
-    result : SubproblemResult
-        Verified subproblem result.
-    keep_solver_output, keep_evidence : bool
-        Whether ``output`` and ``evidence`` stay; a dropped field becomes ``None``.
-
-    Returns
-    -------
-    SubproblemResult
-        ``result`` itself when both fields stay, else a copy with the same design and cost.
-    """
+    """Return ``result``, or a copy with ``output`` or ``evidence`` set to ``None`` when dropped."""
     if keep_solver_output and keep_evidence:
         return result
     return SubproblemResult(
@@ -486,8 +433,7 @@ class SearchDiagnostics:
     """Operation counters accumulated during one product-family call.
 
     The counters change while the searches of one call run. A completed result keeps a read-only
-    snapshot instead (see :meth:`snapshot`), so the caller cannot change the values that the
-    result reports.
+    :meth:`snapshot`, so the caller cannot change the values that the result reports.
 
     Attributes
     ----------
@@ -499,13 +445,10 @@ class SearchDiagnostics:
     common_design_evaluations : int
         Common-design searches performed.
     search_misses : int
-        Common-design searches of this call that ended as a search miss: neither a verified
-        witness nor a proof of infeasibility. Counted with ``common_design_evaluations``. A
-        reused miss (``reuse_search_misses``) is a cache hit and does not count again. A search
-        that a cancellation stopped without a witness counts here too, because it decided
-        nothing. Each search of the call ends as a verified witness, a proof of infeasibility,
-        or a search miss, so ``common_design_evaluations`` minus ``search_misses`` is the
-        number of conclusive searches.
+        Common-design searches of this call that ended as a search miss, also when a
+        cancellation stopped them without a witness. They are part of
+        ``common_design_evaluations``, so the difference is the number of conclusive searches.
+        A reused miss (``reuse_search_misses``) counts as a cache hit instead.
     design_point_evaluations : int
         Scored design rows in common-design searches. Random grouping instead counts row-region
         classification cells.
@@ -554,19 +497,6 @@ class SearchDiagnostics:
     def __setattr__(self, name: str, value: object) -> None:
         """Set a field, unless this object is a read-only snapshot.
 
-        Parameters
-        ----------
-        name : str
-            Slot or attribute name to assign.
-        value : object
-            New field value on a mutable diagnostics object.
-
-        Returns
-        -------
-        None
-            No return value. The method raises FrozenInstanceError before assignment when this
-            object is a read-only snapshot.
-
         Raises
         ------
         dataclasses.FrozenInstanceError
@@ -582,17 +512,6 @@ class SearchDiagnostics:
 
         The guard also protects the private read-only flag, so deletion cannot reopen a snapshot.
 
-        Parameters
-        ----------
-        name : str
-            Slot or attribute name to delete on a mutable diagnostics object.
-
-        Returns
-        -------
-        None
-            No return value. The method raises FrozenInstanceError before deletion when this
-            object is a read-only snapshot, including deletion of its protection flag.
-
         Raises
         ------
         dataclasses.FrozenInstanceError
@@ -604,8 +523,6 @@ class SearchDiagnostics:
 
     def snapshot(self) -> SearchDiagnostics:
         """Return an independent, read-only copy of the current counters.
-
-        No call-time inputs.
 
         Returns
         -------
@@ -656,15 +573,13 @@ class AssignmentResult:
 
 @dataclass(slots=True)
 class _SearchMemo:
-    """Conclusive common-design and subproblem answers of one family call.
+    """Conclusive common-design and subproblem answers of one family call (the search memo).
 
-    Looking up a completed solve by its canonical input key is memoization. Keys are sorted
-    variant-index tuples for common designs and canonical assignment labels for subproblems.
-    A certified-infeasible group is also kept in minimal form: adding regions cannot enlarge an
-    intersection, so every superset of a failed group is infeasible too. Bounded search misses
-    are not proofs and are never stored here, so a later query searches again; the opt-in miss
-    reuse of the subset search keeps them in a separate record. A new memo starts with every
-    call, so a changed problem never meets an obsolete answer.
+    Keys are sorted variant-index tuples for common designs and canonical assignment labels for
+    subproblems. A certified-infeasible group is also kept in minimal form: adding regions cannot
+    enlarge an intersection, so every superset of a failed group is infeasible too. Search misses
+    are never stored here, so a later query searches again; the opt-in miss reuse of the subset
+    search keeps them in a separate record.
 
     Attributes
     ----------
@@ -710,20 +625,15 @@ class _SearchMemo:
     def store_common_design(self, members: tuple[int, ...], result: CommonDesignResult) -> None:
         """Store a conclusive common-design result and keep failed patterns minimal.
 
-        Search misses are not stored. A certified-infeasible group is added to the failed
-        patterns unless a stored subset already proves it; stored supersets of it are dropped.
+        A search miss is ignored. A certified-infeasible group joins the failed patterns unless
+        a stored subset already proves it; stored supersets of it are dropped.
 
         Parameters
         ----------
         members : tuple[int, ...]
-            Product-variant indices of the queried group.
+            Product-variant indices of the queried group, in any order.
         result : CommonDesignResult
             Result to store under the sorted member tuple.
-
-        Returns
-        -------
-        None
-            No return value.
 
         Raises
         ------
@@ -791,7 +701,7 @@ class _SearchMemo:
         return self.subproblems[assignment.groups]
 
     def store_subproblem(self, assignment: AssignmentScheme, result: SubproblemResult) -> None:
-        """Store one verified or certified-infeasible assignment result under its labels.
+        """Store a verified or certified-infeasible assignment result under its canonical labels.
 
         Parameters
         ----------
@@ -799,38 +709,19 @@ class _SearchMemo:
             Canonical scheme used as the key.
         result : SubproblemResult
             Verified result, or the unavailable result of a certified-infeasible assignment.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         if assignment.groups not in self.subproblems:
             self.diagnostics.cache_entries += 1
         self.subproblems[assignment.groups] = result
 
     def subset_results(self) -> tuple[SubsetResult, ...]:
-        """Return the stored common-design answers in insertion order.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        tuple[SubsetResult, ...]
-            One record per stored subset: verified witnesses and certified infeasibility.
-        """
+        """Return one :class:`SubsetResult` per stored subset, in insertion order."""
         return tuple(SubsetResult(key, result) for key, result in self.common_designs.items())
 
     def assignment_results(self) -> tuple[AssignmentResult, ...]:
-        """Return the stored assignment answers in insertion order.
+        """Return one :class:`AssignmentResult` per stored assignment, in insertion order.
 
-        No call-time inputs.
-
-        Returns
-        -------
-        tuple[AssignmentResult, ...]
-            One record per stored assignment. A stored result without a design comes from a
-            certified-infeasible group.
+        A stored result without a design comes from a certified-infeasible group.
         """
         return tuple(
             AssignmentResult(
@@ -893,14 +784,6 @@ class ExhaustiveFamilyResult:
     def best(self) -> FamilyOptimizationCandidate:
         """Return the lowest-cost candidate with a design; enumeration order breaks ties.
 
-        No call-time inputs.
-
-        Returns
-        -------
-        FamilyOptimizationCandidate
-            First candidate with the minimum finite optimization cost among candidates
-            that retain a design.
-
         Raises
         ------
         ValueError
@@ -926,22 +809,16 @@ class BoxExhaustiveResult:
     Attributes
     ----------
     components : tuple[ExhaustiveFamilyResult, ...]
-        One result per requested component, in ``component_indices`` order.
+        One result per requested component, in ``component_indices`` order. A budget or
+        cancellation stop ends the traversal of every later component too: those results hold
+        no candidates and the same ``stop_reason``.
     """
 
     components: tuple[ExhaustiveFamilyResult, ...]
 
     @property
     def best_by_component(self) -> tuple[FamilyOptimizationCandidate, ...]:
-        """Return the best candidate of each component.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        tuple[FamilyOptimizationCandidate, ...]
-            Lowest-cost finite candidate with a retained design for each component,
-            in component order. The tuple is empty for no components.
+        """Return :attr:`ExhaustiveFamilyResult.best` of each component, in component order.
 
         Raises
         ------
@@ -1004,8 +881,9 @@ class CliqueGroupingResult(ImmutableArrayRecord):
         One witness per canonical group: ``designs[g]`` belongs to every variant ``v`` with
         ``assignment.groups[v] == g``.
     bounds : tuple[tuple[FloatArray, FloatArray], ...]
-        One outer envelope per canonical group. Envelope membership alone does not certify
-        membership in a nonconvex region.
+        One outer envelope per canonical group. The envelope is a box, so it can contain points
+        outside a member region, also a convex one. Envelope membership alone does not certify
+        membership in a region.
     diagnostics : SearchDiagnostics
         Independent counter snapshot.
     variant_indices : tuple[int, ...] or None
@@ -1013,8 +891,12 @@ class CliqueGroupingResult(ImmutableArrayRecord):
     unresolved_variants : tuple[int, ...]
         Supplied variants without a verified group witness.
     stop_reason : {"completed", "evaluation-budget", "cancelled"}
-        ``"completed"`` when the search covered every variant, ``"evaluation-budget"`` or
-        ``"cancelled"`` after a stop.
+        ``"completed"`` when the search covered every variant. ``"evaluation-budget"`` or
+        ``"cancelled"`` after a stop: the cover is then partial, and ``unresolved_variants``
+        lists the other variants. In :func:`~designoptpy.sso.family.clique_compatible_groups`,
+        ``"cancelled"`` also covers a cancelled common-design search
+        (``CommonDesignOptions.cancellation``, or a finder result with the reason
+        ``"cancelled"``).
     pattern_checks, common_design_searches : int
         Subset queries (including reused answers) and actual finder calls of a clique search.
     subset_results : tuple[SubsetResult, ...]
@@ -1039,19 +921,7 @@ class CliqueGroupingResult(ImmutableArrayRecord):
     subset_results: tuple[SubsetResult, ...] = ()
 
     def __post_init__(self) -> None:
-        """Check group evidence and map a partial cover explicitly to its variants.
-
-        No call-time inputs.
-
-        The method reads covering assignments, unresolved variants, and completion evidence.
-        It normalizes index collections and retains independent read-only arrays. Completion
-        depends on verified coverage; a bounded search miss leaves its variants unresolved.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Check that the indices, witnesses, and bounds align; store read-only arrays."""
         indices = (
             tuple(range(len(self.assignment.groups)))
             if self.variant_indices is None
@@ -1070,16 +940,7 @@ class CliqueGroupingResult(ImmutableArrayRecord):
 
     @property
     def complete(self) -> bool:
-        """Return whether every supplied variant has a verified witness (true for no variants).
-
-        No call-time inputs.
-
-        Returns
-        -------
-        bool
-            True when unresolved_variants is empty. A family with no supplied variants
-            is complete by the same coverage rule.
-        """
+        """Whether ``unresolved_variants`` is empty; also True for a family without variants."""
         return not self.unresolved_variants
 
 
@@ -1136,17 +997,7 @@ class CommonalityValidationResult(ImmutableArrayRecord):
 
 
 def _pattern_key(members: tuple[int, ...]) -> PatternKey:
-    """Return sorted unique nonnegative member indices; reject empty or duplicated members.
-
-    Parameters
-    ----------
-    members : tuple[int, ...]
-        Zero-based product-variant indices in any order.
-
-    Returns
-    -------
-    PatternKey
-        The indices in increasing order.
+    """Return the member indices in increasing order.
 
     Raises
     ------

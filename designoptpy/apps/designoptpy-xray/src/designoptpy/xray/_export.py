@@ -1,11 +1,16 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Own a temporary X-Ray export folder until all output files are written.
+"""Stage an X-Ray export folder, and publish it only when every file is complete.
 
-The module commits complete output through a directory rename. It removes incomplete staged
-output on failure.
-The controller retains figure rendering and scientific export decisions.
+The writers fill a staging folder: a uniquely named folder, with a leading dot, next to the
+destination. After the writers finish, one folder rename gives the staging folder the
+destination name. The staging folder and the destination share a parent, so the rename copies
+no file data. Thus the destination appears only with the complete set of files. If a writer
+or the rename fails, the staging folder is removed and the destination does not appear.
+
+This module manages only the folder. The controller in :mod:`designoptpy.xray.gui` draws the
+figures and selects the files to export.
 """
 
 from __future__ import annotations
@@ -21,33 +26,28 @@ from designoptpy.core.io.outputs import rename_staged
 
 @contextmanager
 def _staged_export(folder: Path) -> Iterator[Path]:
-    """Yield an owned export folder and commit it after its writers finish.
+    """Yield a staging folder, and rename it to ``folder`` when the ``with`` block succeeds.
+
+    If the ``with`` block raises or is cancelled, or the rename fails, the staging folder is
+    removed and the exception propagates. The module docstring explains the staging scheme.
 
     Parameters
     ----------
     folder : pathlib.Path
-        New destination folder. Its parent is created when needed.
+        Destination folder. It must not exist. Missing parent folders are created.
 
     Yields
     ------
     pathlib.Path
-        Unique temporary folder in the destination's parent.
+        Empty staging folder in the parent of ``folder``. Write all export files into it.
 
     Raises
     ------
     FileExistsError
-        If the final destination already exists before staging starts.
+        If ``folder`` exists before staging starts.
     OSError
-        If allocation, commitment, or cleanup fails.
-
-    Notes
-    -----
-    Reject an existing destination before allocating staging. Rename the complete folder
-    after the writers finish. The finally block owns staging cleanup from allocation onward,
-    including cancellation and unexpected writer failures. Staging and destination share a
-    parent so commitment uses a directory rename rather than copying partially completed
-    files. Exceptions raised by writers propagate after cleanup. No byte limit applies: a
-    full disk raises ``OSError`` from the writer, and the cleanup removes the staging folder.
+        If a folder cannot be created, renamed, or removed. No size limit applies, so a full
+        disk raises ``OSError`` from the writer.
     """
     if folder.exists():
         raise FileExistsError(f"X-Ray save destination already exists: {folder}")

@@ -102,12 +102,7 @@ impl SurrogateModel for ZeroMeanModel {
 }
 
 #[test]
-/// Expected improvement and probability of improvement equal the DesignOptPy values for
-/// deterministic limits, ordinary deviations, a tie, and standardized improvements of `+-5e4`.
-/// Tolerance: `abs(a - b) <= 1e-12 * max(1, abs(b))`.
-///
-/// Regression: the native acquisitions diverge from DesignOptPy, for example a zero deviation
-/// gives NaN or a large standardized improvement loses its deterministic limit.
+/// Expected improvement and probability of improvement equal the DesignOptPy values, also at their deterministic limits.
 fn improvement_acquisitions_match_the_reference_vectors() {
     let vector_file = reference_vector("G092-acquisition-values.json");
     for case in vector_file["cases"].as_array().unwrap() {
@@ -142,15 +137,7 @@ fn improvement_acquisitions_match_the_reference_vectors() {
 }
 
 #[test]
-/// A complete loop with stub collaborators reproduces DesignOptPy: the deduplicated initial
-/// order, candidate selection, explorations, scores, observation counts, budget denials,
-/// statuses, the selected observation, and the records. The objective is `(x - 0.3)^2` on
-/// `[0, 1]`; one callback returns `c = 0.2 - x` and `h = max(0, x - 0.8)` with the default
-/// tolerance. Tolerance: designs, indices, counts, statuses, and flags exactly; objective values,
-/// explorations, and scores within `1e-15` relative.
-///
-/// Regression: the native port diverges from DesignOptPy in loop order, selection, counts,
-/// statuses, or records.
+/// A complete deterministic Bayesian loop with stub collaborators reproduces the DesignOptPy records and signals.
 fn deterministic_bayesian_loop_matches_the_reference_vectors() {
     let vector_file = reference_vector("G092-deterministic-loop.json");
     let common = &vector_file["common_inputs"];
@@ -343,13 +330,7 @@ fn deterministic_bayesian_loop_matches_the_reference_vectors() {
 }
 
 #[test]
-/// Fixed-setting Gaussian-process predictions, the profile log marginal likelihood, and the
-/// basis coefficients equal the DesignOptPy values for the five kernels with the constant basis,
-/// the zero, linear, and quadratic bases, and a two-variable Matern 5/2 model with a linear basis.
-/// Tolerance: `abs(a - b) <= 1e-12 + 1e-9 * abs(b)`.
-///
-/// Regression: a kernel or basis family gives another correlation, trend, coefficient, or
-/// likelihood than DesignOptPy, or the zero basis centers the responses.
+/// Fixed-setting Gaussian-process predictions, likelihoods, and basis coefficients equal the DesignOptPy values for every family.
 fn gaussian_process_families_match_the_reference_vectors() {
     let vector_file = reference_vector("G094-gaussian-process-families.json");
     for case in vector_file["cases"].as_array().unwrap() {

@@ -12,8 +12,7 @@ use designopt_xray::{
     TextStyleOptions, XRayConfig, XRayDisplayOptions, XRayResourceLimits, XRaySampleData,
 };
 
-/// Write the shared sheets of a model configuration with variables `x` and `y` on [0.3, 0.9] and one quantity `q`.
-/// The `Native Configuration` sheet is removed, so the shared sheets alone give every value.
+/// Write the shared sheets, without `Native Configuration`, of a model configuration with `x`, `y` on [0.3, 0.9] and `q`.
 fn shared_workbook() -> WorkbookData {
     let variables = ["x", "y"]
         .into_iter()
@@ -67,8 +66,7 @@ fn read(workbook: &WorkbookData) -> designopt_xray::Result<XRayConfig> {
     configuration_from_workbook(workbook, "model", "1", &XRayResourceLimits::default())
 }
 
-/// Protects the shared number token of the numeric sheets and the decimal comma of the real-scalar Other Options.
-/// Regression: the same text read as a limit in one reader and failed in the other.
+/// The numeric sheets read the shared number token, and the real-scalar Other Options also read a decimal comma.
 #[test]
 fn numeric_sheet_text_uses_the_shared_number_token() {
     let workbook = shared_workbook();
@@ -118,8 +116,7 @@ fn numeric_sheet_text_uses_the_shared_number_token() {
     assert!(read(&with_option(&workbook, "monitor", text("1,5"))).is_err());
 }
 
-/// Protects the default box of blank solution bounds, computed with the box interpolation rule of both cores.
-/// Regression: the two readers gave different default boxes for one file, in the last bit.
+/// Blank solution bounds give the default box of the shared interpolation rule, to the last bit.
 #[test]
 fn blank_solution_bounds_use_the_box_interpolation_rule() {
     let workbook = shared_workbook();
@@ -140,8 +137,7 @@ fn blank_solution_bounds_use_the_box_interpolation_rule() {
     assert_eq!(variable.box_upper.to_bits(), 0.75_f64.to_bits());
 }
 
-/// Protects the portable violation color forms and their Matplotlib values.
-/// Regression: the same color cell drew different colors in the two readers.
+/// The portable violation color forms read as their Matplotlib values.
 #[test]
 fn violation_color_text_uses_the_shared_forms() {
     let workbook = shared_workbook();
@@ -181,11 +177,7 @@ fn violation_color(text: &str) -> designopt_xray::Result<[u8; 3]> {
     .map(|config| config.quantities[0].violation_color)
 }
 
-/// Every case of `G045-violation-color-text.json` gives the DesignOptPy color: Matplotlib names in any letter case,
-/// `C<n>` cycle colors, gray levels, hexadecimal codes of every width, and `#rgba` forms, or an error.
-/// Fixture: the shared sheets of `shared_workbook` with the case text in the first violation color cell.
-/// Tolerance: the bytes `round(255 * rgb)` of the Python channels compare exactly.
-/// Regression: a valid Matplotlib name, gray level, or `#rgba` form is rejected, or a value differs from DesignOptPy.
+/// Every case of `G045-violation-color-text.json` gives the DesignOptPy color or error.
 #[test]
 fn violation_color_text_follows_the_python_color_rules() {
     let vector = reference_vector("G045-violation-color-text.json");
@@ -222,10 +214,7 @@ fn with_row(workbook: &WorkbookData, name: &str, value: &str) -> WorkbookData {
     workbook
 }
 
-/// Style cells read their portable keys: marker codes, sizes, the paint `none`, Matplotlib line style spellings, and
-/// one-row RGB literals. A value outside its domain and a one-column RGB literal fail.
-/// Fixture: the shared sheets of `shared_workbook` with one more style row.
-/// Regression: a style value is accepted outside its domain, or a value that DesignOptPy cannot draw is accepted.
+/// Style cells read their portable keys, and a value outside its domain or a one-column RGB literal fails.
 #[test]
 fn style_cells_read_portable_keys_and_reject_others() {
     let workbook = shared_workbook();
@@ -249,8 +238,7 @@ fn style_cells_read_portable_keys_and_reject_others() {
     assert_eq!(line.draggable_line_options.color, Some([255, 0, 0]));
 }
 
-/// Build a stored configuration with variables `x` and `y`, the quantity `q`, and the physical quantities `m1` and
-/// `m2` with the given limits, and write its workbook with the `Native Configuration` sheet.
+/// Write the workbook, with `Native Configuration`, of a stored configuration with physical quantities `m1` and `m2`.
 fn stored_workbook(lower: [f64; 2], upper: [f64; 2]) -> WorkbookData {
     let variables = ["x", "y"]
         .into_iter()
@@ -291,11 +279,7 @@ fn physical_limits(workbook: &WorkbookData) -> designopt_xray::Result<Vec<(f64, 
     })
 }
 
-/// The `physical_lower` and `physical_upper` rows set the limits of the named physical quantities in order. A vector
-/// with another entry count fails. Without the rows, the limits are `(-inf, 0]`, also when the native sheet holds
-/// other limits.
-/// Fixture: a stored workbook with two physical columns, written with the limits `[-1 -2]` and `0`.
-/// Regression: a vector applies to the wrong quantity, or a missing row keeps a stale native value.
+/// The `physical_lower` and `physical_upper` rows set the physical limits in order, and without them the limits are `(-inf, 0]`.
 #[test]
 fn physical_limit_rows_set_named_physical_quantities() {
     let workbook = stored_workbook([-1.0, -2.0], [0.0, 0.0]);
@@ -324,6 +308,7 @@ fn physical_limit_rows_set_named_physical_quantities() {
         physical_limits(&column).unwrap(),
         [(-3.0, 0.0), (-4.0, 0.0)]
     );
+    // The native sheet holds the limits `[-1 -2]`, so the defaults show that no stale native value remains.
     let mut absent = workbook.clone();
     absent
         .sheets
@@ -341,10 +326,7 @@ fn physical_limit_rows_set_named_physical_quantities() {
     );
 }
 
-/// A configuration with display options, Latin hypercube sampler options, nondefault physical limits, and a batch
-/// size of 7 reads back unchanged from its workbook: the Other Options rows carry these values.
-/// Fixture: a model configuration with two variables, one quantity, and two physical quantities.
-/// Regression: the writer loses a shared option.
+/// A configuration with display, sampler, physical-limit, and batch-size options reads back unchanged from its workbook.
 #[test]
 fn written_workbooks_read_back_the_new_options() {
     let variables = ["x", "y"]
@@ -407,9 +389,7 @@ fn written_workbooks_read_back_the_new_options() {
     assert_eq!(reread.batch_size, 7);
 }
 
-/// A change of the display options keeps the numerical configuration, so retained projections stay current.
-/// Fixture: the model configuration of `shared_workbook`.
-/// Regression: a style edit makes evidence stale.
+/// A display option change keeps the numerical configuration, so retained projections stay current.
 #[test]
 fn display_options_keep_projection_evidence_current() {
     let config = read(&shared_workbook()).unwrap();
@@ -422,9 +402,7 @@ fn display_options_keep_projection_evidence_current() {
     );
 }
 
-/// The violation color `none` in any ASCII letter case fails with the message that DesignOptPy also gives.
-/// Fixture: the shared sheets of `shared_workbook`.
-/// Regression: `none` silently becomes black violation markers.
+/// The violation color `none` in any ASCII letter case fails with the DesignOptPy message.
 #[test]
 fn color_none_is_rejected() {
     for text in ["none", "None", " NONE "] {
@@ -464,8 +442,7 @@ impl Drop for TemporaryFolder {
     }
 }
 
-/// Write the OpenDocument archive of one G332 vector case: `mimetype` first and stored, then the other members with
-/// deflate. A `null` member text writes no member.
+/// Write the OpenDocument archive of one G332 case: `mimetype` first and stored, other members deflated, `null` members skipped.
 fn write_opendocument_case(path: &std::path::Path, case: &serde_json::Value) {
     use std::io::Write;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -502,13 +479,7 @@ fn vector_number(value: &serde_json::Value) -> f64 {
     }
 }
 
-/// The `xray-workbook` case of `G332-opendocument-readers.json`, read from an `.ods` file with `read_xray_workbook`,
-/// gives the configuration of DesignOptPy: the variable names, design and solution bounds, quantity names and
-/// limits (a blank lower limit is `-inf`), the desired pair, `number_samples_per_plot`, and the violation color of
-/// the blank color cell from the background of the parent common style of its automatic style. The case has no
-/// Stored Samples sheet, so the reader records the evaluator ID `examples.constant_force_crash` and binds no model.
-/// Comparison: numbers exact; the color as the bytes `round(255 * rgb)` of the Python channels.
-/// Regression: an `.ods` X-Ray workbook is rejected, or its fill colors become the default red.
+/// The `xray-workbook` case of `G332-opendocument-readers.json` read from `.ods` gives the DesignOptPy configuration.
 #[test]
 fn opendocument_workbook_follows_the_python_reference_vector() {
     let folder = TemporaryFolder::new("opendocument");
@@ -583,6 +554,7 @@ fn opendocument_workbook_follows_the_python_reference_vector() {
         quantities.iter().map(|q| q.upper).collect::<Vec<_>>(),
         numbers("quantity_upper")
     );
+    // The blank color cell takes the background of the parent common style of its automatic style.
     let colors = expected["violation_colors"]
         .as_array()
         .unwrap()
@@ -616,13 +588,13 @@ fn opendocument_workbook_follows_the_python_reference_vector() {
     assert_eq!(record.sha256.len(), 64);
 }
 
-/// Copy the crash workbook of this crate into `folder` as `name`, set its modification time to
-/// 2000-02-29T12:34:56.1234567Z (a multiple of 100 nanoseconds, the Windows file-time resolution), and return the path.
+/// Copy the crash workbook into `folder` as `name` with a fixed modification time, and return the path.
 fn timed_crash_workbook(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
     let source =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/XRayInputCarCrash.xlsx");
     let path = folder.join(name);
     std::fs::copy(source, &path).unwrap();
+    // 2000-02-29T12:34:56.1234567Z is a multiple of 100 nanoseconds, the Windows file-time resolution.
     let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
     file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::new(951_827_696, 123_456_700))
         .unwrap();
@@ -641,12 +613,7 @@ fn read_crash_workbook(path: &std::path::Path) -> XRayConfig {
     .unwrap()
 }
 
-/// Reading a copy of the crash workbook records its identity as DesignOptPy records it: the absolute path of the
-/// copy without a Windows verbatim prefix, the file size, the modification time `2000-02-29T12:34:56.123456700Z`, and
-/// the SHA-256 digest of the bytes. The session JSON holds the record in its configuration, and a restored session
-/// keeps it. Fixture: `tests/data/XRayInputCarCrash.xlsx`, 14,441 bytes, whose digest was computed with Python
-/// `hashlib.sha256`. Comparison: exact.
-/// Regression: the import loses its provenance or writes another time format than DesignOptPy.
+/// Reading a workbook copy records its path, size, modification time, and SHA-256 digest as DesignOptPy does.
 #[test]
 fn reading_a_workbook_file_records_its_path_size_time_and_digest() {
     let folder = TemporaryFolder::new("identity");
@@ -659,6 +626,7 @@ fn reading_a_workbook_file_records_its_path_size_time_and_digest() {
         std::fs::canonicalize(&record.path).unwrap(),
         std::fs::canonicalize(&path).unwrap()
     );
+    // The digest below was computed with Python `hashlib.sha256`.
     assert_eq!(record.size_bytes, 14_441);
     assert_eq!(
         record.modified_utc.as_deref(),
@@ -685,10 +653,7 @@ fn reading_a_workbook_file_records_its_path_size_time_and_digest() {
     assert_eq!(restored.domain.config().source_workbook, Some(record));
 }
 
-/// Two copies of one workbook at different paths give different identity records and the same numerical
-/// configuration, the text that the freshness checks compare. A workbook value tree gives no record, also when its
-/// `Native Configuration` JSON holds one.
-/// Regression: provenance makes evidence stale, or a value tree carries a record that no file read made.
+/// Workbook copies at different paths differ only in their identity records, and a workbook value tree gives no record.
 #[test]
 fn workbook_identity_does_not_change_the_numerical_configuration() {
     let folder = TemporaryFolder::new("identity-copies");

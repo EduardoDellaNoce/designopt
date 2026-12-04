@@ -1,4 +1,4 @@
-//! Adapt native measure closures and core deficit evaluators without requiring Python.
+//! The model interface of X-Ray, its adapters, and the registry of compiled evaluators.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,30 +14,46 @@ use ndarray::{Array1, Array2, ArrayView2};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
-/// Exact row layout of one retained numeric channel.
-/// Dtype identifies the element representation, including byte order. Samples and labels are not numeric evaluator channels.
+/// The row layout of one retained numeric channel.
+///
+/// Samples and labels are not numeric channels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NumericChannelLayout {
+    /// The channel name: a deficit or measure group, or an extra evaluator channel.
     pub name: String,
+    /// The columns per row.
     pub columns: usize,
+    /// The bytes of one element.
     pub element_bytes: usize,
+    /// The NumPy type string of the elements, with byte order, for example `<f8`.
     pub dtype: String,
 }
 
-/// Row-major real numeric evidence with its original element representation.
-/// Bytes retain integer precision and Boolean masks. No floating-point conversion occurs during batching.
+/// An extra row-aligned evaluator output, kept as row-major bytes in its own element type.
+///
+/// The bytes keep integer precision and Boolean masks; the batches are joined without a floating-point conversion.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NumericChannel {
+    /// The rows, one per sample.
     pub rows: usize,
+    /// The columns per row.
     pub columns: usize,
+    /// The NumPy type string of the elements (see [`NumericChannel::new`]).
     pub dtype: String,
+    /// The elements in row-major order: `rows * columns * element_bytes` bytes.
     pub bytes: Vec<u8>,
 }
 
 impl NumericChannel {
-    /// Construct an aligned real numeric matrix from row-major bytes.
-    /// Accept NumPy dtype strings for Boolean, signed/unsigned 8–64-bit integers, and 32/64-bit floats.
-    /// Return an error for an unsupported dtype, shape overflow, or a byte count that disagrees with the shape.
+    /// Return a checked channel from row-major bytes.
+    ///
+    /// `dtype` is a three-character NumPy type string: a byte order (`<`, `>`, `=`, or `|` for one byte), then
+    /// `b1`, `i1`, `u1`, `i2`, `u2`, `i4`, `u4`, `f4`, `i8`, `u8`, or `f8`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an unsupported type string, a multi-byte type with `|`, a shape whose byte count
+    /// overflows, or a byte count that differs from the shape.
     pub fn new(rows: usize, columns: usize, dtype: String, bytes: Vec<u8>) -> Result<Self> {
         let channel = Self {
             rows,
@@ -49,7 +65,11 @@ impl NumericChannel {
         Ok(channel)
     }
 
-    /// Return the byte width of one supported real element, or an invalid-input error.
+    /// Return the bytes of one element: 1, 2, 4, or 8.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a type string that [`NumericChannel::new`] does not accept.
     pub fn element_bytes(&self) -> Result<usize> {
         let representation = self.dtype.as_bytes();
         if representation.len() != 3 || !matches!(representation[0], b'<' | b'>' | b'|' | b'=') {
@@ -73,7 +93,11 @@ impl NumericChannel {
         }
     }
 
-    /// Check that every byte belongs to one declared row and column.
+    /// Check that the byte count equals rows times columns times element bytes.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an unsupported type string, an overflowing byte count, or a different byte count.
     pub fn validate(&self) -> Result<()> {
         let bytes = self
             .rows
@@ -91,13 +115,17 @@ impl NumericChannel {
     }
 }
 
-/// Complete evaluator metadata in memory, with an explicit portable declaration for serialization.
-/// A binding can retain an arbitrary caller-owned payload without making the numerical crate depend on that language.
-/// Serialization retains `portable` and records whether a language-owned payload was present. It cannot recreate that payload.
+/// The metadata of one evaluator batch: a portable JSON part and an optional in-memory payload.
+///
+/// A language binding can keep a payload of its own type in `retained` without a dependency of this crate on that
+/// language. Serialization keeps `portable` and `retained_payload_present`; it cannot recreate the payload.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct EvaluatorMetadata {
+    /// The portable metadata, written to session files. Default: `null`.
     pub portable: serde_json::Value,
+    /// A payload was present when the batch was produced, also after a read that dropped it.
     pub retained_payload_present: bool,
+    /// The in-memory payload. Not serialized.
     #[serde(skip)]
     pub retained: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
@@ -114,18 +142,28 @@ impl std::fmt::Debug for EvaluatorMetadata {
     }
 }
 
-/// Both normalized deficit groups and optional raw measures for a single aligned batch.
+/// The output of one evaluator batch: both deficit groups, optional raw measures, and extra channels.
+///
+/// Every array has one row per sample row of the batch.
 #[derive(Debug, Clone)]
 pub struct XRayEvaluation {
+    /// The performance and physical feasibility deficits, one column per quantity.
     pub evaluation: DesignEvaluation,
+    /// The raw performance measures, one column per performance quantity, without NaN. `None` when not available.
     pub performance_measure: Option<Array2<f64>>,
+    /// The raw physical measures, one column per physical quantity, without NaN. `None` when not available.
     pub physical_measure: Option<Array2<f64>>,
+    /// Extra named channels. A name must differ from the deficit and measure channel names, and the channel
+    /// layout must stay the same over all batches and pairs.
     pub numeric_channels: BTreeMap<String, NumericChannel>,
+    /// The metadata of this batch.
     pub metadata: EvaluatorMetadata,
 }
 
 impl XRayEvaluation {
-    /// Wrap core deficits without raw measures. Group widths must later match the domain schema.
+    /// Wrap deficits without raw measures, extra channels, or metadata.
+    ///
+    /// The group widths must match the quantities of the configuration; the projection run checks them.
     pub fn deficits(evaluation: DesignEvaluation) -> Self {
         Self {
             evaluation,
@@ -137,11 +175,27 @@ impl XRayEvaluation {
     }
 }
 
-/// Evaluate finite sample rows against the complete copied configuration.
-/// Synchronous users need neither Send nor Sync. Only the background-worker boundary requires Send.
+/// The model of an X-Ray study: evaluate sample rows and return their deficits.
+///
+/// A deficit is the signed violation of the limits of one quantity. A nonpositive deficit meets the
+/// requirement and a positive deficit violates it. Positive infinity marks a rejected evaluation: the model gave no
+/// usable response for that row, whatever its other deficits are.
+///
+/// Implement this trait for a model that computes deficits itself, or use an adapter: [`MeasuresEvaluator`] for a
+/// function of raw measures, [`DeficitEvaluator`] for a [`DesignEvaluator`]. A closure
+/// `FnMut(ArrayView2<f64>, &XRayConfig) -> Result<XRayEvaluation>` is also an evaluator. Synchronous use needs
+/// neither `Send` nor `Sync`; a background worker needs `Send`.
+///
+/// An evaluator must give each row a result that depends only on that row and the configuration, so batch size and
+/// row order change no result. Inactive quantities are masked after the call; the evaluator returns every column.
 pub trait XRayEvaluator {
-    /// Return one deficit row per sample and optional equally shaped raw-measure channels.
-    /// Deficits may contain signed infinity but never NaN. Positive infinity rejects the model row.
+    /// Return the deficits of `samples` (`n` rows, one column per variable, finite) under `config`.
+    ///
+    /// The output has `n` rows. Deficits can hold signed infinity but never NaN.
+    ///
+    /// # Errors
+    ///
+    /// Any model failure. A failed batch stops the run, and no partial result is committed.
     fn evaluate(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -153,7 +207,7 @@ impl<F> XRayEvaluator for F
 where
     F: for<'a, 'b> FnMut(ArrayView2<'a, f64>, &'b XRayConfig) -> Result<XRayEvaluation>,
 {
-    /// Forward sample-major finite rows and immutable configuration to a native mutable closure.
+    /// Call the closure with the samples and the configuration.
     fn evaluate(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -163,13 +217,19 @@ where
     }
 }
 
-/// Adapt any core DesignEvaluator. Measure limits remain owned by that evaluator.
+/// Adapt a [`DesignEvaluator`] that returns deficits. That evaluator owns its limits and its conversion.
 pub struct DeficitEvaluator<E> {
+    /// The wrapped evaluator.
     pub evaluator: E,
 }
 
 impl<E: DesignEvaluator> XRayEvaluator for DeficitEvaluator<E> {
-    /// Evaluate sample rows without conversion. Quantity activation is applied by the engine afterward.
+    /// Check the samples and return the deficits of the wrapped evaluator unchanged.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a nonfinite sample or a column count other than the variable count, and the errors of
+    /// the wrapped evaluator.
     fn evaluate(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -180,15 +240,17 @@ impl<E: DesignEvaluator> XRayEvaluator for DeficitEvaluator<E> {
     }
 }
 
-/// Raw performance and physical response measures, with one sample per row.
+/// The raw measures of one batch, one row per sample.
 #[derive(Debug, Clone)]
 pub struct MeasureResponse {
+    /// One column per performance quantity, in configuration order. `+inf` marks a rejected evaluation.
     pub performance: Array2<f64>,
+    /// One column per physical feasibility quantity, in configuration order. `+inf` marks a rejected evaluation.
     pub physical: Array2<f64>,
 }
 
 impl MeasureResponse {
-    /// Construct a performance-only response and an aligned zero-column physical group.
+    /// Return a response with these performance measures and a physical group of zero columns.
     pub fn performance_only(performance: Array2<f64>) -> Self {
         let rows = performance.nrows();
         Self {
@@ -198,8 +260,13 @@ impl MeasureResponse {
     }
 }
 
-/// Adapt a native closure returning raw measures. Constant parameters follow configuration order.
+/// Adapt a function of raw measures, `FnMut(samples, parameters) -> MeasureResponse`.
+///
+/// The function receives the parameter values in the order of [`XRayConfig::parameters`]. The adapter converts each
+/// measure to a deficit with the limits of its quantity and the
+/// [`MeasureDeficitOptions`](crate::MeasureDeficitOptions) of its group, and keeps the raw measures.
 pub struct MeasuresEvaluator<F> {
+    /// The measure function.
     pub evaluator: F,
 }
 
@@ -207,10 +274,16 @@ impl<F> XRayEvaluator for MeasuresEvaluator<F>
 where
     F: for<'a, 'b> FnMut(ArrayView2<'a, f64>, &'b [f64]) -> designopt_core::Result<MeasureResponse>,
 {
-    /// Evaluate finite design rows, convert each measure to a normalized signed deficit, and retain raw channels.
-    /// The conversion uses `XRayConfig::performance_deficit_options` and `physical_deficit_options`.
-    /// Limit-based scales are independent of batch contents, and so are configured factors and weights, so changing
-    /// batch size does not change normalization.
+    /// Check the samples, call the function, and convert its measures to deficits.
+    ///
+    /// The conversion uses [`XRayConfig::performance_deficit_options`] and
+    /// [`XRayConfig::physical_deficit_options`]. No scale comes from the batch, so the batch size changes no
+    /// deficit.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a nonfinite sample, a column count other than the variable count, or a measure width
+    /// other than the quantity count, and the errors of the function.
     fn evaluate(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -252,7 +325,7 @@ fn validate_sample_input(samples: ArrayView2<'_, f64>, config: &XRayConfig) -> R
 /// Convert declared raw-measure columns with the limits of `quantities` and the factors and weights of `options`.
 /// A `None` factor selects the automatic limit-based scale; the policy writes it as NaN. A measure of positive
 /// infinity always gives a deficit of positive infinity, also in a column without an active upper limit. This marks
-/// a model-rejected or stored rejected row, as DesignOptPy does. Scales never come from the measures of the batch.
+/// a model-rejected or stored rejected row. Scales never come from the measures of the batch.
 pub(crate) fn convert(
     measure: ArrayView2<'_, f64>,
     quantities: &[crate::QuantityOfInterest],
@@ -281,11 +354,12 @@ pub(crate) fn convert(
     Ok(measure_to_deficit(measure, &policy)?.0)
 }
 
-/// A compiled evaluator factory. A fresh model instance belongs to each background job.
+/// A factory of independent model instances. Each background job and each worker thread gets its own instance.
 pub type EvaluatorFactory = Arc<dyn Fn() -> Box<dyn XRayEvaluator + Send> + Send + Sync>;
 
-/// Construct an independently owned model from exactly the captured declared inputs.
-/// Copy numerical fields from `inputs`; do not retain mutable source coefficients through shared references.
+/// A factory that builds an independent model instance from a frozen input declaration.
+///
+/// Copy the numerical values from the snapshot. Do not keep a shared reference to mutable source coefficients.
 pub type InputEvaluatorFactory =
     Arc<dyn Fn(&InputSnapshot) -> Result<Box<dyn XRayEvaluator + Send>> + Send + Sync>;
 
@@ -306,16 +380,29 @@ struct RegistryEntry {
     limit_independent_measures: bool,
 }
 
-/// An explicit registry of compiled Rust evaluators. Registration never loads source code or Python modules.
+/// A registry of compiled evaluators by ID and version, and of the custom projection samplers.
+///
+/// [`XRayConfig::evaluator_id`] and [`XRayConfig::evaluator_version`] select an entry. Registration loads no
+/// source code.
 #[derive(Clone, Default)]
 pub struct EvaluatorRegistry {
     entries: BTreeMap<String, RegistryEntry>,
+    /// The custom projection samplers.
     pub samplers: ProjectionSamplerRegistry,
 }
 
 impl EvaluatorRegistry {
-    /// Register a unique nonempty ID/version and a thread-safe factory producing independently owned models.
-    /// Return an error for duplicates. Captured shared hidden model state remains the caller's responsibility.
+    /// Register a factory of independent model instances under `id` and `version`.
+    ///
+    /// The registry declares no model inputs for this entry, so its evidence stays unverifiable
+    /// ([`ConfigurationStatus::provenance_verifiable`](crate::ConfigurationStatus::provenance_verifiable)) unless
+    /// the caller attaches an observer with
+    /// [`XRayDomain::set_evaluator_input_provider`](crate::XRayDomain::set_evaluator_input_provider). Shared
+    /// hidden state of the instances is the responsibility of the caller.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a blank ID or version, or an ID that is already registered.
     pub fn register(
         &mut self,
         id: impl Into<String>,
@@ -339,8 +426,15 @@ impl EvaluatorRegistry {
         );
         Ok(())
     }
-    /// Register a live input declaration and a factory that creates a model from a copied declaration.
-    /// This separates numerical coefficients from mutable runtime counters and supplies configuration-clone semantics.
+    /// Register a live input observer and a factory that builds a model from a frozen declaration.
+    ///
+    /// The stamp of a domain bound with [`bind_domain`](Self::bind_domain) then holds the declared inputs, and a job
+    /// builds its model from the values that the job froze.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a blank ID or version or a registered ID, and the errors of one call of `inputs` and of
+    /// [`InputSnapshot::validate`].
     pub fn register_with_inputs(
         &mut self,
         id: impl Into<String>,
@@ -367,10 +461,14 @@ impl EvaluatorRegistry {
         Ok(())
     }
     /// Declare that the registered model `id` returns raw measures that do not depend on the
-    /// quantity limits, and deficits that equal the limit conversion of `MeasuresEvaluator`.
-    /// A `MeasuresEvaluator` meets both conditions. The declaration permits
-    /// `RelabelScope::LabelsAndLimits` for this model, so a limit edit can relabel the retained
-    /// samples without a model call. Return an error for an unregistered ID.
+    /// quantity limits, and deficits that equal the limit conversion of [`MeasuresEvaluator`].
+    /// A [`MeasuresEvaluator`] meets both conditions. The declaration permits
+    /// [`RelabelScope::LabelsAndLimits`](crate::RelabelScope::LabelsAndLimits) for this model, so a
+    /// limit edit can relabel the retained samples without a model call.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an unregistered ID.
     pub fn declare_limit_independent_measures(&mut self, id: &str) -> Result<()> {
         let entry = self.entries.get_mut(id).ok_or_else(|| {
             XRayError::InvalidInput(format!("Rust evaluator '{id}' is not registered"))
@@ -384,8 +482,14 @@ impl EvaluatorRegistry {
         self.entry(config)
             .is_ok_and(|entry| entry.limit_independent_measures)
     }
-    /// Attach the selected compiled model's live input observer to the owning domain. No model evaluation occurs.
-    /// Plain factories preserve explicitly attached live observers but do not certify imported input records.
+    /// Attach the input observers of the selected model and of a custom sampler to `domain`. No model is called.
+    ///
+    /// A plain entry keeps a live observer that the caller attached, and removes an imported input record, which
+    /// cannot describe the current model. A stored domain is left unchanged. A failure leaves `domain` unchanged.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an unregistered ID or a version mismatch, and the errors of the observers.
     pub fn bind_domain(&self, domain: &mut XRayDomain) -> Result<()> {
         if domain.config().sample_data.is_some() {
             return Ok(());
@@ -418,14 +522,19 @@ impl EvaluatorRegistry {
             .clones_inputs(&domain.config().projection_sampling)?;
         domain.snapshot_collaborators(evaluator, sampler)
     }
-    /// Return registered evaluator IDs and versions in deterministic name order.
+    /// Return the registered evaluator IDs and versions, sorted by ID.
     pub fn models(&self) -> Vec<(&str, &str)> {
         self.entries
             .iter()
             .map(|(id, x)| (id.as_str(), x.version.as_str()))
             .collect()
     }
-    /// Construct the exact declared compiled model. Missing IDs and version mismatches are errors.
+    /// Build a model instance for `config`. An input-aware entry builds it from the current declared inputs.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an unregistered ID or a version mismatch, and the errors of the input observer and of
+    /// the factory.
     pub fn create(&self, config: &XRayConfig) -> Result<Box<dyn XRayEvaluator + Send>> {
         let entry = self.entry(config)?;
         match &entry.factory {
@@ -437,8 +546,14 @@ impl EvaluatorRegistry {
             }
         }
     }
-    /// Create a model from the domain's already captured values, preserving independent snapshot responses.
-    /// Input-aware models require `bind_domain` before a snapshot or job starts. Plain factories remain explicitly undeclared.
+    /// Build a model instance from the inputs that `domain` holds, frozen or live.
+    ///
+    /// An input-aware entry needs [`bind_domain`](Self::bind_domain) before a snapshot or a job starts.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an unregistered ID, a version mismatch, or an input-aware entry without bound inputs, and
+    /// the errors of the factory.
     pub fn create_for_domain(&self, domain: &XRayDomain) -> Result<Box<dyn XRayEvaluator + Send>> {
         let entry = self.entry(domain.config())?;
         match &entry.factory {

@@ -41,14 +41,6 @@ fn return_start(problem: &mut AcquisitionProblem<'_>) -> Result<AcquisitionOptim
 }
 
 /// Newest-row model windows keep every older observation for the incumbent and the novelty test.
-///
-/// Fixture: the objective `x` on `[0, 1]`, the initial designs `[0, 0.5, 1]`, two iterations with one trial
-/// start each, the start-returning optimizer, `max_training_samples = 2`, and a trainer that records its
-/// window. Expected: five observations and five objective rows, the incumbent `[0]` (outside the
-/// last window), three fits whose windows are the two newest observations at the time of each fit, and
-/// `training_sample_count == Some(2)`.
-///
-/// Regression: the training window truncates the observation ledger, or the incumbent comes from the window.
 #[test]
 fn training_windows_do_not_truncate_the_observation_ledger() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -87,6 +79,7 @@ fn training_windows_do_not_truncate_the_observation_ledger() {
     assert_eq!(result.n_iterations, 2);
     assert_eq!(result.evaluated_points.nrows(), 5);
     assert_eq!(result.counts.objective, 5);
+    // The incumbent `[0]` is outside the last window of two rows.
     assert_eq!(result.point, array![0.0]);
     assert_eq!(result.training_sample_count, Some(2));
     let windows = windows.into_inner();
@@ -100,12 +93,7 @@ fn training_windows_do_not_truncate_the_observation_ledger() {
     }
 }
 
-/// A run without iterations and without kept models fits no model, and removes exact initial repeats first.
-///
-/// Fixture: the initial designs `[0.5, 0, 0.5]`, zero iterations, `retain_surrogates` false, and a trainer
-/// that panics. Expected: the sorted unique initial rows `[0, 0.5]`, two objective rows, no fit, and no model.
-///
-/// Regression: an observation-only run calls the trainer, or evaluates a repeated initial row.
+/// A run without iterations and kept models fits no model and evaluates each repeated initial row once.
 #[test]
 fn lazy_zero_iteration_runs_skip_the_trainer() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -143,15 +131,7 @@ fn lazy_zero_iteration_runs_skip_the_trainer() {
     assert_eq!(result.training_sample_count, None);
 }
 
-/// An iteration without a new design keeps its record, and its stop request keeps priority over a fresh
-/// observation that reaches the threshold.
-///
-/// Fixture: the fixed box `[0, 0]`, the initial design `[0]`, one trial start, an objective that returns `2`
-/// and then `0.5`, the threshold `1`, `reevaluate_final_candidate`, and a stop callback that always stops.
-/// Expected: one record without evaluated rows, one counted iteration, status `Stopped`, the fresh observation
-/// selected (`selected_observation_index == Some(1)`, objective `0.5`), and no success.
-///
-/// Regression: the empty iteration is not recorded, or a fresh threshold hit replaces the stop status.
+/// An iteration without a new design keeps its record, and its stop request has priority over a fresh threshold hit.
 #[test]
 fn empty_iteration_stop_request_keeps_priority_over_a_fresh_threshold_hit() {
     let bounds = DesignBox::new(array![0.0], array![0.0]).unwrap();
@@ -206,17 +186,7 @@ fn empty_iteration_stop_request_keeps_priority_over_a_fresh_threshold_hit() {
     assert!(!result.success);
 }
 
-/// A fresh final observation can withdraw an earlier threshold success, and a denied fresh observation gives
-/// no final verdict.
-///
-/// Fixture: one initial design `[0.5]` with objective `1` and residual `-1`, zero iterations, the threshold
-/// `1.5`, `reevaluate_final_candidate`, and a fresh observation of: objective `2` and residual `-1` (status
-/// `FinalObjectiveThresholdFailed`, feasible); objective `1` and residual `1` (status `FinalFeasibilityFailed`,
-/// infeasible); or any values with `max_evaluations = 2`, which denies the fresh objective row (status
-/// `MaxEvaluations`, feasibility unavailable). No run is a success.
-///
-/// Regression: a fresh observation that fails the threshold or the constraint keeps the success, or a denied
-/// fresh observation still claims a verdict.
+/// A fresh final observation can withdraw a threshold success, and a denied fresh observation gives no final verdict.
 #[test]
 fn fresh_final_observation_controls_the_returned_threshold_verdict() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -264,6 +234,7 @@ fn fresh_final_observation_controls_the_returned_threshold_verdict() {
             retain_surrogates: false,
             objective_threshold: 1.5,
             reevaluate_final_candidate: true,
+            // A budget of 2 denies the fresh objective row, so the run has no feasibility verdict.
             max_evaluations: Some(budget),
             ..BayesianOptions::default()
         };
@@ -291,14 +262,7 @@ fn fresh_final_observation_controls_the_returned_threshold_verdict() {
     }
 }
 
-/// An empty initial design of the region width samples every initial row; an empty design of another width
-/// is an input error before any callback.
-///
-/// Fixture: the objective `x` on `[0, 1]` with `initial_evaluations = 3` and zero iterations. A `(0, 1)` design
-/// gives three sampled rows inside the box and three objective rows; a `(0, 2)` design gives `InvalidInput`
-/// without an objective call.
-///
-/// Regression: an empty initial design is rejected or under-sampled, or a design of the wrong width is accepted.
+/// An empty initial design of the region width samples every initial row; another width is an input error.
 #[test]
 fn empty_initial_designs_sample_every_row_and_need_the_region_width() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();

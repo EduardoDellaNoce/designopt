@@ -1,9 +1,36 @@
-//! Sample-major mathematical optimization benchmarks, evaluated directly in Rust.
+//! Mathematical optimization benchmarks and a registry of named benchmark studies.
 //!
-//! Inputs contain finite designs, one per row. Scalar outputs contain one value per row.
-//! Mathematical formulas accept coordinates outside their usual search boxes unless documented.
-//! Search domains stated below qualify known minima; they do not silently clip inputs.
-//! Unrepresentable outputs return a numerical error. Approximate minima are not solver certificates.
+//! Each benchmark function takes a matrix of finite designs, one per row, and returns one value
+//! per row (or one row of response columns for the vector benchmarks). The formulas accept
+//! coordinates outside their usual search boxes; no function clips its input. A search box stated
+//! in a function doc only qualifies the reference minimum. The reference minima are published or
+//! attained values, rounded as shown; they are not solver certificates.
+//!
+//! [`BENCHMARK_REGISTRY`] holds named studies ([`BenchmarkDefinition`]): a function, its search
+//! bounds, desired response limits, and the role of each coordinate. [`get_benchmark`] finds a
+//! study by key.
+//!
+//! # Errors
+//!
+//! Every benchmark function returns [`DesignOptError::InvalidInput`] for a nonfinite design
+//! coordinate or a coordinate count outside its stated dimension, and
+//! [`DesignOptError::Numerical`] when an output is not a finite `f64`. A function doc states only
+//! the errors that differ.
+//!
+//! # Examples
+//!
+//! ```
+//! use designopt_point::benchmarks::{get_benchmark, sphere};
+//! use ndarray::array;
+//!
+//! let values = sphere(array![[0.0, 0.0], [1.0, 2.0]].view())?;
+//! assert_eq!(values.to_vec(), vec![0.0, 5.0]);
+//!
+//! let study = get_benchmark("Ackley-2")?;
+//! let responses = study.function.evaluate(array![[0.0, 0.0]].view())?;
+//! assert_eq!(responses.dim(), (1, 1));
+//! # Ok::<(), designopt_core::DesignOptError>(())
+//! ```
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,9 +41,9 @@ use std::sync::LazyLock;
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
-/// Evaluate sum(x_i^2) for finite real rows with at least one coordinate.
-/// Return one nonnegative value per row. The global minimum is zero at the origin.
-/// Each nonnegative squared term vanishes at that point.
+/// Evaluate the sphere function sum(x_i^2) for rows with at least one coordinate.
+///
+/// The global minimum is zero at the origin.
 pub fn sphere(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     rows(points, None, 1, |x| x.iter().map(|x| x * x).sum())
 }
@@ -50,15 +77,16 @@ pub fn ackley(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     ackley_with_parameters(points, &AckleyParameters::default())
 }
 
-/// Set finite coefficients of Ackley's radial funnel and cosine modulation.
-/// Changing these values changes the landscape. Registry output limits describe only the defaults.
+/// Finite coefficients of Ackley's radial funnel and cosine modulation.
+///
+/// Other values change the landscape. The registry output limits hold only for the defaults.
 #[derive(Clone, Copy, Debug)]
 pub struct AckleyParameters {
-    /// Finite radial amplitude, default 20.
+    /// Finite radial amplitude. Default: `20`.
     pub a: f64,
-    /// Finite radial decay, default 0.2. Negative values are permitted.
+    /// Finite radial decay; negative values are permitted. Default: `0.2`.
     pub b: f64,
-    /// Finite cosine frequency, default 2*pi.
+    /// Finite cosine frequency. Default: `2*pi`.
     pub c: f64,
 }
 
@@ -73,9 +101,14 @@ impl Default for AckleyParameters {
     }
 }
 
-/// Evaluate parameterized Ackley values for finite sample rows with at least one coordinate.
-/// Return one finite value per row. Reject nonfinite coefficients and unrepresentable outputs.
-/// The formula is -a*exp(-b*rms(x))-exp(mean(cos(c*x)))+a+e. Use scaled norms to avoid squaring overflow.
+/// Evaluate Ackley with custom coefficients for rows with at least one coordinate.
+///
+/// The formula is -a*exp(-b*rms(x))-exp(mean(cos(c*x)))+a+e. The root mean square uses a scaled
+/// norm, so large coordinates do not overflow when squared.
+///
+/// # Errors
+///
+/// Also returns [`DesignOptError::InvalidInput`] for a nonfinite coefficient.
 pub fn ackley_with_parameters(
     points: ArrayView2<'_, f64>,
     parameters: &AckleyParameters,
@@ -106,7 +139,7 @@ pub fn griewank(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
 
 /// Evaluate 418.9829*d - sum(x_i*sin(sqrt(abs(x_i)))) for finite real rows.
 /// Return one scalar per row. On `[-500,500]^d`, the minimum is approximately 0.0000127*d
-/// at x_i approximately 420.968746. The nonzero offset comes from the rounded Python constant.
+/// at x_i approximately 420.968746. The nonzero offset comes from the rounded constant 418.9829.
 /// The unrestricted function has no finite global lower bound.
 pub fn schwefel(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     rows(points, None, 1, |x| {
@@ -152,10 +185,14 @@ pub fn michalewicz(points: ArrayView2<'_, f64>, steepness: u32) -> Result<Array1
 }
 
 /// Evaluate Michalewicz with a finite real steepness, including zero or negative values.
-/// Inputs contain finite real design rows. Return one finite scalar per row using exponent 2*steepness.
-/// A negative base with a fractional exponent has no real value and returns a numerical error.
-/// A zero base with a negative exponent also fails. This exposes Python's real-exponent contract
-/// while retaining this crate's explicit rejection of nonfinite or non-real outputs.
+///
+/// The exponent is 2*steepness.
+///
+/// # Errors
+///
+/// Also returns [`DesignOptError::InvalidInput`] when the steepness or its double is not finite,
+/// and [`DesignOptError::Numerical`] when a negative base meets a fractional exponent (no real
+/// value) or a zero base meets a negative exponent.
 pub fn michalewicz_with_steepness(
     points: ArrayView2<'_, f64>,
     steepness: f64,
@@ -209,7 +246,8 @@ pub fn sum_of_different_powers(points: ArrayView2<'_, f64>) -> Result<Array1<f64
 
 /// Evaluate sum((d-i+1)*x_i^2), using one-based indices, for finite real rows.
 /// Return one scalar per row. This equals the sum of cumulative squared-coordinate sums.
-/// Its global minimum is zero at the origin. The Python formula is diagonal despite its name.
+/// Its global minimum is zero at the origin. The formula is diagonal (no rotation) despite its
+/// name.
 pub fn rotated_hyper_ellipsoid(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     rows(points, None, 1, |x| {
         x.iter()
@@ -341,21 +379,22 @@ pub fn branin(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     branin_with_parameters(points, &BraninParameters::default())
 }
 
-/// Set finite valley and cosine coefficients of the two-coordinate Branin function.
-/// Registry minima and output limits apply only to the published defaults.
+/// Finite valley and cosine coefficients of the two-coordinate Branin function.
+///
+/// The registry minima and output limits hold only for the published defaults.
 #[derive(Clone, Copy, Debug)]
 pub struct BraninParameters {
-    /// Squared-valley weight, default 1.
+    /// Squared-valley weight. Default: `1`.
     pub a: f64,
-    /// Quadratic valley coefficient, default 5.1/(4*pi^2).
+    /// Quadratic valley coefficient. Default: `5.1/(4*pi^2)`.
     pub b: f64,
-    /// Linear valley coefficient, default 5/pi.
+    /// Linear valley coefficient. Default: `5/pi`.
     pub c: f64,
-    /// Valley shift, default 6.
+    /// Valley shift. Default: `6`.
     pub r: f64,
-    /// Cosine weight and additive offset, default 10.
+    /// Cosine weight and additive offset. Default: `10`.
     pub s: f64,
-    /// Cosine offset factor, default 1/(8*pi).
+    /// Cosine offset factor. Default: `1/(8*pi)`.
     pub t: f64,
 }
 
@@ -373,9 +412,14 @@ impl Default for BraninParameters {
     }
 }
 
-/// Evaluate parameterized Branin values for finite two-coordinate sample rows.
-/// Return one finite value per row. All coefficients may have either sign but must be finite.
-/// The squared valley and cosine combine as a*(x1-b*x0^2+c*x0-r)^2+s*(1-t)*cos(x0)+s.
+/// Evaluate Branin with custom coefficients for two-coordinate rows.
+///
+/// The formula is a*(x1-b*x0^2+c*x0-r)^2+s*(1-t)*cos(x0)+s. The coefficients may have either
+/// sign.
+///
+/// # Errors
+///
+/// Also returns [`DesignOptError::InvalidInput`] for a nonfinite coefficient.
 pub fn branin_with_parameters(
     points: ArrayView2<'_, f64>,
     parameters: &BraninParameters,
@@ -631,7 +675,7 @@ const HARTMAN_SIX_CENTERS: [[f64; 6]; 4] = [
     [0.4047, 0.8828, 0.8732, 0.5743, 0.1091, 0.0381],
 ];
 
-/// Evaluate Python's normalized four-dimensional Hartman convention for finite four-coordinate rows.
+/// Evaluate the normalized four-dimensional Hartman function for four-coordinate rows.
 /// Return (1.1-exponential_sum)/0.839, using the first four columns of the six-dimensional tables.
 /// A numerical reference minimum on `[0,1]^4` is approximately -3.13449414 near
 /// (0.187395,0.194152,0.557918,0.264780). This is an attained reference, without a global certificate.
@@ -682,10 +726,15 @@ pub fn langermann(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     langermann_with_terms(points, coefficients.view(), centers.view())
 }
 
-/// Evaluate custom Langermann terms for finite rows in any positive dimension.
-/// `coefficients` contains one finite coefficient per center. `centers` has one row per term and
-/// one column per design coordinate. Return one scalar sum per design row. Require at least one term.
-/// Custom coefficients and centers change the minimum. No universal minimizer is asserted.
+/// Evaluate custom Langermann terms for rows in any positive dimension.
+///
+/// `coefficients` holds one finite coefficient per center. `centers` has one row per term and one
+/// column per design coordinate. Custom terms change the minimum; no minimizer is stated.
+///
+/// # Errors
+///
+/// Also returns [`DesignOptError::InvalidInput`] without a term, for a nonfinite coefficient or
+/// center, or when the shapes do not match.
 pub fn langermann_with_terms(
     points: ArrayView2<'_, f64>,
     coefficients: ArrayView1<'_, f64>,
@@ -738,7 +787,7 @@ pub fn peaks(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
 
 /// Evaluate the Perm 0,d,beta coupled power-residual objective for finite real rows and finite beta.
 /// Return a nonnegative squared-residual sum. Its global minimum is zero at x_i=1/i, with one-based i.
-/// beta=10 is the Python default. Degenerate beta choices can create additional zero minimizers.
+/// The registry uses beta=10. Degenerate beta choices can create additional zero minimizers.
 pub fn perm0db(points: ArrayView2<'_, f64>, beta: f64) -> Result<Array1<f64>> {
     if !beta.is_finite() {
         return Err(DesignOptError::InvalidInput("beta must be finite".into()));
@@ -779,7 +828,7 @@ fn power_table(points: ArrayView2<'_, f64>, term: impl Fn(f64, f64) -> f64) -> A
 
 /// Evaluate the Perm d,beta coupled scaled-power objective for finite real rows and finite beta.
 /// Return a nonnegative squared-residual sum. Its global minimum is zero at x_i=i, with one-based i.
-/// beta=0.5 is the Python default. Degenerate beta choices can create additional zero minimizers.
+/// The registry uses beta=0.5. Degenerate beta choices can create additional zero minimizers.
 pub fn permdb(points: ArrayView2<'_, f64>, beta: f64) -> Result<Array1<f64>> {
     if !beta.is_finite() {
         return Err(DesignOptError::InvalidInput("beta must be finite".into()));
@@ -803,10 +852,17 @@ pub fn permdb(points: ArrayView2<'_, f64>, beta: f64) -> Result<Array1<f64>> {
     })
 }
 
-/// Evaluate coordinate power-sum residuals for finite real rows of positive dimension d.
-/// `targets` supplies d finite sums for powers one through d. None uses `[8,18,44,114]` in four dimensions.
-/// Return a nonnegative squared-residual sum. Default targets have global minimum zero at every
-/// permutation of (1,2,2,3). Custom targets need not admit any zero-residual real design.
+/// Evaluate coordinate power-sum residuals for rows of positive dimension d.
+///
+/// `targets` supplies d finite sums for the powers one through d. `None` uses `[8,18,44,114]`,
+/// which needs four coordinates. The result is a nonnegative squared-residual sum. The default
+/// targets have the global minimum zero at every permutation of (1,2,2,3). Custom targets need
+/// not admit any zero-residual real design.
+///
+/// # Errors
+///
+/// Also returns [`DesignOptError::InvalidInput`] for a nonfinite target or a target count other
+/// than d.
 pub fn power_sum(
     points: ArrayView2<'_, f64>,
     targets: Option<ArrayView1<'_, f64>>,
@@ -855,14 +911,20 @@ pub fn shekel(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     })
 }
 
-/// Evaluate pull-in displacement and voltage for positive finite three- or four-coordinate rows.
-/// Inputs are rest gap in micrometers, area in square micrometers, and stiffness in newtons per meter.
-/// Optional column four gives permittivity in picofarads per meter. Otherwise use vacuum permittivity.
-/// Return displacement in micrometers and voltage in volts. The displacement is one third of the gap.
-/// Force equilibrium loses stability at voltage sqrt(8*k*gap^3/(27*permittivity*area)).
-/// This model assumes a linear spring, parallel plates, constant permittivity, and uniform electric field.
-/// Positive inputs give positive outputs. Without bounds, their infimum is zero and is not attained.
-/// Unrepresentable positive outputs return a numerical error instead of a false zero or infinity.
+/// Evaluate the pull-in displacement and voltage of an electrostatic parallel-plate actuator.
+///
+/// Each row holds three or four strictly positive finite values: the rest gap in micrometers, the
+/// area in square micrometers, the stiffness in newtons per meter, and optionally the
+/// permittivity in picofarads per meter (default: vacuum permittivity). The two output columns
+/// are the displacement in micrometers (one third of the gap) and the voltage in volts. Force
+/// equilibrium loses stability at the voltage sqrt(8*k*gap^3/(27*permittivity*area)). The model
+/// assumes a linear spring, parallel plates, constant permittivity, and a uniform electric field.
+/// Without bounds, the infimum of both outputs is zero and is not attained.
+///
+/// # Errors
+///
+/// Also returns [`DesignOptError::InvalidInput`] for a nonpositive value. An output that
+/// underflows or overflows returns [`DesignOptError::Numerical`], not a false zero or infinity.
 pub fn electrostatic_parallel_plate_micro_actuator_model(
     points: ArrayView2<'_, f64>,
 ) -> Result<Array2<f64>> {
@@ -896,21 +958,18 @@ pub fn electrostatic_parallel_plate_micro_actuator_model(
 
 /// Evaluate pull-in displacement and the base-10 logarithm of the pull-in voltage.
 ///
-/// Inputs and their domain are those of `electrostatic_parallel_plate_micro_actuator_model`:
-/// three or four strictly positive finite coordinates per row (gap in micrometers, area in square
-/// micrometers, stiffness in newtons per meter, optional permittivity in picofarads per meter).
-/// Column one is the pull-in displacement in micrometers, unchanged. Column two is `log10(v)`, where
-/// `v` is the pull-in voltage in volts that the volt model computes for the same row. The function
-/// returns the errors of the volt model. A finite positive voltage always has a finite logarithm.
+/// The inputs and the errors are those of
+/// [`electrostatic_parallel_plate_micro_actuator_model`]. Column one is the pull-in displacement
+/// in micrometers, unchanged. Column two is `log10(v)`, where `v` is the pull-in voltage in volts
+/// of the same row.
 ///
-/// Output scaling: over the micro-actuator study domain, the voltage spans several orders of
-/// magnitude. A regression surrogate that fits such an output directly is dominated by the largest
-/// values, and each refit of its hyperparameters can change the fit near the requirement limit a lot.
-/// The logarithm gives a well-scaled output. It is strictly increasing, so `v <= 100` holds exactly
+/// Over the micro-actuator study domain, the voltage spans several orders of magnitude. A
+/// regression surrogate that fits such an output directly is dominated by the largest values, and
+/// each refit of its hyperparameters can change the fit near the requirement limit a lot. The
+/// logarithm gives a well-scaled output. It is strictly increasing, so `v <= 100` holds exactly
 /// when `log10(v) <= 2` in exact arithmetic: both outputs have the same good designs and the same
-/// classification boundary. A label-only classifier sees the same labels, so the scale does not
-/// change it. Limit: the floating-point logarithm rounds, so a voltage within a few units in the last
-/// place of the limit can get the other label.
+/// classification boundary. Limit: the floating-point logarithm rounds, so a voltage within a few
+/// units in the last place of the limit can get the other label.
 pub fn electrostatic_parallel_plate_micro_actuator_log10_voltage_model(
     points: ArrayView2<'_, f64>,
 ) -> Result<Array2<f64>> {
@@ -940,7 +999,7 @@ pub fn colville_dixon_price(points: ArrayView2<'_, f64>) -> Result<Array2<f64>> 
     composite(points, 4, colville, dixon_price)
 }
 
-/// A built-in scalar or vector response callback, without scalarization or automatic box clipping.
+/// Built-in scalar or vector benchmark function. It does not clip designs to a box.
 #[derive(Clone, Copy, Debug)]
 pub enum BenchmarkFunction {
     /// One finite output per input design row.
@@ -950,8 +1009,13 @@ pub enum BenchmarkFunction {
 }
 
 impl BenchmarkFunction {
-    /// Evaluate finite design rows and return a matrix with one response per column.
-    /// Scalar callbacks become one-column matrices. Callback-specific dimensions and domains apply.
+    /// Evaluate design rows and return a matrix with one response per column.
+    ///
+    /// A scalar function gives a one-column matrix.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the wrapped function (see the [module docs](self#errors)).
     pub fn evaluate(self, points: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         match self {
             Self::Scalar(function) => Ok(function(points)?.insert_axis(Axis(1))),
@@ -960,10 +1024,11 @@ impl BenchmarkFunction {
     }
 }
 
-/// State whether a benchmark study classifies requirements or explores an all-good response shape.
+/// Whether a benchmark study classifies designs by requirements or explores the response shape.
 ///
-/// An all-good study has no separating requirement boundary in its stated design domain.
-/// The regime describes the study. It does not change the formula or clip evaluated designs.
+/// In an all-good study, every design in the stated domain is good, so no requirement boundary
+/// separates good and bad designs. The regime describes the study only. It does not change the
+/// formula or clip designs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BenchmarkRegime {
     /// The study compares responses with its configured requirements.
@@ -973,8 +1038,7 @@ pub enum BenchmarkRegime {
 }
 
 impl BenchmarkRegime {
-    /// Return the stable study name used in benchmark metadata.
-    /// Both variants return a fixed nonempty string without allocating or changing the study.
+    /// Return the stable name: `requirement-classification` or `all-good-shape-only`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RequirementClassification => "requirement-classification",
@@ -983,26 +1047,30 @@ impl BenchmarkRegime {
     }
 }
 
-/// Describe a named benchmark study with original search bounds, response limits, and coordinate roles.
-/// Desired limits describe a design task, not a known function minimum. Metadata does not clip inputs.
-/// Shared registry records are immutable. Clone a record to change an independent local copy.
+/// Named benchmark study: a function, its search bounds, desired response limits, and coordinate
+/// roles.
+///
+/// The desired limits describe a design task, not a known function minimum. The metadata does not
+/// clip inputs. The registry records are immutable; clone a record to change a local copy, then
+/// call [`BenchmarkDefinition::validate`].
 #[derive(Clone, Debug)]
 pub struct BenchmarkDefinition {
-    /// Exact case-sensitive registry key, the same as in the DesignOptPy benchmark collection.
+    /// Exact case-sensitive registry key.
     pub key: String,
     /// Human-readable display label.
     pub display_name: String,
-    /// Direct native response evaluator.
+    /// Benchmark function of the study.
     pub function: BenchmarkFunction,
     /// Finite ordered lower search bounds, with one coordinate per entry.
     pub design_space_lower_bound: Array1<f64>,
-    /// Finite ordered upper search bounds.
+    /// Finite ordered upper search bounds, one per coordinate.
     pub design_space_upper_bound: Array1<f64>,
     /// Desired lower response limits. Negative infinity marks no lower requirement.
     pub desired_output_lower_limit: Array1<f64>,
     /// Desired upper response limits. Positive infinity marks no upper requirement.
     pub desired_output_upper_limit: Array1<f64>,
-    /// One flag per design coordinate. True identifies a compensation coordinate in the A space.
+    /// One flag per design coordinate. True marks an early-decision coordinate in the A-space;
+    /// false marks a late-decision (compensation) coordinate in the B-space.
     pub compensation_is_a_space: Vec<bool>,
     /// Whether the stated task classifies requirements or explores an all-good response shape.
     pub regime: BenchmarkRegime,
@@ -1013,9 +1081,17 @@ pub struct BenchmarkDefinition {
 }
 
 impl BenchmarkDefinition {
-    /// Validate ordered design bounds, response limits, coordinate roles, and output metadata widths.
-    /// Return successful validation or an input error. The callback's formula validates evaluation inputs.
-    /// Public local copies can be modified; call this method again to check such changes.
+    /// Check the metadata: names, design bounds, response limits, coordinate roles, and output
+    /// names and units.
+    ///
+    /// The function checks its own evaluation inputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] for an empty key or display name, empty or
+    /// nonfinite or unordered design bounds, response limits that are empty, NaN, or unordered,
+    /// or any length mismatch between the bounds, the roles, the limits, and the output names and
+    /// units.
     pub fn validate(&self) -> Result<()> {
         let lower = &self.design_space_lower_bound;
         let upper = &self.design_space_upper_bound;
@@ -1045,8 +1121,11 @@ impl BenchmarkDefinition {
     }
 }
 
-/// Find an exact case-sensitive benchmark key and return shared immutable metadata.
-/// Unknown keys return an input error. The record's function evaluates rows without metadata clipping.
+/// Return the registry study with the exact case-sensitive key `name`.
+///
+/// # Errors
+///
+/// Returns [`DesignOptError::InvalidInput`] for an unknown key.
 pub fn get_benchmark(name: &str) -> Result<&'static BenchmarkDefinition> {
     BENCHMARK_REGISTRY
         .iter()
@@ -1076,8 +1155,7 @@ fn registry_power_sum(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     power_sum(points, None)
 }
 
-/// Shared immutable benchmark study metadata, preserving the exact collection keys of DesignOptPy.
-/// Initialization allocates owned metadata once. Function evaluation remains native and unclipped.
+/// Immutable registry of the named benchmark studies, built once on first use.
 pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::new(|| {
     vec![
         BenchmarkDefinition {

@@ -4,7 +4,6 @@
 """Test regression metric values, observation weights, predictor counts, and domain signals.
 
 Hand calculations on small fixtures give the expected metric values.
-Zero-weight observations must not affect weighted statistics or logarithmic-domain checks.
 """
 
 import warnings
@@ -16,20 +15,8 @@ from designoptpy.surrogate import regression_metrics
 
 
 def test_unweighted_metrics_match_hand_calculation() -> None:
-    """Observations 1..4 against the constant prediction 2 give residuals -1, 0, 1, 2.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent unweighted diagnostics from changing their hand-calculated residual
-    statistics.
-    """
+    """Unweighted metrics match a hand calculation."""
+    # Observations 1..4 against the constant prediction 2 give residuals -1, 0, 1, 2.
     result = regression_metrics([1.0, 2.0, 3.0, 4.0], [2.0, 2.0, 2.0, 2.0], n_predictors=1)
     # Bias 0.5; centered residuals -1.5, -0.5, 0.5, 1.5 give variance 1.25.
     # The observations have mean 2.5 and variance 1.25.
@@ -55,20 +42,8 @@ def test_unweighted_metrics_match_hand_calculation() -> None:
 
 
 def test_weighted_metrics_match_hand_calculation() -> None:
-    """Weights 1, 1, 2 normalize to 1/4, 1/4, 1/2 for residuals 0, 1, 2.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent weighted diagnostics from using incorrect normalization, centering, or
-    median boundaries.
-    """
+    """Weighted metrics use normalized weights, weighted centering, and a weighted median."""
+    # Weights 1, 1, 2 normalize to 1/4, 1/4, 1/2 for residuals 0, 1, 2.
     result = regression_metrics([0.0, 1.0, 2.0], [0.0, 0.0, 0.0], sample_weight=[1, 1, 2])
     # Bias 1.25; centered residuals -1.25, -0.25, 0.75 give variance 0.6875.
     # The prediction is zero, so the observations have the same variance.
@@ -84,23 +59,11 @@ def test_weighted_metrics_match_hand_calculation() -> None:
 
 
 def test_zero_target_and_zero_mass_outlier_keep_manual_percentage_errors() -> None:
-    """Errors zero and minus one give mean square 0.5 and symmetric percentage error 100/3.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent zero targets and zero-weight outliers from changing effective percentage
-    errors.
-    """
+    """Zero targets and zero-weight outliers do not change the percentage errors."""
     result = regression_metrics([0.0, 1.0, 1e6], [0.0, 2.0, -1e6], sample_weight=[1, 1, 0])
     # The zero target contributes zero error. The second row contributes 100% absolute
     # percentage error and 200/3% symmetric percentage error. Average both effective rows.
+    # The effective errors 0 and -1 give the mean square 0.5.
     np.testing.assert_allclose(result.mse, [0.5], rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(result.rmse, [np.sqrt(0.5)], rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(result.mape, [50.0], rtol=1e-12, atol=1e-11)
@@ -110,23 +73,8 @@ def test_zero_target_and_zero_mass_outlier_keep_manual_percentage_errors() -> No
 
 @pytest.mark.parametrize("outlier", [1e3, 1e6])
 def test_zero_mass_outlier_cannot_change_weighted_metrics(outlier: float) -> None:
-    """The two effective observations have literal known errors.
-
-    Parameters
-    ----------
-    outlier : float
-        Case value: ``1000.0``, ``1000000.0``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent zero-weight outliers from changing weighted metrics while retaining the
-    unweighted maximum error.
-    """
+    """Zero-weight outliers do not change weighted metrics but set the maximum error."""
+    # The two effective observations have the known residuals -1 and 0.
     result = regression_metrics([1.0, 2.0, outlier], [2.0, 2.0, 0.0], sample_weight=[1, 1, 0])
     np.testing.assert_allclose(result.mae, [0.5], rtol=2e-14)
     np.testing.assert_allclose(result.mse, [0.5], rtol=2e-14)
@@ -144,20 +92,7 @@ def test_zero_mass_outlier_cannot_change_weighted_metrics(outlier: float) -> Non
 
 
 def test_tiny_units_and_huge_zero_mass_outliers_keep_metric_quality() -> None:
-    """Finite tiny scales and zero-weight outliers retain their statistical meaning.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent tiny response units or huge zero-weight rows from destroying statistical
-    quality metrics.
-    """
+    """Tiny response units and huge zero-weight outliers keep the statistical metrics."""
     scale = 1e-20
     tiny = regression_metrics(
         scale * np.array([1.0, 2.0, 3.0]),
@@ -176,19 +111,7 @@ def test_tiny_units_and_huge_zero_mass_outliers_keep_metric_quality() -> None:
 
 
 def test_adjusted_r_squared_requires_a_model_or_caller_count() -> None:
-    """Ordinary R² remains available while the unknown adjusted metric is not a number (NaN).
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent unknown predictor counts from inventing an adjusted R-squared value.
-    """
+    """Adjusted R-squared is NaN unless the caller gives a predictor count."""
     unknown = regression_metrics([1, 2, 3, 4], [1, 2, 3, 3])
     known = regression_metrics([1, 2, 3, 4], [1, 2, 3, 3], n_predictors=1)
     np.testing.assert_allclose(unknown.r_squared, [0.8], atol=1e-12)
@@ -197,39 +120,15 @@ def test_adjusted_r_squared_requires_a_model_or_caller_count() -> None:
 
 
 def test_zero_mass_rows_do_not_supply_adjusted_sample_count() -> None:
-    """Two effective rows remain insufficient for one predictor after append.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent zero-weight rows from inflating the sample count for adjusted R-squared.
-    """
+    """Zero-weight rows do not raise the sample count for adjusted R-squared."""
+    # Two effective rows are insufficient for one predictor.
     result = regression_metrics([1, 2, 100], [1, 2, 0], sample_weight=[1, 1, 0], n_predictors=1)
     np.testing.assert_allclose(result.r_squared, [1.0], atol=1e-12)
     assert np.isnan(result.adjusted_r_squared[0])
 
 
 def test_constant_target_has_undefined_quality_metrics() -> None:
-    """Equal observations give SS_tot = 0, so R-squared and explained variance are not a number
-    (NaN).
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent roundoff variation in constant targets from producing finite quality ratios.
-    """
+    """A constant target gives NaN R-squared and explained variance despite roundoff."""
     # The weighted mean of five copies of 0.1 has a rounding error. The computed SS_tot is
     # then about 2e-34 instead of zero, and must not give a finite R-squared.
     result = regression_metrics(np.full(5, 0.1), [0.0, 0.1, 0.2, 0.1, 0.1])
@@ -239,20 +138,7 @@ def test_constant_target_has_undefined_quality_metrics() -> None:
 
 
 def test_all_zero_targets_give_infinite_percentage_error() -> None:
-    """mean absolute percentage error (MAPE) divides a nonzero residual by a zero observation; the
-    other metrics stay finite.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent all-zero targets from hiding infinite absolute percentage error.
-    """
+    """All-zero targets give an infinite mean absolute percentage error; others stay finite."""
     result = regression_metrics([0.0, 0.0], [1.0, 0.0])
     assert np.isposinf(result.mape[0])
     np.testing.assert_allclose(result.smape, [100.0], rtol=1e-14)
@@ -260,21 +146,7 @@ def test_all_zero_targets_give_infinite_percentage_error() -> None:
 
 
 def test_logarithmic_domain_is_defined_by_effective_observations() -> None:
-    """A zero-weight negative row cannot invalidate mean squared logarithmic error (MSLE) for
-    positive effective data.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent zero-weight negative rows from invalidating logarithmic metrics or emitting
-    warnings.
-    """
+    """A zero-weight negative row does not invalidate logarithmic metrics or warn."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         result = regression_metrics([1, 2, -10], [1, 2, -20], sample_weight=[1, 1, 0])
@@ -284,19 +156,7 @@ def test_logarithmic_domain_is_defined_by_effective_observations() -> None:
 
 
 def test_negative_output_warns_and_makes_only_its_logarithmic_metric_unavailable() -> None:
-    """A negative response makes its log metric unavailable without losing its peer.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent one negative output from invalidating another output's logarithmic metric.
-    """
+    """A negative output warns and makes only its own logarithmic metric unavailable."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         negative = regression_metrics(
@@ -309,23 +169,7 @@ def test_negative_output_warns_and_makes_only_its_logarithmic_metric_unavailable
 
 
 def test_extreme_data_and_weight_scales_keep_the_unscaled_metrics() -> None:
-    """Data near 1e200 with weights 1e308 give the metrics of the unscaled reference.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Scaled root mean squares keep the squares of residuals near 1e200 finite. Division of the
-    weights by their largest value keeps their sum finite. Only mean squared error (MSE) = root mean
-    squared error (RMSE)**2 overflows.
-
-    Regression: Prevent extreme response and weight scales from corrupting representable metrics.
-    """
+    """Data near 1e200 with weights 1e308 keep the metrics of the unscaled reference."""
     scale = 1e200
     truth = np.array([1.0, 3.0])
     prediction = np.array([1.5, 2.5])
@@ -333,29 +177,20 @@ def test_extreme_data_and_weight_scales_keep_the_unscaled_metrics() -> None:
     scaled = regression_metrics(
         scale * truth, scale * prediction, sample_weight=np.array([1e308, 1e308])
     )
+    # Scaled root mean squares and weights divided by their maximum keep these finite.
     for name in ("rmse", "mae", "standard_deviation_residuals", "median_absolute_error"):
         np.testing.assert_allclose(
             getattr(scaled, name) / scale, getattr(reference, name), rtol=1e-14
         )
     for name in ("r_squared", "explained_variance", "mape", "smape"):
         np.testing.assert_allclose(getattr(scaled, name), getattr(reference, name), rtol=1e-14)
+    # Only the mean squared error, the square of a residual scale near 1e200, overflows.
     assert np.isposinf(scaled.mse[0])
 
 
 def test_unrepresentable_residual_raises_a_named_error() -> None:
-    """Observations 1e308 and -1e308 against their negatives give residuals beyond 1.8e308.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent unrepresentable residuals from escaping without a named range error.
-    """
+    """A residual beyond the float range raises a named error."""
+    # Observations 1e308 and -1e308 against their negatives give residuals of 2e308.
     with pytest.raises(ValueError, match="residual y - p"):
         regression_metrics([1e308, -1e308], [-1e308, 1e308])
 
@@ -367,47 +202,15 @@ def test_unrepresentable_residual_raises_a_named_error() -> None:
 def test_invalid_predictor_count_or_zero_weight_mass_is_rejected(
     options: dict[str, float | np.ndarray], parameter: str
 ) -> None:
-    """Fractional predictor counts and empty effective samples fail explicitly.
-
-    Parameters
-    ----------
-    options : dict[str, float | np.ndarray]
-        Case value: ``{'n_predictors': 0.5}``, ``{'sample_weight': np.zeros(2)}``.
-    parameter : str
-        Case value: ``'n_predictors'``, ``'sample_weight'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent fractional predictor counts or all-zero weights from being accepted.
-    """
+    """Fractional predictor counts and all-zero weights are rejected."""
     with pytest.raises(ValueError, match=parameter):
         regression_metrics([1.0, 2.0], [1.0, 2.0], **options)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("weight_scale", [1e-3, 1.0, 1e3])
 def test_weighted_median_preserves_ordinary_exact_split(weight_scale: float) -> None:
-    """Errors zero, two and four with weights one, one, and two have median three.
-
-    Parameters
-    ----------
-    weight_scale : float
-        Case value: ``0.001``, ``1.0``, ``1000.0``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent common weight scaling from changing exact-half weighted-median
-    interpolation.
-    """
+    """Common weight scaling keeps the exact-half weighted-median interpolation."""
+    # Errors 0, 2, 4 with weights 1, 1, 2 split the mass in half between 2 and 4.
     result = regression_metrics(
         [0.0, 2.0, 4.0], [0.0, 0.0, 0.0], sample_weight=weight_scale * np.array([1, 1, 2])
     )
@@ -415,19 +218,8 @@ def test_weighted_median_preserves_ordinary_exact_split(weight_scale: float) -> 
 
 
 def test_zero_weight_middle_error_is_not_the_weighted_median() -> None:
-    """Errors 0 and 100 carry equal mass, so the median is 50 and not the zero-weight 1.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent a zero-weight residual from occupying a weighted-median boundary.
-    """
+    """A zero-weight residual does not become the weighted median."""
+    # Errors 0 and 100 carry equal mass, so the median is 50, not the zero-weight 1.
     result = regression_metrics(
         [0.0, 1.0, 100.0], [0.0, 0.0, 0.0], sample_weight=np.array([1.0, 0.0, 1.0])
     )
@@ -435,19 +227,8 @@ def test_zero_weight_middle_error_is_not_the_weighted_median() -> None:
 
 
 def test_weighted_median_resolves_repeated_mass_half_boundary() -> None:
-    """Equal repeated weight groups put the median midway between two and three.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent repeated fractional masses from shifting the half-mass median split.
-    """
+    """Repeated fractional masses keep the half-mass weighted-median split."""
+    # Errors 0..2 and 3..5 each carry the mass 2.9, so the median is midway at 2.5.
     result = regression_metrics(
         [0, 1, 2, 3, 4, 5], np.zeros(6), sample_weight=[1, 1, 0.9, 1, 1, 0.9]
     )

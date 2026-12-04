@@ -1,16 +1,22 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Animate recorded optimization frames with a slider and export images or an animation file.
+"""Animate recorded optimization frames with a slider, and export images or an animation file.
 
-A plot builds its figure once and supplies one update callback that redraws a selected frame.
-``plot_create_gif_video_slider`` wraps that callback in an ``AnimationController``.
-The controller uses the same callback for playback, slider changes, and exports.
-``AnimationOptions`` and its nested ``SliderOptions`` hold every animation and export setting.
+A plot builds its figure once and supplies one update callback. The callback draws a selected
+frame and returns the changed Matplotlib artists (see :mod:`designoptpy.point.plotting.base`).
+:func:`plot_create_gif_video_slider` wraps the callback in an :class:`AnimationController`, which
+uses it for timer playback, slider changes, and exports. A writer is the Matplotlib object that
+encodes frames into an animation file.
 
-An artist is a drawable Matplotlib object, such as a line or marker collection.
-A callback is a function that the controller calls for each frame.
-A writer converts animation frames into an output file.
+Every frame updates the artists, but only an interactive step requests a redraw of the canvas.
+Playback and exports skip the request, because Matplotlib or ``savefig`` renders the frame next.
+On a noninteractive canvas, such as Agg, a request renders the whole figure at once, so an export
+with requests would render each frame twice.
+
+A constrained layout is computed once, for the initial frame, and then frozen: the layout engine
+of the figure becomes ``"none"``. The panels then keep one rectangle in every frame, while tick
+labels and titles change. A later window resize does not lay the panels out again.
 """
 
 from __future__ import annotations
@@ -46,32 +52,39 @@ FADED_NOTE_GID = "animation-faded-note"
 
 @dataclass(frozen=True, slots=True)
 class SliderOptions:
-    """Geometry and initial-state policy for an iteration slider.
+    """Geometry and initial frame of the frame slider.
+
+    The geometry uses fractions of the figure width and height, so the slider placement does not
+    depend on the image resolution.
 
     Attributes
     ----------
-    enabled : bool
-        Whether a slider widget is added to the animation figure.
-    left : float
-        Slider left edge, in figure-relative coordinates (0 to 1).
-    bottom : float
-        Slider bottom edge, in figure-relative coordinates (0 to 1).
-    width : float
-        Slider width, in figure-relative coordinates (0 to 1).
-    height : float
-        Slider height, in figure-relative coordinates (0 to 1).
-    label : str
-        Text label displayed next to the slider. Default ``"frame"``: the slider selects a
-        recorded frame, and the figure title names its iteration or trial.
-    initial_frame : int
-        Zero-based (first index is 0) index of the frame shown when the animation is created.
-        Negative indices count from the end. Default -1 shows the last frame.
+    enabled : bool, default=True
+        True adds a slider when the animation has more than one frame.
+    left : float, default=0.1
+        Left edge of the slider rectangle, as a fraction of the figure width, in [0, 1].
+    bottom : float, default=0.04
+        Bottom edge of the slider rectangle, as a fraction of the figure height, in [0, 1].
+    width : float, default=0.8
+        Width of the slider rectangle, as a fraction of the figure width, positive. The rectangle
+        lies inside the figure.
+    height : float, default=0.04
+        Height of the slider rectangle, as a fraction of the figure height, positive. The
+        rectangle lies inside the figure.
+    label : str, default="frame"
+        Text beside the slider. The slider shows no number, because the figure title names the
+        iteration or trial of the shown frame.
+    initial_frame : int, default=-1
+        Zero-based index of the frame shown first. A negative index counts from the end, so -1
+        is the last frame.
 
-    Notes
-    -----
-    Slider geometry uses fractions of figure width and height.
-    Validation requires positive dimensions and a rectangle contained in the figure.
-    Integer initial frames use zero-based indexing; negative indices count from the end.
+    Raises
+    ------
+    TypeError
+        ``enabled`` is not a Boolean, ``label`` is not text, or ``initial_frame`` is not an
+        integer.
+    ValueError
+        The rectangle breaks its rules.
     """
 
     enabled: bool = True
@@ -83,19 +96,7 @@ class SliderOptions:
     initial_frame: int = -1
 
     def __post_init__(self) -> None:
-        """Validate the slider rectangle, label, and initial-frame representation.
-
-        The method requires a positive rectangle inside the figure and an integer frame index.
-        Figure-relative coordinates keep slider placement independent of image resolution.
-
-        No explicit inputs. The initialized fields are documented on :class:`SliderOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this SliderOptions instance in place. It returns no
-            value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         if not isinstance(self.enabled, bool):
             raise TypeError("enabled must be a boolean.")
         for name in ("left", "bottom", "width", "height"):
@@ -116,59 +117,54 @@ class SliderOptions:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class AnimationOptions(ImmutableArrayRecord):
-    """Animation, frame-export, writer, slider, and pacing policy.
+    """Playback, slider, frame-export, and animation-export options.
 
-    The record configures playback, slider selection, individual images, and optional animation
-    export. It validates rates and export settings before updates, then protects copied option
-    containers.
-
-    A writer is the object that converts frames into an animation file.
-    Option mappings pair setting names with values, as dictionaries do.
+    Ordinary option containers are copied into read-only storage. A writer instance stays shared,
+    because Matplotlib changes its state during an export.
 
     Attributes
     ----------
-    frames_per_second : float
-        Playback rate used both for the interactive animation and, unless
-        overridden, for :meth:`AnimationController.save`. Finite and positive.
-    slider : SliderOptions
-        Geometry and initial-state policy for the iteration slider.
-    save_path : str | Path | None
-        Destination for a Graphics Interchange Format (GIF) or video animation.
-        Do not save when the value is ``None``.
-    individual_frames_path : str | Path | None
-        Destination folder for individually exported frame images; frames
-        are not exported when ``None``. Existing frame files with the same names are replaced
-        as one set: a failed export keeps every previous frame file.
-    selected_frames : tuple[int, ...] | None
-        Zero-based (first index is 0) frame indices to export individually, or ``None`` to
-        export every frame.
-    frame_filename : str
-        Filename template for individually exported frames; must contain a
-        ``{frame...}`` replacement field.
-    frame_save_options : Mapping[str, object] | None
-        Dictionary-like named options forwarded to ``Figure.savefig`` for individual images.
-        A supplied ``dpi`` replaces the configured resolution.
-        Ordinary containers are copied. Supplied Matplotlib objects remain shared.
-    writer : str | AbstractMovieWriter | None
-        Matplotlib animation writer name or writer instance; defaults to
-        ``"pillow"`` for GIF output when unset.
-    writer_options : Mapping[str, object] | None
-        Dictionary-like additional options passed to the animation writer.
-    dpi : int
-        Positive integer output resolution in dots per inch. Default 100.
-    pause_between_frames : bool
-        Whether :meth:`AnimationController.set_frame` waits ``1 / frames_per_second`` seconds
-        after its redraw request. This pause paces interactive stepping: slider changes and
-        explicit ``set_frame`` calls. Timer playback, still-image export, and animation export
-        never pause; the timer interval already paces playback. Default False.
+    frames_per_second : float, default=5.0
+        Playback rate, finite and positive. It is also the default rate of
+        :meth:`AnimationController.save`.
+    slider : SliderOptions, default=SliderOptions()
+        Frame slider.
+    save_path : str | Path | None, default=None
+        Destination of a Graphics Interchange Format (GIF) or video file of all frames. None
+        saves no animation file.
+    individual_frames_path : str | Path | None, default=None
+        Folder for one image per selected frame. None exports no images. Existing images with the
+        same names are replaced as one set: a failed export keeps every previous image.
+    selected_frames : tuple[int, ...] | None, default=None
+        Zero-based indices of the frames to export as images, distinct and inside the animation.
+        None selects every frame. The animation file always holds every frame.
+    frame_filename : str, default="frame_{frame:04d}.png"
+        File name template of the images, with a ``{frame...}`` replacement field.
+    frame_save_options : Mapping[str, object] | None, default=None
+        Options for ``Figure.savefig`` of the images. A ``"dpi"`` entry replaces ``dpi``; it must
+        be ``"figure"`` or finite and positive. Matplotlib objects inside stay shared.
+    writer : str | AbstractMovieWriter | None, default=None
+        Matplotlib writer name or instance. None uses Pillow for a ``.gif`` path and the
+        Matplotlib default writer otherwise.
+    writer_options : Mapping[str, object] | None, default=None
+        Options for constructing the writer. They need a writer name, or no writer and a
+        ``.gif`` path, which selects Pillow; otherwise the export raises ``ValueError``.
+    dpi : int, default=100
+        Output resolution in dots per inch, a positive integer.
+    pause_between_frames : bool, default=False
+        True makes :meth:`AnimationController.set_frame` wait ``1 / frames_per_second`` seconds
+        after its redraw request. This paces interactive steps: slider changes and explicit
+        ``set_frame`` calls. Timer playback and exports never pause, because the timer interval
+        already paces playback.
 
-    Notes
-    -----
-    The frame rate determines the playback interval as its reciprocal.
-    Selected indices control individual images. The combined animation includes all frames.
-    Ordinary option containers are copied into read-only storage.
-    Writer objects remain shared because Matplotlib uses writer state that changes during export.
-    Such changeable state is mutable; copied read-only option containers are immutable.
+    Raises
+    ------
+    TypeError
+        ``dpi`` or an entry of ``selected_frames`` is not an integer, ``pause_between_frames`` is
+        not a Boolean, or an options field is not a mapping.
+    ValueError
+        ``frames_per_second`` is not finite and positive, ``dpi`` is below one, or
+        ``frame_filename`` has no ``{frame...}`` field.
     """
 
     frames_per_second: float = 5.0
@@ -184,19 +180,7 @@ class AnimationOptions(ImmutableArrayRecord):
     pause_between_frames: bool = False
 
     def __post_init__(self) -> None:
-        """Validate playback and export controls, then protect copied option mappings.
-
-        The method requires a positive finite rate and integer image resolution before
-        rendering. It keeps writer objects shared because export advances their Matplotlib state.
-
-        No explicit inputs. The initialized fields are documented on :class:`AnimationOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this AnimationOptions instance in place. It returns
-            no value.
-        """
+        """Validate the fields and store read-only copies; the class docstring states the rules."""
         rate = float(self.frames_per_second)
         if not np.isfinite(rate) or rate <= 0.0:
             raise ValueError("frames_per_second must be finite and positive.")
@@ -221,45 +205,32 @@ class AnimationOptions(ImmutableArrayRecord):
 
 @dataclass(slots=True)
 class AnimationController:
-    """Reusable Matplotlib animation, optional slider, and export controller.
+    """Matplotlib animation with an optional frame slider and exports.
 
-    An artist is a drawable Matplotlib object.
-    The controller manages its associated figure; closing it also closes that figure.
+    Closing the controller stops its timer and closes its figure. A ``with`` block closes it on
+    exit, also after an error. The module docstring explains why playback and exports skip the
+    redraw request of :meth:`set_frame`.
 
     Attributes
     ----------
     figure : Figure
-        Matplotlib figure containing the rendered axes.
+        Figure that holds the animated axes.
     animation : FuncAnimation
-        Underlying Matplotlib animation driving frame playback.
+        Matplotlib animation that drives playback.
     frame_count : int
-        Total number of animation frames.
+        Number of frames.
     update : Callable[[int], Sequence[Artist]]
-        Callback that redraws the figure for a given zero-based (first index is 0) frame index
-        and returns the updated artists.
+        Callback that draws a zero-based frame and returns the changed artists.
     slider : Slider | None
-        Interactive slider synchronized with the current frame, when enabled.
+        Slider synchronized with the shown frame, or None.
     current_frame : int
-        Zero-based index of the frame currently displayed.
+        Zero-based index of the shown frame.
     export_frames : tuple[int, ...]
-        Zero-based frame indices selected for individual export.
+        Zero-based indices of the frames exported as images.
     pause_seconds : float
-        Delay that ``set_frame`` applies after its redraw request. Playback and exports do not
-        apply it.
+        Wait of :meth:`set_frame` after its redraw request, in seconds.
     configuration : AnimationOptions
-        Frame rate, resolution, and writer settings that ``save`` uses by default.
-
-    Notes
-    -----
-    The controller uses one update callback for playback, explicit frame selection, and slider
-    changes. Slider events are temporarily disabled during synchronization to prevent recursive
-    updates. Closing the controller stops its timer and closes its figure.
-
-    Two methods show a frame. ``_show_frame`` only updates the artists and the slider.
-    Playback and exports use it, because Matplotlib or ``savefig`` renders the frame next.
-    :meth:`set_frame` adds one redraw request and the interactive pause, for slider changes and
-    explicit calls. On a noninteractive canvas, such as Agg, a redraw request renders the whole
-    figure at once. An export that also requested a redraw would render each frame twice.
+        Options whose rate, resolution, and writer :meth:`save` uses by default.
     """
 
     figure: Figure
@@ -273,89 +244,43 @@ class AnimationController:
     configuration: AnimationOptions = field(default_factory=AnimationOptions)
 
     def close(self) -> None:
-        """Stop playback and close the figure managed by this controller.
-
-        The method stops the animation event source, when present, then closes the associated
-        figure.
-
-        No explicit inputs. It reads ``animation``, ``figure`` from this AnimationController
-        instance.
-
-        Returns
-        -------
-        None
-            The method stops the animation event source, when present, and closes the associated
-            figure.
-        """
+        """Stop playback and close the figure of this controller."""
         if self.animation.event_source is not None:
             cast(Callable[[], None], self.animation.event_source.stop)()
         plt.close(self.figure)
 
     def __enter__(self) -> Self:
-        """Return this controller for figure cleanup when a managed block exits.
-
-        The returned controller supports a ``with`` block that closes the figure on exit.
-
-        No explicit inputs. The method uses this AnimationController instance.
-
-        Returns
-        -------
-        Self
-            This controller. The managed block closes its figure on exit.
-        """
+        """Return this controller; the ``with`` block closes it on exit."""
         return self
 
     def __exit__(self, *_exception: object) -> None:
-        """Release animation and figure resources on context exit.
-
-        The method calls ``close`` even when the managed block raises an exception.
-
-        Python calls this method when a with block ends.
-        Cleanup also runs when the block exits with an error.
-
-        Parameters
-        ----------
-        _exception : object
-            Exception type, instance, and traceback supplied by the context manager protocol. The
-            method ignores these values.
-
-        Returns
-        -------
-        None
-            The method closes the animation and its figure. It returns no suppression flag, so an
-            active exception propagates.
-        """
+        """Close this controller, also after an error; the exception propagates."""
         self.close()
 
     def _show_frame(self, frame: int) -> tuple[Artist, ...]:
-        """Update the artists to one frame and synchronize the slider, without a redraw request.
+        """Show one frame without a redraw request, and synchronize the slider.
+
+        The update callback draws the frame. Legend entries of artists without data in this frame,
+        for example the final design before the last frame, are faded in place. The note
+        :data:`FADED_NOTE` above the slider explains them while there are any. The slider moves
+        without calling its callback and without its own redraw request.
 
         Parameters
         ----------
         frame : int
-            Zero-based (first index is 0) animation frame index.
+            Zero-based frame index in ``[0, frame_count)``.
 
         Returns
         -------
         tuple[Artist, ...]
-            Artists returned by the frame-update callback after synchronization.
+            Artists that the update callback returned.
 
         Raises
         ------
         TypeError
             ``frame`` is not an integer.
         IndexError
-            ``frame`` is outside the animation range.
-
-        Notes
-        -----
-        The method validates the requested index before calling the update callback. After
-        the update, legend entries of artists without data in this frame (for example the final
-        design before the last frame) are faded, in place.
-        A note above the slider (:data:`FADED_NOTE`) explains faded entries while there are any.
-        It synchronizes the slider without triggering its callback again and without the redraw
-        request of the slider. The caller decides about the redraw: playback and exports render
-        the frame next, and :meth:`set_frame` requests one redraw.
+            ``frame`` is outside ``[0, frame_count)``.
         """
 
         if isinstance(frame, bool) or not isinstance(frame, (int, np.integer)):
@@ -384,31 +309,26 @@ class AnimationController:
         return artists
 
     def set_frame(self, frame: int) -> tuple[Artist, ...]:
-        """Update the figure to one zero-based (first index is 0) frame and synchronize the slider.
+        """Show one frame, request one redraw, and apply the interactive pause.
+
+        The slider callback and explicit calls use this method.
 
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based frame index in ``[0, frame_count)``. Negative indices are not accepted.
 
         Returns
         -------
         tuple[Artist, ...]
-            Artists returned by the frame-update callback after synchronization.
+            Artists that the update callback returned.
 
         Raises
         ------
         TypeError
             ``frame`` is not an integer.
         IndexError
-            ``frame`` is outside the animation range.
-
-        Notes
-        -----
-        The method is the interactive step: the slider callback and explicit calls use it.
-        It updates the artists and the slider, requests one canvas redraw, and then applies the
-        configured interactive pause (``pause_seconds``). Timer playback and exports update the
-        artists without this redraw request and without the pause.
+            ``frame`` is outside ``[0, frame_count)``.
         """
 
         artists = self._show_frame(frame)
@@ -426,38 +346,37 @@ class AnimationController:
         writer: str | AbstractMovieWriter | None = None,
         writer_options: Mapping[str, object] | None = None,
     ) -> Path:
-        """Export an animation through an available Matplotlib writer.
+        """Export all frames as an animation file through a Matplotlib writer.
 
-        A writer encodes image frames into the selected file format.
-        Writer options are a dictionary-like collection of setting names and values.
+        The export writes a temporary file in the target folder, which it creates when needed, and
+        then replaces the destination. A failed export therefore keeps the previous file. Afterward
+        the controller shows the frame that was shown before, with one redraw request. The export
+        applies no interactive pause.
 
         Parameters
         ----------
         path : str | Path
-            Output filename; its suffix selects GIF or video writer behavior.
+            Destination. With no writer, a ``.gif`` suffix selects Pillow.
         frames_per_second : float | None
-            Positive output animation frame rate, or None for the configured rate.
+            Frame rate of the file, finite and positive. None uses the configured rate.
         dpi : int | None
-            Positive integer output resolution in dots per inch, or None for the configured
-            resolution.
+            Resolution in dots per inch, a positive integer. None uses the configured resolution.
         writer : str | AbstractMovieWriter | None
-            Matplotlib animation writer name or writer instance, or None for the configured
-            writer.
+            Writer name or instance. None uses the configured writer. The method sets the ``fps`` of
+            a writer instance to the frame rate.
         writer_options : Mapping[str, object] | None
-            Dictionary-like additional options passed to the animation writer.
+            Options for constructing a named writer. None uses the configured options.
 
         Returns
         -------
         Path
-            Destination path of the saved animation file.
+            Destination of the animation file.
 
-        Notes
-        -----
-        The method uses the configured writer, frame rate, and resolution unless explicit values
-        override them. For Graphics Interchange Format (GIF) files, an unspecified writer defaults
-        to Pillow. The method writes to a temporary file in the target directory, then replaces the
-        destination after successful export. It always removes the temporary file and restores the
-        selected frame with one redraw request. The export applies no interactive pause.
+        Raises
+        ------
+        ValueError
+            The frame rate or ``dpi`` is invalid, or ``writer_options`` comes without a writer
+            name (no writer with a ``.gif`` path selects Pillow by name).
         """
 
         frames_per_second = (
@@ -522,58 +441,41 @@ def plot_create_gif_video_slider(
     animation_options: AnimationOptions | None = None,
     figure_size_inches: tuple[float, float] | None = None,
 ) -> AnimationController:
-    """Create an animation and configure its slider and exports.
+    """Create an animation of a figure with a frame slider, and run the configured exports.
 
-    Artists are drawable Matplotlib objects, such as lines and markers.
-    The controller invokes a supplied function to update each frame; this function is a callback.
-    It returns an ordered collection, such as a list or tuple, of drawable objects.
-    A writer encodes frames into an animation file.
+    The slider sits below the panels. With a constrained layout, as in the figures of this
+    package, the bottom of the layout rectangle rises above the slider; a caller rectangle keeps
+    its sides and top. Without one, the subplot bottom moves up. A single-frame animation has no
+    slider. After the exports, the figure shows the initial frame.
 
     Parameters
     ----------
     figure : Figure
-        Matplotlib figure containing the rendered artists.
+        Figure that holds the artists.
     frame_count : int
-        Positive number of zero-based (first index is 0) frames accepted by the update callback.
+        Number of frames, positive.
     update_plot_function : Callable[[int], Sequence[Artist]]
-        Callback that updates and returns artists for one frame index.
+        Callback that draws a zero-based frame and returns the changed artists.
     animation_options : AnimationOptions | None
-        Frame rate, slider, still-image and animation export, writer, resolution, and pause
-        settings. ``None`` uses the ``AnimationOptions`` defaults.
+        Rate, slider, export, writer, resolution, and pause options. None uses the defaults.
     figure_size_inches : tuple[float, float] | None
-        Positive ``(width, height)`` override applied before animation creation.
+        Finite positive ``(width, height)`` applied before the animation is created, or None.
 
     Returns
     -------
     AnimationController
-        Controller containing the ``FuncAnimation``, optional slider, synchronized
-        frame callback, export policy, and current frame.
+        Controller of the animation, its slider, and its exports.
 
     Raises
     ------
+    TypeError
+        ``frame_count`` is not an integer.
     ValueError
-        If ``frame_count`` is not positive, ``selected_frames`` is empty or repeats a frame,
-        ``figure_size_inches`` or the frame dpi is not finite and positive, or a caller
-        constrained-layout rectangle leaves less than 5 percent of the figure height above the
-        slider.
-
-    Notes
-    -----
-    The slider sits below the panels: with a constrained layout (the figures of this package),
-    the layout rectangle leaves the slider room; otherwise the subplot bottom moves up. A
-    caller layout rectangle keeps its sides and top; only its bottom rises above the slider.
-    A constrained layout is computed once, for the initial frame, and then frozen (the layout
-    engine becomes ``"none"``), so the panels keep one rectangle in every frame. A later window
-    resize therefore does not lay the panels out again.
-    The slider track is light grey; its number is hidden because the title of each view
-    names the iteration or trial of the shown frame.
-    The update callback supplies the artists for each zero-based frame index.
-    Playback and slider changes call the same controller method.
-    The slider starts at the last frame unless its initial-frame option selects another frame.
-    A single-frame animation has no slider widget.
-    Individual image export restores the initial frame. Animation export restores the current frame.
-    Timer playback and exports update the artists without the interactive pause and without an
-    extra redraw request, because Matplotlib or ``savefig`` renders each frame next.
+        ``frame_count`` is not positive, ``selected_frames`` is empty or repeats a frame,
+        ``figure_size_inches`` or the image ``dpi`` is not finite and positive, or a caller
+        layout rectangle leaves less than 5 % of the figure height above the slider.
+    IndexError
+        A selected frame or the initial frame of the slider is outside the animation.
     """
 
     if isinstance(frame_count, bool) or not isinstance(frame_count, (int, np.integer)):
@@ -705,7 +607,7 @@ def plot_create_gif_video_slider(
     figure.canvas.draw_idle()
     if configuration.individual_frames_path is not None:
         folder = Path(configuration.individual_frames_path)
-        # A repeated selected frame names the same image, so write each frame once.
+        # Selected frames are distinct (checked above); keep their selection order.
         image_frames = tuple(dict.fromkeys(export_frames))
         destinations = tuple(
             folder / configuration.frame_filename.format(frame=frame) for frame in image_frames

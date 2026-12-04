@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test the figure-free comparison series of batch results.
-
-The series functions return, for each selected case, the measure before trimming, the sample
-purity, and the cumulative evaluations that the batch plotters draw, with finite-value masks
-and an availability status. Hand-built metric records give the expected values directly.
-"""
+"""Test the figure-free comparison series of batch results."""
 
 from __future__ import annotations
 
@@ -27,15 +22,7 @@ from designoptpy.sso import (
 
 
 def _full_metrics() -> BoxRunMetrics:
-    """Build two iterations with finite measure, purity, and cumulative evaluations.
-
-    No inputs.
-
-    Returns
-    -------
-    BoxRunMetrics
-        Measure ``[1.0, 1.5]``, purity ``[0.5, 0.8]``, and cumulative evaluations ``[4, 9]``.
-    """
+    """Build two iterations with finite measure, purity, and cumulative evaluations."""
     return BoxRunMetrics(
         phase=(OptimizationPhase.EXPLORATION, OptimizationPhase.CONSOLIDATION),
         evaluations=np.array([4, 5]),
@@ -50,15 +37,7 @@ def _full_metrics() -> BoxRunMetrics:
 
 
 def _empty_metrics() -> BoxRunMetrics:
-    """Build metrics of a run that retained no iteration.
-
-    No inputs.
-
-    Returns
-    -------
-    BoxRunMetrics
-        Metrics with zero rows in every series.
-    """
+    """Build the metrics of a run that retained no iteration."""
     empty_float = np.array([], dtype=float)
     empty_int = np.array([], dtype=np.int64)
     return BoxRunMetrics(
@@ -75,16 +54,7 @@ def _empty_metrics() -> BoxRunMetrics:
 
 
 def _four_cases() -> tuple[tuple[BatchCase, ...], tuple[BoxRunMetrics, ...]]:
-    """Build the cases ``full``, ``gap``, ``empty``, and ``missing`` with their metrics.
-
-    No inputs.
-
-    Returns
-    -------
-    tuple of (tuple[BatchCase, ...], tuple[BoxRunMetrics, ...])
-        ``gap`` has the purity ``[nan, 0.8]``, ``empty`` has zero rows, and ``missing`` has
-        the measure ``[nan, nan]``; every other series equals that of ``full``.
-    """
+    """Build the cases full, gap (one NaN purity), empty (no rows), and missing (NaN measure)."""
     full = _full_metrics()
     cases = tuple(BatchCase(name, "", {}) for name in ("full", "gap", "empty", "missing"))
     metrics = (
@@ -97,24 +67,10 @@ def _four_cases() -> tuple[tuple[BatchCase, ...], tuple[BoxRunMetrics, ...]]:
 
 
 def test_series_mark_missing_rows_and_unretained_histories() -> None:
-    """A NaN keeps its position and a false mask, and an empty history is unavailable.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    ``gap`` keeps one row with finite values of all three series, so it is available.
-    ``missing`` has rows but no finite measure, so it is processed but unavailable. ``empty``
-    retained no row. No value is replaced by zero. The reference vector
-    ``G042-box-metric-series.json`` uses the same four cases.
-
-    Regression: Missing evidence read as zero, or an error for an unretained history.
-    """
+    """A NaN keeps its position with a false mask, and an empty history is unavailable."""
+    # gap keeps one fully finite row, so it is available. missing has rows but no finite
+    # measure, so it is processed but unavailable. No value is replaced by zero.
+    # The reference vector G042-box-metric-series.json uses the same four cases.
     cases, metrics = _four_cases()
     result = batch_box_metric_series(cases, metrics)
     full, gap, empty, missing = result.series
@@ -137,24 +93,7 @@ def test_series_mark_missing_rows_and_unretained_histories() -> None:
 
 
 def test_component_series_use_the_selected_box_measure() -> None:
-    """The box measure stage and an explicit box measure select the divisor of every measure.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The component and the box both sample a measure of 20; the box returns a measure of 5
-    after final leanness. Dividing by the sampled box measure gives 1, by the returned measure
-    4, and by an explicit measure of 10 gives 2. The box series takes the same divisor. The
-    reference vector ``G042-component-metric-series-normalization.json`` uses the same runs.
-
-    Regression: A wrong denominator, or a final measure inferred from the sampled history.
-    """
+    """The box measure stage or an explicit box measure selects the divisor of every measure."""
     sampled = {
         "phase": (OptimizationPhase.EXPLORATION,),
         "evaluations": np.array([2]),
@@ -166,6 +105,8 @@ def test_component_series_use_the_selected_box_measure() -> None:
         "growth_rate": np.array([0.1]),
         "cumulative_time": np.array([0.0]),
     }
+    # Both runs sample a measure of 20; the box returns 5 after final leanness.
+    # The reference vector G042-component-metric-series-normalization.json uses the same runs.
     component = ComponentRunMetrics(**sampled)
     box = BoxRunMetrics(**sampled, final_measure=5.0)
     cases = (BatchCase("base", "", {}),)
@@ -183,22 +124,7 @@ def test_component_series_use_the_selected_box_measure() -> None:
 
 
 def test_case_selection_keeps_case_order_and_rejects_unknown_ids() -> None:
-    """``case_ids`` selects exact IDs in case order and rejects unknown or empty selections.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The request order ``("b", "a")`` does not reorder the cases. An unknown ID, an empty
-    selection, and a bare string, which would select its characters, are input errors.
-
-    Regression: Request-order reordering, or a silent unknown ID.
-    """
+    """Case IDs select cases in case order; unknown, empty, or string selections fail."""
     cases = tuple(BatchCase(name, "", {}) for name in ("a", "b", "c"))
     metrics = (_full_metrics(),) * len(cases)
     selected = batch_box_metric_series(cases, metrics, case_ids=("b", "a"))
@@ -207,5 +133,6 @@ def test_case_selection_keeps_case_order_and_rejects_unknown_ids() -> None:
         batch_box_metric_series(cases, metrics, case_ids=("z",))
     with pytest.raises(ValueError, match="at least one case"):
         batch_box_metric_series(cases, metrics, case_ids=())
+    # A bare string would select its characters.
     with pytest.raises(TypeError, match="not a string"):
         batch_box_metric_series(cases, metrics, case_ids="a")

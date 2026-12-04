@@ -17,8 +17,7 @@
 //! Each iteration searches the expected improvement from 100 random starts, one local acquisition search per start,
 //! so the six iterations run 600 acquisition searches. Fewer starts cost less, but they draw other random starts
 //! and can miss the best peak of the expected improvement, so the run can select other designs.
-//! The search draws from its own seeded generator, so every run prints the same decisions. Native seeds do not
-//! reproduce the NumPy draws of DesignOptPy, so the selected designs differ from those of the DesignOptPy lesson.
+//! The search draws from its own seeded generator, so every run prints the same decisions.
 //! "Box feasible" in the printed result refers to the bounds of the optimization problem only; the Forrester
 //! problem has no other constraint.
 //!
@@ -68,7 +67,7 @@ fn or_unavailable(value: Option<impl Display>) -> String {
     value.map_or_else(|| "unavailable".to_owned(), |value| value.to_string())
 }
 
-/// Return `value` with six significant digits (the `%.6g` text of DesignOptPy), or `unavailable` for `None`.
+/// Return `value` with six significant digits (the `%.6g` format of C), or `unavailable` for `None`.
 ///
 /// Input: any `f64`, or `None` when the result holds no value. Output: the number text, for example `-6.02067`
 /// or `1.21942e-15`. A very small value then keeps its exponent instead of a long run of zeros.
@@ -194,10 +193,8 @@ fn main() -> Result<()> {
     let interval = DesignBox::new(array![0.0], array![1.0])?;
     let mut objective = forrester;
     // Each iteration maximizes the expected improvement from `trial_batch_size` random starts, with one local
-    // acquisition search (the native sequential quadratic programming method) per start: 6 * 100 = 600
-    // acquisition searches here. The count trades search cost against the chance to miss the best peak of the
-    // expected improvement. 100 is the library default; a smaller count is faster, but it draws other random
-    // starts and can select other designs.
+    // acquisition search (sequential quadratic programming) per start. The file header states
+    // the cost tradeoff of this count.
     // The defaults `retain_surrogates: true`, `retain_trial_points: true`, `history_stride: 1`, and
     // `history_limit: None` keep every record and every fitted model. The progress frames need them.
     let bayesian = bayesian_optimization(

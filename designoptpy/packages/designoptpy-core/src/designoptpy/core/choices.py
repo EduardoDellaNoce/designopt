@@ -16,20 +16,17 @@ name applies one rule, the choice-name rule:
 For example, ``"Two_Point"`` and ``"TWO-POINT"`` both match the valid name ``"two-point"``,
 while ``" two-point"`` and ``"twopoint"`` match nothing.
 
-The parsed value is always the canonical choice, the valid name as the library spells it.
+The parsed value is always the canonical choice: the valid name as the library spells it.
 Records, logs, result files, ``repr`` text, and error messages therefore show the canonical
-name, never the spelling of the caller. An error for an unknown name lists the canonical
-names.
+name, never the spelling of the caller.
 
-Theory: the normalization maps each text to a comparison key, here called the choice key.
-Two texts are equivalent when their keys are equal, so each valid name stands for one class
-of equivalent spellings, and the valid name is the canonical representative of its class.
-Matching is unambiguous only when no two valid names of one set have the same key. This
-condition is the collision check: :func:`check_choice_names` raises an error that names both
-colliding names, and :func:`parse_choice` applies it to every set it receives. The rule folds
-only ASCII letters because Unicode case folding is language dependent and can map one
-character to several (``"ß"`` folds to ``"ss"``), which would make a key differ in length
-from its text.
+The normalization maps each text to a comparison key, the choice key. Two texts are equivalent
+when their keys are equal. Each valid name is the canonical representative of its class of
+equivalent spellings. Matching is unambiguous only when no two valid names of one set have the
+same key. The collision check (:func:`check_choice_names`) tests this condition. The rule folds
+only ASCII letters, because Unicode case folding is language dependent and can map one
+character to several (``"ß"`` folds to ``"ss"``). A key would then differ in length from its
+text.
 
 Column and field names in data files and workbooks, file paths, and free-text labels are not
 choice names. Their readers keep their own rules.
@@ -49,19 +46,18 @@ _CHOICE_KEY_TABLE: Final = str.maketrans(
 
 
 def choice_key(name: str) -> str:
-    """Return the comparison key of a choice name under the choice-name rule.
+    """Return the choice key of a choice name.
 
     Parameters
     ----------
     name : str
-        Any text. The function reads it as a choice name.
+        Any text.
 
     Returns
     -------
     str
-        ``name`` with the ASCII letters ``A`` to ``Z`` lowered and each ``_`` replaced by
-        ``-``. Every other character, including spaces and non-ASCII letters, is unchanged, so
-        the key has the length of ``name``.
+        ``name`` normalized by the choice-name rule (see the module docstring). The key has the
+        length of ``name``.
 
     Examples
     --------
@@ -81,21 +77,16 @@ def check_choice_names(names: Iterable[str]) -> None:
     names : iterable of str
         The valid names of one choice set, for example the members of a string enumeration.
 
-    Returns
-    -------
-    None
-        The function returns normally when every name has its own choice key.
-
     Raises
     ------
     ValueError
-        If two names have the same choice key. The message names both names. A name that
-        occurs twice also fails this check.
+        Two names have the same choice key. The message names both. A name that occurs twice
+        also fails.
 
     Notes
     -----
-    Two valid names with one key would make a user-supplied name match both, so the parsed
-    choice would depend on the order of the set. The check rejects such a set instead.
+    Two valid names with one key would both match a user-supplied name, so the parsed choice
+    would depend on the order of the set. The check rejects such a set instead.
     """
     seen: dict[str, str] = {}
     for name in names:
@@ -113,11 +104,11 @@ def parse_choice[ChoiceT: str](value: object, choices: Iterable[ChoiceT], *, nam
     Parameters
     ----------
     value : object
-        The user-supplied choice name. A member of a string enumeration is a string, so a member
-        is accepted and matches itself.
+        The user-supplied choice name. A member of a string enumeration is a string, so it
+        matches itself.
     choices : iterable of str
-        The valid names in their canonical spelling, for example a tuple of names or a string
-        enumeration class. The iteration order sets the order of the names in the error message.
+        The valid names in their canonical spelling, for example a tuple or a string enumeration
+        class. The iteration order sets the order of the names in the error message.
     name : str
         Name of the option, used in error messages.
 
@@ -125,15 +116,15 @@ def parse_choice[ChoiceT: str](value: object, choices: Iterable[ChoiceT], *, nam
     -------
     str
         The element of ``choices`` whose choice key equals the choice key of ``value``. For a
-        string enumeration class, this element is the enumeration member.
+        string enumeration class, this is the enumeration member.
 
     Raises
     ------
     TypeError
-        If ``value`` is not a string.
+        ``value`` is not a string.
     ValueError
-        If ``value`` matches no valid name. The message lists the canonical names. Also raised
-        when two valid names collide (:func:`check_choice_names`).
+        ``value`` matches no valid name; the message lists the canonical names. Also raised when
+        two valid names collide (:func:`check_choice_names`).
 
     Examples
     --------

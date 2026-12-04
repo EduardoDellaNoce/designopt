@@ -63,12 +63,7 @@ class PopulationStageViewBehavior(unittest.TestCase):
     """Keep the record mappings, the frames, and the geometry of the stage views explicit."""
 
     def test_stage_views_draw_each_stage_and_return_their_geometry(self) -> None:
-        """Protect `population_stage_svg` and `population_stage_data` for the three stages.
-
-        Each stage draws a static view and frame 0. The geometry dictionary has exactly the keys of
-        `PopulationStageData` and `StagePanel`, four panels per pair for differential evolution and
-        one for particle swarm, and a NaN trial is kept in the layer points and counted as skipped.
-        """
+        """`population_stage_svg` and `population_stage_data` draw each stage and return its geometry."""
         for stage, panels in [("differential_evolution", 4), ("genetic_algorithm", 4), ("particle_swarm", 1)]:
             with self.subTest(stage=stage):
                 history = stage_history(stage)
@@ -89,11 +84,7 @@ class PopulationStageViewBehavior(unittest.TestCase):
         self.assertEqual(MAX_STAGE_PAIR_ROWS, 3)
 
     def test_stage_views_reject_invalid_records_before_drawing(self) -> None:
-        """Protect the input checks of the stage record mappings.
-
-        An unknown stage, a key of another stage, a mixed history, an empty names sequence, and a
-        frame outside the records raise ValueError with the native or binding message.
-        """
+        """The stage views reject an invalid record or frame before drawing."""
         history = stage_history("genetic_algorithm")
         record = dict(history["records"][0])
         with self.assertRaisesRegex(ValueError, "stage must be differential_evolution, genetic_algorithm, or particle_swarm"):
@@ -113,11 +104,7 @@ class BayesianFigureBehavior(unittest.TestCase):
     """Keep the Bayesian frame and history mappings and the history inspection helpers explicit."""
 
     def test_bayesian_frames_draw_initial_and_iteration_frames_of_one_size(self) -> None:
-        """Protect `bayesian_frame_svg`: None values mark the initial frame and the frames share one size.
-
-        A NaN earlier design is skipped and counted, and a grid that does not increase strictly
-        raises the native ValueError.
-        """
+        """`bayesian_frame_svg` draws initial and iteration frames of one size and rejects a non-increasing grid."""
         initial = bayesian_frame_svg(bayesian_frame(initial=True))
         iteration = bayesian_frame_svg(bayesian_frame(initial=False))
         bare = bayesian_frame_svg(bayesian_frame(initial=False), include_legend=False)
@@ -132,12 +119,7 @@ class BayesianFigureBehavior(unittest.TestCase):
             bayesian_frame_svg(broken)
 
     def test_bayesian_history_reads_result_records_and_breaks_lines_at_gaps(self) -> None:
-        """Protect `bayesian_history_svg` and its four inspection helpers.
-
-        Records may carry other result keys. A missing initial value is NaN, a record without
-        scores has a NaN acquisition point, a retention gap breaks the segments, and a wide positive
-        history selects the logarithmic axis.
-        """
+        """`bayesian_history_svg` reads result records and breaks its lines at retention gaps."""
         records = [{"iteration": 1, "objective_value": 10.0, "predicted_improvement": np.array([0.5, 2.0]),
             "point": np.array([0.1])}, {"iteration": 2, "objective_value": 1.0, "predicted_improvement": np.array([])},
             {"iteration": 4, "objective_value": 0.01, "predicted_improvement": np.array([0.25])}]
@@ -149,21 +131,14 @@ class BayesianFigureBehavior(unittest.TestCase):
         acquisition = bayesian_history_acquisition_points(history)
         np.testing.assert_array_equal(acquisition[[0, 2]], [[1.0, 2.0], [4.0, 0.25]])
         self.assertTrue(np.isnan(acquisition[1, 1]))
+        # Iteration 3 is missing, so the segments break there.
         self.assertEqual(bayesian_history_segments(objective), [[1, 2], [3]])
         self.assertTrue(bayesian_history_objective_axis_is_logarithmic(history))
         with self.assertRaisesRegex(ValueError, "missing plotting field: predicted_improvement"):
             bayesian_history_svg({**history, "records": [{"iteration": 1, "objective_value": 1.0}]})  # type: ignore[typeddict-item]
 
     def test_bayesian_views_name_the_score_kind_of_modeled_feasibility(self) -> None:
-        """Protect the key `acquisition_kind` of the acquisition panel and of the history records.
-
-        A frame of kind "feasibility_weighted" labels its score `EI × PF`, and a frame of kind "feasibility" names
-        the probability of feasibility; the default frame keeps the plain acquisition label. A history with two
-        kinds draws one series per kind, in the kind order of the helper, under the label `search score`.
-        An unknown kind raises before drawing.
-        Regression: the binding keeps the fixed kind "acquisition", so a feasibility-weighted score is labeled
-        as the plain acquisition, or the series helper is missing.
-        """
+        """The Bayesian frame and history views label each score by its `acquisition_kind`."""
         weighted = bayesian_frame(initial=False)
         weighted["acquisition"]["acquisition_kind"] = "feasibility_weighted"
         weighted_svg = bayesian_frame_svg(weighted).svg

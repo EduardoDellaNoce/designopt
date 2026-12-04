@@ -25,8 +25,7 @@ fn coupled_quadratic(x: ArrayView1<'_, f64>) -> f64 {
     x[0] * x[0] + 3.0 * x[0] * x[1] + 4.0 * x[1] * x[1] + x[2] * x[2] + x[0] * x[2] - x[0]
 }
 
-/// Protect against a forward option that loses convergence or still evaluates two probes per variable.
-/// Forward differences must also stay inside the box at an upper face by using the backward form.
+/// Forward differences converge with one probe per variable and use the backward form at an upper face.
 #[test]
 fn forward_differences_converge_with_fewer_rows_and_stay_inside_the_box() -> Result<()> {
     let bounds = PointBounds::new(array![-5.0, -5.0, -5.0], array![5.0, 5.0, 5.0])?;
@@ -101,7 +100,7 @@ fn forward_differences_converge_with_fewer_rows_and_stay_inside_the_box() -> Res
     Ok(())
 }
 
-/// Protect against a two-probe mixed formula that is inexact on a quadratic or evaluates four probes per pair.
+/// The two-probe mixed Hessian formula is exact on a quadratic and uses fewer rows than four probes per pair.
 #[test]
 fn two_probe_mixed_hessian_is_exact_for_quadratics_with_fewer_rows() -> Result<()> {
     let bounds = PointBounds::unbounded(3)?;
@@ -137,7 +136,7 @@ fn two_probe_mixed_hessian_is_exact_for_quadratics_with_fewer_rows() -> Result<(
     Ok(())
 }
 
-/// Protect against a gradient-difference Hessian that spends objective rows or needs no gradient callback.
+/// Gradient differences form the Hessian from gradient calls only, without objective rows.
 #[test]
 fn gradient_differences_form_the_hessian_from_gradient_calls() -> Result<()> {
     let bounds = PointBounds::unbounded(3)?;
@@ -195,7 +194,7 @@ fn gradient_differences_form_the_hessian_from_gradient_calls() -> Result<()> {
     Ok(())
 }
 
-/// Protect against equal trust-region steps that evaluate the axial probes twice per new design.
+/// Equal trust-region steps share the axial samples of the gradient instead of evaluating them twice.
 #[test]
 fn equal_trust_region_steps_share_axial_samples_with_the_gradient() -> Result<()> {
     let bounds = PointBounds::unbounded(2)?;
@@ -226,8 +225,7 @@ fn equal_trust_region_steps_share_axial_samples_with_the_gradient() -> Result<()
     Ok(())
 }
 
-/// Protect against standalone central differences that evaluate an unweighted center value.
-/// A one-sided stencil near a face and a probe-free Jacobian still evaluate the center.
+/// Standalone differences evaluate the center only when the stencil weights it.
 #[test]
 fn standalone_differences_evaluate_the_center_only_when_it_is_weighted() -> Result<()> {
     let step = CoordinateControl::Scalar(1e-5);

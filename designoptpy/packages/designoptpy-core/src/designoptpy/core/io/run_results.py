@@ -1,16 +1,34 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Write and read the structured results file of a run folder, ``Results.json``.
+"""Write and read the structured results file of a run folder.
 
 Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (lesson code in
 designopt-examples, no library component). This contract can change in DesignOptPy alone.
 
-A lesson or an example writes its settings and numerical outcomes into one strict JSON file
-in its run folder. The file has a fixed envelope: a schema name, the run name, the
-implementation, the elapsed time, and two objects, ``settings`` and ``results``. JSON has no
-NaN, no infinity, and no separate marker for a missing value, so the file writes them as tagged
-objects.
+A lesson or an example writes its settings and numerical outcomes into one strict JSON file in
+its run folder (see :class:`~designoptpy.core.io.RunArchive`). A later script, a test, or a
+person can then compare runs without parsing console output.
+
+The file is one JSON object, the envelope, with six keys: ``schema`` (the format name
+:data:`RUN_RESULTS_SCHEMA`), ``run_name``, ``implementation`` (``"DesignOptPy"``),
+``elapsed_seconds``, ``settings``, and ``results``. The text is strict JSON (RFC 8259) in
+UTF-8, with two-space indentation, sorted keys, escaped non-ASCII text, and one final newline.
+
+Strict JSON has no NaN, no infinity, and no marker for a missing value. A number alone cannot
+keep NaN apart from a missing value, so the format writes both as tagged objects:
+
+- ``None`` (an unavailable value) becomes ``{"state": "unavailable"}``;
+- NaN and the infinities become ``{"state": "nonfinite", "value": name}``, with the name
+  ``"nan"``, ``"positive_infinity"``, or ``"negative_infinity"``.
+
+The key ``state`` is reserved for these tags. Integers are written without a fraction and
+floats with a fraction or an exponent, so a reader keeps the two kinds apart. The writer
+rejects every object without a JSON form instead of writing a placeholder, so the file stays
+truthful: live objects, such as evaluators or figures, stay out of it. The reader checks
+the schema, the required envelope keys, the settings and results objects, and the value tags.
+A file of another format is therefore never read as run results, and a missing value never
+reads as zero.
 """
 
 from __future__ import annotations
@@ -59,19 +77,7 @@ _NONFINITE_NAMES: Final = {
 
 
 def _nonfinite_tag(value: float) -> dict[str, RunResultsValue]:
-    """Return the tag of one NaN or infinite float.
-
-    Parameters
-    ----------
-    value : float
-        NaN, positive infinity, or negative infinity.
-
-    Returns
-    -------
-    dict[str, RunResultsValue]
-        ``{"state": "nonfinite", "value": name}`` with the name ``"nan"``,
-        ``"positive_infinity"``, or ``"negative_infinity"``.
-    """
+    """Return the nonfinite tag of one NaN or infinite float."""
     if math.isnan(value):
         name = "nan"
     elif value > 0.0:
@@ -82,24 +88,13 @@ def _nonfinite_tag(value: float) -> dict[str, RunResultsValue]:
 
 
 def _encoded_value(value: object, path: str) -> RunResultsValue:
-    """Convert one supplied value to its strict-JSON form with tags.
+    """Convert one value to its strict-JSON form with tags.
 
-    Parameters
-    ----------
-    value : object
-        Value to write: ``None``, a Boolean, an integer, a float, text, an enumeration member,
-        a mapping with text keys, a list or tuple, or a NumPy array of Boolean, integer, or
-        floating type. NumPy scalars of these types are accepted too.
-    path : str
-        Key path of ``value`` in the document, such as ``results.sphere.box``. Error messages
-        name it.
-
-    Returns
-    -------
-    RunResultsValue
-        The value with ``None`` replaced by the unavailable tag and each NaN or infinity by
-        its nonfinite tag. Integers stay integers and floats stay floats. Enumeration members
-        become their values, tuples and arrays become nested lists.
+    Enumeration members become their values, and tuples and arrays become nested lists.
+    ``path`` is the key path of the value, such as ``results.sphere.box``, for error messages.
+    ``bool`` is a subclass of ``int``, so the Boolean test comes before the integer test. An
+    enumeration member that is also text, such as a ``StrEnum`` member, is tested before text,
+    so the file holds its value, not its representation.
 
     Raises
     ------
@@ -107,12 +102,6 @@ def _encoded_value(value: object, path: str) -> RunResultsValue:
         If a value or an array type has no JSON form, or a mapping key is not text.
     ValueError
         If a mapping holds the reserved key ``state``.
-
-    Notes
-    -----
-    ``bool`` is a subclass of ``int`` in Python, so the Boolean test comes first. An
-    enumeration member that is also text, such as a ``StrEnum`` member, is tested before text,
-    so the file holds its value and never its representation.
     """
     if value is None:
         return {"state": "unavailable"}
@@ -166,18 +155,19 @@ def write_run_results(
     Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (lesson code in
     designopt-examples, no library component). This contract can change in DesignOptPy alone.
 
-    The function builds the whole document first. It then writes the text to a temporary file
-    beside the destination and replaces the results file with it. A second call therefore
-    replaces the file atomically: a reader sees the old file or the new file, never a partial
-    one. A rejected value or file name raises before any file is created.
+    The module docstring defines the format. The function builds the whole document first, so a
+    rejected value or file name raises before any file is created. It then writes the text to a
+    temporary file beside the destination and renames it onto the destination
+    (:func:`~designoptpy.core.io.staged_output_files`). A reader therefore sees the old file or
+    the new file, never a partial one.
 
     Parameters
     ----------
     folder : str or pathlib.Path
         Existing run folder, for example ``RunArchive.path``.
     run_name : str
-        Nonempty run name, by convention the script stem, which is also the name of the
-        run-folder parent.
+        Nonempty run name, by convention the script stem, which is also the name of the parent
+        of the run folder.
     elapsed_seconds : float
         Finite, nonnegative run time in seconds up to the write.
     settings : Mapping[str, object]
@@ -188,11 +178,10 @@ def write_run_results(
     results : Mapping[str, object]
         Results of the run, with the same accepted values as ``settings``.
     file_name : str, default="Results.json"
-        Plain file name of the results file in ``folder`` (``RUN_RESULTS_FILE`` by default),
-        for example ``"checkpoint-product-1.json"`` for an intermediate file of a run. It ends
-        in ``.json``, has a nonempty stem, and contains none of ``/``, ``\\``, and ``:``. On
-        Windows, both slashes separate folders and a colon starts a drive prefix, so each of
-        them could place the file outside ``folder``. The rule is the same on every system.
+        Plain file name in ``folder`` (:data:`RUN_RESULTS_FILE` by default), for example
+        ``"checkpoint-product-1.json"`` for an intermediate file. It ends in ``.json``, has a
+        nonempty stem, and contains none of ``/``, ``\\``, and ``:``. On Windows each of them
+        could place the file outside ``folder``; the rule is the same on every system.
 
     Returns
     -------
@@ -211,26 +200,10 @@ def write_run_results(
     ValueError
         If ``run_name`` is empty, ``elapsed_seconds`` is negative or not finite, a mapping
         holds the reserved key ``state``, ``file_name`` is not a plain ``.json`` file name, or
-        the results file exists as a directory or a symbolic link.
+        the destination exists as a directory or a symbolic link.
     OSError
-        If the file cannot be written. The temporary file is removed and a previous
-        ``Results.json`` stays unchanged.
-
-    Notes
-    -----
-    The document is one JSON object with the keys ``schema`` (``"designopt.run-results/1"``),
-    ``run_name``, ``implementation`` (``"DesignOptPy"``), ``elapsed_seconds``, ``settings``,
-    and ``results``. The text is strict JSON (RFC 8259) in UTF-8 with two-space indentation,
-    sorted keys, and one final newline. Non-ASCII text is escaped.
-
-    A tagged value keeps NaN apart from an unavailable value, which strict JSON cannot do with
-    numbers alone. ``None`` becomes ``{"state": "unavailable"}``; NaN and the infinities become
-    ``{"state": "nonfinite", "value": "nan" | "positive_infinity" | "negative_infinity"}``.
-    The key ``state`` is reserved for these two tags. Integers are written without a fraction
-    and floats with a fraction or an exponent, so a reader keeps the two kinds apart.
-    Rejecting unknown objects keeps the file truthful: an object without a JSON form is never
-    written as a placeholder. Live objects, such as evaluators or figures, therefore stay out
-    of the file; write their numerical outcomes instead.
+        If the file cannot be written. The temporary file is removed and a previous results
+        file stays unchanged.
     """
     destination_folder = Path(folder)
     if not destination_folder.is_dir():
@@ -276,45 +249,18 @@ def write_run_results(
 
 
 def _reject_constant(token: str) -> float:
-    """Reject the bare JSON extensions ``NaN``, ``Infinity``, and ``-Infinity``.
-
-    Parameters
-    ----------
-    token : str
-        The token that the JSON parser found.
-
-    Returns
-    -------
-    float
-        Never returns.
-
-    Raises
-    ------
-    ValueError
-        Always. Strict JSON has no such token; the format writes a tag instead.
-    """
+    """Raise ``ValueError`` for the bare JSON extensions ``NaN``, ``Infinity``, or ``-Infinity``."""
     raise ValueError(f"run results file holds the non-JSON token {token}; expected a tag")
 
 
 def _finite_number(text: str) -> float:
     """Parse one JSON number with a fraction or an exponent, and reject an overflow.
 
-    Parameters
-    ----------
-    text : str
-        Text of a JSON number that has a fraction or an exponent, such as ``"1.5"`` or
-        ``"1e999"``.
-
-    Returns
-    -------
-    float
-        The finite float64 value of ``text``.
-
     Raises
     ------
     ValueError
-        If the value lies outside the float64 range, such as ``1e999``. ``float`` would
-        return an infinity, and a file of the format holds an infinity only as a tag.
+        If the value lies outside the float64 range, such as ``1e999``. ``float`` would return
+        an infinity, but the format holds an infinity only as a tag.
     """
     value = float(text)
     if not math.isfinite(value):
@@ -326,27 +272,15 @@ def _finite_number(text: str) -> float:
 
 
 def _decoded_value(value: object, path: str) -> RunResultsValue:
-    """Replace the tags of one parsed JSON value with ``None``, NaN, and infinities.
+    """Replace the tags of one value from ``json.loads`` with ``None``, NaN, and infinities.
 
-    Parameters
-    ----------
-    value : object
-        Value that ``json.loads`` returned: a dict, list, text, Boolean, integer, float, or
-        ``None`` for a JSON ``null``.
-    path : str
-        Key path of ``value`` in the document, for the error messages.
-
-    Returns
-    -------
-    RunResultsValue
-        The value with ``{"state": "unavailable"}`` as ``None`` and each nonfinite tag as
-        NaN, positive infinity, or negative infinity. Arrays stay nested lists.
+    ``path`` is the key path of the value, for error messages.
 
     Raises
     ------
     ValueError
-        If the value holds a JSON ``null``, a nonfinite tag with an unknown name, or another
-        object with the key ``state``. Neither writer of the format produces them.
+        If the value holds a JSON ``null``, a tag with an unknown form or name, or another
+        object with the key ``state``. The writer never produces them.
     """
     if value is None:
         raise ValueError(f"run results file holds null at {path}; expected a tag")
@@ -372,46 +306,39 @@ def _decoded_value(value: object, path: str) -> RunResultsValue:
 def read_run_results(
     path: str | Path, *, input_limits: InputLimits | None = None
 ) -> dict[str, RunResultsValue]:
-    """Read a ``Results.json`` file and return its document with the tags decoded.
+    """Read a results file and return its document with the tags decoded.
 
     Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (lesson code in
     designopt-examples, no library component). This contract can change in DesignOptPy alone.
+
+    The module docstring defines the format.
 
     Parameters
     ----------
     path : str or pathlib.Path
         Results file to read, for example ``run_folder / RUN_RESULTS_FILE``.
-    input_limits : InputLimits, optional
-        Limits for untrusted input. Only ``maximum_file_bytes`` applies. ``None`` uses the
-        default ``InputLimits()``, 50 MiB.
+    input_limits : InputLimits or None, default=None
+        Limits for untrusted input. Only ``maximum_file_bytes`` applies. None uses
+        ``InputLimits()``.
 
     Returns
     -------
     dict[str, RunResultsValue]
-        The document: ``schema``, ``run_name``, ``implementation``, ``elapsed_seconds``,
-        ``settings``, and ``results``. Each unavailable tag is ``None`` and each nonfinite tag
-        is NaN or an infinity. Arrays are nested lists; convert them with ``numpy.asarray``.
+        The envelope keys with their values. Each unavailable tag is ``None`` and each nonfinite
+        tag is NaN or an infinity. Arrays are nested lists; convert them with ``numpy.asarray``.
 
     Raises
     ------
     OSError
         If the file cannot be read, such as ``FileNotFoundError``.
     ValueError
-        If the file is larger than ``maximum_file_bytes``, is not UTF-8 strict JSON (also for
-        the bare tokens ``NaN``, ``Infinity``, and ``-Infinity``), holds a number outside the
-        float64 range (such as ``1e999``), is not an object, lacks an envelope key
+        If the file is larger than ``maximum_file_bytes`` (checked before the read and during
+        it, so a file that grows is rejected too), is not UTF-8 strict JSON (also for the bare
+        tokens ``NaN``, ``Infinity``, and ``-Infinity``), holds a number outside the float64
+        range (such as ``1e999``), is not an object, lacks an envelope key
         (``run results file lacks the key <name>``), names another schema
-        (``unsupported run results schema: <value>``), has ``settings`` or ``results`` that
-        is not an object, or holds a JSON ``null`` or a malformed tag.
-
-    Notes
-    -----
-    The reader accepts only what a writer of the format produces. A file in another format is
-    therefore never read as run results, and a missing value never reads as zero. A number
-    outside the float64 range would parse as an infinity, but a writer writes an infinity
-    only as a tag, so such a number raises instead of reading as infinity. The size is
-    checked before the file is read, and the read stops after ``maximum_file_bytes + 1``
-    bytes, so a file that grows during the read is rejected too.
+        (``unsupported run results schema: <value>``), has ``settings`` or ``results`` that is
+        not an object, or holds a JSON ``null`` or a malformed tag.
     """
     limits = InputLimits() if input_limits is None else input_limits
     source = Path(path)

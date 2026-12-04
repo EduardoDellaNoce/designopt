@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check that a custom stop rule receives the designs and objectives of each iteration.
-
-A displacement rule needs both designs of an iteration. The tests compare every state that the
-rule received with the retained iteration records of the same run.
-
-Here, feasible means that the configured optimization constraints are satisfied.
-"""
+"""Check that a custom stop rule receives the designs and objectives of each iteration."""
 
 from typing import Literal
 
@@ -34,36 +28,10 @@ from designoptpy.point import (
 def _run(
     method: Literal["steepest_descent", "slp"], states: list[ConvergenceState]
 ) -> GradientOptimizationResult | ConstrainedOptimizationResult:
-    """Run one method with a displacement stop rule that records every state.
-
-    Parameters
-    ----------
-    method : {"steepest_descent", "slp"}
-        ``steepest_descent`` on ``(x1 - 1)^2 + 4 (x2 + 0.5)^2`` on [-3, 3]^2 from [2, 2], or SLP
-        on ``min (x1 - 1)^2 + (x2 - 1)^2`` subject to ``x1 + x2 - 1 <= 0`` on [-2, 2]^2 from the
-        origin.
-    states : list[ConvergenceState]
-        List that receives each state.
-
-    Returns
-    -------
-    GradientOptimizationResult | ConstrainedOptimizationResult
-        Result of the run.
-    """
+    """Run steepest descent or SLP with a displacement stop rule that records every state."""
 
     def small_displacement(state: ConvergenceState) -> bool:
-        """Record the state and request a stop when no coordinate moved by more than 1e-6.
-
-        Parameters
-        ----------
-        state : ConvergenceState
-            State of one completed iteration.
-
-        Returns
-        -------
-        bool
-            True when the largest coordinate change is at most 1e-6.
-        """
+        """Record the state and request a stop when no coordinate moved by more than 1e-6."""
         states.append(state)
         return bool(np.max(np.abs(state.point - state.starting_point)) <= 1e-6)
 
@@ -87,32 +55,12 @@ def _run(
 def test_convergence_function_receives_consecutive_designs(
     method: Literal["steepest_descent", "slp"],
 ) -> None:
-    """Each state holds the designs and objectives of its iteration, and the first stop decides.
-
-    Parameters
-    ----------
-    method : {"steepest_descent", "slp"}
-        Method under test.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The default history keeps every record, so record k holds the accepted design of iteration
-    k, and record k - 1 (or the start for k = 1) holds the design before it. Steepest descent
-    calls the rule only after a changed endpoint and passes no residuals; SLP passes the
-    residuals of the accepted design. A true decision stops steepest descent at once, and stops
-    SLP when the design is also feasible, unless an earlier rule of the method ends the run.
-
-    Regression: the criterion cannot see designs, or sees designs that are not the ones the
-    iteration used.
-    """
+    """Each state holds the designs and objectives of its iteration, and the first stop decides."""
     states: list[ConvergenceState] = []
     result = _run(method, states)
     assert states
+    # The default history keeps every record, so record k holds the design of iteration k and
+    # record k - 1 (or the start for k = 1) holds the design before it.
     records = {record.iteration: record for record in result.history}
     tolerance = (
         LocalOptions().objective_tolerance
@@ -128,6 +76,7 @@ def test_convergence_function_receives_consecutive_designs(
         assert state.objective_value == record.objective_value
         np.testing.assert_array_equal(state.starting_point, before)
         assert state.tolerance == tolerance
+        # Steepest descent passes no residuals; SLP passes the residuals of the accepted design.
         if method == "steepest_descent":
             assert state.constraints is None
         else:
@@ -142,5 +91,7 @@ def test_convergence_function_receives_consecutive_designs(
         if np.max(np.abs(state.point - state.starting_point)) <= 1e-6
         and (state.constraints is None or bool(state.constraints.feasible()[0]))
     ]
+    # Steepest descent calls the rule only after a changed endpoint and stops at once on True.
+    # SLP stops on True only at a feasible design. An earlier rule of the method can end the run.
     if stops and result.status in (OptimizationStatus.CONVERGED, OptimizationStatus.STALLED):
         assert result.n_iterations == stops[0].iteration

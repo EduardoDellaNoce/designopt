@@ -3,20 +3,20 @@
 
 """Check style, types, build inputs, documentation, and dependency directions.
 
-The runner runs each static checker on the current source, so uncommitted changes are
-included.
-Each checker runs in its own process tree. Its output appears on the console while it runs
-and is also saved in ``logs/<check>.log`` below the artifact folder. The default artifact
-folder is a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_local-quality`` folder for each run. The
-first failing check stops the run. The runner prints its artifact folder before the checks.
-``local-quality-report.json`` records each outcome and
-its duration. These checks do not run the behavior tests; run ``run_all_tests.py``
-separately.
+Run it from the ``designoptpy`` folder: ``uv run python run_local_quality_checks.py
+[artifact folder]``. This runner is the one definition of the static checks. The Nox
+``quality`` session calls it in a locked environment. The checks read the current source,
+so uncommitted changes are included. They do not run the behavior tests; run
+``run_all_tests.py`` separately.
 
-This runner is the one definition of the static checks; the Nox ``quality`` session calls
-it in a locked environment. Import Linter checks the intentional dependency directions
-that ``pyproject.toml`` declares. A preceding check confirms that Import Linter reads the
-source of this workspace.
+Each checker runs in its own process tree. Its output appears on the console while it runs
+and is also saved in ``logs/<check>.log`` in the artifact folder. The runner prints the
+artifact folder before the checks. The first failing check stops the run.
+``local-quality-report.json`` records the outcome and duration of each check.
+
+Import Linter checks the intended dependency directions between the packages, which
+``pyproject.toml`` declares. The check before it confirms that Import Linter reads the
+source of this workspace, not another checkout.
 """
 
 from __future__ import annotations
@@ -43,16 +43,7 @@ PYTHON_ROOT = Path(__file__).resolve().parent
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the command-line parser for local quality checks and their reports.
-
-    No inputs.
-
-    Returns
-    -------
-    argparse.ArgumentParser
-        Argument parser for the runner's documented options. Construction does not parse
-        arguments or start subprocesses.
-    """
+    """Build the command-line parser of the runner."""
 
     parser = argparse.ArgumentParser(
         description="Run DesignOptPy static checks. Run run_all_tests.py separately."
@@ -70,18 +61,13 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def quality_commands() -> tuple[StageDefinition, ...]:
-    """Return static source checks, with inexpensive checks before type analysis.
-
-    No inputs.
-
-    Every check reads its configured scope in the current workspace.
-    Behavior tests run only through run_all_tests.py or the Nox tests session.
+    """Return the static checks in run order, with the fast checks before type analysis.
 
     Returns
     -------
-    tuple[StageDefinition, ...]
-        Ordered checker definitions and deadlines. This function constructs commands without
-        running them.
+    tuple of tooling.qualification.StageDefinition
+        One definition per check, with its command and deadline. The function does not run
+        them.
     """
 
     console = Path(sys.executable).with_name(
@@ -116,29 +102,29 @@ def main(
     *,
     stage_executor: StageExecutor | None = None,
 ) -> int:
-    """Run local quality checks and return the first failing process status.
+    """Run the static checks and return the status of the first failing check.
+
+    Private execution storage holds the temporary files and is removed on every exit path. The
+    report is written after that removal, also when a check raises or the run is cancelled. It
+    then records the exception under ``terminal_failure`` and does not pass.
 
     Parameters
     ----------
-    argv : sequence of str or None, optional
-        Command-line arguments without the executable name. None reads sys.argv[1:].
-        The positional argument selects the artifact directory.
-    stage_executor : StageExecutor or None, optional
-        Function that runs one check. None runs the real checkers; tests supply controlled
+    argv : sequence of str or None, default=None
+        Command-line arguments without the executable name. None reads ``sys.argv[1:]``. The
+        optional positional argument selects the artifact folder. The default is a new
+        ``.artifacts/YYYY-MM-DD-HH-MM-SS_local-quality`` folder.
+    stage_executor : StageExecutor or None, default=None
+        Function that runs one check. None runs the real checkers. Tests supply controlled
         outcomes instead.
 
     Returns
     -------
     int
-        Zero when all checks pass. A check that does not pass stops later checks and returns
-        its nonzero process status, otherwise one, for example after a failed process
-        cleanup or an incomplete log. Two when the new default run folder already exists.
-
-    Notes
-    -----
-    Private execution storage holds temporary files and is removed on every exit path.
-    The report is written after that removal, even when a check raises or the run is
-    cancelled; it then records the exception under ``terminal_failure`` and does not pass.
+        Zero when all checks pass. Otherwise the nonzero process status of the first check
+        that does not pass, or one when that check has no nonzero status, for example after a
+        failed process cleanup or an incomplete log. Two when the new default run folder
+        already exists.
     """
 
     options = _parser().parse_args(argv)

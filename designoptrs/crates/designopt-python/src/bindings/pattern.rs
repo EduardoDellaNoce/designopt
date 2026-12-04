@@ -1,4 +1,4 @@
-//! Bind derivative-free coordinate polling with geometric termination evidence.
+//! Derivative-free pattern search by coordinate polling.
 
 use super::{PyDesignBox, RealArray1, callback_failure, native_error};
 use designopt_point::{
@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
-/// Read derivative-free controls, retaining omitted native defaults.
+/// Read the pattern search options over the defaults; an unknown key raises `ValueError`.
 pub(super) fn options_from_python(
     dictionary: Option<&Bound<'_, PyDict>>,
     mut options: PatternSearchOptions,
@@ -63,7 +63,9 @@ pub(super) fn options_from_python(
     Ok(options)
 }
 
-/// Return new native coordinate-polling defaults, including the first-improvement policy.
+/// Return a new dict with the default pattern search options.
+///
+/// The defaults poll in order and stop at the first improvement (`complete_poll=False`).
 #[pyfunction]
 fn pattern_search_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let options = PatternSearchOptions::default();
@@ -84,7 +86,7 @@ fn pattern_search_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(dictionary)
 }
 
-/// Copy a coordinate poll and its evaluated candidates without inferring stationarity.
+/// Copy one poll iteration and its evaluated candidates.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &PatternSearchIteration,
@@ -117,7 +119,7 @@ fn iteration_to_python<'py>(
     Ok(dictionary)
 }
 
-/// Copy the best bounded design, geometric termination, and optional diagnostic history.
+/// Copy a pattern search result: the best design, the status, and the optional history.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &PatternSearchResult,
@@ -148,19 +150,25 @@ pub(super) fn result_to_python<'py>(
     Ok(dictionary)
 }
 
-/// Minimize a finite scalar over finite box bounds without derivatives.
+/// Minimize `objective` inside a finite box without derivatives, by pattern search.
 ///
-/// The objective receives an owned point vector. Options override native defaults.
-/// Progress receives an owned poll dictionary; True requests a stop. Callback
-/// exceptions propagate unchanged. Return candidate, status, counts, mesh, time,
-/// and optional history. Convergence means a complete unsuccessful poll reduced
-/// the mesh to tolerance. It does not certify gradient stationarity or global
-/// optimality. Complete polling can cost more and follow a different path than
-/// the default first-improvement policy.
-/// max_evaluations caps actual objective plus nonlinear-constraint rows. A denied
-/// initial observation returns feasible=None. solver_status preserves algorithm termination.
-/// With vectorized=True the objective receives one 2-D array of design rows per call and
-/// returns a 1-D array with one value per row; complete batches then form one call.
+/// Convergence means that an unsuccessful complete poll reduced the mesh to the tolerance. It does not prove
+/// gradient stationarity or global optimality.
+///
+/// Parameters:
+/// - `objective(point)`: receives a copy of a point and returns a finite real value.
+/// - `options`: `max_iterations` 100, `max_evaluations` 10000 (it counts objective and constraint rows),
+///   `initial_mesh_size` 0.1, `mesh_expansion` 2.0, `mesh_contraction` 0.5, `mesh_tolerance` 1e-6,
+///   `objective_tolerance` 0.0, `complete_poll` False, `randomize_poll` False, `random_seed` 0,
+///   `retain_history` True, `history_stride` 1, and `history_limit` None. A complete poll can cost more and
+///   follow another path than the default first-improvement poll.
+/// - `progress(poll)`: receives a copy of each poll dict; True requests a stop.
+/// - `vectorized`: when True, `objective` receives a 2-D array of design rows and returns one value per row.
+///   Only a complete poll is one call; the first-improvement poll passes one row per call.
+///
+/// Returns a dict with the best point, `status`, `solver_status` (the stop of the loop), the counts, the
+/// mesh size, the elapsed time, and the optional history. When the initial evaluation is denied, `feasible`
+/// is None. A callback exception propagates unchanged.
 #[pyfunction(name = "pattern_search", signature = (objective, initial_point, bounds, *, options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -217,7 +225,7 @@ fn py_pattern_search<'py>(
     result_to_python(py, &result.map_err(native_error)?)
 }
 
-/// Register derivative-free coordinate polling and its native default controls.
+/// Register the pattern search bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_pattern_search, module)?)?;
     module.add_function(wrap_pyfunction!(pattern_search_defaults, module)?)?;

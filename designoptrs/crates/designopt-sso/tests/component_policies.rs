@@ -183,8 +183,7 @@ impl DynamicCutPayload for IntervalCut {
     }
 }
 
-/// Interval `[0, upper]` whose proposal cuts at 0.5 in a trial and at 0.1 in the final update.
-/// `DYNAMIC_REGIONS.md` allows a provider to separate the two.
+/// Interval `[0, upper]` whose proposal cuts at 0.5 in a trial and at 0.1 in the final update, as `DynamicRegionProvider` allows.
 #[derive(Clone)]
 struct TrialDiffersFromFinal {
     upper: f64,
@@ -265,10 +264,10 @@ impl DynamicRegionProvider for TrialDiffersFromFinal {
     }
 }
 
-/// Protects a regression: a trial kept the protected row 0.2, the final update removed it, and the run reported completion.
-/// Safety follows the final update, which gives the applied membership. This cut is not safe.
+/// Leanness rejects a cut whose final update loses the protected row 0.2, although its trial kept that row.
 #[test]
 fn leanness_rejects_a_cut_whose_final_update_loses_a_protected_row() {
+    // Safety follows the final update, which gives the applied membership.
     let layout = ComponentLayout::new(vec![vec![0]], 1).unwrap();
     let region = DynamicRegion::new(Box::new(TrialDiffersFromFinal { upper: 1.0 })).unwrap();
     let data = ComponentTrimData {
@@ -291,9 +290,7 @@ fn leanness_rejects_a_cut_whose_final_update_loses_a_protected_row() {
     assert_eq!(lean.residual_removals, 1);
 }
 
-/// Protects the reused-row cap: with `maximum_reused_samples`, consolidation keeps only the newest reused
-/// rows before each append, so the reused count stops growing and the trimming evidence starts with the
-/// newest earlier batches.
+/// With `maximum_reused_samples`, consolidation keeps only the newest reused rows before each append.
 #[test]
 fn reused_row_cap_keeps_the_newest_consolidation_rows() {
     let domain = interval_domain();

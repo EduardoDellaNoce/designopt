@@ -33,11 +33,7 @@ class NativeEngineeringBehavior(unittest.TestCase):
             TrussModel([[0.0], [2.0]], [[0.0, 1.5]], 3.0, 4.0, [[0.0], [0.006]], [[0.0], [np.nan]])
 
     def test_estimated_truss_condition_is_a_named_lower_bound_with_the_same_response(self) -> None:
-        """The Hager-Higham estimate bounds the exact condition from below and names its method.
-
-        Regression: a binding that ignores condition_method, a result without the method name, an
-        estimate above the exact value, or an unknown method name accepted as the default.
-        """
+        """The Hager-Higham condition estimate names its method and bounds the exact condition number from below."""
         bars = 30
         positions = np.arange(bars + 1, dtype=float).reshape(-1, 1)
         connectivity = np.column_stack([np.arange(bars), np.arange(1, bars + 1)])

@@ -1,14 +1,29 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Define validated linear and quadratic coefficient models for solvers and external adapters.
+"""Validated linear and quadratic program models with explicit coefficients.
 
-LinearProgram represents c.T*x + constant; QuadraticProgram represents
-x.T*Q*x + c.T*x + constant, with Hessian Q + Q.T. Constraint rows use
-A*x <= b and E*x = d. Python methods and external solver adapters share
-these validated models without importing one another.
+:class:`LinearProgram` minimizes ``linear @ x + constant``. :class:`QuadraticProgram` minimizes
+``x.T @ quadratic @ x + linear @ x + constant``. Both hold design bounds and affine constraint
+rows ``A @ x <= b`` and ``E @ x == d``. An affine function is a linear function plus a constant.
+The coefficient solvers and the external solver adapters read these models, so they share one
+validation.
 
-Here, feasible means that the configured optimization constraints are satisfied.
+The quadratic model has no one-half factor, so its Hessian is ``quadratic + quadratic.T``. The
+standard form of :class:`~designoptpy.point.coefficients.ProgramCoefficients` uses
+``0.5 * x.T @ Q @ x``. :meth:`QuadraticProgram.from_coefficients` converts between the two forms.
+
+Only the symmetric part ``(Q + Q.T) / 2`` of a matrix changes ``x.T @ Q @ x``. QuadraticProgram
+therefore stores the symmetric part, so that every solver evaluates the same model. It requires
+that part to be positive semidefinite: the curvature is nonnegative in every direction, so the
+program is convex. The test first divides row and column i by ``sqrt(Q_ii)``. This balancing
+removes the coordinate units, so the test does not depend on them, and it keeps the curvature
+signs. The test then compares the smallest eigenvalue of the balanced matrix with a roundoff
+allowance. It is a floating-point qualification, not an exact proof. The solvers still evaluate
+the stored matrix in the original design coordinates.
+
+:func:`typed_program_to_problem` exposes a model as an :class:`OptimizationProblem` with
+callbacks, for the generic solvers and plots.
 """
 
 from __future__ import annotations
@@ -34,16 +49,11 @@ from designoptpy.point.problem import (
 
 
 def _symmetric_part(matrix: FloatArray) -> FloatArray:
-    """Average a finite square matrix and its transpose without erasing subnormals.
+    """Return ``(matrix + matrix.T) / 2`` without overflow and without loss of subnormals.
 
-    The function returns the average of each coefficient and its transpose counterpart.
-    It chooses the addition and halving order to preserve representable tiny coefficients while
-    avoiding overflow.
-
-    The function adds before halving when both entries are at most half the largest finite
-    float. For larger entries, it halves before adding to avoid sum overflow.
-    This retains every representable diagonal coefficient, including the
-    smallest positive and negative floats.
+    Entries up to half the largest float add before they are halved, so a tiny coefficient keeps
+    its value. Larger entries are halved first, so the sum cannot overflow. A subnormal value is a
+    float below the smallest normal positive magnitude.
 
     Parameters
     ----------
@@ -53,7 +63,7 @@ def _symmetric_part(matrix: FloatArray) -> FloatArray:
     Returns
     -------
     FloatArray
-        Finite symmetric matrix ``(matrix + matrix.T) / 2``, shape (n, n).
+        Finite symmetric matrix, shape (n, n).
     """
     transpose = matrix.T
     half_maximum = 0.5 * np.finfo(np.float64).max
@@ -66,29 +76,28 @@ def _symmetric_part(matrix: FloatArray) -> FloatArray:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LinearProgram(ImmutableArrayRecord):
-    """A bounded linear program ``linear @ x + constant``.
+    """A bounded linear program: minimize ``linear @ x + constant``.
 
-    The program stores linear objective coefficients, bounds, and affine (linear terms plus a
-    constant) constraint rows. The coefficient model lets solvers evaluate the objective and
-    residuals with array arithmetic. Each linear combination of coordinates plus a constant is an
-    affine map.
+    Arrays are stored as read-only copies. An absent constraint family is stored as zero rows.
 
     Attributes
     ----------
     linear : FloatArray
-        Linear coefficient vector.
+        Finite objective coefficients, shape (n,), with n = ``bounds.dimension``.
     constant : float
-        Constant offset in the coefficient model. Finite.
+        Finite objective offset.
     bounds : Bounds
-        Closed lower/upper variable bounds; outward infinite endpoints are allowed.
-    inequality_matrix : FloatArray | None
-        Affine inequality rows A in A @ x <= b.
-    inequality_rhs : FloatArray | None
-        Right-hand sides b of affine inequalities. Finite values.
-    equality_matrix : FloatArray | None
-        Affine equality rows Aeq in Aeq @ x == beq.
-    equality_rhs : FloatArray | None
-        Right-hand sides beq of affine equalities. Finite values.
+        Closed design bounds. Infinite outward limits are allowed.
+    inequality_matrix, inequality_rhs : FloatArray | None
+        Finite rows A, shape (m, n), and right-hand sides b, shape (m,), of ``A @ x <= b``.
+    equality_matrix, equality_rhs : FloatArray | None
+        Finite rows E, shape (k, n), and right-hand sides d, shape (k,), of ``E @ x == d``.
+
+    Raises
+    ------
+    ValueError
+        A coefficient is not finite, or a shape does not match ``bounds.dimension`` or the row
+        count.
     """
 
     linear: FloatArray
@@ -101,22 +110,24 @@ class LinearProgram(ImmutableArrayRecord):
 
     @classmethod
     def from_coefficients(cls, coefficients: ProgramCoefficients, bounds: Bounds) -> LinearProgram:
-        """Build an affine (linear terms plus a constant) program from standard coefficients.
-
-        The method copies affine objective and constraint data from a standard coefficient record.
-        It rejects a quadratic objective because this model represents a linear program.
+        """Build a linear program from standard-form coefficients.
 
         Parameters
         ----------
         coefficients : ProgramCoefficients
-            Standard-form objective and affine constraints; quadratic must be absent.
+            Objective and affine constraints. ``quadratic`` must be None.
         bounds : Bounds
-            Variable bounds with the coefficient model's dimension.
+            Design bounds with the dimension of the coefficients.
 
         Returns
         -------
         LinearProgram
-            Independent copies of linear coefficients and residual constraints.
+            The same objective and constraints.
+
+        Raises
+        ------
+        ValueError
+            ``coefficients.quadratic`` is not None. Use :meth:`QuadraticProgram.from_coefficients`.
         """
         if coefficients.quadratic is not None:
             raise ValueError("quadratic coefficients require QuadraticProgram.from_coefficients.")
@@ -131,21 +142,7 @@ class LinearProgram(ImmutableArrayRecord):
         )
 
     def __post_init__(self) -> None:
-        """Validate coefficient dimensions and retain independent finite program arrays.
-
-        The method normalizes absent constraint families to zero-row matrices and matching
-        right-hand sides. Common dimensions let every solver evaluate the same affine residual
-        model.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`LinearProgram`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this LinearProgram instance in place. It returns
-            no value.
-        """
+        """Validate the shapes and finite values; the class docstring states them."""
         _normalize_real_fields(self)
         linear = as_float_array(self.linear, name="linear").reshape(-1)
         if linear.size != self.bounds.dimension:
@@ -172,46 +169,42 @@ class LinearProgram(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class QuadraticProgram(ImmutableArrayRecord):
-    """A bounded quadratic program ``x.T @ quadratic @ x + linear @ x + constant``.
+    """A bounded convex quadratic program: minimize ``x.T @ quadratic @ x + linear @ x + constant``.
 
-    The program stores a convex quadratic objective and affine (linear terms plus a constant)
-    constraints. It validates the symmetric coefficient matrix as positive semidefinite after
-    balancing its diagonal units. Only the symmetric part affects x.T @ Q @ x, so all solver
-    paths use that stored effective model. The supplied raw matrix and its stored symmetric
-    coefficients can differ. Convexity checks allow floating-point roundoff in scaled
-    eigenvalues; they are numerical qualification. The balanced matrix N passes when its
-    smallest eigenvalue is at least ``-32 * eps * n * ||N||_2``. One symmetric eigendecomposition
-    gives both numbers, because the spectral norm of a symmetric matrix is its largest
-    eigenvalue magnitude. Solvers still evaluate the stored matrix in the original design
-    coordinates.
-
-    Positive semidefinite means nonnegative quadratic curvature in every direction.
-    Subnormal coefficients are representable floating-point values below the smallest normal
-    positive magnitude.
+    The module docstring explains why the model stores the symmetric part and how the convexity
+    test works. Arrays are stored as read-only copies. An absent constraint family is stored as
+    zero rows.
 
     Attributes
     ----------
     quadratic : FloatArray
-        Symmetric coefficients of x.T @ Q @ x; the input symmetric part must be
-        positive semidefinite. Antisymmetric terms are removed before storage,
-        so objective, derivative, Python and adapter evaluations use one model.
-        Validation preserves representable subnormal diagonal coefficients and
-        balances diagonal units before checking positive semidefiniteness.
-        An unrepresentable symmetric half-coefficient raises ValueError.
+        Finite matrix Q, shape (n, n), with n = ``bounds.dimension``. Its symmetric part must be
+        positive semidefinite. The record stores the symmetric part, so the stored matrix can differ
+        from the input. A representable subnormal diagonal coefficient is kept.
     linear : FloatArray
-        Linear coefficient vector.
+        Finite objective coefficients, shape (n,).
     constant : float
-        Constant offset in the coefficient model. Finite.
+        Finite objective offset.
     bounds : Bounds
-        Closed lower/upper variable bounds; outward infinite endpoints are allowed.
-    inequality_matrix : FloatArray | None
-        Affine inequality rows A in A @ x <= b.
-    inequality_rhs : FloatArray | None
-        Right-hand sides b of affine inequalities. Finite values.
-    equality_matrix : FloatArray | None
-        Affine equality rows Aeq in Aeq @ x == beq.
-    equality_rhs : FloatArray | None
-        Right-hand sides beq of affine equalities. Finite values.
+        Closed design bounds. Infinite outward limits are allowed.
+    inequality_matrix, inequality_rhs : FloatArray | None
+        Finite rows A, shape (m, n), and right-hand sides b, shape (m,), of ``A @ x <= b``.
+    equality_matrix, equality_rhs : FloatArray | None
+        Finite rows E, shape (k, n), and right-hand sides d, shape (k,), of ``E @ x == d``.
+
+    Raises
+    ------
+    ValueError
+        A coefficient is not finite, a shape does not match, the symmetric part is not positive
+        semidefinite, or a symmetric half-coefficient is not representable in float64.
+
+    Notes
+    -----
+    The balanced matrix N passes the convexity test when its smallest eigenvalue is at least
+    ``-32 * eps * n * ||N||_2``, where eps is the float64 machine epsilon. The allowance grows with
+    the spectral norm, because the eigenvalue roundoff grows with it. One symmetric
+    eigendecomposition gives both numbers: the spectral norm of a symmetric matrix is its largest
+    eigenvalue magnitude.
     """
 
     quadratic: FloatArray
@@ -227,29 +220,26 @@ class QuadraticProgram(ImmutableArrayRecord):
     def from_coefficients(
         cls, coefficients: ProgramCoefficients, bounds: Bounds
     ) -> QuadraticProgram:
-        """Convert standard half-quadratic coefficients without a factor-of-two ambiguity.
+        """Build a quadratic program from standard-form coefficients.
 
-        The method converts the standard half-quadratic objective to this model by halving its
-        quadratic coefficients. It rejects a nonzero coefficient lost during halving, so
-        conversion does not silently change the objective.
+        The standard form uses ``0.5 * x.T @ Q @ x``, so the method stores ``quadratic = Q / 2``.
 
         Parameters
         ----------
         coefficients : ProgramCoefficients
-            Objective uses ``0.5 * x.T @ Q @ x``. Missing Q is a zero Hessian.
+            Objective and affine constraints. A ``quadratic`` of None is a zero Hessian.
         bounds : Bounds
-            Variable bounds with the coefficient model's dimension.
+            Design bounds with the dimension of the coefficients.
 
         Returns
         -------
         QuadraticProgram
-            Equivalent ``x.T @ quadratic @ x`` model with half the input Q.
+            The same objective and constraints.
 
         Raises
         ------
         ValueError
-            A nonzero quadratic coefficient would be lost when halved in
-            finite precision.
+            A nonzero entry of Q becomes zero when halved in float64, so the objective would change.
         """
         quadratic = (
             np.zeros((bounds.dimension, bounds.dimension))
@@ -274,23 +264,9 @@ class QuadraticProgram(ImmutableArrayRecord):
         )
 
     def __post_init__(self) -> None:
-        """Validate convex curvature and retain one representable symmetric objective model.
+        """Validate the model and store the symmetric part of ``quadratic``.
 
-        The method requires finite matching coefficients. It balances diagonal units before
-        checking eigenvalues. Diagonal scaling preserves curvature signs while limiting
-        sensitivity to coordinate units. Eigenvalues describe the scaled symmetric matrix's
-        curvature along its principal directions. Antisymmetric terms contribute zero to the
-        quadratic form. The method rejects lost symmetric coefficients, so storage preserves the
-        represented objective.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`QuadraticProgram`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this QuadraticProgram instance in place. It
-            returns no value.
+        The class docstring states the field domains.
         """
         _normalize_real_fields(self)
         quadratic = as_float_array(self.quadratic, name="quadratic")
@@ -362,22 +338,23 @@ class QuadraticProgram(ImmutableArrayRecord):
 def _constraints(
     program: LinearProgram | QuadraticProgram,
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-    """Return normalized constraint arrays established by the data record constructor.
-
-    The function returns the validated inequality and equality arrays for a coefficient program.
-    Construction has already normalized missing groups to their empty array representations.
+    """Return the constraint arrays that construction normalized.
 
     Parameters
     ----------
     program : LinearProgram | QuadraticProgram
-        Constructed coefficient program with n design variables and normalized constraint families.
+        Constructed program with n design variables.
 
     Returns
     -------
     tuple[FloatArray, FloatArray, FloatArray, FloatArray]
-        Inequality matrix (m, n), inequality right-hand side (m,), equality matrix (k, n), and
-        equality right-hand side (k,). These are the stored arrays; absent families have zero
-        rows.
+        Inequality matrix (m, n), inequality right-hand sides (m,), equality matrix (k, n), and
+        equality right-hand sides (k,). These are the stored arrays, not copies.
+
+    Raises
+    ------
+    RuntimeError
+        An array is None, which construction prevents.
     """
 
     inequality_matrix = program.inequality_matrix
@@ -401,65 +378,55 @@ def typed_program_to_problem(
     name: str | None = None,
     tolerance: float = DEFAULT_CONSTRAINT_TOLERANCE,
 ) -> OptimizationProblem:
-    """Expose a coefficient program through the equivalent function-based problem interface.
+    """Expose a coefficient program as an :class:`OptimizationProblem` with callbacks.
 
-    The function returns a callable objective and affine (linear terms plus a constant)
-    constraint problem equivalent to the coefficient program.
-    If the start is omitted, the function clips zero to the bounds. A start need not satisfy
-    affine constraints. The adapter preserves coefficient semantics for generic solver and
-    plotting interfaces.
+    The objective callback evaluates the stored coefficients, and the constraints become
+    :class:`LinearConstraints`. Generic solvers and plots can then use the program.
 
     Parameters
     ----------
     program : LinearProgram | QuadraticProgram
         Objective coefficients, affine constraints, and design bounds.
     initial_design : object | None
-        One point or population with one design per row within the bounds. If omitted, the
-        function clips the zero vector to the bounds. Affine feasibility is not required for a
-        start.
+        One design or several designs, one per row, inside the bounds. They need not satisfy the
+        affine constraints. None uses the zero vector clipped to the bounds.
     name : str | None
-        Optional descriptive problem name.
+        Optional problem name.
     tolerance : float
-        Finite nonnegative affine acceptance tolerance; default ``1e-6``.
+        Finite nonnegative acceptance tolerance of the linear constraints. Default ``1e-6``.
 
     Returns
     -------
     OptimizationProblem
-        Equivalent objective and :class:`LinearConstraints`, suitable for
-        replay, feasibility inspection, and generic optimization adapters.
+        Problem with the same objective, bounds, and constraints.
 
     Raises
     ------
     ValueError
-        Initial point shape, bounds, or tolerance is invalid.
+        The initial design has another width or lies outside the bounds, or ``tolerance`` is
+        invalid.
     """
 
     def objective(points: FloatArray) -> FloatArray:
-        """Evaluate the coefficient objective once for each sample design row.
+        """Evaluate the program objective at each design row.
 
-        The method evaluates one affine (linear terms plus a constant) or quadratic objective
-        value per input design row. It uses the stored coefficients directly, so replay matches
-        the validated program model.
-
-        A row x gives ``linear @ x + constant``, plus ``x @ quadratic @ x`` for a quadratic
-        program. The quadratic term has no one-half factor, as in :class:`QuadraticProgram`.
+        A row x gives ``linear @ x + constant``, plus ``x @ quadratic @ x`` for a quadratic program.
+        Designs are not checked against the bounds.
 
         Parameters
         ----------
         points : FloatArray
-            One finite design vector or finite design rows, shape (n_samples, n_variables). The
-            values are not range-checked against the bounds here.
+            One finite design vector, or finite design rows, shape (n_samples, n_variables).
 
         Returns
         -------
         FloatArray
-            Objective value per row, shape (n_samples,). Finite coefficients and finite designs
-            give finite values unless the arithmetic overflows.
+            Objective values, shape (n_samples,). The arithmetic can overflow to infinity.
 
         Raises
         ------
         ValueError
-            The design rows have another number of columns or contain non-finite values.
+            The rows have another number of columns or hold NaN or infinity.
         """
         samples = as_points(points, dimension=program.bounds.dimension)
         values = samples @ program.linear + program.constant

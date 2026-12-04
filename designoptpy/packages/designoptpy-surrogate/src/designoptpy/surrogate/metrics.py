@@ -1,21 +1,44 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Compute regression errors and quality measures for each response output.
+"""Regression error and quality metrics, one value per response output.
 
-``regression_metrics`` compares observed responses with predictions and returns one value per
-output for each metric. A residual is an observed response minus its prediction. Weighted
-metrics use the positive observation weights, normalized to sum to one.
+:func:`regression_metrics` compares observed responses ``y`` with their predictions ``p`` and
+returns a :class:`RegressionMetrics` record. The residual is ``r = y - p``.
 
-Supported numeric domain: finite double-precision data whose residuals and centered values are
-also finite. Root mean squares use per-column scaling: each column is divided by its largest
-absolute value before squaring, and the root is multiplied by that value afterward. The positive
-weights are divided by their largest value before their sum is formed. The result is the
-textbook value, and it stays valid for data near 1e-200 or 1e200 and for weights near 1e308.
-RMSE, R-squared, explained variance, and the residual standard deviation use these scaled roots.
-A residual, the maximum error, a centered residual, or a centered observation that is not finite
-raises ValueError that names it. ``regression_metrics`` states the remaining limits, for
-example MSE = RMSE**2 can be +inf.
+Weights. Rows with zero weight are removed; the remaining rows are the effective rows. The
+positive weights are divided by their largest value and then by their sum, so the weights
+``w`` sum to one and every weighted sum is a weighted mean. A common positive weight factor
+does not change any metric. The division by the largest weight first keeps the sum of very
+large weights finite.
+
+Centering. The variances subtract the weighted mean before squaring. The equivalent form
+``sum(w*y**2) - y_mean**2`` subtracts two nearly equal numbers when the mean is large
+compared with the spread, and loses digits (cancellation). Centering keeps ordinary accuracy
+for responses with a large offset.
+
+Scaled root mean squares. The root mean squares divide each column by its largest absolute
+value before squaring and multiply the root by that value afterward. This is the scaled
+2-norm of ``hypot`` and of the BLAS routine ``nrm2``. A positive scale does not change a
+root mean square or a ratio of two of them, so the result equals the textbook formula. The
+scaled values lie in [-1, 1], so their squares cannot overflow, and the largest square is
+one, so the sum does not underflow. Without the scaling, the squares of residuals near
+1e-200 underflow to zero: a perfect fit of such data would give R-squared 0/0 = NaN instead
+of one. The squares of residuals near 1e200 would overflow to +inf.
+
+Constant observations. When all effective observations of an output are equal, the total
+sum of squares is zero. The ratios of R-squared and explained variance are then 0/0 or x/0,
+so both are undefined. This is a mathematical case, not a range failure. The same holds when
+the range of the observations is at most one floating-point spacing at their largest
+magnitude: the rounding error of the weighted mean is then as large as the variation, so the
+total sum of squares has no correct digits.
+
+Numeric domain. The supported data are finite double-precision values whose residuals and
+centered values are also finite. With the scaled roots, data near 1e-200 or 1e200 and weights
+near 1e308 give the textbook values. A residual quantity that overflows the double-precision
+range (about 1.8e308) would make a metric inf or NaN instead of its true value, so the
+function raises an error that names the quantity. A NaN R-squared already means constant
+observations, so it cannot also signal an overflow.
 """
 
 from __future__ import annotations
@@ -34,25 +57,23 @@ def _weighted_median(values: FloatArray, weights: FloatArray) -> float:
     Parameters
     ----------
     values : ndarray of shape (n_rows,)
-        Finite values, here the absolute residuals of one output.
+        Finite values.
     weights : ndarray of shape (n_rows,)
-        Nonnegative observation weights with a positive finite sum. ``regression_metrics``
-        passes the normalized weights, which sum to one.
+        Nonnegative weights with a positive finite sum.
 
     Returns
     -------
     float
-        The first ordered value whose cumulative weight reaches half the total weight. If that
-        cumulative weight equals half within rounding tolerance, the average of this value and
-        the next ordered value.
+        The first ordered value whose cumulative weight reaches half the total weight. If
+        that cumulative weight equals half within rounding tolerance, the average of this
+        value and the next ordered value.
 
     Notes
     -----
-    When the cumulative weight stops exactly at half, every number between the two adjacent
-    values splits the weight equally. The midpoint is then the median, as for an ordinary median
-    of an even count. Rounding in the cumulative sum can move an exact half by a few units in
-    the last place. The tolerance is therefore eight floating-point spacings at the total
-    weight.
+    A cumulative weight of exactly half means that every number between the two adjacent
+    values splits the weight equally. The midpoint is then the median, as for an even count.
+    Rounding in the cumulative sum can move an exact half by a few units in the last place,
+    so the tolerance is eight floating-point spacings at the total weight.
     """
     order = np.argsort(values)
     ordered = values[order]
@@ -66,31 +87,22 @@ def _weighted_median(values: FloatArray, weights: FloatArray) -> float:
 
 
 def _weighted_root_mean_square(values: FloatArray, weights: FloatArray) -> FloatArray:
-    """Return ``sqrt(sum(weights * values**2))`` for each column, with per-column scaling.
+    """Return ``sqrt(sum(weights * values**2))`` of each column, with per-column scaling.
+
+    The module docstring explains the scaling.
 
     Parameters
     ----------
     values : ndarray of shape (n_rows, n_outputs)
-        Observations, here residuals or centered values.
+        Residuals or centered values.
     weights : ndarray of shape (n_rows, 1)
-        Normalized nonnegative weights with sum one.
+        Nonnegative weights that sum to one.
 
     Returns
     -------
     ndarray of shape (n_outputs,)
-        Nonnegative weighted root mean square of each column. A column of zeros gives zero.
-        A column that contains an infinite value gives +inf.
-
-    Notes
-    -----
-    The function divides each column by its largest absolute value, the scale, before
-    squaring. It multiplies the root by the same scale afterward. In exact arithmetic the
-    scale cancels, so the result is the textbook root mean square. In floating point, the
-    scaled values lie in [-1, 1], so their squares cannot overflow. The largest scaled
-    square is one, so the weighted sum is at least the weight of its row and does not
-    underflow to zero. Without this scaling, the squares of residuals near 1e-200
-    underflow to zero, and the squares of residuals near 1e200 overflow to +inf. This
-    technique is the scaled 2-norm of ``hypot`` and of the BLAS routine ``nrm2``.
+        Nonnegative root mean square of each column. A column of zeros gives zero. A column
+        with an infinite value gives +inf.
     """
     scale = np.max(np.abs(values), axis=0)
     scale[scale == 0] = 1.0
@@ -100,31 +112,7 @@ def _weighted_root_mean_square(values: FloatArray, weights: FloatArray) -> Float
 
 
 def _require_representable(values: FloatArray, quantity: str) -> None:
-    """Reject a residual quantity that overflowed the double-precision range.
-
-    Parameters
-    ----------
-    values : ndarray
-        Residuals, centered values, or maximum errors computed from finite inputs.
-    quantity : str
-        Name of the quantity in the error message.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Raises
-    ------
-    ValueError
-        If any entry is not finite. The message names ``quantity``.
-
-    Notes
-    -----
-    The inputs are finite, so an infinite or NaN entry comes from an overflow beyond about
-    1.8e308. A metric that used the entry would be inf or NaN instead of its true value. A
-    named error replaces such metrics, because a NaN R-squared already means a constant target.
-    """
+    """Raise a ValueError that names ``quantity`` if any entry of ``values`` is not finite."""
     if not np.all(np.isfinite(values)):
         raise ValueError(
             f"the {quantity} is not representable in double precision; "
@@ -134,22 +122,70 @@ def _require_representable(values: FloatArray, quantity: str) -> None:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class RegressionMetrics(ImmutableArrayRecord):
-    """One value per output measure for common regression diagnostics.
+    """Regression metrics of each output, from :func:`regression_metrics`.
 
-    Every field is an ndarray of shape ``(n_outputs,)``. :func:`regression_metrics`
-    defines each formula, its numeric domain, and when a value is NaN.
+    Each attribute is a read-only ndarray of shape ``(n_outputs,)``. In the formulas, ``r`` is
+    the residual ``y - p``, ``w`` are the normalized weights, and the sums run over the
+    effective rows (see the module docstring). The total sum of squares is
+    ``SS_tot = sum(w*(y - y_mean)**2)`` with ``y_mean = sum(w*y)``, and ``s_y = sqrt(SS_tot)``
+    is the observed root mean square.
 
-    MAE means mean absolute error; MSE means mean squared error; RMSE is its square root.
-    MAPE means mean absolute percentage error; SMAPE means symmetric mean absolute
-    percentage error. Both use percentage units, with the denominator conventions in
-    regression_metrics.
-    MSLE means mean squared logarithmic error, using natural logarithms of one plus each response.
-    RMSLE is its square root.
-    R-squared compares residual squared error with observed response variation; its
-    adjusted form accounts for the predictor count.
-    Mean bias is the signed average residual. Explained variance compares residual
-    variance with observed response variance. Variance measures average squared
-    deviation from a mean; it describes spread rather than a constant prediction bias.
+    Attributes
+    ----------
+    mae : ndarray
+        Mean absolute error (MAE), ``sum(w*abs(r))``.
+    mse : ndarray
+        Mean squared error (MSE), ``rmse**2``. It is +inf when RMSE exceeds
+        ``sqrt(realmax)``, about 1.34e154. It loses precision below about 1.5e-154 and
+        underflows to zero below about 1.6e-162. RMSE, R-squared, explained variance, and
+        the residual standard deviation stay valid in these cases, because they use scaled
+        roots.
+    rmse : ndarray
+        Root mean squared error (RMSE), ``sqrt(sum(w*r**2))``, a scaled root.
+    mape : ndarray
+        Mean absolute percentage error (MAPE) in percent,
+        ``100*sum(w*abs(r)/max(abs(y), t_y))``. The floor ``t_y`` is the floating-point
+        spacing at the largest effective ``abs(y)``; it prevents zero denominators. MAPE near
+        zero observations can still be very large. If all effective observations are zero,
+        ``t_y`` is the smallest positive double (about 4.9e-324), and MAPE is +inf for any
+        residual of ordinary size. A huge relative error also gives +inf. scikit-learn uses
+        the fixed floor 2.2e-16 instead.
+    smape : ndarray
+        Symmetric mean absolute percentage error (SMAPE) in percent,
+        ``100*sum(w*abs(r)/max((abs(y) + abs(p))/2, t_s))``, in [0, 200]. The floor ``t_s`` is
+        the spacing at the largest effective ``abs(y)`` or ``abs(p)``.
+    median_absolute_error : ndarray
+        Weighted median of ``abs(r)``: the first ordered value whose cumulative weight reaches
+        half. At an exact half, within rounding tolerance, the average of the two adjacent
+        values.
+    mean_bias_error : ndarray
+        Mean bias ``b = sum(w*r)``. A positive bias means that the predictions are too low on
+        average.
+    mean_absolute_deviation : ndarray
+        Mean absolute deviation of the residuals, ``sum(w*abs(r - b))``.
+    maximum_error : ndarray
+        ``max(abs(r))`` over all supplied rows, also the rows with zero weight.
+    msle : ndarray
+        Mean squared logarithmic error (MSLE), ``sum(w*(log(1 + y) - log(1 + p))**2)`` with
+        natural logarithms. The logarithms reduce the influence of large absolute
+        differences. NaN, with a ``RuntimeWarning``, for an output with a negative effective
+        observation or prediction. scikit-learn raises an error instead.
+    rmsle : ndarray
+        Root mean squared logarithmic error (RMSLE), ``sqrt(msle)``.
+    r_squared : ndarray
+        Coefficient of determination, ``1 - SS_res/SS_tot`` with ``SS_res = sum(w*r**2)``,
+        evaluated as ``1 - (rmse/s_y)**2``. NaN for an output without resolvable observed
+        variation (see the module docstring); scikit-learn reports 1.0 for a perfect constant
+        fit and 0.0 otherwise. -inf when RMSE exceeds ``s_y`` by a factor above about 1.34e154.
+    adjusted_r_squared : ndarray
+        ``1 - (1 - r_squared)*(n - 1)/(n - k - 1)``, with ``n`` effective rows and
+        ``k = n_predictors``. NaN when ``k`` is unknown or ``n <= k + 1``.
+    explained_variance : ndarray
+        ``1 - sum(w*(r - b)**2)/SS_tot``, evaluated as ``1 - (s_r/s_y)**2``. Unlike
+        ``r_squared``, it ignores a constant prediction bias ``b``. NaN as
+        ``r_squared``. -inf when ``s_r`` exceeds ``s_y`` by a factor above about 1.34e154.
+    standard_deviation_residuals : ndarray
+        Residual standard deviation ``s_r = sqrt(sum(w*(r - b)**2))``, a scaled root.
     """
 
     mae: FloatArray
@@ -170,20 +206,7 @@ class RegressionMetrics(ImmutableArrayRecord):
 
     @property
     def mean_error(self) -> FloatArray:
-        """Mean residual, identical to ``mean_bias_error`` by definition.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        numpy.ndarray
-            One signed mean residual per output measure.
-
-        Notes
-        -----
-        A residual is an observed response minus its prediction. Positive bias means
-        predictions are too low on average.
-        """
+        """Mean residual, the same array as ``mean_bias_error``."""
 
         return self.mean_bias_error
 
@@ -195,107 +218,48 @@ def regression_metrics(
     sample_weight: FloatArray | None = None,
     n_predictors: int | None = None,
 ) -> RegressionMetrics:
-    """Compute multi-output regression metrics.
+    """Compute regression metrics of each output.
 
     Parameters
     ----------
-    true_measures, predicted_measures : array_like
-        Equal finite arrays with shape ``(n_samples, n_outputs)``. Vectors are
-        interpreted as a single output.
-    sample_weight : array_like, optional
-        Nonnegative finite weight per sample with at least one positive entry.
-        Zero-weight rows are excluded before weighted arithmetic, scale
-        estimates, and logarithmic-domain checks. Maximum error remains the
-        unweighted maximum across all supplied rows. A common positive weight scale, also
-        near 1e308, leaves every metric unchanged.
+    true_measures, predicted_measures : array_like of shape (n_samples, n_outputs)
+        Finite observed responses and their predictions, with equal shapes and at least one
+        row. A vector is one output.
+    sample_weight : array_like of shape (n_samples,) or None, default=None
+        Nonnegative finite weight of each row, with a positive entry. Rows with zero weight
+        enter only ``maximum_error``. None gives equal weights.
     n_predictors : int or None, default=None
-        Model- or caller-supplied nonnegative predictor count for adjusted
-        R-squared. Unknown counts leave adjusted R-squared unavailable (NaN).
-        Its sample count is the number of positive-weight observations.
+        Nonnegative predictor count of the model, for adjusted R-squared. None leaves
+        adjusted R-squared NaN.
 
     Returns
     -------
     RegressionMetrics
-        One value per output for each regression diagnostic. Logarithmic metrics are NaN, with a
-        ``RuntimeWarning``, for outputs with negative positive-weight observations or
-        predictions. R-squared and explained variance are NaN for an output without resolvable
-        observed variation. Adjusted R-squared is NaN when the predictor count is unknown or too
-        large for the sample count. MAPE can be +inf when all effective observations of an
-        output are zero, or for a huge relative error. MSE is ``RMSE**2``: it is +inf when
-        RMSE exceeds ``sqrt(realmax)``, about 1.34e154, and it loses precision below about
-        1.5e-154 and underflows to zero below about 1.6e-162. RMSE, R-squared, explained
-        variance, and the residual standard deviation stay valid in these MSE cases, because
-        they use the scaled roots. R-squared or explained variance is -inf when RMSE or the
-        residual standard deviation, respectively, exceeds the observed root mean square by a
-        factor above about 1.34e154.
+        One value per output for each metric. The record states each formula and when a
+        value is NaN or infinite.
+
+    Warns
+    -----
+    RuntimeWarning
+        If an output has a negative effective observation or prediction, so its MSLE and
+        RMSLE are NaN.
 
     Raises
     ------
     ValueError
-        If the inputs are invalid. If a residual ``y - p``, the maximum error, a centered
-        residual ``r - b``, or a centered observation ``y - y_mean`` is not finite. Such a
-        value lies beyond the double-precision range, about 1.8e308, so the inputs are
-        outside the supported numeric domain of this module. The message names that
-        quantity. Also if the SMAPE denominator ``(abs(y) + abs(p))/2`` is not finite.
+        If the shapes differ or have no row, a value is not finite, ``n_predictors`` is not
+        a nonnegative integer, or the weights are not aligned, finite, and nonnegative with a
+        positive entry. If a residual ``y - p``, the maximum error, a centered residual
+        ``r - b``, a centered observation ``y - y_mean``, or the SMAPE denominator
+        ``(abs(y) + abs(p))/2`` is not finite: the data lie outside the numeric domain (see
+        the module docstring). The message names the quantity.
 
-    Notes
-    -----
-    Let y be an observed response, p its prediction, and r = y - p the residual. The
-    function removes the zero-weight rows. It divides the positive observation weights by
-    their largest value, and then by their sum, so that the weights w sum to one. Each
-    sum below runs over these effective rows of one output.
-
-    - MAE is ``sum(w*abs(r))``. RMSE is ``sqrt(sum(w*r**2))``, and MSE is ``RMSE**2``.
-    - Mean bias error is ``b = sum(w*r)``. Positive bias means predictions are too low on average.
-    - Mean absolute deviation is ``sum(w*abs(r - b))``. Residual standard deviation is
-      ``s_r = sqrt(sum(w*(r - b)**2))``.
-    - Maximum error is ``max(abs(r))`` over all supplied rows, including zero-weight rows.
-    - MAPE is ``100*sum(w*abs(r)/max(abs(y), t_y))``. The floor t_y is the floating-point
-      spacing at the largest effective ``abs(y)``. The floor prevents zero denominators. MAPE
-      near zero observations can still be very large. If all effective observations are zero,
-      t_y is the smallest positive double (about 4.9e-324). MAPE then overflows to +inf for any
-      residual of ordinary size. scikit-learn instead uses the fixed floor 2.2e-16.
-    - SMAPE is ``100*sum(w*abs(r)/max((abs(y) + abs(p))/2, t_s))``. The floor t_s is the
-      spacing at the largest effective ``abs(y)`` or ``abs(p)``. Because ``abs(r)`` is at most
-      ``abs(y) + abs(p)``, SMAPE is between zero and 200.
-    - MSLE is ``sum(w*(log(1 + y) - log(1 + p))**2)``, and RMSLE is its square root. These
-      natural logarithms reduce the influence of large absolute response differences. A negative
-      effective observation or prediction makes this output NaN, with a warning.
-      scikit-learn raises an error instead.
-    - R-squared is ``1 - SS_res/SS_tot``, with ``SS_res = sum(w*r**2)`` and
-      ``SS_tot = sum(w*(y - y_mean)**2)``, where ``y_mean = sum(w*y)``. Explained variance is
-      ``1 - sum(w*(r - b)**2)/SS_tot``. Normalized weights make these sums weighted averages;
-      the ratios are the same as for unnormalized sums. With the observed root mean square
-      ``s_y = sqrt(SS_tot)``, the function evaluates the equal root-ratio forms
-      ``1 - (RMSE/s_y)**2`` and ``1 - (s_r/s_y)**2``.
-    - Adjusted R-squared is ``1 - (1 - R-squared)*(n - 1)/(n - k - 1)``, with n effective
-      observations and k = ``n_predictors``. It requires a known k and ``n > k + 1``.
-    - The median absolute error is the weighted median of ``abs(r)``. It orders the absolute
-      residuals and finds half their cumulative positive weight. If a cumulative boundary equals
-      half within rounding tolerance, it averages the two adjacent residuals.
-
-    SS_tot = 0 is a mathematical case, not a range failure. It occurs when all effective
-    observations of an output are equal. Then the ratios in R-squared and explained variance
-    have a zero denominator. Their numerators can be zero (0/0) or positive (x/0), so both
-    ratios are undefined. Both are NaN when the range of the effective observations is at most
-    one floating-point spacing at their largest magnitude. This includes SS_tot = 0. At one
-    spacing, the rounding error of ``y_mean`` is as large as the variation itself, so SS_tot
-    has no correct digits.
-    scikit-learn instead reports 1.0 for a perfect constant fit and 0.0 otherwise.
-
-    The variances subtract the weighted mean before squaring (centering). The equivalent form
-    ``sum(w*y**2) - y_mean**2`` subtracts two nearly equal numbers when the mean is large
-    compared with the spread, and loses digits (cancellation). Centering keeps ordinary
-    accuracy for responses with a large offset.
-
-    The root mean squares RMSE, ``s_r``, and ``s_y`` divide each column by its largest
-    absolute value before squaring and multiply the root by that value afterward. A positive
-    scale does not change a root mean square or a ratio of two of them, so the result equals
-    the textbook formula. Without the scaling, the squares of residuals near 1e-200 underflow
-    to zero. A perfect fit of data near 1e-200 would then give R-squared 0/0 = NaN instead of
-    one. The scaling also keeps the squares of residuals near 1e200 finite. The weights are
-    divided by their largest value before their sum is formed, so very large weights keep a
-    representable sum.
+    Examples
+    --------
+    >>> import numpy as np
+    >>> metrics = regression_metrics(np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 4.0]))
+    >>> metrics.mae.tolist(), metrics.maximum_error.tolist(), metrics.mean_bias_error.tolist()
+    ([0.3333333333333333], [1.0], [-0.3333333333333333])
     """
     truth = as_float_array(true_measures, name="true_measures")
     prediction = as_float_array(predicted_measures, name="predicted_measures")

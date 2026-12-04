@@ -56,11 +56,6 @@ fn small_plot() -> SvgPlot {
 }
 
 /// Every lesson accepts `--no-save` and `--output DIRECTORY`; other options follow its capabilities.
-///
-/// Regression: a lesson that silently ignored `--diagnostics` or `--no-show` although it has no
-/// diagnostics or figures, a contradictory `--no-save --output` pair, an `--output` without a
-/// directory that consumed the next option as its directory, or a lesson parser that consumed a
-/// word of its own option.
 #[test]
 fn options_outside_the_lesson_capabilities_are_input_errors() {
     let plain = RunOptions::new("lesson", TEXT_ONLY);
@@ -103,12 +98,6 @@ fn options_outside_the_lesson_capabilities_are_input_errors() {
 }
 
 /// The help text starts with the usage and offers exactly the common options that the lesson accepts.
-///
-/// Fixture: a lesson without figures and diagnostics, and a lesson with both. The first word of each option
-/// line is compared with the common options that [`RunOptions::accept`] takes for the same capabilities.
-///
-/// Regression: a help text that offers an option that the lesson rejects, for example `--no-show` in a lesson
-/// without figures, or that leaves out an accepted common option or the help words.
 #[test]
 fn help_text_lists_the_usage_and_only_the_accepted_common_options() {
     let option_words = |text: &str| -> Vec<String> {
@@ -145,8 +134,6 @@ fn help_text_lists_the_usage_and_only_the_accepted_common_options() {
 }
 
 /// `--no-save` writes no file, also when the lesson prints lines and saves figures.
-///
-/// Regression: a test or qualification run that created a results folder or opened a viewer.
 #[test]
 fn no_save_run_writes_no_file() {
     let parent = ScratchFolder::new("no-save");
@@ -161,9 +148,6 @@ fn no_save_run_writes_no_file() {
 }
 
 /// A saved run records its console lines, saves its SVG file, and writes the figure index.
-///
-/// Regression: a run folder without `Console Output.txt`, a record that missed the folder line or a
-/// figure line, a figure outside the run folder, or a run with figures but without `index.html`.
 #[test]
 fn saved_run_records_console_lines_figures_and_index() {
     let parent = ScratchFolder::new("saved");
@@ -191,14 +175,6 @@ fn saved_run_records_console_lines_figures_and_index() {
 }
 
 /// `--figure-formats` accepts only lists with SVG and with formats that this build writes, before any file exists.
-///
-/// Fixture: `RunOptions` of a lesson with figures, parsed from command words, and of a text-only lesson. Expected:
-/// `svg` gives `[Svg]`; `png` (no SVG), `svg,gif`, `svg,svg`, an empty list, a missing list, a second option, and the
-/// option in a text-only lesson are input errors; `svg,pdf` is an input error that names the missing PDF backend and
-/// says that SVG and PNG are available, also when the list is set in code and checked by `start`, which then creates
-/// no folder; `svg,png` gives `[Svg, Png]` with the feature `figure-export` and an input error that names the feature
-/// without it.
-/// Regression: a silent fallback to fewer formats, or a PDF request that starts a run that cannot write it.
 #[test]
 fn figure_formats_option_requires_svg_and_known_names() {
     let lesson = RunOptions::new("lesson", FULL);
@@ -250,15 +226,7 @@ fn figure_formats_option_requires_svg_and_known_names() {
     }
 }
 
-/// With PNG requested, a saved run writes a PNG copy next to each SVG file and records its path.
-///
-/// Fixture: a lesson with figures, `--figure-formats svg,png --no-show`, saving `cases/figure.svg` (a scatter plot
-/// at the default 640 x 396 pixels) into a scratch folder. Built only with the feature `figure-export`. Expected:
-/// `cases/figure.png` starts with the PNG signature and is 1280 x 792 pixels (scale 2, 200 pixels per inch); `Console Output.txt` holds the line
-/// `PNG: <path of cases/figure.png>`, without a scale note, after the SVG line; the figure index still links the
-/// SVG file.
-/// Regression: a requested format that is not written, or a PNG at another resolution, such as a figure within the
-/// raster limits that gets a smaller scale.
+/// With PNG requested, a saved run writes a PNG copy at scale 2 next to each SVG file and records its path.
 #[cfg(feature = "figure-export")]
 #[test]
 fn saved_run_writes_a_png_copy_of_each_figure() {
@@ -278,26 +246,17 @@ fn saved_run_writes_a_png_copy_of_each_figure() {
     let bytes = fs::read(&png).unwrap();
     assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
     let side = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    // Scale 2 (200 pixels per inch) of the default 640 x 396 pixels.
     assert_eq!((side(16), side(20)), (1280, 792));
     let record = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
+    // A figure within the raster limits gets no scale note.
     let line = format!("PNG: {}", png.display());
     assert!(record.lines().any(|text| text == line), "{record}");
     let index = fs::read_to_string(folder.join("index.html")).unwrap();
     assert!(index.contains("src=\"cases/figure.svg\""));
 }
 
-/// A figure whose PNG copy at scale 2 exceeds the raster limits gets the largest scale that fits, and its console
-/// line names the raster size and the scale.
-///
-/// Fixture: a lesson with figures, `--figure-formats svg,png --no-show`, saving `large.svg`, a scatter plot of
-/// 2560 x 1795 pixels (the size of the spatial truss figures of the 36-coordinate movable-node study), into a
-/// scratch folder. Built only with the feature `figure-export`. At scale 2, the copy would need 5120 x 3590 =
-/// 18,380,800 pixels, more than the 16,777,216 pixels of the raster limits. Expected: `large.png` is 4890 x 3429
-/// pixels (scale 1.91; 16,767,810 pixels, each side at most 16384), while scale 1.92 (4916 x 3447 = 16,945,452
-/// pixels) exceeds the limits; `Console Output.txt` holds
-/// `PNG: <path> (4890x3429 pixels, scale 1.91: the raster limit)`.
-/// Regression: a run with PNG copies that fails at a large figure, a copy beyond the raster limits, a scale below
-/// the largest that fits, or a smaller scale that the console line does not report.
+/// A PNG copy beyond the raster limits at scale 2 gets the largest scale that fits, named in its console line.
 #[cfg(feature = "figure-export")]
 #[test]
 fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
@@ -313,6 +272,8 @@ fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
     let plot = scatter_svg(
         array![[0.0, 1.0], [1.0, 2.0]].view(),
         None,
+        // The size of the spatial truss figures of the 36-coordinate movable-node study. At scale 2,
+        // the copy needs 5120 x 3590 = 18,380,800 pixels, above the limit of 16,777,216 pixels.
         &PlotOptions {
             width: 2560,
             height: 1795,
@@ -326,6 +287,7 @@ fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
     let bytes = fs::read(&png).unwrap();
     let side = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
     let (width, height) = (side(16), side(20));
+    // Scale 1.91 gives 16,767,810 pixels; scale 1.92 gives 4916 x 3447 = 16,945,452 pixels.
     assert_eq!((width, height), (4890, 3429));
     assert!(
         width <= 16_384 && height <= 16_384 && u64::from(width) * u64::from(height) <= 16_777_216
@@ -340,9 +302,6 @@ fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
 }
 
 /// A text-only lesson saves its console record and writes no figure index.
-///
-/// Regression: a text-only run without a record, an empty index page, or a lesson that saved
-/// an SVG file without declaring figures (so it would not accept `--no-show`).
 #[test]
 fn text_only_run_records_console_lines_without_an_index() {
     let parent = ScratchFolder::new("text");

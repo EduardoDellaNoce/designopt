@@ -1,21 +1,95 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Select active-learning candidates near response limits or within predicted regions.
+"""Regional samplers that propose the next design for active learning.
 
-The samplers use random pools, bounded line searches, or acquisition optimization.
-Each regional sampler returns a ``CandidateSelection``: the selected design and the evidence
-of how it was chosen.
-Maximin selection prefers the candidate farthest from its nearest observed design.
-A random pool of ``n`` candidates in ``d`` dimensions stores about ``8 * n * (4 * d + 8)``
-bytes while it is ranked. Choose the candidate count with this cost in mind. Without an
-explicit count, the random samplers use :func:`default_candidate_count`, and the two-ray
-line-search samplers use that count divided by the predicted rows of one ray.
+Active learning chooses each new expensive evaluation with a fitted surrogate model. Each
+sampler here proposes at most one design for one predicted response (a measure). It returns
+the design as a :class:`~designoptpy.surrogate.acquisition.CandidateSelection`, together
+with the evidence of how it was chosen.
 
-An acquisition function assigns each design a score for choosing the next expensive
-evaluation.
-A ray starts at a design and extends in one direction; a chord joins two endpoints of a
-regional line segment.
+The samplers have two goals:
+
+- A limit sampler looks for designs whose predicted response is close to a requested lower
+  or upper limit. There the surrogate decides on which side of the limit a design lies, so
+  a new evaluation there improves that decision most.
+- An exploration sampler looks for designs inside a requested response region. Learning the
+  rejected side of a limit helps the surrogate separate acceptable and rejected designs.
+
+Each goal has three search strategies:
+
+- Random pool: draw candidates in a grown bounding box of the relevant training designs,
+  predict them, and select one.
+- Line search: start rays at training designs and search both directions of each ray for a
+  change of the predicted region state (see
+  :func:`designoptpy.core.regions.region_limit_line_search`).
+- Optimal acquisition: run one bounded local optimization (a trial) of an acquisition
+  function from each of several random starts, and keep the best endpoint.
+
+Terms:
+
+- An acquisition function assigns each design a score for choosing the next expensive
+  evaluation. The optimizers minimize the negative score.
+- Maximin selection takes the candidate farthest from its nearest training design. It
+  spreads the evaluations through the design space.
+- A ray starts at a design and extends in one direction. A chord joins the two endpoints
+  that the line search finds on the two opposite rays of one start.
+- The evaluation ledger holds every evaluated design of a learning workflow, also designs
+  outside a narrowed proposal box. When repeats are not allowed, a novelty filter removes
+  each candidate that equals a ledger row or an earlier candidate. Equality is exact,
+  coordinate by coordinate, because a distance tolerance could suppress real changes.
+- The callback types (for example :class:`LimitAcquisition`) are Protocols. A callable
+  matches a Protocol by its call signature, without inheritance (structural typing).
+
+Region membership. All exploration samplers use one rule for the predicted response ``y``:
+
+- both limits: the closed interval ``lower <= y <= upper``;
+- only an upper limit: the open exterior ``y > upper``;
+- only a lower limit: the open exterior ``y < lower``.
+
+Two limits define an acceptable interval, so its boundary belongs to it. One limit asks for
+the rejected side of that boundary, so the boundary itself is excluded. The signed margin to
+the nearer limit is positive inside the region, zero on its boundary, and negative outside.
+When no candidate is in the region, a sampler returns a design outside it and reports this
+region fallback. The random and line-search samplers then take the candidate with the
+largest margin. A fallback design can lie on a one-sided boundary, which is outside the
+strict region.
+
+The optimal-acquisition exploration sampler gives its optimizer the closed condition
+``r(x) <= 0``, because a constrained optimum need not exist on an open set: the best point
+can lie on the excluded boundary. A one-sided boundary point satisfies the closed condition
+but is not in the open exterior. The sampler therefore checks each endpoint again with the
+membership rule above.
+
+Limit cutoff. The limit samplers divide the predicted distance to the nearer limit by
+:func:`designoptpy.core.measure_normalization_factor`, without its observation statistics.
+The distance then has no response units. The adaptive cutoff keeps the candidates whose
+distance is at most a tolerance. It starts at the minimum tolerance and grows tenfold until
+a candidate qualifies, up to the maximum tolerance. If no candidate meets the maximum, the
+nearest valid candidate is kept. The maximum bounds the growth of the tolerance, not the
+distance of the returned candidate. This fallback keeps a proposal when the pool misses a
+narrow boundary region. Maximin selection then picks one of the kept candidates.
+
+Proposal box. Training designs can lie outside the proposal box ``design_space``. The
+samplers clip training bounds and ray starts into the box and leave the observations
+unchanged. Rounding of ``start + step * direction`` can put a ray point one unit in the last
+place past a box face, so the line-search samplers clip their final points to the box.
+
+Limits. Membership and closeness to a limit use predictions, which a new evaluation can
+contradict. An optimizer endpoint can be useful before convergence, but accepting it does
+not certify that it maximizes the acquisition.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designoptpy.core.geometry import Box
+>>> from designoptpy.surrogate import GaussianProcessSurrogate, sample_limit_random
+>>> x = np.linspace(0.0, 1.0, 8).reshape(-1, 1)
+>>> model = GaussianProcessSurrogate(kernel_candidates=None, basis_candidates=None)
+>>> model = model.fit(x, x**2)
+>>> selection = sample_limit_random(model, Box([0.0], [1.0]), 0, None, 0.25, 1000, rng=0)
+>>> bool(abs(selection.designs[0, 0] - 0.5) < 0.01)
+True
 """
 
 from __future__ import annotations
@@ -72,13 +146,7 @@ _CONSTRAINED_SCIPY_METHODS = frozenset({"slsqp", "trust-constr", "cobyla", "coby
 
 
 class LimitAcquisition(Protocol):
-    """Evaluate a limit acquisition with built-in keyword options.
-
-    An acquisition function assigns a score for choosing a new design near response
-    limits.
-    A Python Protocol specifies its call interface without requiring inheritance.
-    Matching this interface by available methods is structural typing.
-    """
+    """Call interface of a limit acquisition function (see the module docstring)."""
 
     def __call__(
         self,
@@ -88,29 +156,30 @@ class LimitAcquisition(Protocol):
         exploration_factor: float,
         **options: object,
     ) -> FloatArray:
-        """Score each prediction for a response-limit evaluation.
+        """Score each prediction for an evaluation near the response limits.
 
         Parameters
         ----------
         prediction : Prediction
-            Sample-major means and available predictive uncertainty.
+            Sample-major (one row per design) means and the available predictive uncertainty.
         lower_limits, upper_limits : ndarray
-            Inclusive response bounds for each output.
+            Inclusive response limits, one per output. An infinite limit leaves its side unbounded.
         exploration_factor : float
-            Weight controlling uncertainty-driven exploration.
+            Nonnegative weight of the predictive uncertainty. Positive infinity selects the
+            uncertainty alone.
         **options : object
             Named acquisition settings.
 
         Returns
         -------
         ndarray of shape (n_samples,)
-            One gain per predicted design. Acquisition scores rank designs for evaluation.
+            One score per design. A larger score ranks a design higher.
         """
         ...
 
 
 class InitialPointSelector(Protocol):
-    """Select training-row indices, with replacement when desired."""
+    """Call interface of a selector of training-row indices for ray starts."""
 
     def __call__(
         self,
@@ -119,27 +188,27 @@ class InitialPointSelector(Protocol):
         rng: np.random.Generator,
         **options: object,
     ) -> IntArray:
-        """Select existing training-row indices for line-search starts.
+        """Select training-row indices for line-search starts.
 
         Parameters
         ----------
         number_available, number_selected : int
-            Available training rows and requested starts.
+            Number of available training rows and of requested starts.
         rng : numpy.random.Generator
-            Random source controlling selection.
+            Random source of the selection.
         **options : object
-            Named selection settings, including any replacement policy.
+            Named selection settings.
 
         Returns
         -------
         ndarray of int, shape (number_selected,)
-            Selected indices. Replacement permits more starts than distinct training rows.
+            Zero-based indices in ``[0, number_available)``. Indices can repeat.
         """
         ...
 
 
 class DirectionSamplingFunction(Protocol):
-    """Generate line-search directions."""
+    """Call interface of a generator of line-search directions."""
 
     def __call__(
         self,
@@ -153,28 +222,25 @@ class DirectionSamplingFunction(Protocol):
         Parameters
         ----------
         number_directions, dimension : int
-            Requested direction rows and components per row.
+            Number of direction rows and of components per row.
         rng : numpy.random.Generator
-            Random source controlling direction generation.
+            Random source of the directions.
         **options : object
             Named sampling settings.
 
         Returns
         -------
         ndarray of shape (number_directions, dimension)
-            Finite nonzero rays. A ray extends a starting design in one direction.
+            Finite, nonzero, unnormalized directions. The sampler normalizes them.
         """
         ...
 
 
 class InternalAcquisitionOptimizer(Protocol):
-    """Optimize one acquisition start with an optional <=0 constraint.
+    """Call interface of a local optimizer that refines one acquisition start.
 
-    Acquisition scores rank designs for their next expensive evaluation.
-    A constraint residual at or below zero indicates that the candidate satisfies the
-    constraint.
-    A Python Protocol specifies the required call interface without requiring
-    inheritance. Matching it by available methods is structural typing.
+    The optimizer maximizes the acquisition inside the box. With a constraint, a design is
+    feasible where every constraint residual is at or below zero.
     """
 
     def __call__(
@@ -186,28 +252,29 @@ class InternalAcquisitionOptimizer(Protocol):
         rng: np.random.Generator,
         **options: object,
     ) -> AcquisitionOptimizationResult | tuple[FloatArray, float]:
-        """Refine one acquisition start under optional predicted constraints.
+        """Refine one acquisition start under an optional predicted constraint.
 
         Parameters
         ----------
         acquisition : callable
-            Sample-major gain callback to maximize.
+            Sample-major (one row per design) score to maximize.
         design_space : Box
             Finite coordinate bounds.
         initial_design : ndarray of shape (n_dimensions,)
-            Starting coordinate row.
+            Starting design inside the box.
         constraint : callable or None
-            Residual callback. Nonpositive residuals indicate feasible designs.
+            Sample-major residuals; a design is feasible where they are at or below zero. None
+            means no constraint.
         rng : numpy.random.Generator
-            Random source controlling stochastic searches.
+            Random source of a stochastic search.
         **options : object
             Named optimizer settings.
 
         Returns
         -------
-        AcquisitionOptimizationResult or tuple
-            Candidate and negative acquisition objective, with optional convergence data.
-            Negating a gain turns maximization into minimization.
+        AcquisitionOptimizationResult or tuple of (ndarray, float)
+            One design and its negative acquisition. The record also carries convergence and work
+            evidence; a tuple reports none.
         """
         ...
 
@@ -218,36 +285,32 @@ def random_initial_point_selector(
     rng: np.random.Generator,
     **options: object,
 ) -> IntArray:
-    """Select candidate indices uniformly at random.
+    """Select indices uniformly at random.
 
     Parameters
     ----------
     number_available : int
-        Number of candidate indices in the selection pool.
+        Number of indices in the pool.
     number_selected : int
         Number of indices to draw.
     rng : numpy.random.Generator
-        Generator controlling the random draw.
+        Random source of the draw.
     **options : object
-        Supports Boolean ``replace``; replacement defaults to true.
+        Only ``replace : bool, default=True``. True draws with replacement, so an index can
+        repeat.
 
     Returns
     -------
     ndarray of int, shape (number_selected,)
-        Selected zero-based indices in ``[0, number_available)``, potentially repeated.
+        Zero-based indices in ``[0, number_available)``.
 
     Raises
     ------
     TypeError
         If ``replace`` is not Boolean or another option is supplied.
     ValueError
-        If NumPy rejects the counts, for example more selections than available indices
-        without replacement.
-
-    Notes
-    -----
-    Zero-based indexing starts at zero. Sampling with replacement permits the same index
-    to appear more than once.
+        If NumPy rejects the counts, for example more selections than indices without
+        replacement.
     """
 
     replace = options.pop("replace", True)
@@ -273,26 +336,26 @@ def uniform_direction_sampler(
     Parameters
     ----------
     number_directions : int
-        Number of direction rows to generate.
+        Number of direction rows.
     dimension : int
         Number of components per direction.
     rng : numpy.random.Generator
-        Generator controlling the draw.
+        Random source of the draw.
     **options : object
-        Optional finite scalar ``lower`` and ``upper`` interval endpoints;
-        defaults are -1 and 1.
+        ``lower : float, default=-1.0`` and ``upper : float, default=1.0``: the finite
+        interval endpoints.
 
     Returns
     -------
     ndarray of shape (number_directions, dimension)
-        Unnormalized sampled directions with components in ``[lower, upper)``.
+        Unnormalized directions with components in ``[lower, upper)``.
 
     Raises
     ------
     TypeError
         If an endpoint is not a real number or another option is supplied.
     ValueError
-        If the endpoints are not finite or ``lower >= upper``.
+        If an endpoint is not finite or ``lower >= upper``.
     """
 
     lower_value = options.pop("lower", -1.0)
@@ -323,102 +386,85 @@ def scipy_internal_acquisition_optimizer(
     rng: np.random.Generator,
     **options: object,
 ) -> AcquisitionOptimizationResult:
-    """Optimize a scalar acquisition within box and optional constraints.
+    """Maximize a scalar acquisition with one bounded SciPy local solve.
 
-    DesignOptRs uses a native algorithm in this role: bounded coordinate pattern search,
-    ``native_internal_acquisition_optimizer`` of ``designopt-surrogate``, the default of its
-    optimal-acquisition samplers.
+    The function minimizes the negative acquisition with :func:`scipy.optimize.minimize` from
+    ``initial_design``. It runs no feasibility repair before the solve. It returns the endpoint
+    of the solve, not a better point seen on the way, because another point would not match the
+    convergence evidence. The callers gain robustness from several independent starts.
 
     Parameters
     ----------
     acquisition : callable
-        Sample-major (one row per sample) acquisition to maximize.
+        Sample-major (one row per design) acquisition to maximize.
     design_space : Box
         Finite lower and upper design bounds.
     initial_design : ndarray of shape (n_dimensions,)
-        Starting point for SciPy's local optimizer.
-    constraint : callable, optional
-        Sample-major residual constrained to be nonpositive.
+        Finite starting design inside the box.
+    constraint : callable or None
+        Sample-major residuals constrained to be at or below zero. None means no constraint.
     rng : numpy.random.Generator
-        Accepted for optimizer protocol compatibility; this implementation is deterministic
-        (reproducible for the same inputs).
+        Not used: the solve is deterministic. The optimizer protocol requires it.
     **options : object
-        Optional SciPy ``method`` (default ``"SLSQP"``), ``tol``, and nested ``options``
-        mapping. With a constraint, the method must be SLSQP, trust-constr, COBYLA, or
-        COBYQA. The Boolean ``batched_gradient`` (default False) makes one acquisition
-        call give each forward-difference gradient and one constraint call give each
-        constraint Jacobian (see Notes); the method must then be SLSQP or L-BFGS-B.
+        - ``method : str, default="SLSQP"``: SciPy method. With a constraint, it must be
+          SLSQP, trust-constr, COBYLA, or COBYQA.
+        - ``tol : float or None, default=None``: SciPy tolerance. None uses the SciPy default.
+        - ``options : mapping or None, default=None``: SciPy method options.
+        - ``batched_gradient : bool, default=False``: True gives each forward-difference
+          gradient from one acquisition call, and each constraint Jacobian from one constraint
+          call. It requires SLSQP or L-BFGS-B. It is faster but can change the last digits;
+          see Notes.
 
     Returns
     -------
     AcquisitionOptimizationResult
-        Useful bounded coordinates and negative acquisition with independent
-        convergence/status and actual query/iteration work. ``optimizer_iterations`` is
-        None and ``status_codes`` is empty when SciPy reports no iteration count or
-        status, for example on a fixed box whose lower and upper bounds are equal.
-        A finite endpoint outside the box is returned as its nearest box point, with the
-        negative acquisition of that point (see Notes).
+        One design inside the box, its negative acquisition, and the convergence, status, and
+        work of the solve. ``predictor_rows`` counts every acquisition row.
+        ``optimizer_iterations`` is None and ``status_codes`` is empty when SciPy reports no
+        iteration count or status, for example on a box whose lower and upper bounds are equal.
 
     Raises
     ------
     ValueError
-        If the start is invalid, or if a constraint is given with a method that ignores
-        constraints. The method check runs before any acquisition call. Also if SciPy
-        returns coordinates that are not finite or a nonfinite objective. Also if
-        ``batched_gradient`` is True with a method other than SLSQP or L-BFGS-B, or with
-        an ``eps`` step that does not fit the design dimension.
+        If the start is not a finite design inside the box. If a constraint comes with a
+        method that ignores constraints; this check runs before any acquisition call. If
+        ``batched_gradient`` is True with a method other than SLSQP or L-BFGS-B, or with an
+        ``eps`` step that does not fit the design dimension. If the acquisition does not return
+        one finite value per row, or SciPy returns coordinates or an objective that are not
+        finite.
     TypeError
         If an option is unsupported or has the wrong type.
 
     Notes
     -----
-    Acquisition is a score maximized to choose the next evaluation. Negating it allows
-    use of a minimization algorithm.
-    A callable is a function or object supporting a function call. Convergence means the
-    optimizer met its numerical convergence criteria. An iteration limit alone does
-    not establish convergence.
-    SciPy ignores a constraint with a method such as L-BFGS-B and only warns. The
-    optimizer could then return a design outside the predicted region while the caller
-    believes the constraint held, so this function rejects that configuration first.
-    On a fixed box SciPy skips the optimization and omits the iteration count and the
-    status. The result reports them as unavailable instead of failing.
-
-    Each call is one plain bounded local solve from the given start. No feasibility
-    repair runs before it, and no best-feasible point replaces its endpoint. A
-    replacement point would carry the convergence evidence of another point. The callers
-    keep robustness through several independent trial starts, and the exploration sampler
-    applies a region check and a fallback after optimization.
+    SciPy ignores a constraint with a method such as L-BFGS-B and only warns. The optimizer
+    could then return a design that violates the constraint while the caller believes that it
+    holds, so the function rejects this configuration.
 
     A failed constrained solve can stop outside the bounds. For example, COBYLA maximizing
-    ``x`` on ``[0, 1]`` under ``2 - x <= 0`` returns ``x = 1.5`` with ``success=False``.
-    Every caller proposes designs inside the box only. The function therefore clips each
-    coordinate of a finite endpoint to its bounds; for a box, this gives the nearest box
-    point (the Euclidean projection). It then evaluates the acquisition again at that
-    point, so the objective describes the returned design. The convergence flag and the
-    status still describe the solve, so a failed solve stays a nonconverged candidate.
-    ``predictor_rows`` counts actual objective queries and includes this extra query.
+    ``x`` on ``[0, 1]`` under ``2 - x <= 0`` returns ``x = 1.5``. The function clips such a
+    finite endpoint to the nearest box point and evaluates the acquisition there again, so the
+    objective describes the returned design. ``predictor_rows`` includes this query. The
+    convergence flag and the status still describe the solve, so a failed solve stays
+    nonconverged.
 
-    Without gradient functions, SciPy estimates the objective gradient and the constraint
-    Jacobian by forward differences. Each estimate calls the function once per moved
-    coordinate, each time on one row, and every call pays the fixed cost of one model
-    prediction. With ``batched_gradient=True``, the optimizer builds the point and its
-    moved rows with SciPy's step rule (the absolute step ``eps`` of the method and the
-    same bound handling; see :func:`scipy_uncertainty_optimizer`). One acquisition call on
-    these rows gives the gradient, and one constraint call gives the constraint Jacobian.
-    SLSQP asks for values alone in its line search; these requests keep the one-row
-    objective. L-BFGS-B asks for the value and the gradient together, so one call gives
-    both (``jac=True``). ``predictor_rows`` counts every acquisition row. In a
-    measurement with a fitted Gaussian process (80 training rows, 6 design variables, 10
-    starts with SLSQP), the option reduced the time of
-    :func:`sample_limit_optimal_acquisition` from 0.59 s to 0.26 s and of
-    :func:`sample_exploration_optimal_acquisition` from 0.57 s to 0.22 s.
+    Without ``batched_gradient``, SciPy estimates each gradient and constraint Jacobian by
+    forward differences, with one single-row call per moved coordinate. Every call pays the
+    fixed cost of one model prediction. With the option, the function builds the moved rows
+    with the SciPy step rule (the absolute step ``eps`` and the same bound handling; see
+    :func:`~designoptpy.surrogate.active_learning.scipy_uncertainty_optimizer`) and evaluates
+    them in one call. SLSQP still requests values alone in its line search, with one row each.
+    In a measurement with a fitted Gaussian process (80 training rows, 6 design variables, 10
+    starts with SLSQP), the option reduced the time of :func:`sample_limit_optimal_acquisition`
+    from 0.59 s to 0.26 s, and of :func:`sample_exploration_optimal_acquisition` from 0.57 s
+    to 0.22 s.
 
-    The option is off by default because it can change results in the last digits: a
-    batched prediction can round differently from a one-row prediction, and a difference
-    quotient amplifies that rounding. The design, the iteration count, and a marginal
-    convergence flag can then differ. SciPy removes a fixed coordinate (equal bounds) only
-    when it differentiates itself; with the option, the coordinate stays in the problem
-    with derivative zero, so the iterates can differ within the solver tolerance.
+    The option is off by default because a batched prediction can round differently from a
+    one-row prediction, and a difference quotient amplifies that rounding. The design, the
+    iteration count, and a marginal convergence flag can then differ. Also, SciPy removes a
+    fixed coordinate (equal bounds) only when it differentiates itself. With the option, that
+    coordinate stays in the problem with derivative zero, so the iterates can differ within
+    the solver tolerance.
     """
 
     del rng
@@ -430,23 +476,7 @@ def scipy_internal_acquisition_optimizer(
     predictor_rows = 0
 
     def objective(point: FloatArray) -> float:
-        """Negate the acquisition for SciPy minimization.
-
-        Parameters
-        ----------
-        point : ndarray of shape (n_dimensions,)
-            Candidate design.
-
-        Returns
-        -------
-        float
-            Negative scalar acquisition at the candidate.
-
-        Raises
-        ------
-        ValueError
-            If the acquisition does not return one finite value.
-        """
+        """Return the negative acquisition at one design; raise ValueError unless it is finite."""
         nonlocal predictor_rows
         predictor_rows += 1
         value = _real_numeric_array(acquisition(point[None, :]), "acquisition")
@@ -480,7 +510,7 @@ def scipy_internal_acquisition_optimizer(
     )
 
     def objective_and_gradient(point: FloatArray) -> tuple[float, FloatArray]:
-        """Negate the acquisition and its forward-difference gradient in one call.
+        """Return the negative acquisition and its forward-difference gradient from one call.
 
         Parameters
         ----------
@@ -490,10 +520,10 @@ def scipy_internal_acquisition_optimizer(
         Returns
         -------
         value : float
-            Negative scalar acquisition at the candidate.
+            Negative acquisition at the design.
         gradient : ndarray of shape (n_dimensions,)
-            Forward-difference gradient of the negative acquisition. A fixed coordinate
-            has derivative zero.
+            Forward-difference gradient of the negative acquisition. A fixed coordinate has
+            derivative zero.
 
         Raises
         ------
@@ -516,18 +546,10 @@ def scipy_internal_acquisition_optimizer(
         selected_constraint = constraint
 
         def constraint_jacobian(point: FloatArray) -> FloatArray:
-            """Return the forward-difference Jacobian of the negated constraint in one call.
+            """Return the forward-difference Jacobian of the SciPy residual ``-constraint``.
 
-            Parameters
-            ----------
-            point : ndarray of shape (n_dimensions,)
-                Candidate design.
-
-            Returns
-            -------
-            ndarray of shape (n_constraints, n_dimensions)
-                Derivatives of the SciPy residual ``-constraint``. A fixed coordinate has
-                derivative zero.
+            One constraint call gives the matrix of shape (n_constraints, n_dimensions). A fixed
+            coordinate has derivative zero.
             """
             assert step is not None  # Built only when the batched gradient is on.
             rows, free, steps = _forward_difference_rows(point, design_space, step)
@@ -599,13 +621,13 @@ def default_candidate_count(n_dimensions: int) -> int:
     Parameters
     ----------
     n_dimensions : int
-        Positive number of design variables ``d``.
+        Number of design variables ``d``, at least one.
 
     Returns
     -------
     int
-        ``min(1_000_000, floor(53_687_091 / (3 * d + 8)))`` candidate rows. Up to 15
-        design variables this is 1,000,000; for example, 20 design variables give 789,516.
+        ``min(1_000_000, floor(53_687_091 / (3 * d + 8)))`` candidates. Up to 15 design
+        variables this is 1,000,000; for example, 20 design variables give 789,516.
 
     Raises
     ------
@@ -617,20 +639,16 @@ def default_candidate_count(n_dimensions: int) -> int:
 
     Notes
     -----
-    The random samplers use this count when their candidate count is omitted. A larger
-    pool resolves the predicted response boundary more finely. Its prediction work and
-    memory grow in proportion to the count, so this default is a thorough, not a cheap,
-    search. The two-ray samplers divide this count by the largest number of predicted rows
-    of one ray (85 for ``sample_limit_line_search`` and 84 for
-    ``sample_exploration_line_search`` at the default 20 line-search iterations), so a
-    default call has the prediction budget of one default random pool.
+    A larger pool resolves the predicted response boundary more finely. Its prediction work
+    and memory grow in proportion to the count, so this default favors a thorough search over
+    a cheap one. The line-search samplers divide this count by the largest number of predicted
+    rows of one ray, so their default has the prediction budget of one default random pool.
 
-    The rule estimates ``3 * d + 8`` doubles of storage per candidate;
-    ``53_687_091`` doubles are 80 percent of 512 MiB. The Python samplers store about
-    ``4 * d + 8`` doubles per candidate while they rank the pool. A default Python pool
-    can therefore use up to one third more memory than that estimate, about 546 MiB at
-    most. Neither estimate includes model or callback workspace. The count is a default,
-    not a cap: an explicit count can be larger.
+    The rule budgets ``3 * d + 8`` doubles per candidate; ``53_687_091`` doubles are 80
+    percent of 512 MiB. The random samplers store about ``4 * d + 8`` doubles per candidate
+    while they rank the pool. A default pool can therefore use up to one third more memory,
+    about 546 MiB at most. Neither estimate includes model or callback workspace. The count is
+    a default, not a cap: an explicit count can be larger.
     """
     dimension = validate_integer(n_dimensions, "n_dimensions", minimum=1)
     count = min(1_000_000, 53_687_091 // (3 * dimension + 8))
@@ -648,20 +666,19 @@ _EXPLORATION_LINE_SEARCH_ROWS_PER_RAY = 1 + 2 * (21 + 20) + 1
 
 
 def _candidate_count(parameters: object, n_dimensions: int, rows_per_candidate: int = 1) -> int:
-    """Resolve the requested positive number of candidate designs from acquisition options.
+    """Return the positive candidate count from the acquisition parameters.
 
     Parameters
     ----------
     parameters : int, mapping, or None
-        Candidate count, or options containing ``NumberOfCandidates`` or
-        ``number_of_candidates``. None, or a mapping whose count is None, selects the
-        default count ``max(1, default_candidate_count(d) // rows_per_candidate)``.
+        Count, or a mapping with ``NumberOfCandidates`` or ``number_of_candidates``. None, or
+        a mapping whose count is None, selects
+        ``max(1, default_candidate_count(d) // rows_per_candidate)``.
     n_dimensions : int
-        Positive design dimension used by the default count.
+        Positive design dimension ``d``.
     rows_per_candidate : int, default=1
-        Largest number of predicted rows of one candidate at the default settings. A
-        random pool predicts one row per candidate; a ray of a two-ray sampler predicts
-        many. The default count then has the prediction budget of one default random pool.
+        Largest number of predicted rows of one candidate at the default settings: one for a
+        random pool, more for a ray of a line-search sampler.
 
     Returns
     -------
@@ -689,30 +706,23 @@ def _candidate_count(parameters: object, n_dimensions: int, rows_per_candidate: 
 
 
 def _exploration_factor(parameters: object) -> float:
-    """Extract a nonnegative uncertainty-expansion factor, including positive infinity.
+    """Return the nonnegative exploration factor from the acquisition parameters.
 
     Parameters
     ----------
     parameters : real scalar, mapping, or None
-        Factor, or options containing ``ExplorationFactor`` or ``exploration_factor``.
-        None selects the default factor 0.5.
+        Factor, or a mapping with ``ExplorationFactor`` or ``exploration_factor``. None
+        selects 0.5. Positive infinity is allowed.
 
     Returns
     -------
     float
-        Nonnegative factor. Positive infinity selects pure uncertainty acquisition.
+        Nonnegative factor, possibly positive infinity.
 
     Raises
     ------
     ValueError
-        If the option is missing, Boolean, negative, nonnumeric, or NaN.
-
-    Notes
-    -----
-    Finite factors expand a predicted mean by its uncertainty before ranking candidates.
-    Infinity requests uncertainty alone, avoiding multiplication by an infinite factor.
-    The default 0.5 weights the predictive deviation by one half against the distance to
-    the nearer response boundary.
+        If a mapping has no factor, or the factor is Boolean, not numeric, negative, or NaN.
     """
     if parameters is None:
         return 0.5
@@ -733,32 +743,26 @@ def _exploration_factor(parameters: object) -> float:
 
 
 def _limit(value: ArrayLike | None, measure_index: int, default: float) -> float:
-    """Return a scalar limit for one selected response output.
+    """Return the scalar limit of one output.
 
     Parameters
     ----------
     value : real scalar, array_like, or None
-        Shared scalar limit or one limit per output. ``None`` selects ``default``.
+        One limit for every output, or one limit per output. None selects ``default``.
     measure_index : int
-        Zero-based output index when ``value`` contains several limits.
+        Zero-based output index into a vector ``value``.
     default : float
-        Limit used when the caller supplies no value.
+        Limit used when ``value`` is None.
 
     Returns
     -------
     float
-        Selected lower or upper limit. Infinite limits can leave one side unbounded.
+        Selected limit. An infinite limit leaves its side unbounded.
 
     Raises
     ------
     ValueError
-        If supplied values are not real, contain NaN at the selected output, or do not
-        contain the requested output.
-
-    Notes
-    -----
-    A scalar applies to any selected output; a vector retains output-specific limits.
-    This selection keeps acquisition comparisons in the selected response's units.
+        If ``value`` is not real, has no entry for the output, or the selected limit is NaN.
     """
     if value is None:
         return default
@@ -779,14 +783,14 @@ def _training(
     design_space: Box,
     measure_index: int,
 ) -> tuple[FloatArray, FloatArray]:
-    """Read the retained training designs and one response column for a sampling request.
+    """Return copies of the training designs and of one response column of a fitted model.
 
     Parameters
     ----------
     model : RetainedPredictionModel
         Fitted model with readable training data.
     design_space : Box
-        Proposal box. Its dimension must match the training designs.
+        Proposal box; its dimension must match the training designs.
     measure_index : int
         Zero-based response column.
 
@@ -795,15 +799,15 @@ def _training(
     designs : ndarray of shape (n_samples, design_space.dimension)
         Independent copy of the finite training designs.
     responses : ndarray of shape (n_samples,)
-        The selected finite response column.
+        Selected finite response column.
 
     Raises
     ------
     TypeError
         If ``measure_index`` is not an integer.
     ValueError
-        If ``measure_index`` is negative, the model lacks finite aligned training data,
-        or the data do not match the proposal width or the requested output.
+        If ``measure_index`` is negative, the model has no finite aligned training data, or
+        the data do not match the box dimension or have no column ``measure_index``.
     """
     measure_index = validate_integer(measure_index, "measure_index", minimum=0)
     x, y = _model_training_data(model, "model")
@@ -813,7 +817,7 @@ def _training(
 
 
 def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index: int) -> FloatArray:
-    """Return one selected column of predicted mean responses.
+    """Return the predicted mean of one output, with the fastest path of :func:`_selected_mean`.
 
     Parameters
     ----------
@@ -827,30 +831,22 @@ def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index:
     Returns
     -------
     ndarray of shape (n_samples,)
-        Finite predicted means of the selected output.
+        Finite predicted means.
 
     Raises
     ------
     ValueError
-        If the prediction is not one finite row per design, or a selected-output
-        capability does not return exactly one column.
+        If the prediction is not one finite row per design, or a selected-output capability
+        does not return exactly one column.
     IndexError
         If the model has no output ``index``. The samplers check ``index`` against the
         training responses first, so a consistent model does not raise it.
-
-    Notes
-    -----
-    A model that provides ``predict_mean(designs, index)`` skips its uncertainty step and
-    the other outputs. Otherwise a model that provides ``predict_selected(designs, index)``
-    computes only the requested output, as in ``predict_measures``. Other models predict
-    every output, and the function keeps the requested column. Each capability must give
-    the same means as ``predict``.
     """
     return _selected_mean(model, designs, index)
 
 
 def _grown_training_box(points: FloatArray, design_space: Box, growth_rate: float) -> Box:
-    """Project training-region bounds into the proposal box before configured growth.
+    """Return the bounding box of ``points``, clipped to ``design_space`` and then grown in it.
 
     Parameters
     ----------
@@ -864,18 +860,12 @@ def _grown_training_box(points: FloatArray, design_space: Box, growth_rate: floa
     Returns
     -------
     Box
-        The bounding box of ``points``, clipped to ``design_space`` and then grown
-        within it.
+        Grown box inside ``design_space``.
 
     Raises
     ------
     ValueError
         If ``growth_rate`` is negative or not finite.
-
-    Notes
-    -----
-    Historical rows stay unchanged. Projecting bounds permits a narrower proposal domain
-    while the regional candidate box remains valid for bounded growth.
     """
     if not np.isfinite(growth_rate) or growth_rate < 0:
         raise ValueError("region_growth_rate must be nonnegative and finite")
@@ -889,48 +879,27 @@ def _region_membership_and_margin(
     lower_limit: float | None,
     upper_limit: float | None,
 ) -> tuple[NDArray[np.bool_], FloatArray]:
-    """Return regional membership and signed margins for predicted response values.
+    """Apply the region membership rule of the module docstring to predicted responses.
 
     Parameters
     ----------
     measure : ndarray
-        Selected predicted response values.
+        Predicted response values.
     lower_limit, upper_limit : float or None
-        Requested region limits. At least one must be present.
+        Region limits. At least one must be given.
 
     Returns
     -------
     ndarray of bool
-        Inclusive membership between two limits. With only an upper limit, members are
-        the values strictly above it. With only a lower limit, members are the values
-        below it.
+        Membership by the rule of the module docstring.
     ndarray
-        Positive interior distance, zero at the boundary, and negative exterior distance.
-        Distances have the same units and shape as ``measure``.
+        Signed margin to the nearer limit: positive inside, zero on the boundary, negative
+        outside. It has the units and the shape of ``measure``.
 
     Raises
     ------
     ValueError
-        If both limits are missing or the lower limit exceeds the upper limit.
-
-    Notes
-    -----
-    This function is the one region-membership rule of the package. The random and
-    line-search exploration samplers and ``top_down.ExplorationCandidateStrategy`` all
-    call it:
-
-    - both limits: the closed interval ``lower <= y <= upper``;
-    - only an upper limit: the open exterior ``y > upper``;
-    - only a lower limit: the open exterior ``y < lower``.
-
-    Two limits define the acceptable interval, so its boundary belongs to it. One limit
-    asks for the rejected side of that boundary, so the boundary itself is excluded.
-    The nearer boundary sets the signed margin.
-
-    ``sample_exploration_optimal_acquisition`` also applies this rule to its optimized
-    designs. Its optimizer works with the closed condition ``r(x) <= 0``, because a
-    constrained optimum need not exist on an open set. The reported membership and the
-    ranking use this rule.
+        If both limits are None or the lower limit exceeds the upper limit.
     """
     if lower_limit is None and upper_limit is None:
         raise ValueError("an exploration region requires at least one limit")
@@ -948,62 +917,46 @@ def _region_membership_and_margin(
 
 
 def _margin_to_limits(measure: FloatArray, lower: float, upper: float) -> FloatArray:
-    """Return dimensionless distances to the nearer requirement limit.
+    """Return the normalized distance to the nearer limit.
+
+    The module docstring ("Limit cutoff") defines the normalization.
 
     Parameters
     ----------
     measure : ndarray of shape (n_candidates,)
-        Selected predicted response values.
+        Predicted response values.
     lower, upper : float
-        Requirement limits. Infinity leaves a requirement side unbounded.
+        Limits. An infinite limit leaves its side unbounded.
 
     Returns
     -------
     ndarray of shape (n_candidates,)
-        Nonnegative distances divided by the common response normalization factor.
-
-    Notes
-    -----
-    ``measure_normalization_factor`` supplies one common divisor for the selected response.
-    The divisor first uses a positive finite limit span.
-    If that scale is unusable, it tries the absolute upper limit, then the absolute lower
-    limit, then one.
-    This call leaves observation-based normalization disabled.
-    A common divisor lets cutoff tolerances compare candidate proximity without units.
-    The nearer limit controls the distance because either boundary can change feasibility.
+        Nonnegative distances without response units.
     """
     factor = float(measure_normalization_factor(measure[:, None], lower, upper)[0])
     return np.minimum(np.abs(lower - measure) / factor, np.abs(measure - upper) / factor)
 
 
 def _cutoff(margin: FloatArray, minimum: float, maximum: float) -> NDArray[np.bool_]:
-    """Select finite nonnegative margins within an expanding cutoff.
+    """Return the selection mask of the adaptive cutoff (see the module docstring).
 
     Parameters
     ----------
     margin : ndarray
-        Candidate margins in the same normalized units as the cutoffs.
+        Candidate distances in the units of the tolerances.
     minimum, maximum : float
-        Positive finite cutoff bounds, ordered from smaller to larger.
+        Positive finite tolerances, ``minimum <= maximum``.
 
     Returns
     -------
     ndarray of bool
-        Selection mask with the shape of ``margin`` and at least one selected entry.
-        If no margin meets the maximum cutoff, the mask selects the smallest valid
-        margin.
+        Mask with the shape of ``margin`` and at least one True entry. If no finite
+        nonnegative margin meets ``maximum``, only the smallest one is selected.
 
     Raises
     ------
     ValueError
-        If cutoff bounds are invalid or no finite nonnegative margin exists.
-
-    Notes
-    -----
-    The function begins at the minimum cutoff and increases it tenfold until a candidate
-    qualifies. It stops at the maximum cutoff. The nearest valid candidate supplies a
-    final fallback. This preserves a useful proposal when a sampled pool misses a narrow
-    boundary region.
+        If the tolerances are invalid or no margin is finite and nonnegative.
     """
     if not np.isfinite(minimum) or minimum <= 0 or not np.isfinite(maximum) or maximum <= 0:
         raise ValueError("cutoff tolerances must be positive and finite")
@@ -1028,26 +981,26 @@ def _excluded_rows(
     design_space: Box,
     allow_repeated_evaluations: bool,
 ) -> FloatArray | None:
-    """Return the known rows that a sampler must not propose, or None when repeats are allowed.
+    """Return the ledger rows that a sampler must not propose, or None when repeats are allowed.
 
     Parameters
     ----------
     evaluation_ledger : ndarray or None
-        Previously evaluated coordinates, including rows outside a narrowed box.
+        Evaluated designs, also rows outside a narrowed box.
     design_space : Box
-        Proposal domain; supplies the ledger coordinate width.
+        Proposal box; it gives the ledger width.
     allow_repeated_evaluations : bool
-        True keeps the standalone sampler's repeated-design behavior.
+        True allows repeated designs.
 
     Returns
     -------
     ndarray or None
-        Validated known rows when repeats are disabled. Otherwise None.
+        Validated ledger rows, or None when repeats are allowed.
 
     Raises
     ------
     ValueError
-        If the repetition control is not Boolean or the ledger is malformed.
+        If ``allow_repeated_evaluations`` is not Boolean or the ledger is malformed.
     """
     if not isinstance(allow_repeated_evaluations, bool):
         raise ValueError("allow_repeated_evaluations must be bool")
@@ -1057,25 +1010,20 @@ def _excluded_rows(
 
 
 def _novel(designs: FloatArray, known: FloatArray | None) -> NDArray[np.bool_]:
-    """Mark the first occurrence of each row that is absent from ``known``, by exact coordinates.
-
-    A repeated row inside ``designs`` would spend a second expensive evaluation on one design, as
-    a row in ``known`` would. The mask therefore keeps only the first occurrence and the proposal
-    order. Exact equality defines a repeat, because a distance tolerance could suppress real
-    changes.
+    """Mark the first occurrence of each row that is not in ``known``, by exact coordinates.
 
     Parameters
     ----------
     designs : ndarray of shape (n_designs, n_dimensions)
         Proposed designs.
     known : ndarray of shape (n_known, n_dimensions) or None
-        Rows to exclude. None means repeats are allowed, also inside ``designs``.
+        Rows to exclude. None allows repeats, also inside ``designs``.
 
     Returns
     -------
     ndarray of bool, shape (n_designs,)
-        True for each first occurrence of a row not in ``known``. With ``known=None``, every
-        row is True.
+        True for each first occurrence of a row not in ``known``. All True when ``known`` is
+        None.
     """
     if known is None:
         return np.ones(designs.shape[0], dtype=bool)
@@ -1103,91 +1051,62 @@ def sample_limit_random(
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> CandidateSelection:
-    """Sample a maximin design near either requested measure limit.
+    """Propose a design near a response limit from a random candidate pool.
+
+    The sampler draws the pool in the grown bounding box of the training designs between the
+    limits, or of all training designs when none is between them. It keeps the candidates
+    that pass the adaptive cutoff and returns the maximin one (see the module docstring).
 
     Parameters
     ----------
     model : RetainedPredictionModel
-        Fitted model containing compatible training data.
+        Fitted model with training data that match ``design_space``.
     design_space : Box
-        Bounds for candidate designs.
+        Proposal box. Training designs can lie outside it.
     measure_index : int
-        Zero-based predicted output column.
+        Zero-based predicted output.
     lower_limit, upper_limit : array_like or None
-        Scalar or per-measure interval bounds; omitted sides are unbounded.
+        One limit for every output, or one per output. None leaves that side unbounded.
     acquisition_parameters : int, mapping, or None, default=None
-        Positive candidate count or mapping containing ``NumberOfCandidates``. None
-        selects :func:`default_candidate_count` of the design dimension.
-    sampling_function : callable
-        Candidate sampler receiving a box, count, and generator.
-    sampling_options : mapping, optional
-        Options forwarded to ``sampling_function``.
-    region_growth_rate : float
-        Nonnegative growth applied to the training-data bounding box.
-    minimum_tolerance_cutoff, maximum_tolerance_cutoff : float
-        Positive dimensionless thresholds for normalized distance to the response boundary.
-        Defaults are 1e-6 and 1e-1. The maximum limits threshold expansion.
-        If no candidate meets it, the nearest valid candidate remains available.
-    distance_metric : str
-        Metric used for maximin selection from training designs.
-    distance_options : mapping, optional
-        Options forwarded to the distance calculation.
-    rng : numpy.random.Generator | int | None
-        Generator controlling candidate sampling.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    evaluation_ledger : ndarray or None
-        Previously evaluated coordinates supplied by a learning workflow.
+        Positive pool size, or a mapping with ``NumberOfCandidates``. None selects
+        :func:`default_candidate_count` of the design dimension.
+    sampling_function : BoxSamplingFunction, default=uniform_design_box_sampler
+        Pool sampler; it receives the grown box, the count, and the generator.
+    sampling_options : mapping or None, default=None
+        Keyword options for ``sampling_function``.
+    region_growth_rate : float, default=0.1
+        Nonnegative finite growth fraction of the training bounding box.
+    minimum_tolerance_cutoff, maximum_tolerance_cutoff : float, default=1e-6 and 1e-1
+        Positive tolerances of the adaptive cutoff, without response units.
+    distance_metric : str, default="euclidean"
+        SciPy distance name for the maximin selection.
+    distance_options : mapping or None, default=None
+        Keyword options for the distance calculation.
+    rng : numpy.random.Generator, int, or None, default=None
+        Random source. A Generator is used as given; an integer seed or None creates a new
+        generator with :func:`numpy.random.default_rng`.
+    evaluation_ledger : ndarray or None, default=None
+        Evaluated designs of a learning workflow.
     allow_repeated_evaluations : bool, default=True
-        Preserve standalone repeated-design selection when True. False excludes
-        ledger coordinates before ranking and returns an empty pool if none remain.
+        True allows repeated designs. False removes ledger rows and repeats from the pool
+        before ranking.
 
     Returns
     -------
     CandidateSelection
-        ``designs`` of shape (0 or 1, n_dimensions): the candidate farthest from retained
-        training points among those passing the adaptive cutoff. If none meets the maximum
-        cutoff, the valid candidate nearest a response boundary. The ranking is a distance,
-        so ``acquisition`` is None. A limit request defines no response region, so
-        ``is_in_requested_region`` and ``used_region_fallback`` are None (not reported).
-        ``proposed_candidates`` is the drawn pool size, and ``novel_candidates`` is the
-        number of pool rows left after the novelty filter, in every returned selection.
-        An all-known pool gives ``novel_candidates == 0`` and no design.
+        ``designs`` has zero or one row. ``acquisition`` is None because the ranking is a
+        distance. ``is_in_requested_region`` and ``used_region_fallback`` are None because a
+        limit request defines no region. ``proposed_candidates`` and ``novel_candidates`` are
+        always set; zero novel candidates give no design.
 
     Raises
     ------
     ValueError
-        If the candidate count, limits, cutoffs, growth rate, model data, ledger, or
-        sampler output is invalid. If no candidate has a finite nonnegative margin.
+        If the candidate count, a limit, a tolerance, the growth rate, the model data, the
+        ledger, or the sampler output is invalid. If the lower limit exceeds the upper limit.
+        If no candidate has a finite nonnegative distance.
     TypeError
         If ``measure_index`` or the candidate count is not an integer.
-
-    Notes
-    -----
-    The function grows and clips the training box, predicts a candidate pool, and
-    retains designs near either requested limit. It applies the adaptive cutoff, then
-    maximizes distance to the nearest training design.
-
-    The function divides the absolute predicted-response distance to the nearer limit by
-    ``measure_normalization_factor``. Cutoff values therefore have no response units.
-    The divisor first uses a positive finite limit span.
-    If that scale is unusable, it tries the absolute upper limit, then the absolute lower
-    limit, then one.
-    Observation-based normalization is disabled for this calculation.
-    The cutoff starts at ``minimum_tolerance_cutoff``.
-    If no candidate qualifies, the function increases the threshold tenfold, without
-    exceeding ``maximum_tolerance_cutoff``. If none meets that maximum, it selects the
-    nearest valid candidate.
-    The maximum bounds threshold expansion. It does not bound the returned candidate's
-    distance.
-    This fallback preserves a proposal when the candidate pool misses a narrow boundary
-    region.
-
-    The first output index is zero. Maximin chooses the candidate farthest from its
-    nearest training design.
-    A mapping stores option names and values.
-    Tolerance sets the initial preference for closeness to a boundary.
-    Clipping restricts the grown box to the design space by replacing bounds beyond its coordinate
-    intervals.
     """
 
     count = _candidate_count(acquisition_parameters, design_space.dimension)
@@ -1243,81 +1162,62 @@ def sample_exploration_random(
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> CandidateSelection:
-    """Sample a maximin design in the requested predicted-measure region.
+    """Propose a design in a predicted response region from a random candidate pool.
+
+    The sampler draws the pool in the grown bounding box of the training designs in the
+    region, or of all training designs when none is in it. It returns the maximin candidate in
+    the region, or the region fallback (see the module docstring).
 
     Parameters
     ----------
     model : RetainedPredictionModel
-        Fitted surrogate retaining training designs and measures.
+        Fitted model with training data that match ``design_space``.
     design_space : Box
-        Bounds for new candidates. Historical training designs can lie outside them.
+        Proposal box. Training designs can lie outside it.
     measure_index : int
-        Zero-based predicted-output column defining the requested region.
+        Zero-based predicted output that defines the region.
     lower_limit, upper_limit : array_like or None
-        Scalar or per-measure region limits; at least one must be supplied.
-        If both are supplied, the sampler targets the interval, including both
-        boundaries. If only upper is supplied, it targets predictions strictly above it.
-        If only lower is supplied, it targets predictions strictly below it.
+        One limit for every output, or one per output. At least one must be given. Two limits
+        request the closed interval; one limit requests the open exterior beyond it.
     acquisition_parameters : int, mapping, or None, default=None
-        Positive candidate count or mapping containing ``NumberOfCandidates``. None
-        selects :func:`default_candidate_count` of the design dimension.
-    sampling_function : BoxSamplingFunction, optional
-        Candidate sampler receiving the grown regional box.
-    sampling_options : mapping, optional
-        Keyword settings forwarded to ``sampling_function``.
-    region_growth_rate : float
-        Nonnegative growth applied to the relevant training-data box.
+        Positive pool size, or a mapping with ``NumberOfCandidates``. None selects
+        :func:`default_candidate_count` of the design dimension.
+    sampling_function : BoxSamplingFunction, default=uniform_design_box_sampler
+        Pool sampler; it receives the grown box, the count, and the generator.
+    sampling_options : mapping or None, default=None
+        Keyword options for ``sampling_function``.
+    region_growth_rate : float, default=0.1
+        Nonnegative finite growth fraction of the training bounding box.
     distance_metric : str, default="euclidean"
-        SciPy distance name used for maximin selection.
-    distance_options : mapping, optional
-        Metric-specific settings forwarded to the distance calculation.
-    rng : numpy.random.Generator | int | None
-        Generator controlling sampling.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    evaluation_ledger : ndarray or None
-        Previously evaluated coordinates supplied by a learning workflow.
+        SciPy distance name for the maximin selection.
+    distance_options : mapping or None, default=None
+        Keyword options for the distance calculation.
+    rng : numpy.random.Generator, int, or None, default=None
+        Random source. A Generator is used as given; an integer seed or None creates a new
+        generator with :func:`numpy.random.default_rng`.
+    evaluation_ledger : ndarray or None, default=None
+        Evaluated designs of a learning workflow.
     allow_repeated_evaluations : bool, default=True
-        Preserve standalone repeated-design selection when True. False excludes
-        ledger coordinates before ranking and returns an empty pool if none remain.
+        True allows repeated designs. False removes ledger rows and repeats from the pool
+        before ranking.
 
     Returns
     -------
     CandidateSelection
-        ``designs`` of shape (0 or 1, n_dimensions): the maximin in-region candidate, or
-        the candidate closest to the region. ``is_in_requested_region`` labels the
-        selected row, and ``used_region_fallback`` is True when no eligible candidate
-        belonged to the region. The ranking is a distance, so ``acquisition`` is None.
-        An empty eligible pool returns no design, no labels, and no fallback.
-        ``proposed_candidates`` is the drawn pool size, and ``novel_candidates`` is the
-        number of pool rows left after the novelty filter, in every returned selection.
+        ``designs`` has zero or one row. ``acquisition`` is None because the ranking is a
+        distance. ``is_in_requested_region`` and ``used_region_fallback`` are set when a
+        design is returned. Zero novel candidates give no design, no labels, and
+        ``used_region_fallback=False``. ``proposed_candidates`` and ``novel_candidates`` are
+        always set.
 
     Raises
     ------
     ValueError
-        If both limits are missing. If a limit, the candidate count, the growth rate, the
-        model data, the ledger, or the sampler output is invalid.
+        If both limits are None, or the lower limit exceeds the upper limit. If a limit, the
+        candidate count, the growth rate, the model data, the ledger, or the sampler output
+        is invalid.
     TypeError
         If ``measure_index`` or the candidate count is not an integer.
-
-    Notes
-    -----
-    If training observations belong to the region, the sampler grows their design
-    bounding box. If none belong, it grows the bounding box of all training
-    observations. It classifies candidate predictions against the requested region.
-    If eligible candidates belong, it chooses the largest nearest-training distance
-    among them. If none belong, it chooses the candidate with the smallest
-    predicted-response distance to the region.
-    This fallback can return a one-sided boundary point, which is outside the strict
-    region.
-
-    These one-sided requests explore rejected response regions outside an acceptable interval.
-    Learning these regions helps the surrogate distinguish acceptable and rejected designs.
-    Membership uses predictions; new evaluations can disagree with them.
-
-    The first output index is zero. Maximin chooses the candidate farthest from its
-    nearest training design.
-    A mapping stores option names and their values. The region is defined by predicted
-    responses, not confirmed new observations.
     """
 
     count = _candidate_count(acquisition_parameters, design_space.dimension)
@@ -1385,61 +1285,55 @@ def _line_inputs(
     *,
     exploration: bool,
 ) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None, FloatArray, IntArray]:
-    """Select bounded ray starts and return owned unit directions for regional search.
+    """Return the training designs, ray starts, and unit directions of a line-search sampler.
+
+    Starts come from the training rows in the requested region (between the limits for a
+    limit search), or from all rows when the region has none. They are clipped into the box.
+    Each direction is divided by its largest magnitude before the norm, which avoids overflow
+    and underflow for extreme finite components. The default selector draws with replacement,
+    so rays often share a start; the distinct start rows let a sampler predict each start once.
 
     Parameters
     ----------
     model : RetainedPredictionModel
         Fitted model with finite paired designs and responses.
     design_space : Box
-        Permitted domain for selected starts and the later line search.
+        Proposal box.
     measure_index : int
-        Zero-based response column used to choose a training region.
+        Zero-based response column.
     lower_limit, upper_limit : real scalar, array_like, or None
-        Shared or output-specific limits. Exploration permits one absent side.
-    acquisition_parameters : real scalar, mapping, or None
-        Requested number of rays, read from the candidate-count option. None selects
-        ``max(1, default_candidate_count(d) // rows_per_ray)``, with 85 rows per ray for
-        the limit search and 84 for the exploration search.
+        Limits. Only exploration allows a None side.
+    acquisition_parameters : int, mapping, or None
+        Ray count, read like a candidate count. None selects the default count divided by the
+        predicted rows of one ray of this search.
     vector_norm : float
-        Direction norm order, at least one. Positive infinity selects the maximum norm.
+        Norm order of the directions, at least one. Positive infinity selects the maximum
+        norm.
     selector, direction_sampler : callable
-        Collaborators that select training indices and provide finite nonzero directions.
+        Selector of start indices and generator of finite nonzero directions.
     selector_options, direction_options : mapping or None
-        Keyword options for the corresponding collaborators.
+        Keyword options for these callbacks.
     rng : numpy.random.Generator
-        Generator passed to both collaborators.
+        Random source passed to both callbacks.
     exploration : bool
-        Select the requested response region when true.
-        Otherwise select training rows between the response limits.
+        True selects starts with the region membership rule; False selects starts between the
+        limits.
 
     Returns
     -------
     tuple
-        Training designs, clipped starts, unit directions, the selected scalar limits, the
-        distinct clipped start rows, and the index of the start row of each ray.
-        Design arrays have one row per design and one column per coordinate.
-        Training designs retain all observations; starts and directions have one row per
-        ray, and ``starts`` equals ``start_rows[start_of_ray]``.
+        ``(training, starts, directions, lower, upper, start_rows, start_of_ray)``: all
+        training designs; one clipped start and one unit direction per ray, in new arrays; the
+        scalar limits (None for an absent exploration side); the distinct clipped start rows;
+        and the start row index of each ray, so that ``starts == start_rows[start_of_ray]``.
 
     Raises
     ------
     TypeError
-        If the candidate count is not an integer.
+        If the ray count is not an integer.
     ValueError
-        If the candidate count is below one, or training data, limits, norm order, selected
+        If the ray count is below one, or the training data, limits, norm order, selected
         indices, or directions are invalid.
-
-    Notes
-    -----
-    The function prefers training rows in the requested response region. It uses all rows
-    when the region is empty. It divides each direction by its largest magnitude before
-    it applies the requested norm. This preserves the ray while avoiding overflow and
-    underflow from finite scale extremes.
-    New direction arrays preserve buffers owned by the sampling collaborator.
-
-    The default selector draws start indices with replacement, so many rays share a start.
-    The distinct start rows let a sampler predict each start once for both ray searches.
     """
     rows_per_ray = (
         _EXPLORATION_LINE_SEARCH_ROWS_PER_RAY if exploration else _LIMIT_LINE_SEARCH_ROWS_PER_RAY
@@ -1521,110 +1415,73 @@ def sample_limit_line_search(
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> CandidateSelection:
-    """Search both ray directions for predicted limit-boundary points.
+    """Propose a design near a response limit with line searches along random rays.
+
+    The sampler searches both directions of each ray for a change between inside and outside
+    the limits. Each search gives one endpoint. The sampler keeps the endpoints that pass the
+    adaptive cutoff and returns the maximin one (see the module docstring). Both searches
+    share the starts, so each distinct start is predicted once.
 
     Parameters
     ----------
     model : RetainedPredictionModel
-        Fitted surrogate retaining training designs and measures.
+        Fitted model with training data that match ``design_space``.
     design_space : Box
-        Bounds for new proposals. Historical training designs can lie outside them.
+        Proposal box. Training designs can lie outside it.
     measure_index : int
-        Zero-based predicted-output column used for limit classification.
-    lower_limit, upper_limit : array_like
-        Requested finite or infinite response interval.
+        Zero-based predicted output.
+    lower_limit, upper_limit : array_like or None
+        One limit for every output, or one per output. None leaves that side unbounded.
     acquisition_parameters : int, mapping, or None, default=None
-        Number of start/direction pairs (rays), or a mapping containing
-        ``NumberOfCandidates``. None selects ``max(1, default_candidate_count(d) // 85)``
-        rays: 11,764 up to 15 design variables. One ray predicts at most 85 rows at the
-        default 20 iterations (its start, 41 probes in each direction, and its two final
-        endpoints), so the default has the prediction budget of one default random pool.
-        More rays give more boundary points for the maximin choice; the work grows in
-        proportion to the count.
-    vector_norm : float
-        Norm used to normalize sampled directions; at least one.
-    max_line_search_iterations : int
-        Iteration limit for each regional ray search.
-    initial_point_selector : InitialPointSelector, optional
-        Callback choosing training-row indices as ray starts. The default samples with replacement.
-        Repeated indices are permitted; selected starts are projected into the proposal box.
-    initial_point_selection_options : mapping, optional
-        Keyword settings forwarded to ``initial_point_selector``. Set ``replace=False``
-        with the default selector for distinct indices when enough training rows are
-        available.
-    direction_sampling_function : DirectionSamplingFunction, optional
-        Callback generating one direction vector per selected start.
-    direction_sampling_options : mapping, optional
-        Keyword settings forwarded to ``direction_sampling_function``.
-    minimum_tolerance_cutoff, maximum_tolerance_cutoff : float
-        Positive dimensionless thresholds for normalized distance to the response boundary.
-        Defaults are 1e-6 and 1e-1. The maximum limits threshold expansion.
-        If no candidate meets it, the nearest valid candidate remains available.
+        Number of rays (start and direction pairs), or a mapping with ``NumberOfCandidates``.
+        None selects ``max(1, default_candidate_count(d) // 85)`` rays: 11,764 up to 15
+        design variables. One ray predicts at most 85 rows at the default 20 iterations (its
+        start, 41 probes in each direction, and its two final endpoints), so the default has
+        the prediction budget of one default random pool. More rays give more endpoints for
+        the maximin choice; the work grows in proportion.
+    vector_norm : float, default=2.0
+        Norm order of the directions, at least one.
+    max_line_search_iterations : int, default=20
+        Positive iteration limit of each ray search.
+    initial_point_selector : InitialPointSelector, default=random_initial_point_selector
+        Selector of training-row indices as ray starts. The default draws with replacement.
+    initial_point_selection_options : mapping or None, default=None
+        Keyword options for ``initial_point_selector``. With the default selector,
+        ``{"replace": False}`` gives distinct starts when enough training rows exist.
+    direction_sampling_function : DirectionSamplingFunction, default=uniform_direction_sampler
+        Generator of one direction per ray.
+    direction_sampling_options : mapping or None, default=None
+        Keyword options for ``direction_sampling_function``.
+    minimum_tolerance_cutoff, maximum_tolerance_cutoff : float, default=1e-6 and 1e-1
+        Positive tolerances of the adaptive cutoff, without response units.
     distance_metric : str, default="euclidean"
-        SciPy distance name used for the final maximin selection.
-    distance_options : mapping, optional
-        Metric-specific settings forwarded to the distance calculation.
-    rng : numpy.random.Generator | int | None
-        Generator controlling start and direction choices.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    evaluation_ledger : ndarray or None
-        Previously evaluated coordinates supplied by a learning workflow.
+        SciPy distance name for the maximin selection.
+    distance_options : mapping or None, default=None
+        Keyword options for the distance calculation.
+    rng : numpy.random.Generator, int, or None, default=None
+        Random source of the starts and directions. A Generator is used as given; an integer
+        seed or None creates a new generator with :func:`numpy.random.default_rng`.
+    evaluation_ledger : ndarray or None, default=None
+        Evaluated designs of a learning workflow.
     allow_repeated_evaluations : bool, default=True
-        Preserve standalone repeated-design selection when True. False excludes
-        ledger coordinates before ranking and returns an empty pool if none remain.
+        True allows repeated designs. False removes ledger rows and repeats from the
+        endpoints before ranking.
 
     Returns
     -------
     CandidateSelection
-        ``designs`` of shape (0 or 1, n_dimensions): the candidate maximizing distance from
-        training designs among those passing the adaptive cutoff. If none meets the maximum
-        cutoff, the valid candidate nearest a response boundary. The ranking is a distance,
-        so ``acquisition`` is None. A limit request defines no response region, so
-        ``is_in_requested_region`` and ``used_region_fallback`` are None (not reported).
+        ``designs`` has zero or one row. ``acquisition`` is None because the ranking is a
+        distance. ``is_in_requested_region`` and ``used_region_fallback`` are None because a
+        limit request defines no region.
 
     Raises
     ------
     ValueError
-        If the ray count, limits, norm order, cutoffs, model data, ledger, selected
-        indices, or directions are invalid. If no candidate has a finite nonnegative
-        margin.
+        If the ray count, a limit, the norm order, a tolerance, the model data, the ledger,
+        the selected indices, or the directions are invalid. If no endpoint has a finite
+        nonnegative distance.
     TypeError
         If ``measure_index`` or the ray count is not an integer.
-
-    Notes
-    -----
-    The function chooses starts and normalized directions, searches both rays for
-    response-limit crossings, and selects a candidate that passes the cutoff and lies
-    farthest from its nearest training design. The two searches share their starts, so
-    the function predicts each distinct start once and passes the states to both
-    searches. The final endpoints are predicted again for the cutoff margin.
-
-    The function divides the absolute predicted-response distance to the nearer limit by
-    ``measure_normalization_factor``. Cutoff values therefore have no response units.
-    The divisor first uses a positive finite limit span.
-    If that scale is unusable, it tries the absolute upper limit, then the absolute lower
-    limit, then one.
-    Observation-based normalization is disabled for this calculation.
-    The cutoff starts at ``minimum_tolerance_cutoff``.
-    If no candidate qualifies, the function increases the threshold tenfold, without
-    exceeding ``maximum_tolerance_cutoff``. If none meets that maximum, it selects the
-    nearest valid candidate.
-    The maximum bounds threshold expansion. It does not bound the returned candidate's
-    distance.
-    This fallback preserves a proposal when the candidate pool misses a narrow boundary
-    region.
-
-    The function projects selected training starts into the proposal box without
-    changing observations.
-    A ray extends from this bounded start along one normalized direction.
-    A ray point ``start + step * direction`` at the box-boundary step can round past the
-    box face by one unit in the last place. The function clips each ray point to the box,
-    so every candidate is a valid proposal. The line search evaluates each returned ray
-    point and raises for a point that is not finite, so the clip removes only this rounding
-    excess.
-    Maximin chooses the candidate farthest from its nearest training design. The first
-    output index is zero.
-    A mapping stores option names and their values.
     """
 
     generator = np.random.default_rng(rng)
@@ -1647,18 +1504,7 @@ def sample_limit_line_search(
     known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
 
     def criterion(designs: FloatArray) -> NDArray[np.bool_]:
-        """Classify ray-search designs inside the requested response interval.
-
-        Parameters
-        ----------
-        designs : ndarray of shape (n_samples, n_dimensions)
-            Trial designs.
-
-        Returns
-        -------
-        ndarray of bool, shape (n_samples,)
-            True where the selected predicted measure lies within both limits.
-        """
+        """Return True where the predicted response lies between both limits."""
         measure = _predict_measure(model, designs, measure_index)
         return (measure >= lower) & (measure <= upper)
 
@@ -1729,108 +1575,83 @@ def sample_exploration_line_search(
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> CandidateSelection:
-    """Interpolate across predicted regional chords and select maximin.
+    """Propose a design in a predicted response region from random points on region chords.
+
+    The sampler searches both directions of each ray for the boundary of the region. It draws
+    one uniform random point on the chord between the two endpoints, and returns the maximin
+    chord point in the region or the region fallback (see the module docstring). Both searches
+    share the starts, so each distinct start is predicted once.
 
     Parameters
     ----------
     model : RetainedPredictionModel
-        Fitted surrogate retaining training designs and measures.
+        Fitted model with training data that match ``design_space``.
     design_space : Box
-        Bounds for new proposals. Historical training designs can lie outside them.
+        Proposal box. Training designs can lie outside it.
     measure_index : int
-        Zero-based predicted-output column defining regional membership.
+        Zero-based predicted output that defines the region.
     lower_limit, upper_limit : array_like or None
-        Scalar or per-measure region limits; at least one must be supplied.
-        If both are supplied, the sampler targets the interval, including both
-        boundaries. If only upper is supplied, it targets predictions strictly above it.
-        If only lower is supplied, it targets predictions strictly below it.
+        One limit for every output, or one per output. At least one must be given. Two limits
+        request the closed interval; one limit requests the open exterior beyond it.
     acquisition_parameters : int, mapping, or None, default=None
-        Number of start/direction pairs (rays), or a mapping containing
-        ``NumberOfCandidates``. None selects ``max(1, default_candidate_count(d) // 84)``
-        rays: 11,904 up to 15 design variables. One ray predicts at most 84 rows at the
-        default 20 iterations (its start, 41 probes in each direction, and its chord
-        point), so the default has the prediction budget of one default random pool.
-        More rays give more chord points for the maximin choice; the work grows in
-        proportion to the count.
+        Number of rays (start and direction pairs), or a mapping with ``NumberOfCandidates``.
+        None selects ``max(1, default_candidate_count(d) // 84)`` rays: 11,904 up to 15
+        design variables. One ray predicts at most 84 rows at the default 20 iterations (its
+        start, 41 probes in each direction, and its chord point), so the default has the
+        prediction budget of one default random pool. More rays give more chord points for the
+        maximin choice; the work grows in proportion.
     vector_norm : float, default=2.0
-        Norm used to normalize sampled directions; must be at least one.
+        Norm order of the directions, at least one.
     max_line_search_iterations : int, default=20
-        Positive iteration limit for each regional ray search.
-    initial_point_selector : InitialPointSelector, optional
-        Callback choosing training-row indices as ray starts. The default samples with replacement.
-        Repeated indices are permitted; selected starts are projected into the proposal box.
-    initial_point_selection_options : mapping, optional
-        Keyword settings forwarded to ``initial_point_selector``. Set ``replace=False``
-        with the default selector for distinct indices when enough training rows are
-        available.
-    direction_sampling_function : DirectionSamplingFunction, optional
-        Callback generating one direction vector per selected start.
-    direction_sampling_options : mapping, optional
-        Keyword settings forwarded to ``direction_sampling_function``.
+        Positive iteration limit of each ray search.
+    initial_point_selector : InitialPointSelector, default=random_initial_point_selector
+        Selector of training-row indices as ray starts. The default draws with replacement.
+    initial_point_selection_options : mapping or None, default=None
+        Keyword options for ``initial_point_selector``. With the default selector,
+        ``{"replace": False}`` gives distinct starts when enough training rows exist.
+    direction_sampling_function : DirectionSamplingFunction, default=uniform_direction_sampler
+        Generator of one direction per ray.
+    direction_sampling_options : mapping or None, default=None
+        Keyword options for ``direction_sampling_function``.
     distance_metric : str, default="euclidean"
-        SciPy distance name used for the final maximin selection.
-    distance_options : mapping, optional
-        Metric-specific settings forwarded to the distance calculation.
-    rng : numpy.random.Generator | int | None
-        Generator controlling random choices and chord interpolation.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    evaluation_ledger : ndarray or None
-        Previously evaluated coordinates supplied by a learning workflow.
+        SciPy distance name for the maximin selection.
+    distance_options : mapping or None, default=None
+        Keyword options for the distance calculation.
+    rng : numpy.random.Generator, int, or None, default=None
+        Random source of the starts, the directions, and the chord points. A Generator is
+        used as given; an integer seed or None creates a new generator with
+        :func:`numpy.random.default_rng`.
+    evaluation_ledger : ndarray or None, default=None
+        Evaluated designs of a learning workflow.
     allow_repeated_evaluations : bool, default=True
-        Preserve standalone repeated-design selection when True. False excludes
-        ledger coordinates before ranking and returns an empty pool if none remain.
+        True allows repeated designs. False removes ledger rows and repeats from the chord
+        points before ranking.
 
     Returns
     -------
     CandidateSelection
-        ``designs`` of shape (0 or 1, n_dimensions): the maximin in-region chord point, or
-        the point closest to the region. ``is_in_requested_region`` labels the selected
-        row, and ``used_region_fallback`` is True when no eligible point belonged to the
-        region. The ranking is a distance, so ``acquisition`` is None. An empty eligible
-        pool returns no design, no labels, and no fallback.
+        ``designs`` has zero or one row. ``acquisition`` is None because the ranking is a
+        distance. ``is_in_requested_region`` and ``used_region_fallback`` are set when a
+        design is returned. No remaining chord point gives no design, no labels, and
+        ``used_region_fallback=False``.
 
     Raises
     ------
     ValueError
-        If both limits are missing. If the ray count, a limit, the norm order, the model
-        data, the ledger, the selected indices, or the directions are invalid. If a chord
-        point is not finite, which can occur only for a box face near the float64 limit.
+        If both limits are None, or the lower limit exceeds the upper limit. If the ray count,
+        a limit, the norm order, the model data, the ledger, the selected indices, or the
+        directions are invalid. If a chord point is not finite, which can occur only for a box
+        face near the float64 limit.
     TypeError
         If ``measure_index`` or the ray count is not an integer.
 
     Notes
     -----
-    If training observations belong to the region, the sampler chooses ray starts from
-    those observations. If none belong, it chooses starts from all training
-    observations. It finds predicted-region chord endpoints along sampled directions and
-    interpolates candidate points across the chords. The two searches share their
-    starts, so the function predicts each distinct start once and passes the states to
-    both searches.
-    If eligible points belong to the region, it chooses the largest nearest-training
-    distance among them.
-    If none belong, it chooses the point with the smallest predicted-response distance to
-    the region.
-    This fallback can return a one-sided boundary point, which is outside the strict
-    region.
-
-    These one-sided requests explore rejected response regions outside an acceptable interval.
-    Learning these regions helps the surrogate distinguish acceptable and rejected designs.
-    Membership uses predictions; new evaluations can disagree with them.
-
-    A chord is the segment joining predicted-region endpoints along a sampled line.
-    The function projects selected training starts into the proposal box without changing
-    observations. A chord point with the fraction ``t`` in ``[0, 1)`` is the weighted sum
-    ``(1 - t) * first + t * second`` of the endpoints. Each term is at most the larger
-    endpoint magnitude, so the sum cannot overflow before its final rounding. The equal form
+    A chord point with the fraction ``t`` in ``[0, 1)`` is the weighted sum
+    ``(1 - t) * first + t * second``. Each term is at most the larger endpoint magnitude, so
+    the sum cannot overflow before its final rounding. The equal form
     ``first + t * (second - first)`` can overflow in the difference: on the box
-    ``[-1e308, 1e308]`` the difference is ``-2e308``, outside the float64 range. The weighted
-    sum is also the form of the Rust port. A chord point that is still not finite raises
-    instead of being clipped. Rounding of a ray point at the box-boundary step, or of the
-    chord interpolation, can leave the box by one unit in the last place. The function clips
-    each finite chord point to the box, so every candidate is a valid proposal.
-    Maximin chooses the candidate farthest from its nearest training design. The first
-    output index is zero.
-    A mapping stores option names and their values.
+    ``[-1e308, 1e308]`` the difference is ``-2e308``, outside the float64 range.
     """
 
     generator = np.random.default_rng(rng)
@@ -1852,18 +1673,7 @@ def sample_exploration_line_search(
     known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
 
     def criterion(designs: FloatArray) -> NDArray[np.bool_]:
-        """Classify ray-search designs inside the requested response region.
-
-        Parameters
-        ----------
-        designs : ndarray of shape (n_samples, n_dimensions)
-            Trial designs.
-
-        Returns
-        -------
-        ndarray of bool, shape (n_samples,)
-            Regional membership for each trial.
-        """
+        """Return True where the predicted response is in the requested region."""
         return _region_membership_and_margin(
             _predict_measure(model, designs, measure_index), lower, upper
         )[0]
@@ -1934,42 +1744,36 @@ def _single_measure_prediction(
     designs: FloatArray,
     measure_index: int,
 ) -> Prediction:
-    """Return one predicted output with aligned uncertainty and its quantity name.
+    """Return the acquisition prediction of one output, with latent uncertainty when available.
+
+    The function uses :func:`_acquisition_prediction`. A model with ``predict_latent_selected``
+    computes only the requested output; other models predict every output, and the function
+    keeps the requested column. The result keeps the uncertainty kind, so an acquisition
+    function can check which uncertainty it receives.
 
     Parameters
     ----------
     model : RetainedPredictionModel
-        Fitted predictor for the acquisition calculation.
+        Fitted model.
     designs : ndarray of shape (n_candidates, n_dimensions)
-        Candidate coordinates.
+        Candidate designs.
     measure_index : int
         Zero-based response column.
 
     Returns
     -------
     Prediction
-        One mean column and its uncertainty column, when available.
-        Unavailable uncertainty remains ``None``.
+        One mean column and its uncertainty column, or None when the model gives no
+        uncertainty.
 
     Raises
     ------
     ValueError
-        If the prediction has incorrect row alignment or lacks the selected output.
+        If the prediction rows do not match the designs or the output is missing.
     IndexError
         If a model with ``predict_latent_selected`` has no output ``measure_index``. The
-        samplers check the index against the training responses first, so a consistent
-        model does not raise it.
-
-    Notes
-    -----
-    The function requests latent uncertainty only from a model that provides
-    ``predict_latent`` or ``predict_latent_selected``. Latent uncertainty describes the
-    underlying response without observation noise. Generic predictors retain their
-    ordinary prediction contract. The function keeps the quantity name so acquisition
-    functions can validate the uncertainty they use.
-
-    A model that provides ``predict_latent_selected`` computes only the requested output.
-    Other models predict every output, and the function keeps the requested column.
+        samplers check the index against the training responses first, so a consistent model
+        does not raise it.
     """
     if getattr(model, "predict_latent_selected", None) is not None:
         return validate_prediction_batch(
@@ -1987,7 +1791,7 @@ def _single_measure_prediction(
 
 
 def _is_builtin_gaussian_process(model: RetainedPredictionModel) -> bool:
-    """Return True for a built-in GP with deterministic predictions, also when wrapped.
+    """Return True for a built-in GP whose predictions are deterministic, also when wrapped.
 
     Parameters
     ----------
@@ -1998,19 +1802,18 @@ def _is_builtin_gaussian_process(model: RetainedPredictionModel) -> bool:
     -------
     bool
         True when ``model`` is exactly a :class:`GaussianProcessSurrogate`, or exactly the
-        ``AcquisitionModel`` wrapper of ``train_top_down`` around one, and every fitted
-        output uses a native kernel and a native basis. Subclasses are excluded, because
-        they can override the prediction methods. Callable kernels and bases are
-        excluded, because they are caller functions: equal designs do not guarantee equal
-        values or an unchanged state of such a function.
+        ``AcquisitionModel`` wrapper of ``train_top_down`` around one, and every fitted output
+        uses a native kernel and a native basis.
 
     Notes
     -----
-    A built-in GP with native families is deterministic, and its latent and response
-    means are the same values: the uncertainty kind changes only the variance. A sampler
-    may therefore read the mean of a constraint from the stored latent prediction of the
-    objective at the same design. The function imports the wrapper class at call time,
-    because the ``top_down`` module imports this module.
+    A built-in Gaussian process (GP) with native families is deterministic, and its latent and
+    response means are equal: the uncertainty kind changes only the variance. A sampler can
+    then read the mean of a constraint from the latent prediction of the objective at the same
+    design. Subclasses can override the prediction methods, so they are excluded. A callable
+    kernel or basis is caller code, which can give other values for equal designs, so it is
+    excluded too. The wrapper class is imported at call time because ``top_down`` imports this
+    module.
     """
     from designoptpy.surrogate.top_down import AcquisitionModel
 
@@ -2038,40 +1841,46 @@ def _optimized_trial_designs(
     tuple[AcquisitionOptimizationResult, ...],
     BoolArray,
 ]:
-    """Refine every trial start and return the novel refined designs with their objectives.
+    """Refine every trial start and return the novel endpoints with their objectives.
+
+    When repeats are not allowed, the start of a trial replaces its endpoint by the rule in
+    :class:`CandidateSelection`. The function then removes the rows that remain known or
+    repeated.
 
     Parameters
     ----------
     optimizer : InternalAcquisitionOptimizer
-        Bounded optimizer invoked independently for every start.
-    acquisition, constraint : callable
-        Score to maximize and optional residual constrained to be nonpositive.
+        Bounded optimizer, called once per start.
+    acquisition : callable
+        Score to maximize.
+    constraint : callable or None
+        Residuals constrained to be at or below zero, or None.
     design_space : Box
-        Bounds of every refined design.
+        Bounds of every endpoint.
     starts : ndarray of shape (n_trials, n_dimensions)
         Validated trial starts.
     generator : numpy.random.Generator
         Random source passed to the optimizer.
     optimizer_options : mapping or None
-        Keyword settings forwarded to every optimizer call.
+        Keyword options for every optimizer call.
     nonconvergence : {"use_candidate", "error"}
-        Policy for reported nonconvergence.
+        Policy for a reported nonconvergence.
     known : ndarray or None
-        Rows to exclude, from ``_excluded_rows``.
+        Rows to exclude, from :func:`_excluded_rows`.
 
     Returns
     -------
     designs : ndarray of shape (n_novel, n_dimensions)
-        Novel refined designs in trial order.
+        Novel endpoints in trial order.
     objective : ndarray of shape (n_novel,)
-        Minimized negative acquisition of each design.
+        Negative acquisition of each design.
     optimizer_result : AcquisitionOptimizationResult
-        Every optimizer output in trial order, before novelty filtering, with the
-        combined convergence and work evidence. See Notes.
+        All endpoints in trial order, before the novelty step, with the combined evidence.
+        ``converged`` is True only when every trial reported convergence, False when any trial
+        reported nonconvergence, and None otherwise. Query rows and iterations are sums, or
+        None when any trial did not report them. Status codes are concatenated in trial order.
     trial_results : tuple of AcquisitionOptimizationResult
-        One record per trial, in trial order: the endpoint and the evidence that the
-        optimizer reported, before the start replacement. A coordinate-only optimizer
-        gives a record with only the endpoint and its objective.
+        One record per trial, in trial order, with the endpoint before the start replacement.
     used_start_fallback : ndarray of bool, shape (n_trials,)
         True where the start replaced the endpoint. All False when ``known`` is None.
 
@@ -2081,24 +1890,6 @@ def _optimized_trial_designs(
         If an optimizer result is not one finite in-box design with a finite scalar objective.
     RuntimeError
         If ``nonconvergence="error"`` rejects a reported nonconvergence.
-
-    Notes
-    -----
-    A refinement can reach a known design or repeat an earlier refinement of the call.
-    When repeats are disabled, the function replaces such a refinement by its start if
-    that start is neither known nor a repeat of an earlier start. Both novelty masks use
-    the original rows: ``~_novel(endpoints, known) & _novel(starts, known)``. The
-    replacement keeps the number of trial designs close to the trial count. The function
-    then removes the rows that remain known or repeated. A start is not compared with the
-    endpoints of other trials, so a replacing start that equals a kept earlier endpoint
-    stays True in the mask and the final filter removes it.
-
-    The combined record follows ``scipy_uncertainty_optimizer``, which also runs one
-    local optimization per start. ``converged`` is True only when every start reported
-    convergence, False when any start reported nonconvergence, and None otherwise.
-    Query rows and iterations are sums, or None when any start did not report them.
-    Status codes are concatenated in trial order. A coordinate-only optimizer, which
-    returns a design and an objective, reports none of this evidence.
     """
     settings = dict(optimizer_options or {})
     optimized = np.empty_like(starts)
@@ -2147,18 +1938,7 @@ def _optimized_trial_designs(
     complete = len(reported) == len(reports)
 
     def total(counts: list[int | None]) -> int | None:
-        """Sum per-start counts, or return None when any start did not report its count.
-
-        Parameters
-        ----------
-        counts : list of int or None
-            Nonnegative count of each reporting start; None marks an unreported count.
-
-        Returns
-        -------
-        int or None
-            Sum over all starts, or None when a start reported nothing or no count.
-        """
+        """Return the sum of the per-trial counts, or None if any trial did not report its count."""
         if not complete or any(count is None for count in counts):
             return None
         return sum(count for count in counts if count is not None)
@@ -2213,87 +1993,77 @@ def sample_limit_optimal_acquisition(
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> CandidateSelection:
-    """Optimize Gaussian limit acquisition from a batch of trial starts.
+    """Propose a design near a response limit by maximizing a limit acquisition.
+
+    The sampler draws ``batch_trial_size`` random starts in ``design_space``, refines each one
+    with ``optimizer``, and returns the endpoint with the largest acquisition.
 
     Parameters
     ----------
     model : RetainedPredictionModel
-        Fitted probabilistic surrogate retaining training data.
+        Fitted probabilistic model with training data that match ``design_space``.
     design_space : Box
-        Bounded domain for trial starts and local optimization.
+        Box of the starts and of the optimization.
     measure_index : int
-        Zero-based prediction column used by the limit acquisition.
+        Zero-based predicted output.
     lower_limit, upper_limit : array_like or None
-        Response limits used by the acquisition.
+        One limit for every output, or one per output. None leaves that side unbounded.
     acquisition_parameters : float, mapping, or None, default=None
-        Nonnegative exploration factor or mapping containing ``ExplorationFactor``. None
-        selects 0.5.
-    sampling_function : BoxSamplingFunction, optional
-        Trial-start sampler receiving ``design_space``.
-    sampling_options : mapping, optional
-        Keyword settings forwarded to ``sampling_function``.
-    batch_trial_size : int
+        Nonnegative exploration factor, or a mapping with ``ExplorationFactor``. None selects
+        0.5. With the default acquisition, 0.5 weights the predictive standard deviation by
+        one half against the distance to the nearer limit. Positive infinity selects the
+        uncertainty alone.
+    sampling_function : BoxSamplingFunction, default=uniform_design_box_sampler
+        Start sampler; it receives ``design_space``.
+    sampling_options : mapping or None, default=None
+        Keyword options for ``sampling_function``.
+    batch_trial_size : int, default=10
         Positive number of independently optimized starts.
-    acquisition_function : LimitAcquisition, optional
-        Callback scoring selected-output predictions relative to both limits.
-    acquisition_options : mapping, optional
-        Keyword settings forwarded to ``acquisition_function``.
-    optimizer : InternalAcquisitionOptimizer, optional
-        Bounded optimizer invoked independently for every trial start.
-    optimizer_options : mapping, optional
-        Keyword settings forwarded to ``optimizer``. For the default optimizer,
-        ``{"batched_gradient": True}`` predicts each forward-difference gradient in one
-        call; see :func:`scipy_internal_acquisition_optimizer` for its rounding tradeoff.
+    acquisition_function : LimitAcquisition, default=gaussian_straddle_acquisition
+        Score of the predictions relative to both limits.
+    acquisition_options : mapping or None, default=None
+        Keyword options for ``acquisition_function``.
+    optimizer : InternalAcquisitionOptimizer, default=scipy_internal_acquisition_optimizer
+        Bounded optimizer, called once per start.
+    optimizer_options : mapping or None, default=None
+        Keyword options for ``optimizer``. For the default optimizer,
+        ``{"batched_gradient": True}`` is faster; see
+        :func:`scipy_internal_acquisition_optimizer` for its rounding tradeoff.
     nonconvergence : {"use_candidate", "error"}, default="use_candidate"
-        Accept finite in-box candidates after reported nonconvergence, or raise RuntimeError.
-        Coordinate/objective-only callbacks provide no convergence evidence and remain accepted.
-        Configuration and callback errors propagate under either policy.
-    rng : numpy.random.Generator | int | None
-        Generator controlling trial starts and stochastic optimizers.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    evaluation_ledger : ndarray or None
-        Previously evaluated coordinates supplied by a learning workflow.
+        ``"use_candidate"`` accepts a finite in-box endpoint after a reported nonconvergence;
+        ``"error"`` raises RuntimeError. An optimizer that returns only a design and an
+        objective reports no convergence, so its endpoints are always accepted. Configuration
+        and callback errors propagate under either policy.
+    rng : numpy.random.Generator, int, or None, default=None
+        Random source of the starts and of a stochastic optimizer. A Generator is used as
+        given; an integer seed or None creates a new generator with
+        :func:`numpy.random.default_rng`.
+    evaluation_ledger : ndarray or None, default=None
+        Evaluated designs of a learning workflow.
     allow_repeated_evaluations : bool, default=True
-        Preserve standalone repeated-design selection when True. False excludes
-        ledger coordinates before ranking and returns an empty pool if none remain.
+        True allows repeated designs. False applies the start replacement (see
+        :class:`~designoptpy.surrogate.acquisition.CandidateSelection`) and removes ledger
+        rows and repeats from the endpoints before ranking.
 
     Returns
     -------
     CandidateSelection
-        ``designs`` of shape (0 or 1, n_dimensions): the optimized candidate with the
-        smallest optimizer objective. ``acquisition`` holds its limit-acquisition value,
-        and ``optimizer_result`` combines the evidence of every trial optimization.
-        ``trial_results`` holds one record per trial with its endpoint before the start
-        replacement, and ``used_start_fallback`` marks the trials whose start replaced
-        the endpoint (rule in :class:`CandidateSelection`). Both are set also when no
-        design is returned. A limit request defines no response region, so
-        ``is_in_requested_region`` and ``used_region_fallback`` are None (not reported).
+        ``designs`` has zero or one row, and ``acquisition`` holds its acquisition value.
+        ``optimizer_result``, ``trial_results``, and ``used_start_fallback`` are set, also
+        when no design is returned. ``is_in_requested_region`` and ``used_region_fallback``
+        are None because a limit request defines no region.
 
     Raises
     ------
     ValueError
-        If the exploration factor, limits, trial count, model data, ledger, sampler
-        output, acquisition values, or optimizer results are invalid.
+        If the exploration factor, a limit, the trial count, the model data, the ledger, the
+        sampler output, the acquisition values, or an optimizer result is invalid. If the
+        lower limit exceeds the upper limit.
     TypeError
-        If ``measure_index`` or ``batch_trial_size`` is not an integer, or an optimizer
-        option is unsupported.
+        If ``measure_index`` or ``batch_trial_size`` is not an integer, or an optimizer option
+        is unsupported.
     RuntimeError
         If ``nonconvergence="error"`` rejects a reported nonconvergence.
-
-    Notes
-    -----
-    The function optimizes the limit-acquisition callback from each supplied start.
-    It chooses the candidate with the lowest negative acquisition objective.
-    It applies the configured policy to reported nonconvergence. A useful bounded
-    candidate can exist before convergence; accepting it does not certify acquisition
-    optimality. Standalone calls permit repeats; workflow callers can exclude ledger
-    coordinates.
-
-    Acquisition assigns a score for the next evaluation; the negative score becomes the
-    minimization objective.
-    The first output index is zero. A mapping stores option names and their values.
-    A stochastic optimizer uses random choices; its result depends on the supplied
-    random generator state.
     """
 
     _training(model, design_space, measure_index)
@@ -2309,18 +2079,7 @@ def sample_limit_optimal_acquisition(
     options = dict(acquisition_options or {})
 
     def acquisition(designs: FloatArray) -> FloatArray:
-        """Evaluate limit acquisition for the selected predicted measure.
-
-        Parameters
-        ----------
-        designs : ndarray of shape (n_samples, n_dimensions)
-            Candidate designs.
-
-        Returns
-        -------
-        ndarray of shape (n_samples,)
-            Acquisition score for each candidate.
-        """
+        """Return the limit acquisition of the selected output for each design."""
         return _real_numeric_array(
             acquisition_function(
                 _single_measure_prediction(model, designs, measure_index),
@@ -2382,118 +2141,91 @@ def sample_exploration_optimal_acquisition(
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> CandidateSelection:
-    """Optimize pure uncertainty subject to a predicted response region.
+    """Propose a design in a predicted response region by maximizing predictive uncertainty.
+
+    The sampler draws ``batch_trial_size`` random starts in ``design_space`` and refines each
+    one with ``optimizer`` under the closed region constraint. It checks each endpoint with the
+    region membership rule. It returns the endpoint in the region with the largest uncertainty.
+    If no endpoint is in the region, it returns the endpoint with the largest uncertainty and
+    reports the region fallback (see the module docstring).
 
     Parameters
     ----------
     model : RetainedPredictionModel
-        Fitted probabilistic surrogate retaining training data.
+        Fitted probabilistic model with training data that match ``design_space``.
     design_space : Box
-        Bounded domain for trial starts and constrained local optimization.
+        Box of the starts and of the optimization.
     measure_index : int
-        Zero-based prediction column defining uncertainty and feasibility.
+        Zero-based predicted output that defines the uncertainty and the region.
     lower_limit, upper_limit : array_like or None
-        Scalar or per-measure region limits; at least one must be supplied.
-        If both are supplied, the sampler targets the interval, including both
-        boundaries. If only upper is supplied, it targets predictions strictly above it.
-        If only lower is supplied, it targets predictions strictly below it.
-    acquisition_parameters : object, optional
-        Accepted for the common strategy signature and otherwise ignored.
-    sampling_function : BoxSamplingFunction, optional
-        Trial-start sampler receiving ``design_space``.
-    sampling_options : mapping, optional
-        Keyword settings forwarded to ``sampling_function``.
-    batch_trial_size : int
+        One limit for every output, or one per output. At least one must be given. Two limits
+        request the closed interval; one limit requests the open exterior beyond it.
+    acquisition_parameters : object, default=None
+        Not used. It keeps the signature of the other samplers.
+    sampling_function : BoxSamplingFunction, default=uniform_design_box_sampler
+        Start sampler; it receives ``design_space``.
+    sampling_options : mapping or None, default=None
+        Keyword options for ``sampling_function``.
+    batch_trial_size : int, default=10
         Positive number of independently optimized starts.
-    acquisition_function : LimitAcquisition, optional
-        Callback evaluated with infinite limits and exploration factor infinity
-        to obtain pure predictive uncertainty.
-    acquisition_options : mapping, optional
-        Keyword settings forwarded to ``acquisition_function``.
-    optimizer : InternalAcquisitionOptimizer, optional
-        Constrained optimizer invoked independently for every trial start.
-    optimizer_options : mapping, optional
-        Keyword settings forwarded to ``optimizer``. For the default optimizer,
-        ``{"batched_gradient": True}`` predicts each forward-difference gradient in one
-        call; see :func:`scipy_internal_acquisition_optimizer` for its rounding tradeoff.
+    acquisition_function : LimitAcquisition, default=gaussian_straddle_acquisition
+        Called with infinite limits and an infinite exploration factor, so that it returns the
+        predictive uncertainty alone.
+    acquisition_options : mapping or None, default=None
+        Keyword options for ``acquisition_function``.
+    optimizer : InternalAcquisitionOptimizer, default=scipy_internal_acquisition_optimizer
+        Constrained optimizer, called once per start.
+    optimizer_options : mapping or None, default=None
+        Keyword options for ``optimizer``. For the default optimizer,
+        ``{"batched_gradient": True}`` is faster; see
+        :func:`scipy_internal_acquisition_optimizer` for its rounding tradeoff.
     nonconvergence : {"use_candidate", "error"}, default="use_candidate"
-        Accept finite in-box candidates after reported nonconvergence, or raise RuntimeError.
-        Coordinate/objective-only callbacks provide no convergence evidence and remain accepted.
-        Configuration and callback errors propagate under either policy.
-    rng : numpy.random.Generator | int | None
-        Generator controlling starts and stochastic optimization.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    evaluation_ledger : ndarray or None
-        Previously evaluated coordinates supplied by a learning workflow.
+        ``"use_candidate"`` accepts a finite in-box endpoint after a reported nonconvergence;
+        ``"error"`` raises RuntimeError. An optimizer that returns only a design and an
+        objective reports no convergence, so its endpoints are always accepted. Configuration
+        and callback errors propagate under either policy.
+    rng : numpy.random.Generator, int, or None, default=None
+        Random source of the starts and of a stochastic optimizer. A Generator is used as
+        given; an integer seed or None creates a new generator with
+        :func:`numpy.random.default_rng`.
+    evaluation_ledger : ndarray or None, default=None
+        Evaluated designs of a learning workflow.
     allow_repeated_evaluations : bool, default=True
-        Preserve standalone repeated-design selection when True. False excludes
-        ledger coordinates before ranking and returns an empty pool if none remain.
+        True allows repeated designs. False applies the start replacement (see
+        :class:`~designoptpy.surrogate.acquisition.CandidateSelection`) and removes ledger
+        rows and repeats from the endpoints before ranking.
 
     Returns
     -------
     CandidateSelection
-        ``designs`` of shape (0 or 1, n_dimensions): the best optimized candidate in the
-        requested region; if none is in it, the optimizer's lowest-objective candidate.
-        ``acquisition`` holds its predictive uncertainty, ``is_in_requested_region`` labels
-        it with the package membership rule (closed interval, open one-sided exterior), and
-        ``used_region_fallback`` is True when no eligible candidate was in the region.
-        ``optimizer_result`` combines the evidence of every trial optimization.
-        ``trial_results`` holds one record per trial with its endpoint before the start
-        replacement, and ``used_start_fallback`` marks the trials whose start replaced
-        the endpoint (rule in :class:`CandidateSelection`). An empty eligible pool
-        returns no design, no labels, and no fallback, but keeps the trial evidence.
+        ``designs`` has zero or one row, and ``acquisition`` holds its predictive uncertainty.
+        ``is_in_requested_region`` and ``used_region_fallback`` are set when a design is
+        returned. ``optimizer_result``, ``trial_results``, and ``used_start_fallback`` are
+        always set. No remaining endpoint gives no design, no labels, and
+        ``used_region_fallback=False``.
 
     Raises
     ------
     ValueError
-        If both limits are None. If a limit, the trial count, the model data, the
-        ledger, the sampler output, the acquisition values, or the optimizer results are
-        invalid. If the optimizer method ignores constraints. The missing-region check
-        runs before any sampling or prediction, as in the random and line-search
-        samplers.
+        If both limits are None; this check runs before any sampling or prediction. If the
+        lower limit exceeds the upper limit. If a limit, the trial count, the model data, the
+        ledger, the sampler output, the acquisition values, or an optimizer result is invalid.
+        If the optimizer method ignores constraints.
     TypeError
-        If ``measure_index`` or ``batch_trial_size`` is not an integer, or an optimizer
-        option is unsupported.
+        If ``measure_index`` or ``batch_trial_size`` is not an integer, or an optimizer option
+        is unsupported.
     RuntimeError
         If ``nonconvergence="error"`` rejects a reported nonconvergence.
 
     Notes
     -----
-    The function optimizes acquisition with the requested predicted-region constraint.
-    It then classifies each eligible optimized candidate with the package membership
-    rule of ``_region_membership_and_margin``. If any candidate is in the region, it
-    ranks only those candidates by gain. If none is in it, it retains the eligible
-    candidate with the lowest optimizer objective and reports the fallback.
-    This fallback can return a prediction outside the requested region.
-    The function retains optimizer status separately from candidate usefulness. A useful
-    bounded candidate can exist before convergence.
-    Accepting it does not certify acquisition optimality or predicted-region membership.
-
-    For the built-in GP with native kernels and bases (also inside the ``train_top_down``
-    acquisition wrapper), the objective, the constraint, and the region check share one
-    prediction per design: a small memo keyed by the exact design bits keeps the latest
-    predictions of one optimizer iteration. This GP is deterministic and its latent and
-    response means are equal, so the shared mean is the value that a separate prediction
-    would give. In a measured case with 3 design variables, the memo removed 441 of 788
-    model calls. Other models, and a GP with a callable kernel or basis, keep separate
-    predictions, because their two means or repeated calls can differ. ``predictor_rows``
-    still counts every objective query.
-
-    These one-sided requests explore rejected response regions outside an acceptable interval.
-    Learning these regions helps the surrogate distinguish acceptable and rejected designs.
-    Membership uses predictions; new evaluations can disagree with them.
-
-    Acquisition assigns a score for the next evaluation. The optimizer uses the closed
-    constraint residual ``r(x) <= 0``. For one-sided requests, the function negates the
-    interval deficit to constrain optimization to the corresponding exterior. The closed
-    set lets a constrained optimum exist: on an open set the best point can lie on the
-    excluded boundary. The closed condition also holds on a one-sided boundary, where the
-    prediction equals the limit and therefore satisfies it. Such a point is not in the
-    rejected side that a one-sided request asks for. The post-check therefore uses the
-    strict exterior, like every other exploration sampler.
-    The first output index is zero. A mapping stores option names and their values.
-    A stochastic optimizer uses random choices; its result depends on the supplied
-    random generator state.
+    For the built-in Gaussian process (GP) with native kernels and bases, also inside the
+    ``train_top_down`` acquisition wrapper, the objective, the constraint, and the region check
+    share one prediction per design. A small memo, keyed by the exact design bits, keeps the
+    latest predictions of one optimizer iteration. This GP is deterministic and its latent and
+    response means are equal, so the shared mean equals a separate prediction. Other models
+    keep separate predictions, because their two means or repeated calls can differ.
+    ``predictor_rows`` still counts every objective query.
     """
 
     del acquisition_parameters
@@ -2514,19 +2246,10 @@ def sample_exploration_optimal_acquisition(
     options = dict(acquisition_options or {})
 
     def prediction_of(designs: FloatArray) -> Prediction:
-        """Return the latent prediction of the requested output, shared for the built-in GP.
+        """Return the latent prediction of the selected output.
 
-        Parameters
-        ----------
-        designs : ndarray of shape (n_samples, n_dimensions)
-            Candidate designs.
-
-        Returns
-        -------
-        Prediction
-            One mean column and its latent uncertainty column. For the built-in GP, a
-            design batch with the same shape and bits as a recent query returns the
-            stored prediction of that query.
+        For the built-in GP, a batch with the same shape and bits as a recent query returns the
+        stored prediction.
         """
         if not shared:
             return _single_measure_prediction(model, designs, measure_index)
@@ -2540,36 +2263,16 @@ def sample_exploration_optimal_acquisition(
         return prediction
 
     def predicted_mean(designs: FloatArray) -> FloatArray:
-        """Return the predicted mean of the requested output.
+        """Return the predicted mean of the selected output.
 
-        Parameters
-        ----------
-        designs : ndarray of shape (n_samples, n_dimensions)
-            Candidate designs.
-
-        Returns
-        -------
-        ndarray of shape (n_samples,)
-            The mean of the shared latent prediction for the built-in GP. Other models
-            give the mean of their ordinary prediction, from ``_predict_measure``.
+        For the built-in GP, the mean comes from the shared latent prediction.
         """
         if shared:
             return prediction_of(designs).mean[:, 0]
         return _predict_measure(model, designs, measure_index)
 
     def acquisition(designs: FloatArray) -> FloatArray:
-        """Evaluate pure predictive-uncertainty acquisition.
-
-        Parameters
-        ----------
-        designs : ndarray of shape (n_samples, n_dimensions)
-            Candidate designs.
-
-        Returns
-        -------
-        ndarray of shape (n_samples,)
-            Uncertainty acquisition score for each candidate.
-        """
+        """Return the predictive uncertainty of the selected output for each design."""
         return _real_numeric_array(
             acquisition_function(
                 prediction_of(designs),
@@ -2588,18 +2291,7 @@ def sample_exploration_optimal_acquisition(
     )
 
     def constraint(designs: FloatArray) -> FloatArray:
-        """Return predicted-region constraint residuals.
-
-        Parameters
-        ----------
-        designs : ndarray of shape (n_samples, n_dimensions)
-            Candidate designs.
-
-        Returns
-        -------
-        ndarray of shape (n_samples,)
-            Residuals using the optimizer convention ``<= 0`` for feasibility.
-        """
+        """Return the closed region residuals: at or below zero in the region or on its boundary."""
         deficit = region_deficit.convert(predicted_mean(designs)[:, None])[0][:, 0]
         if lower is None or upper is None:
             deficit = -deficit

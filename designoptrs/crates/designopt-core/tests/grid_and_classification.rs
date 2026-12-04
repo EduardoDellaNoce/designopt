@@ -135,15 +135,11 @@ fn membership(value: &Value) -> ArrayD<bool> {
     ArrayD::from_shape_vec(IxDyn(&[rows.len(), columns]), entries).unwrap()
 }
 
-/// The Matthews correlation and the other eight metrics of four counts or four membership arrays equal the
-/// DesignOptPy values of `tests/data/reference-vectors/G159-matthews-correlation-extreme-counts.json`
-/// within `rtol = 1e-14` and `atol = 1e-15`, with NaN equal to NaN. The scalar cases run through
-/// `classification_evaluation_metrics`, the membership case through `classification_membership_metrics`.
-///
-/// Regression: a tiny positive count next to a huge negative count (`tp = 1e-308`, `tn = f64::MAX / 4`) must not
-/// turn a perfect prediction into NaN, as it did when each count was first divided by the total.
+/// The classification metrics of extreme counts and membership arrays match the DesignOptPy reference values.
 #[test]
 fn matthews_correlation_keeps_a_tiny_count_beside_a_huge_count() {
+    // The cases include `tp = 1e-308` beside `tn = f64::MAX / 4`. A perfect prediction gave NaN when each count
+    // was first divided by the total.
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors/G159-matthews-correlation-extreme-counts.json");
     let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();

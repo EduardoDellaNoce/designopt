@@ -1,31 +1,89 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Fit independent Gaussian process models per output and select kernel and basis families.
+"""Gaussian-process surrogate with one independent model per output.
 
-The module returns posterior means and latent or response standard deviations.
-Each response column gets its own Gaussian process: its own kernel and basis family,
-length scales, signal and noise standard deviations, and Cholesky factor.
-Covariance fitting uses training observations; prediction processes query rows in blocks.
-This module depends on core arrays and shared model interfaces, independently of other model
-families.
+A Gaussian process (GP) models an unknown response as a random function with the prior
+``f ~ GP(h(x) @ beta, k(x, x'))``:
 
-A Gaussian process models unknown responses using covariance between observed and
-queried designs.
-Covariance measures how two modeled responses vary together around their means.
-A covariance kernel calculates that relationship from their design coordinates.
-A mean basis supplies functions whose fitted combination describes the response trend.
-Posterior predictions are conditioned on training observations. Latent uncertainty
-excludes modeled observation noise.
+- The mean basis ``h`` supplies trend functions. The coefficients ``beta`` weight them.
+- The covariance kernel ``k`` gives the covariance of two responses from their design
+  coordinates. Its length scales set how fast the correlation decreases along each
+  coordinate. One scale per coordinate is called automatic relevance determination (ARD).
+- Each observation adds independent noise of variance ``sigma**2``.
 
-The continuous fit is exact: it factors the full covariance matrix and uses no sparse
-approximation.
-The basis coefficients are profiled out of the marginal likelihood.
-Profiling out means that each trial setting fixes the coefficients at their best value,
-so the optimizer does not search them.
-The optimizer fits the length scales, signal standard deviation, rational-quadratic shape,
-and noise standard deviation by maximum marginal likelihood.
-The noise standard deviation has a lower bound in response units.
+The hyperparameters are the continuous settings of the covariance model: the length
+scales, the signal standard deviation, the rational-quadratic shape, and the noise
+standard deviation.
+
+Fit. Integration over the unknown function values gives the Gaussian density of the
+observations: the marginal likelihood. For a fixed covariance, the generalized
+least-squares coefficients ``beta`` maximize it, so the fit inserts them (a profile
+likelihood). The optimizer then maximizes the profiled log marginal likelihood over the
+hyperparameters (type-II maximum likelihood). This calibrates the predictive variance that
+uncertainty-based acquisitions use. The fit is exact: it factors the full covariance with a
+Cholesky factorization, ``K + sigma**2 * I = L @ L.T``, and uses no sparse approximation.
+
+Native kernels give the optimizer an analytic gradient. Near the maximum, a
+finite-difference gradient can be wrong by as much as the gradient itself, because it
+divides the rounding error of the likelihood by a small step. Callable kernels use finite
+differences.
+
+The noise standard deviation is ``sigma = lower_bound + exp(gamma)`` with an unconstrained
+``gamma``. The lower bound keeps ``K + sigma**2 * I`` positive definite and well
+conditioned. The bound is in response units, so the fit changes with the response units.
+
+An optimizer start converges when the optimizer reports success. It also converges when
+L-BFGS-B stops in the line search (``ABNORMAL``) below its start value, because that
+iterate cannot be improved at the available precision. An iteration or evaluation limit is
+nonconvergence: the hyperparameters are then not the maximum-likelihood estimate.
+
+Family selection. The kernel and basis families are discrete choices. Cross-validation in
+original response units selects them, because a likelihood comparison across bases with
+different coefficient counts favors larger bases. A validation fold is a group of rows that
+one fit does not use; the predictions on these rows score the choice.
+
+Independence. Each output has its own families, hyperparameters, and Cholesky factor.
+Design measures are different physical quantities with different smoothness and noise.
+Separate settings keep one rough output from shortening the length scales of a smooth
+output, and give each output its own uncertainty. Outputs share only the training rows and
+the design standardization. The cost grows linearly with the output count.
+
+Prediction. For a query ``x`` with the cross-covariance ``k(x)`` to the training designs:
+
+- ``mean(x) = h(x) @ beta + k(x) @ w`` with ``w = (K + sigma**2 * I)^-1 (y - H @ beta)``;
+- ``latent_variance(x) = k(x, x) - v.T @ v`` with ``v = L^-1 k(x).T``.
+
+One forward triangular solve gives ``v``, so the subtracted term is a sum of squares. A
+variance that rounding makes negative is clipped to 0. The response variance adds
+``sigma**2``. The latent variance describes the modeled function. A new evaluation reduces
+the latent variance but not the observation noise, so acquisitions use the latent variance.
+
+Limits:
+
+- The returned deviations are conditional on the fitted coefficients, hyperparameters, and
+  families. They include no uncertainty from the estimation or selection of these.
+- The deviations are marginal. They describe each output and query separately, not their
+  joint correlations.
+- A covariance must be positive semidefinite: every weighted combination of responses has
+  a nonnegative variance. Finite, symmetric entries with a nonnegative diagonal do not
+  establish this property. Noise can make a valid covariance positive definite, but it does
+  not generally repair an invalid one.
+- A fit with ``n`` rows and ``m`` outputs stores ``m`` dense ``n``-by-``n`` factors, about
+  ``8 * m * n**2`` bytes. Each factorization costs on the order of ``n**3`` operations,
+  and each likelihood evaluation repeats it. The library does not limit ``n``.
+- Prediction processes query rows in blocks of bounded temporary memory. The block size
+  depends only on the training-row count and the kernel type.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designoptpy.surrogate import GaussianProcessSurrogate
+>>> x = np.linspace(0.0, 1.0, 8).reshape(-1, 1)
+>>> model = GaussianProcessSurrogate(kernel_candidates=None, basis_candidates=None)
+>>> prediction = model.fit(x, np.sin(6.0 * x)).predict(np.array([[0.5]]))
+>>> prediction.mean.shape, prediction.standard_deviation.shape
+((1, 1), (1, 1))
 """
 
 from __future__ import annotations
@@ -1066,414 +1124,211 @@ def _native_kernel_log_gradient(
 
 @dataclass(slots=True)
 class GaussianProcessSurrogate:
-    """Fit and predict independent Gaussian processes, one per output, with NumPy and SciPy.
+    """Gaussian-process surrogate with one independent model per output.
 
-    Behavior. Each response column gets its own Gaussian process (GP). For each output,
-    the fit runs three visible steps:
-
-    1. The fit selects a kernel family and a mean-basis family by cross-validation in
-       original response units (:meth:`_select_output_family`).
-    2. The fit fits the continuous settings by maximum marginal likelihood, with the
-       basis coefficients profiled out (:meth:`_fit_single_output`). The continuous
-       settings are the length scales, the signal standard deviation, the
-       rational-quadratic shape, and the noise standard deviation.
-    3. The fit factors the final covariance for prediction.
-
-    Outputs share only the accepted training rows and the design standardization, so the
-    prediction of one output does not depend on the other outputs.
-
-    Five kernels with one length scale per coordinate and four bases give 20 candidate
-    pairs by default. Deterministic
-    5-fold cross-validation scores each pair with 5 single-output fits, so the selection
-    runs 100 fits per output before the final fit. Pass ``kernel_candidates=None`` and
-    ``basis_candidates=None`` to fit only the configured ``kernel`` and ``basis``. That
-    is about 100 times less work, but it does not compare families.
-
-    Memory and run-time cost. A fit with ``n`` training rows and ``m`` outputs stores one
-    dense ``n``-by-``n`` Cholesky factor per output, about ``8 * m * n**2`` bytes, and one
-    copy of the standardized training designs, which every prediction reuses. Every
-    factorization takes on the order of ``n**3`` operations, and every likelihood
-    evaluation repeats it. The fit is always exact: no sparse or iterative approximation
-    applies at any row count. The library does not limit ``n``; choose the training size
-    for the available memory. Prediction processes query rows in blocks whose pairwise
-    temporaries use about 32 MiB. The block size depends only on the training-row count
-    and the kernel type. Another block size can change predictions in the last digits
-    through linear-algebra rounding.
-
-    Response uncertainty is the default. Explicit ``uncertainty_kind="latent"`` omits
-    modeled observation noise. :meth:`predict_latent` gives that prediction; acquisitions
-    call it. Invalid pending configuration is rejected before refitting.
+    For each output, the fit selects a kernel and a basis family by cross-validation, fits
+    the hyperparameters by maximum marginal likelihood, and factors the final covariance.
+    The module docstring explains the method and its limits. The ``fitted_*`` properties
+    give the fitted hyperparameters.
 
     Parameters
     ----------
     kernel : str or callable, default="squared_exponential"
-        Covariance family used when ``kernel_candidates`` is None:
-        ``"squared_exponential"``, ``"exponential"``, ``"matern32"``, ``"matern52"``, or
-        ``"rational_quadratic"``. With a ``kernel_candidates`` sequence, which is the
-        default, the selection replaces this value.
-        The name must match exactly. Another spelling, such as
-        ``"squaredexponential"``, raises ``ValueError``.
-        A callable receives ``kernel(left, right, length_scale)``.
-        The design matrices have shapes ``(n_left, n_dimensions)`` and
-        ``(n_right, n_dimensions)``. The positive scale vector has shape
-        ``(n_dimensions,)``. Each design matrix stores one design per row.
-        The callable returns a finite real covariance matrix of shape
-        ``(n_left, n_right)`` in squared response units. The callable owns its covariance
-        scale, so the fitted signal standard deviation does not apply to it.
-        When standardization is enabled, both design matrices use standardized
-        coordinates. Otherwise, they use original design coordinates.
-        The covariance must be positive semidefinite on every design set.
-        Finite entries, symmetry, and nonnegative diagonals alone do not establish
-        this property. See Notes for its meaning. The model copies the returned matrix
-        before it adds noise, so a cached or read-only result stays unchanged.
+        Covariance family when ``kernel_candidates`` is None: ``"squared_exponential"``,
+        ``"exponential"``, ``"matern32"``, ``"matern52"``, or ``"rational_quadratic"``.
+        Names follow the choice-name rule of :mod:`designoptpy.core.choices`. A callable
+        ``kernel(left, right, length_scale)`` gets
+        design matrices of shapes ``(n_left, d)`` and ``(n_right, d)`` in the fitting
+        coordinates (see ``standardize``) and positive scales of shape ``(d,)``. It returns
+        a finite, positive semidefinite ``(n_left, n_right)`` covariance in squared
+        response units. A callable owns its covariance scale, so the fit gives it no signal
+        standard deviation. The model copies the returned matrix, so a cached result stays
+        unchanged.
     basis : str or callable, default="constant"
-        Mean-basis family used when ``basis_candidates`` is None. ``"zero"`` supplies no
-        trend terms, so the prior mean is zero in response units. ``"constant"``
-        supplies an intercept. ``"linear"`` adds each design coordinate.
-        ``"quadratic"`` also adds each coordinate's square, without cross products.
-        The name must match exactly; another spelling, such as ``"pureQuadratic"``,
-        raises ``ValueError``.
-        A callable receives ``basis(designs)`` in the kernel's design coordinates.
-        The callable returns a finite real matrix of shape ``(n_samples, n_basis_terms)``.
-        A vector of shape ``(n_samples,)`` supplies one basis term.
-        The callable must return the same basis terms in the same column order during
-        fitting and prediction.
+        Mean-basis family when ``basis_candidates`` is None. ``"zero"`` has no terms (prior
+        mean 0). ``"constant"`` is an intercept. ``"linear"`` adds each coordinate.
+        ``"quadratic"`` also adds each squared coordinate, without cross products. Names
+        follow the choice-name rule of :mod:`designoptpy.core.choices`. A callable
+        ``basis(designs)`` gets designs in the fitting
+        coordinates. It returns a finite ``(n_samples, n_terms)`` matrix, or a
+        ``(n_samples,)`` vector for one term, with the same columns at fit and prediction.
     length_scale : float, sequence of float, or None, default=None
-        Positive finite initial correlation scales in the design coordinates used for
-        fitting. A scalar is repeated across coordinates. A vector must match the design
-        width. None uses the data-based value ``max(1e-3, std(x_j))`` for each fitting
-        coordinate ``x_j``, with the sample standard deviation. With
-        standardization, each standardized coordinate therefore starts at 1, up to
-        rounding. A near-constant coordinate stays unchanged and starts at ``1e-3``.
-        Enabled optimization fits each coordinate's scale separately, including
-        when their initial values are equal. Disabled optimization keeps these values.
+        Positive finite initial length scales in the fitting coordinates. A scalar applies
+        to every coordinate. None uses ``max(1e-3, std(x_j))`` for each coordinate
+        ``x_j``: 1 after standardization, and ``1e-3`` for a near-constant coordinate.
     signal_standard_deviation : float or None, default=None
         Positive finite initial signal standard deviation ``sigma_f`` of a native kernel,
-        in response units. The native covariance is ``sigma_f**2`` times the kernel
-        correlation, so ``sigma_f**2`` is the prior variance. None uses the data-based
-        value ``max(1e-3, std(y) / sqrt(2))`` of each output ``y``.
+        in response units. The prior variance is ``sigma_f**2``. None uses
+        ``max(1e-3, std(y) / sqrt(2))`` for each output ``y``.
     noise_standard_deviation : float or None, default=None
-        Positive finite initial observation-noise standard deviation ``sigma`` in
-        response units. The noise variance is ``sigma**2``. None uses the data-based
-        value ``max(1e-3, std(y) / sqrt(2))`` of each output. A fitted noise starts at
-        ``max(sigma, lower_bound + 1e-3)``, so the first optimization starts above the
-        lower bound. A fixed noise uses ``max(sigma, lower_bound)``.
+        Positive finite initial noise standard deviation ``sigma`` in response units. None
+        uses ``max(1e-3, std(y) / sqrt(2))``. An optimized noise starts at
+        ``max(sigma, lower_bound + 1e-3)``; a fixed noise is ``max(sigma, lower_bound)``.
     noise_standard_deviation_lower_bound : float or None, default=None
-        Positive finite lower bound ``lower_bound`` of the noise standard deviation in
-        response units. None uses the default ``max(1e-3, 0.01 * std(y))`` of each
-        output. The bound keeps the covariance well conditioned. For responses with a
-        standard deviation below about 0.1, the absolute part ``1e-3`` dominates. The
-        fit then treats variation near ``1e-3`` as noise and smooths it. Set a smaller
-        explicit bound, or rescale the responses, to fit such variation closely.
+        Positive finite lower bound of the noise standard deviation in response units.
+        None uses ``max(1e-3, 0.01 * std(y))``. For responses with a standard deviation
+        below about 0.1, the ``1e-3`` part dominates, and the fit smooths variation near
+        ``1e-3`` as noise. Set a smaller bound, or rescale the responses, to fit it.
     rational_quadratic_alpha : float, default=1.0
-        Positive finite initial shape of the native rational-quadratic kernel. The fit
-        optimizes it unless ``optimize_hyperparameters`` excludes ``"shape"``.
+        Positive finite initial shape of the native rational-quadratic kernel.
     uncertainty_kind : {"response", "latent"}, default="response"
-        Default prediction uncertainty. Response variance includes fitted observation
-        noise. Latent variance describes the underlying modeled function without it.
+        Default uncertainty of :meth:`predict`. ``"response"`` includes the fitted
+        observation noise; ``"latent"`` excludes it.
     standardize : bool, default=True
-        True standardizes the designs. The fit centers each design column with its
-        accepted training mean and divides it by its sample standard deviation (divisor
-        ``n - 1``). A near-constant column, whose
-        standard deviation is below ``sqrt(eps)`` (about ``1.49e-8``), stays unchanged:
-        center 0 and scale 1. Every exactly constant column and every column of a one-row
-        fit is near-constant. Primary, scoring, and recovery fits use the same rule on
-        their own training rows. Kernel and basis callables receive these transformed
-        designs. Responses are never centered or scaled. False leaves the design
-        coordinates unchanged.
+        True centers each design column on its training mean and divides it by its sample
+        standard deviation (divisor ``n - 1``). A column whose standard deviation is below
+        ``sqrt(eps)`` (about ``1.49e-8``), and every column of a one-row fit, stays
+        unchanged. Each scoring and recovery fit standardizes on its own rows. Responses
+        are never scaled. False keeps the original design coordinates.
     optimize_hyperparameters : bool, str, or sequence of str, default=True
-        True, ``"all"``, or ``"auto"`` fits every continuous setting.
-        False, ``"none"``, or ``"off"`` disables continuous optimization; the fit then
-        keeps the initial values. A single name or a sequence selects any of
-        ``"length_scale"``, ``"signal"``, ``"noise"``, and ``"shape"``. ``"noise"`` selects the
-        noise standard deviation. Names follow the choice-name rule of
-        :mod:`designoptpy.core.choices` and have no aliases; the record stores the canonical
-        names, and a sequence becomes a tuple. An empty
-        sequence disables all. Other names raise ``ValueError``. This includes
-        ``"basisfunction"`` and ``"kernelfunction"``: the basis and the kernel are discrete
-        choices. Select them with ``basis_candidates`` and ``kernel_candidates``. ``"signal"``
-        applies only to native kernels and ``"shape"`` only to the rational-quadratic
-        kernel.
-        One accepted training row disables continuous optimization.
+        Hyperparameters that the fit optimizes; the others keep their initial values. True,
+        ``"all"``, or ``"auto"`` selects all. False, ``"none"``, ``"off"``, or an empty
+        sequence selects none. Otherwise, give one or more of ``"length_scale"``,
+        ``"signal"`` (native kernels only), ``"noise"``, and ``"shape"``
+        (rational-quadratic only). Names follow :mod:`designoptpy.core.choices`; the field
+        stores the canonical names as a tuple. Select the kernel and basis with the
+        candidate options instead. One accepted training row disables optimization.
     optimizer_method : str, default="L-BFGS-B"
-        Method passed to :func:`scipy.optimize.minimize` for covariance optimization. The
-        record stores the SciPy spelling, such as ``"L-BFGS-B"``, of a name matched under the
-        choice-name rule of :mod:`designoptpy.core.choices`.
+        Method of :func:`scipy.optimize.minimize`, stored in the SciPy spelling.
     optimizer_options : mapping, optional
-        Method-specific options passed through the optimizer's ``options`` argument.
-        An empty mapping retains SciPy defaults.
+        Method options of :func:`scipy.optimize.minimize`. Empty keeps the SciPy defaults.
     skip_unused_gradient : bool, default=False
-        True skips the analytic likelihood gradient of a native kernel when the
-        optimizer method uses no gradient (``"Nelder-Mead"``, ``"Powell"``, ``"COBYLA"``,
-        and ``"COBYQA"``). Each likelihood evaluation then keeps the covariance, the
-        factorization, and the profile fit, but drops the covariance inverse and the
-        gradient passes over all coordinates. False (default) computes the gradient for
-        every method and rejects a setting whose gradient is not finite with an infinite
-        value. Tradeoff: without the gradient that rejection does not occur, so in extreme
-        settings the search path, the fitted settings, and the convergence result can
-        change. Gradient-based methods and callable kernels are not affected.
+        True skips the analytic gradient of a native kernel when the method uses no
+        gradient (``"Nelder-Mead"``, ``"Powell"``, ``"COBYLA"``, ``"COBYQA"``). Each
+        likelihood evaluation is then cheaper. Tradeoff: by default, a setting with a
+        nonfinite gradient is rejected. Without the gradient this rejection does not occur,
+        so in extreme settings the fitted settings and the convergence result can change.
     optimizer_starts : int, default=1
-        Positive number of marginal-likelihood optimizations per single-output fit. The
-        first start uses the configured or data-based initial values. Each further start
-        draws every optimized log length scale uniformly between ``log(1e-3)`` and
-        ``log(1e3)``, and the noise standard deviation log-uniformly between ``1e-4`` and
-        ``max(1e-3, 10 * std(y))``. The signal standard deviation and the shape keep
-        their initial values. Further starts run only when length scales or noise are
-        optimized. The fit keeps the converged start with the largest log marginal
-        likelihood. Each start adds one optimization run; one start can stop in a poor
-        local optimum. See Notes, "Optimizer convergence", for the converged starts.
+        Positive number of optimizations per single-output fit. The first start uses the
+        initial values. Each further start draws every optimized log length scale
+        uniformly in ``[log(1e-3), log(1e3)]`` and the noise standard deviation
+        log-uniformly in ``[1e-4, max(1e-3, 10 * std(y))]``. A drawn noise below
+        ``lower_bound + 1e-3`` starts at ``lower_bound + 1e-3``. The signal standard deviation
+        and the shape keep their initial values. Further starts run only when length scales
+        or noise are optimized. The fit keeps the converged start with the
+        largest log marginal likelihood. Tradeoff: each start adds one optimization; one
+        start can stop in a poor local optimum.
     rng : numpy.random.Generator, int, or None, default=0
-        Random source of the additional starts. An integer seed must be nonnegative and
-        gives the same starts at every fit. A Generator is used directly and advances.
-        None draws fresh operating-system entropy. Unused with ``optimizer_starts=1``.
+        Random source of the further starts. A nonnegative seed gives the same starts at
+        every fit. A Generator advances. None uses fresh operating-system entropy. Unused
+        with one start.
     fit_failure_action : {"fallback", "error"}, default="fallback"
-        On a recognized numerical failure or optimizer nonconvergence of one output,
-        ``"fallback"`` refits that output once with ``fallback_options``, and
-        ``"error"`` raises. The other outputs keep their primary fits. Invalid options and
-        unrelated callback errors propagate.
-        ``used_fallback``, ``fit_failures``, and ``fit_failure_kinds`` report recovery.
+        Action when the fit of one output fails numerically or does not converge.
+        ``"fallback"`` refits that output once with ``fallback_options``; ``"error"``
+        raises. The other outputs keep their fits. Invalid options and unrelated callback
+        errors always propagate.
     fallback_options : mapping, optional
-        Field overrides of the recovery fit. The recovery fits a
-        :func:`dataclasses.replace` copy of this configuration with these overrides and
-        ``fit_failure_action="error"``. The default is ``{"kernel": "squared_exponential",
-        "basis": "constant", "kernel_candidates": None, "basis_candidates": None,
-        "length_scale": None, "signal_standard_deviation": None,
+        Field overrides of the recovery fit, applied with :func:`dataclasses.replace`
+        together with ``fit_failure_action="error"``. The default is
+        ``{"kernel": "squared_exponential", "basis": "constant", "kernel_candidates": None,
+        "basis_candidates": None, "length_scale": None, "signal_standard_deviation": None,
         "noise_standard_deviation": None, "noise_standard_deviation_lower_bound": None,
-        "optimize_hyperparameters": True, "optimizer_starts": 1}``. It fits a
-        squared-exponential kernel with a constant basis, without family search, by one
-        maximum marginal-likelihood optimization from the data-based initial values and
-        the data-based noise lower bound. An empty mapping retries with the same
-        configuration. Keys must be constructor fields other than
-        ``standardize``, ``fit_failure_action``, and ``fallback_options``. If the
-        recovery fit also fails, the fit raises ``RuntimeError``, which chains both
-        failures.
+        "optimize_hyperparameters": True, "optimizer_starts": 1}``: one optimization from
+        the data-based initial values, without family selection. An empty mapping retries
+        the same configuration. Keys are constructor fields other than ``standardize``,
+        ``fit_failure_action``, and ``fallback_options``.
     kernel_candidates : sequence of str or callable, or None, optional
-        Nonempty kernel families compared per output by cross-validation before the
-        final fit. The default is ``("exponential", "matern32", "matern52",
-        "rational_quadratic", "squared_exponential")``, the five native kernels in
-        alphabetical order. None keeps ``kernel``. Each scoring fit raises on numerical
-        failure instead of using the fallback above, so a candidate that cannot be fitted
-        scores infinity. When every candidate pair scores infinity, the fit keeps the
-        first pair. The final fit on all rows then decides whether the recovery fit is
-        needed. ``model_selection_scores`` then shows that no pair was scored. The final
-        fit keeps ``fit_failure_action``.
+        Nonempty kernel families that cross-validation compares for each output. The
+        default is the five native kernels. None uses ``kernel``. A candidate whose scoring
+        fit fails scores infinity. When every pair scores infinity, the fit uses the first
+        pair. Tradeoff: the default 5 kernels, 4 bases, and 5 folds run 100 scoring fits per
+        output before the final fit. None for both candidate options is about 100 times
+        less work, but it compares no families.
     basis_candidates : sequence of str or callable, or None, optional
-        Nonempty mean-basis families compared per output by cross-validation. The default
-        is ``("zero", "constant", "linear", "quadratic")``. None keeps ``basis``. One
-        kernel and one basis disable scoring.
+        Nonempty basis families that cross-validation compares. The default is
+        ``("zero", "constant", "linear", "quadratic")``. None uses ``basis``. One kernel and
+        one basis disable scoring.
     model_selection_folds : int, default=5
-        Requested scoring-fold count, an integer of at least 2. The accepted
-        training-row count limits the folds that run. With fewer than two folds, the fit
-        uses the first candidate configuration without scoring.
+        Requested fold count, at least 2. The accepted row count can limit it. With fewer
+        than two folds, the fit uses the first candidate pair without scoring.
     model_selection_policy : ModelSelectionPolicy, optional
-        Partition, scorer, and observation-weight settings for discrete family selection.
-        Defaults use modulo folds and original-unit, unweighted mean squared error (MSE)
-        of the selected output. The policy's row metadata must match the accepted finite
-        observations; configure a new policy when appending rows.
+        Partition, scorer, and observation weights of the family selection. The default is
+        ``ModelSelectionPolicy()``. Its row metadata must match the accepted rows; see
+        :class:`~designoptpy.surrogate.model_selection.ModelSelectionPolicy` for the default
+        folds and loss and for appended rows.
     maximum_model_selection_fits : int, default=256
-        Positive bound on the planned fits of one output: one scoring fit per candidate
-        pair and fold, plus the final fit. The default search plans 101 fits per output.
-        The check runs before any candidate fit. With fewer than two folds no scoring fit
-        is planned, and a bound of 1 suffices. ``model_selection_fit_count`` records the
-        scoring fits that actually ran; it can be lower, because a failed candidate skips
-        its remaining folds.
+        Positive bound on the planned fits of one output: one scoring fit per candidate pair
+        and fold, plus the final fit. The default search plans 101. The check runs before
+        any fit.
     model_selection_workers : int, default=1
-        Positive number of threads that fit the candidate pairs of the family selection.
-        1 fits them in order on the calling thread. ``k > 1`` fits up to ``k`` pairs at
-        once on a thread pool. The folds of one pair stay in order, and the calling thread
-        scores the pairs in kernel-then-basis order. The scores, the selected families,
-        ``model_selection_fit_count``, and the raised errors therefore equal those of the
+        Positive number of threads that fit candidate pairs. The results equal those of the
         serial run. The pool runs only for native kernels and bases with the SciPy
-        optimizer, and not for a Generator ``rng`` with ``optimizer_starts > 1``, whose
-        draws would follow the thread schedule; these cases stay serial. Measured gain:
-        a 400-row fit ran about 1.9 times faster with 4 threads, and a 150-row fit 1.4
-        times. A 40-row fit ran slower, because Python code that holds the interpreter
-        lock dominates small fits. The fits also use the threads of the BLAS library, so
-        ``k`` times that count can exceed the processor cores.
+        optimizer, and not for a Generator ``rng`` with several starts, whose draws would
+        follow the thread schedule. Tradeoff: a 400-row fit ran about 1.9 times faster with
+        4 threads, but a 40-row fit ran slower, because Python code that holds the
+        interpreter lock dominates small fits. BLAS threads multiply with these threads.
     optimizer : callable or None, default=None
-        Optional covariance optimizer replacing :func:`scipy.optimize.minimize`.
-        The model calls ``optimizer(objective, initial, method=..., jac=..., bounds=None,
-        options=...)``. The initial vector holds these entries in order:
-
-        - the logarithms of the optimized length scales;
-        - the logarithm of the optimized shape;
-        - the logarithm of the optimized signal standard deviation;
-        - ``log(sigma - lower_bound)`` of the optimized noise.
-
-        Every entry is unconstrained. ``objective`` returns a float.
-        ``jac`` returns the analytic gradient of ``objective`` for a native kernel; it is
-        None for a callable kernel and for a gradient-free method, such as Nelder-Mead.
-        The optimizer returns a result with ``success``, finite ``x`` and ``fun``, and
-        failure ``message``. None uses SciPy's optimizer.
+        Replacement of :func:`scipy.optimize.minimize`, called as ``optimizer(objective,
+        initial, method=..., jac=..., bounds=None, options=...)``. The unconstrained vector
+        ``initial`` holds, in order, the logarithms of the optimized length scales, shape,
+        and signal standard deviation, and ``log(sigma - lower_bound)`` of an optimized
+        noise. ``jac`` is the analytic gradient of a native kernel, or None for a callable
+        kernel or a gradient-free method. The result has ``success``, finite ``x`` and
+        ``fun``, and ``message``.
     family_selection_interval : int or None, default=1
-        Number of :meth:`update` calls per kernel and basis family selection. 1 selects
-        the families again at every update, as :meth:`fit` does. An integer ``k > 1``
-        selects them at every ``k``-th update. None never selects them in an update.
-        An update without a selection keeps the selected families of each output and
-        fits only the continuous settings on the combined rows: one fit per output instead
-        of one per candidate pair and fold plus one (101 with the defaults).
-        :meth:`fit` always selects. Tradeoff: new rows can favor another family, so a kept
-        family can be worse than a new selection, and predictions, uncertainty, and the
-        designs that a learning loop selects can change. A kept family need not be among
-        changed candidate fields; call :meth:`fit` to select from them.
-        ``model_selection_fit_count`` then records 0, ``model_selection_scores`` keeps the
-        scores of the last selection, and ``model_selection_rows`` keeps its row count.
-        The option reaches trainers
-        that call :meth:`update`, such as ``train_top_down`` and
-        ``train_bayesian_uncertainty``. It does not reach ``train_active``, which fits a
-        new model in every round.
+        Number of :meth:`update` calls per family selection. 1 selects at every update.
+        ``k > 1`` selects at every ``k``-th update. None never selects in an update. An
+        update without selection keeps each output's families and runs one fit per output
+        instead of the full search. :meth:`fit` always selects. Tradeoff: new rows can favor
+        another family, so predictions, uncertainty, and the designs that a learning loop
+        selects can change. Trainers that call :meth:`update`, such as ``train_top_down``
+        and ``train_bayesian_uncertainty``, use this option; ``train_active`` does not.
+        Changed candidate options apply only at the next selection; call :meth:`fit` to
+        select from them at once.
     update_warm_start : bool, default=False
-        True starts the first optimizer start of each output in :meth:`update` from that
-        output's previous fitted settings when the update fits the same kernel and basis
-        as the previous fit. The optimized length scales, shape, signal, and noise then
-        start there; settings that the fit does not optimize keep their configured or
-        data-based values. A length scale is converted to the new design standardization,
-        so it keeps its length in original design units. False uses the configured or
-        data-based start, as :meth:`fit` does. Tradeoff: a warm start can need fewer
-        likelihood evaluations, but it can end in another local optimum of the marginal
-        likelihood, so the fitted settings and predictions can change.
+        True starts the first optimization of each output in :meth:`update` from its
+        previous fitted hyperparameters, when its kernel and basis do not change. Length
+        scales keep their length in original design units. Tradeoff: a warm start can need
+        fewer likelihood evaluations, but it can end in another local optimum.
 
     Attributes
     ----------
     design_samples, measures : ndarray or None
-        Accepted finite training data, one row per sample. None before fitting.
+        Accepted training data, one row per sample. None before fitting.
     accepted_rows : ndarray of int64 or None
-        Ascending zero-based indices of the input rows that the last fit or update kept,
-        because every design and measure value of the row is finite. After :meth:`fit`,
-        they index the rows passed to it. After :meth:`update` of a fitted model, they
-        index ``[previous design_samples; new rows as passed]``, so the previous rows are
-        ``0 .. n_previous - 1``. None before the first successful fit. A failed fit or
-        update keeps the previous value. The array is read-only.
+        Ascending zero-based indices of the input rows whose values are all finite. After
+        :meth:`fit`, they index its input rows. After :meth:`update`, they index
+        ``[previous design_samples; new rows]``. Read-only. None before fitting.
     discarded_rows : int or None
-        Number of input rows of the last fit or update that held a NaN or infinite value.
-        The discarded indices are the complement of ``accepted_rows`` in
-        ``range(accepted_rows.size + discarded_rows)``. None before the first successful
-        fit.
-    fitted_length_scale : ndarray of shape (n_measures, n_dimensions) or None
-        Fitted length scales of each output in the fitting coordinates.
-    fitted_signal_standard_deviation : tuple of float or None, or None
-        Fitted signal standard deviation of each output in response units. An entry is
-        None for a callable kernel.
-    fitted_noise_standard_deviation : ndarray of shape (n_measures,) or None
-        Fitted observation-noise standard deviation of each output in response units.
-        Square it for the noise variance.
-    fitted_noise_standard_deviation_lower_bound : ndarray of shape (n_measures,) or None
-        Noise lower bound that each output's fit used, in response units.
-    fitted_rational_quadratic_alpha : tuple of float or None, or None
-        Fitted shape of each output; an entry is None for another kernel.
-    fitted_log_marginal_likelihood : ndarray of shape (n_measures,) or None
-        Profiled log marginal likelihood of each output's fitted settings.
+        Number of input rows of the last fit or update with a NaN or infinite value. None
+        before fitting.
     used_fallback : tuple of bool
-        One entry per output. True when the recovery fit produced that output's model.
+        One entry per output: True when the recovery fit produced its model.
     fit_failures : tuple of str or None
-        One entry per output. The recovered primary failure message, or None.
+        One entry per output: the message of the recovered failure, or None.
     fit_failure_kinds : tuple of {"convergence", "numerical", None}
-        Machine-readable kind of each ``fit_failures`` entry.
+        One entry per output. ``"convergence"``: no optimizer start converged.
+        ``"numerical"``: a linear-algebra or floating-point error. None: no failure.
     hyperparameters_at_bounds : tuple of bool
-        One entry per output. True when an optimized noise standard deviation ended
-        within 0.1 percent of its lower bound. The data then do not determine the noise;
-        the bound sets it. Such a fit deserves a check.
+        One entry per output: True when an optimized noise standard deviation ended within
+        0.1 percent of its lower bound. The bound, not the data, then sets the noise, and
+        the fit deserves a check.
     selected_kernel, selected_basis : tuple of str or callable
-        One entry per output: the family pair chosen by the selection. A recovered output
-        keeps its selection entry; ``used_fallback`` shows that the recovery family
-        produced its predictions. Empty before fitting.
+        One entry per output: the families that the selection chose. A recovered output
+        keeps this entry; ``used_fallback`` shows that another family predicts. Empty
+        before fitting.
     model_selection_scores : tuple of tuple of (kernel, basis, float)
-        One tuple per output with the validation score of each scored candidate pair.
-        Infinity marks a candidate whose scoring fit failed. NaN marks an unscored
-        configuration (fewer than two folds). Empty when no scoring is configured.
+        One tuple per output with the score of each candidate pair. Infinity marks a failed
+        scoring fit. NaN marks an unscored pair (fewer than two folds). Empty when no
+        scoring is configured. An update without selection keeps the last scores.
     model_selection_fit_count : tuple of int
-        One entry per output: scoring fits that ran during the last fit, including failed
-        ones. 0 after an update that kept the families.
+        One entry per output: the scoring fits that ran, including failed fits. A failed
+        candidate skips its remaining folds. 0 after an update without selection.
     model_selection_rows : int
-        Accepted training rows of the last family selection. A fit and a selecting update
-        select on all their rows. An update that keeps the families keeps the row count of
-        the last selection, so a value below the row count of ``design_samples`` shows
-        that the selection did not see the newest rows. 0 before fitting.
+        Accepted rows of the last family selection. A value below the row count of
+        ``design_samples`` shows that the selection did not see the newest rows. 0 before
+        fitting.
 
     Raises
     ------
     ValueError
-        If an option lies outside its stated domain. This includes a kernel or basis name
-        that is not a documented native name, and an unknown ``fallback_options`` key.
+        If an option is outside its stated domain, including an unknown kernel or basis
+        name and an unknown ``fallback_options`` key.
     TypeError
-        If ``optimizer_method`` is not a string. If ``optimizer_options`` or
-        ``fallback_options`` is not a mapping with string keys. If ``rng`` has an
-        unsupported type. If an integer option has a non-integer type. If
-        ``update_warm_start`` or ``skip_unused_gradient`` is not a bool.
-
-    Notes
-    -----
-    Theory. Each output ``y`` has the prior ``f ~ GP(h(x) @ beta, k(x, x'))`` and
-    independent observation noise of variance ``sigma**2``. Integrating over the unknown
-    function values gives the Gaussian density of the observations; this is
-    marginalization, and the result is the marginal likelihood. For one candidate
-    covariance, the generalized least-squares coefficients ``beta`` maximize it, so the fit
-    inserts them; this is a profile likelihood. The continuous settings then maximize the
-    profiled log marginal likelihood (type-II maximum likelihood). The marginal
-    likelihood calibrates the predictive variance that uncertainty acquisitions use. Discrete
-    kernel and basis choices use the ``model_selection_policy`` cross-validation score
-    instead, because a likelihood comparison across bases with different coefficient
-    counts favors larger bases.
-
-    Independence. Design measures are different physical quantities with different
-    smoothness and noise. Separate settings per output prevent one rough output from
-    shortening the length scales of a smooth output, and give each output its own
-    uncertainty shape. The cost grows with the output count: one factorization and one
-    selection per output.
-
-    The noise lower bound. The noise standard deviation is
-    ``sigma = lower_bound + exp(gamma)`` with an unconstrained ``gamma``. The bound keeps
-    ``K + sigma**2 * I`` positive definite and well conditioned. Its default is in
-    response units, so it is not invariant to a change of response units; see
-    ``noise_standard_deviation_lower_bound``.
-
-    Optimizer convergence. A native kernel gives the optimizer the analytic gradient of
-    the negative profiled log marginal likelihood. A finite-difference gradient can be
-    wrong by as much as the gradient near the maximum, because it divides the rounding
-    error of the likelihood by a small step. A callable kernel still uses finite
-    differences.
-
-    A start counts as converged in two cases:
-
-    - the optimizer reports success;
-    - the optimizer stops in the line search with an L-BFGS-B ``ABNORMAL`` message, at an
-      iterate whose value is lower than at its start. That iterate cannot be improved at
-      the available precision.
-
-    An iteration or evaluation limit is a recognized nonconvergence failure. The length
-    scales, the noise, and the predictive variance are then not the maximum-likelihood
-    estimate. When no start converges, ``fit_failure_action`` applies, and
-    ``fit_failure_kinds`` records ``"convergence"``.
-
-    Returned deviations describe conditional model uncertainty given the observations,
-    fitted trend coefficients, and fitted covariance settings. Prediction holds these
-    fitted settings fixed. It adds no variance for estimating trend coefficients,
-    selecting kernel or basis families, or estimating continuous covariance settings.
-    These deviations therefore do not include uncertainty in those fitted choices.
-
-    Positive semidefiniteness means every weighted combination of modeled responses
-    has nonnegative variance. Observation noise can make a valid covariance positive
-    definite, so Cholesky factorization can proceed. Noise does not generally repair
-    an invalid custom covariance.
-
-    The mean basis models the deterministic trend. Differences from that trend are
-    residuals; covariance describes how these modeled differences vary together. Cholesky
-    factorization gives posterior mean and variance without explicitly forming a
-    covariance inverse.
-
-    A kernel calculates covariance between designs. A mean basis supplies functions
-    whose fitted combination describes the response trend.
-    Length scales set how rapidly correlation decreases along design coordinates.
-    Automatic relevance determination uses a separate scale per coordinate.
-    Hyperparameters control the covariance model, such as length scales, the signal
-    standard deviation, and the noise standard deviation.
-    A validation fold is a group withheld from fitting; its predictions assess choices
-    on observations not used for that fit.
-    Modulo folds assign rows cyclically by their indices. A scorer is a function that
-    calculates the loss used for selection.
-    Cholesky factorization writes a positive-definite covariance matrix as a triangular
-    factor times its transpose. Positive definiteness means every nonzero weighted
-    combination has positive modeled variance.
+        If an option has the wrong type: a non-string ``optimizer_method``, a non-mapping
+        or non-string-keyed ``optimizer_options`` or ``fallback_options``, an unsupported
+        ``rng``, a non-integer integer option, or a non-bool ``update_warm_start`` or
+        ``skip_unused_gradient``.
     """
 
     kernel: GaussianKernelName | GaussianKernelFunction = "squared_exponential"
@@ -1541,23 +1396,10 @@ class GaussianProcessSurrogate:
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        """Validate Gaussian-process configuration before the first fit.
+        """Validate the fields; the class docstring states their domains.
 
-        No call-time inputs.
-
-        The method reads the Gaussian-process configuration fields documented on this
-        class. Fit budgets and starts are positive integers; selection folds are at least
-        two. Supplied signal/noise scales and the rational-quadratic shape are positive
-        finite. The method requires supported kernel, basis, optimizer, uncertainty, and
-        failure-policy choices. A random source is a Generator, a nonnegative seed, or
-        None. The method copies option mappings and candidate sequences. It validates
-        fallback overrides once, before any numerical fit. A configuration failure then
-        cannot be mistaken for a recoverable factorization failure.
-
-        Returns
-        -------
-        None
-            No return value.
+        The method also validates ``fallback_options``, so a configuration error is never
+        mistaken for a recoverable fit failure.
         """
         self.maximum_model_selection_fits = validate_integer(
             self.maximum_model_selection_fits, "maximum_model_selection_fits", minimum=1
@@ -1813,8 +1655,8 @@ class GaussianProcessSurrogate:
         -----
         Steps. For each kernel-then-basis pair and each validation fold, the method fits
         a single-output candidate on the other folds and predicts the held-out rows. It
-        scores the complete out-of-fold predictions with ``model_selection_policy``. By
-        default that is the mean squared error (MSE) in original response units. The
+        scores the complete out-of-fold predictions with ``model_selection_policy``
+        (:mod:`designoptpy.surrogate.model_selection` defines the folds and the loss). The
         method keeps the first pair with the smallest score.
 
         When every pair failed, every score is infinite, so the method keeps the first
@@ -1824,10 +1666,7 @@ class GaussianProcessSurrogate:
         One kernel and one basis need no scoring.
 
         A kernel calculates covariance; a mean basis describes the response trend.
-        Each out-of-fold prediction comes from a fit that excluded its validation group.
-        The default policy uses deterministic (reproducible for the same inputs) modulo
-        folds: row ``i`` joins fold ``i % k``. The count includes failed scoring fits,
-        because they also did the fitting work.
+        ``fit_count`` includes failed scoring fits, because they also did the fitting work.
 
         The fit budget charges one scoring fit per candidate pair and fold, plus the final
         fit. With fewer than two folds, for example with one training row, no scoring fit
@@ -2018,21 +1857,12 @@ class GaussianProcessSurrogate:
 
     @property
     def fitted_length_scale(self) -> FloatArray | None:
-        """Return the fitted automatic relevance determination (ARD) length scales.
-
-        No call-time inputs.
+        """Return the fitted length scales, one row per output, in the fitting coordinates.
 
         Returns
         -------
         ndarray of shape (n_measures, n_dimensions) or None
-            One row of fitted scales per output in the fitting coordinates, as a new
-            array, or ``None`` before fitting.
-
-        Notes
-        -----
-        Automatic relevance determination assigns a separate correlation length to each
-        design coordinate.
-        Larger scales make covariance decrease more slowly with coordinate differences.
+            A new array, or None before fitting.
         """
 
         if not self._output_fits:
@@ -2041,15 +1871,12 @@ class GaussianProcessSurrogate:
 
     @property
     def fitted_signal_standard_deviation(self) -> tuple[float | None, ...] | None:
-        """Return the fitted signal standard deviation of each output.
-
-        No call-time inputs.
+        """Return the fitted signal standard deviation of each output, in response units.
 
         Returns
         -------
         tuple of float or None, or None
-            One entry per output in response units. An entry is None for a callable
-            kernel, which owns its covariance scale. The property is None before
+            One entry per output. An entry is None for a callable kernel. None before
             fitting.
         """
 
@@ -2059,15 +1886,12 @@ class GaussianProcessSurrogate:
 
     @property
     def fitted_noise_standard_deviation(self) -> FloatArray | None:
-        """Return the fitted observation-noise standard deviation of each output.
-
-        No call-time inputs.
+        """Return the fitted noise standard deviation of each output, in response units.
 
         Returns
         -------
         ndarray of shape (n_measures,) or None
-            Positive standard deviations in response units, or ``None`` before fitting.
-            Square an entry for the noise variance.
+            Positive values, or None before fitting.
         """
 
         if not self._output_fits:
@@ -2076,14 +1900,12 @@ class GaussianProcessSurrogate:
 
     @property
     def fitted_noise_standard_deviation_lower_bound(self) -> FloatArray | None:
-        """Return the noise lower bound that each output's fit used.
-
-        No call-time inputs.
+        """Return the noise lower bound that the fit of each output used, in response units.
 
         Returns
         -------
         ndarray of shape (n_measures,) or None
-            Positive lower bounds in response units, or ``None`` before fitting.
+            Positive values, or None before fitting.
         """
 
         if not self._output_fits:
@@ -2094,13 +1916,10 @@ class GaussianProcessSurrogate:
     def fitted_rational_quadratic_alpha(self) -> tuple[float | None, ...] | None:
         """Return the fitted rational-quadratic shape of each output.
 
-        No call-time inputs.
-
         Returns
         -------
         tuple of float or None, or None
-            One entry per output; an entry is None for another kernel. None before
-            fitting.
+            One entry per output. An entry is None for another kernel. None before fitting.
         """
 
         if not self._output_fits:
@@ -2111,17 +1930,11 @@ class GaussianProcessSurrogate:
     def fitted_log_marginal_likelihood(self) -> FloatArray | None:
         """Return the profiled log marginal likelihood of each output's fit.
 
-        No call-time inputs.
-
         Returns
         -------
         ndarray of shape (n_measures,) or None
-            Log marginal likelihood at the fitted settings, or ``None`` before fitting.
-
-        Notes
-        -----
-        Compare values only between fits of the same output and the same data. A larger
-        value means the settings explain the observations better.
+            One value per output, or None before fitting. Compare values only between fits
+            of the same output on the same data.
         """
 
         if not self._output_fits:
@@ -2764,57 +2577,34 @@ class GaussianProcessSurrogate:
         ).frozen()
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit basis, covariance, and optional Gaussian process (GP) hyperparameters.
+        """Fit one Gaussian process per output on the finite training rows.
+
+        Rows with a NaN or infinite value are discarded. A failed fit leaves the model
+        unchanged.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major (one row per sample) training designs.
+            Training designs, one row per sample.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Paired output measures.
 
         Returns
         -------
         Self
-            This fitted Gaussian-process model.
+            This fitted model.
 
         Raises
         ------
         RuntimeError
             If the final fit of an output fails and ``fit_failure_action`` is
-            ``"error"``. If the final fit and the recovery fit of an output both fail.
-            A failure of every scoring fit is not an error by itself: the first candidate
-            pair is kept for the final fit.
+            ``"error"``, or if its final and recovery fits both fail. The error chains both
+            failures.
         ValueError
-            If an option is invalid. If no training row is finite. If a design column
-            mean or standard deviation leaves the finite float64 range during
-            standardization. If the discrete search exceeds
-            ``maximum_model_selection_fits``. If a held-out prediction or selection loss
-            of the family selection is not finite. The last case occurs only outside
-            ordinary engineering magnitudes, for example for responses near ``1e154`` and
-            above. Scale the responses before fitting.
-
-        Notes
-        -----
-        For each output, the method selects the kernel and basis families, fits the
-        continuous settings by maximum marginal likelihood with profiled basis
-        coefficients, and factors the final covariance. Outputs share no fitted setting.
-
-        The method retains the accepted finite observations. It fits on an isolated
-        candidate, so that a failed refit preserves prior predictions. The candidate
-        begins as a shallow copy: its fields initially reference the same values.
-        Fitting replaces candidate state before installing it on the original mutable
-        model, whose fitted fields can change.
-        A recognized numerical failure or completed optimizer nonconvergence of one
-        output permits one recovery fit of that output on the same retained rows.
-        Invalid options and unrelated callback errors propagate.
-
-        The mean basis describes the response trend. The kernel calculates covariance
-        between designs.
-        Hyperparameters control covariance, such as correlation length scales and
-        the signal and noise standard deviations.
-        Cholesky factorization supports conditional prediction using triangular linear
-        solves.
+            If an option is invalid, no row is finite, or the search exceeds
+            ``maximum_model_selection_fits``. Also if a design column mean or standard
+            deviation, a held-out prediction, or a selection loss is not finite. This occurs
+            only for magnitudes near ``1e154`` and above; scale such data before fitting.
         """
         return self._refit(
             design_samples, measures, keep_families=False, warm_start=False, updates=0
@@ -3033,48 +2823,31 @@ class GaussianProcessSurrogate:
         self._freeze_fitted_arrays()
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Append observations and refit the Gaussian process.
+        """Append observations and refit the model on all rows.
+
+        ``family_selection_interval`` decides whether the update selects families, and
+        ``update_warm_start`` decides where the optimization starts. With the defaults, an
+        update costs as much as :meth:`fit` on the combined rows. An update of an unfitted
+        model is a fit. A failed update leaves the model unchanged.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_new_samples, n_dimensions)
-            New sample-major (one row per sample) designs.
+            New designs, one row per sample.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
-            New output observations.
+            New output measures.
 
         Returns
         -------
         Self
-            This refitted Gaussian-process model.
+            This refitted model.
 
         Raises
         ------
         ValueError
-            If no new row is finite or the new data widths differ from the fitted widths.
+            If no new row is finite, or the new widths differ from the fitted widths.
         RuntimeError
-            If the refit fails as described in :meth:`fit`. The previous fit then stays
-            in place.
-
-        Notes
-        -----
-        By default (``family_selection_interval=1``), an update refits every output on the
-        combined rows, including its family selection, so its cost equals that of
-        :meth:`fit` on the combined data.
-
-        With ``family_selection_interval=k``, only every ``k``-th update selects the
-        families; None selects them in no update. An update without a selection keeps each
-        output's selected kernel and basis and runs step 2 and step 3 of the fit on the
-        combined rows: one marginal-likelihood fit per output. It records
-        ``model_selection_fit_count`` 0, keeps ``model_selection_scores`` and
-        ``model_selection_rows`` of the last selection, and keeps the recovery policy of
-        :meth:`fit`. A kept family can be worse than a new selection on the larger data.
-
-        ``update_warm_start=True`` starts each output whose kernel and basis do not change
-        from its previous fitted settings. The update of an unfitted model is a fit.
-
-        The combined rows keep the new rows as passed, and the fit removes rows with NaN or
-        infinite values. ``accepted_rows`` and ``discarded_rows`` therefore use the
-        coordinates ``[previous design_samples; new rows as passed]``.
+            If the refit fails, as in :meth:`fit`.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures
@@ -3100,68 +2873,38 @@ class GaussianProcessSurrogate:
         uncertainty_kind: Literal["response", "latent"] | None = None,
         measure_index: MeasureSelection = None,
     ) -> Prediction:
-        """Predict Gaussian process (GP) posterior means and marginal standard deviations.
+        """Predict posterior means and marginal standard deviations.
+
+        Call :meth:`predict_mean` when you need only the means; it skips the variance step.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Finite query designs matching the fitted input width.
+            Finite query designs with the fitted width.
         uncertainty_kind : {"response", "latent"}, optional
-            Response uncertainty includes fitted observation noise. The default
-            is the model's ``uncertainty_kind`` (response). Returned means and deviations
-            use original response units.
+            ``"response"`` includes the fitted observation noise; ``"latent"`` excludes it.
+            None uses the model's ``uncertainty_kind``.
         measure_index : int, sequence of int, or Boolean vector, optional
-            Zero-based output columns in requested order. None or an empty numeric
-            sequence selects all outputs. A Boolean vector selects true entries.
-            An all-false mask returns zero columns without covariance calculations.
+            Zero-based output columns, in the requested order. None or an empty sequence
+            selects all outputs. A Boolean vector selects its true entries; an all-false
+            mask returns zero columns.
 
         Returns
         -------
         Prediction
-            Mean and nonnegative standard-deviation matrices of shape
-            ``(n_samples, n_selected_measures)``.
+            Means and nonnegative standard deviations of shape
+            ``(n_samples, n_selected_measures)`` in response units.
 
         Raises
         ------
         RuntimeError
-            If the model has not been fitted.
+            If the model is not fitted.
         ValueError
-            If ``uncertainty_kind`` is invalid, the queries are not finite or have another
-            width, or ``measure_index`` is invalid. A posterior mean that overflows float64
-            raises the owned :class:`Prediction` message ``"prediction mean is not
-            finite: ..."``. The NumPy overflow warning is suppressed.
+            If ``uncertainty_kind``, the queries, or ``measure_index`` is invalid, or a
+            posterior mean overflows float64 (message ``"prediction mean is not finite:
+            ..."``).
         IndexError
             If ``measure_index`` names an unavailable output.
-
-        Notes
-        -----
-        For each selected output, the method computes the cross-covariance ``k(x)`` to
-        the training designs and uses that output's Cholesky factor to condition its
-        prior:
-
-        ``mean(x) = h(x) @ beta + k(x) @ w`` with the representer weights
-        ``w = (K + sigma**2 * I)^-1 (y - H @ beta)``, and
-        ``latent_variance(x) = k(x, x) - k(x) @ (K + sigma**2 * I)^-1 @ k(x)``.
-
-        With the lower Cholesky factor ``L`` of ``K + sigma**2 * I``, the subtracted
-        quadratic form equals ``v' v`` with ``v = L^-1 k(x)'``. The method computes ``v``
-        with one forward triangular solve, so the subtracted term is a sum of squares and
-        cannot be negative. A variance that rounding makes negative is clipped to 0.
-
-        Response variance adds ``sigma**2``. The method processes exact query blocks to
-        bound temporary matrices. Native kernels have the prior variance
-        ``signal_standard_deviation**2``; custom kernels supply their diagonal.
-
-        Posterior means and variances condition the probability model on training
-        observations while holding the profiled trend coefficients and the covariance
-        settings fixed. Returned deviations represent conditional model uncertainty. They
-        exclude variance from estimating those settings or selecting the trend and
-        covariance families. Marginal standard deviations describe each output separately
-        rather than joint correlations.
-        Cross-covariance relates query designs to training designs; the Cholesky factor
-        enables triangular linear solves.
-        A caller that reads only the means can call :meth:`predict_mean`, which skips the
-        variance step and returns the same means.
         """
         kind = self.uncertainty_kind if uncertainty_kind is None else uncertainty_kind
         kind = parse_choice(kind, ("response", "latent"), name="uncertainty_kind")
@@ -3172,63 +2915,45 @@ class GaussianProcessSurrogate:
         design_samples: FloatArray,
         measure_index: MeasureSelection = None,
     ) -> Prediction:
-        """Predict Gaussian process (GP) posterior means without standard deviations.
+        """Predict posterior means without standard deviations.
+
+        The means equal those of :meth:`predict` bit for bit. The method skips the variance
+        step, which costs about ``q * n**2`` operations for ``q`` queries and ``n`` training
+        rows, so the saving grows with ``n``. For example,
+        ``SurrogateMapping(performance_model=model.predict_mean)`` maps without variances.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Finite query designs matching the fitted input width.
+            Finite query designs with the fitted width.
         measure_index : int, sequence of int, or Boolean vector, optional
-            Output selection with the rules of :meth:`predict`.
+            Output selection, as in :meth:`predict`.
 
         Returns
         -------
         Prediction
             Means of shape ``(n_samples, n_selected_measures)`` in response units, with
-            ``standard_deviation=None`` (uncertainty unavailable) and
-            ``uncertainty_kind=None``. For a subclass that overrides :meth:`predict` but not
-            this method, the prediction of that override (see Notes), with its standard
-            deviations.
+            ``standard_deviation=None`` and ``uncertainty_kind=None``.
 
         Raises
         ------
         RuntimeError
-            If the model has not been fitted.
+            If the model is not fitted.
         ValueError
-            If the queries are not finite or have another width, or ``measure_index`` is
-            invalid. A posterior mean that overflows float64 raises the owned
-            :class:`Prediction` message ``"prediction mean is not finite: ..."``.
+            If the queries or ``measure_index`` is invalid, or a posterior mean overflows
+            float64, as in :meth:`predict`.
         IndexError
             If ``measure_index`` names an unavailable output.
 
         Notes
         -----
-        Behavior. The method returns the means of :meth:`predict` bit for bit, because it
-        evaluates the same mean expression on the same query blocks. It skips the variance
-        step: the triangular solve, the prior variance, and the square root.
+        A subclass that overrides :meth:`predict` defines its own means, which the
+        posterior formula does not know. If the subclass does not also override this
+        method, this method returns the prediction of that override, with its standard
+        deviations. Override this method too to keep the saving.
 
-        Subclasses. A subclass that overrides :meth:`predict` defines its own means, which
-        the posterior formula of this class does not know. If the subclass does not also
-        override this method, the method returns ``self.predict(design_samples)`` without a
-        selection and ``self.predict_selected(design_samples, measure_index)`` with one.
-        The mean-only routes therefore use the overridden prediction, without the saving.
-        Override this method to restore the saving.
-
-        Cost. For ``n`` training rows and ``q`` query rows, the mean of one output costs
-        about ``q * n * n_dimensions`` operations for the kernel and ``q * n`` for the
-        weighted sum. The skipped variance step costs about ``q * n**2`` operations.
-        The saving therefore grows with the training-row count.
-
-        Limits. The method does not evaluate the prior diagonal of a callable kernel, so it
-        does not check the symmetry of that kernel on the query designs. The training
-        covariance check of the fit still applies.
-
-        Use. Pool samplers, validation, plots, and the family selection read only the
-        means and call this method when the model provides it. The routes that read one
-        output pass its ``measure_index``, so the other outputs are not computed. A
-        :class:`designoptpy.core.mapping.SurrogateMapping` accepts a callable model, so
-        ``SurrogateMapping(performance_model=model.predict_mean)`` also skips the variance.
-        Its metadata then holds a prediction without standard deviations.
+        The method does not evaluate the prior diagonal of a callable kernel, so it does not
+        check the symmetry of that kernel on the queries.
         """
         cls = type(self)
         if (
@@ -3343,103 +3068,82 @@ class GaussianProcessSurrogate:
     def predict_latent(self, design_samples: FloatArray) -> Prediction:
         """Predict posterior means with latent standard deviations for all outputs.
 
-        The method returns ``predict(design_samples, uncertainty_kind="latent")``. Latent
-        deviations omit the modeled observation noise. Acquisition routes call this method because a
-        new evaluation reduces the latent uncertainty but not the observation noise.
-        A subclass that overrides ``predict`` without the ``uncertainty_kind`` keyword must
-        also override this method.
+        This is ``predict(design_samples, uncertainty_kind="latent")``. Acquisitions call
+        it. A subclass that overrides :meth:`predict` without the ``uncertainty_kind``
+        keyword must also override this method.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Query designs matching the fitted input width.
+            Finite query designs with the fitted width.
 
         Returns
         -------
         Prediction
-            Mean and latent standard-deviation matrices of shape ``(n_samples, n_measures)``
-            with ``uncertainty_kind="latent"``.
+            Means and latent standard deviations of shape ``(n_samples, n_measures)``.
 
         Raises
         ------
-        RuntimeError
-            If the model has not been fitted.
-        ValueError
-            If the queries are not finite or their width differs from the fitted width.
+        RuntimeError, ValueError
+            As in :meth:`predict`.
         """
         return self.predict(design_samples, uncertainty_kind="latent")
 
     def predict_latent_selected(
         self, design_samples: FloatArray, measure_index: MeasureSelection
     ) -> Prediction:
-        """Predict only the selected outputs with latent standard deviations.
+        """Predict the selected outputs with latent standard deviations.
 
-        The method returns
-        ``predict(design_samples, uncertainty_kind="latent", measure_index=measure_index)``.
-        Acquisition routes that score one output call this method, so the outputs that
-        they do not read need no cross-covariance and no Cholesky solve. Each output has
-        its own fit, so a selected column has the same values as the same column of
-        :meth:`predict_latent`.
-        A subclass that overrides ``predict`` without the ``uncertainty_kind`` and
-        ``measure_index`` keywords must also override this method.
+        This is ``predict(design_samples, uncertainty_kind="latent",
+        measure_index=measure_index)``. Acquisitions that score one output call it, so the
+        other outputs are not computed. A subclass that overrides :meth:`predict` without
+        both keywords must also override this method.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Query designs matching the fitted input width.
+            Finite query designs with the fitted width.
         measure_index : int, sequence of int, Boolean vector, or None
-            Output selection with the rules of :meth:`predict`.
+            Output selection, as in :meth:`predict`.
 
         Returns
         -------
         Prediction
-            Mean and latent standard-deviation matrices of shape
-            ``(n_samples, n_selected_measures)`` with ``uncertainty_kind="latent"``.
+            Means and latent standard deviations of shape
+            ``(n_samples, n_selected_measures)``.
 
         Raises
         ------
-        RuntimeError
-            If the model has not been fitted.
-        ValueError
-            If the queries or ``measure_index`` are invalid, as in :meth:`predict`.
-            A nonfinite posterior mean of a selected output raises as in :meth:`predict`;
-            the outputs that are not selected are not computed and cannot raise.
-        IndexError
-            If ``measure_index`` names an unavailable output.
+        RuntimeError, ValueError, IndexError
+            As in :meth:`predict`.
         """
         return self.predict(design_samples, uncertainty_kind="latent", measure_index=measure_index)
 
     def predict_selected(
         self, design_samples: FloatArray, measure_index: MeasureSelection
     ) -> Prediction:
-        """Predict only the selected outputs with the model's default uncertainty.
+        """Predict the selected outputs with the model's default uncertainty.
 
-        The method returns ``predict(design_samples, measure_index=measure_index)``.
-        ``predict_measures`` calls this method, so zero selected outputs need no
-        covariance calculation.
-        A subclass that overrides ``predict`` without the ``measure_index`` keyword must also
-        override this method.
+        This is ``predict(design_samples, measure_index=measure_index)``.
+        ``predict_measures`` calls it. A subclass that overrides :meth:`predict` without
+        the ``measure_index`` keyword must also override this method.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Query designs matching the fitted input width.
+            Finite query designs with the fitted width.
         measure_index : int, sequence of int, Boolean vector, or None
-            Output selection with the rules of :meth:`predict`.
+            Output selection, as in :meth:`predict`.
 
         Returns
         -------
         Prediction
-            Mean and standard-deviation matrices of shape ``(n_samples, n_selected_measures)``.
+            Means and standard deviations of shape ``(n_samples, n_selected_measures)``.
 
         Raises
         ------
-        RuntimeError
-            If the model has not been fitted.
-        ValueError
-            If the queries or ``measure_index`` are invalid, as in :meth:`predict`.
-        IndexError
-            If ``measure_index`` names an unavailable output.
+        RuntimeError, ValueError, IndexError
+            As in :meth:`predict`.
         """
         return self.predict(design_samples, measure_index=measure_index)
 

@@ -198,8 +198,7 @@ fn predictive_domain_and_callback_failures_never_select_silent_defaults() {
     );
 }
 
-/// Trusted ranges screen before prediction, keep inclusive endpoints, and use an empty query to learn all-skipped output width.
-/// A range without the model of its group is an input error, because a default row has no prediction to restrict.
+/// Trusted ranges screen before prediction, keep inclusive endpoints, and learn an all-skipped width from an empty query.
 #[test]
 fn trusted_ranges_skip_unsupported_predictions_and_retain_model_specific_masks() {
     let queries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -390,12 +389,6 @@ fn assert_input_error<T>(result: designopt_core::Result<T>, expected: &serde_jso
 }
 
 /// The measure index keeps the DesignOptPy prediction columns, also with a trusted range.
-///
-/// Each case of `G064-measure-index.json` predicts `designs @ W.T` with the model of the named group
-/// and selects its index: `[2, 0, 0]` gives `[[3, 1, 1], [7, 2, 2]]`, the range `x0 <= 1.5` gives `+inf` in
-/// every selected column of the second design, and the index `[3]` of a width-3 prediction is an input
-/// error at the response. Compare exactly (error cases: the message).
-/// Regression: the index is ignored, the columns leave their order, or an index outside the width passes.
 #[test]
 fn measure_index_matches_reference_vectors() {
     let file = reference_vectors("G064-measure-index.json");
@@ -445,11 +438,6 @@ fn measure_index_matches_reference_vectors() {
 }
 
 /// A trusted range or a measure index without the model of its group is an input error at the response.
-///
-/// Each case of `G327-range-or-index-without-model.json` sets one option and the default row of its group,
-/// without any model, and expects the DesignOptPy input error and message (exact). The model is not called,
-/// because there is none, and the samples are not read.
-/// Regression: a range or an index without its model is accepted and silently changes nothing.
 #[test]
 fn model_requirements_match_reference_vectors() {
     let file = reference_vectors("G327-range-or-index-without-model.json");

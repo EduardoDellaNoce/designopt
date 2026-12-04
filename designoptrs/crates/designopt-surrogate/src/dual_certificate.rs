@@ -1,17 +1,4 @@
-//! Convergence certificates for the sequential minimal optimization (SMO) solvers of the support-vector models.
-//!
-//! Support-vector regression, the two-class classifier, and the one-class classifier minimize a convex quadratic
-//! dual `f(a)` subject to box bounds `0 <= a_t <= U_t` and one equality `sum(s_t a_t) = c`, with signs `s_t = +1` or `-1`.
-//! Each solver moves two variables at a time, so each update keeps the equality in exact arithmetic.
-//! Rounded arithmetic leaves two errors: the recomputed gradient is not exact, and the stored variables do not meet
-//! the equality exactly. This module decides whether a stored point still proves that a feasible point near it solves
-//! the dual to the tolerance. That proof is the convergence certificate.
-//!
-//! Terms: the score of variable `t` is `v_t = -s_t df/da_t`. `I_up` holds the variables that can move along their sign,
-//! and `I_low` holds those that can move against it. The maximal violating pair gap is
-//! `max(v over I_up) - min(v over I_low)`. Moving `a_i` in `I_up` along `s_i` and `a_j` in `I_low` against `s_j` by `lambda`
-//! keeps the equality and changes `f` by `-lambda (v_i - v_j)` to first order. A gap of zero or less is therefore the
-//! Karush-Kuhn-Tucker (KKT) optimality condition, and the gap measures the distance from optimality.
+//! Convergence certificates of the sequential minimal optimization (SMO) solvers of the support-vector models.
 
 use ndarray::ArrayView2;
 
@@ -160,6 +147,7 @@ pub(crate) enum Verdict {
 
 /// Evidence of one certificate check.
 pub(crate) struct Certificate {
+    /// What the solver does next.
     pub verdict: Verdict,
     /// Signed equality residual `sum(s_t a_t) - c`, correctly rounded by [`exact_sum`].
     pub residual: f64,
@@ -168,6 +156,20 @@ pub(crate) struct Certificate {
 }
 
 /// Decide whether a stored dual point certifies convergence, and how the solver continues otherwise.
+///
+/// Support-vector regression, the two-class classifier, and the one-class classifier minimize a convex quadratic
+/// dual `f(a)` subject to box bounds `0 <= a_t <= U_t` and one equality `sum(s_t a_t) = c`, with signs `s_t = +1`
+/// or `-1`. Each solver moves two variables at a time, so each update keeps the equality in exact arithmetic.
+/// Rounded arithmetic leaves two errors: the recomputed gradient is not exact, and the stored variables do not
+/// meet the equality exactly. This function decides whether a stored point still proves that a feasible point
+/// near it solves the dual to the tolerance. That proof is the convergence certificate.
+///
+/// Terms: the score of variable `t` is `v_t = -s_t df/da_t`. `I_up` holds the variables that can move along their
+/// sign, and `I_low` holds those that can move against it. The maximal violating pair gap is
+/// `max(v over I_up) - min(v over I_low)`. Moving `a_i` in `I_up` along `s_i` and `a_j` in `I_low` against `s_j`
+/// by `lambda` keeps the equality and changes `f` by `-lambda (v_i - v_j)` to first order. A gap of zero or less
+/// is therefore the Karush-Kuhn-Tucker (KKT) optimality condition, and the gap measures the distance from
+/// optimality.
 ///
 /// Inputs: a point inside its box, finite scores from a recomputed gradient, and a positive tolerance.
 /// Output: the verdict, the signed equality residual, and the rounding allowance.

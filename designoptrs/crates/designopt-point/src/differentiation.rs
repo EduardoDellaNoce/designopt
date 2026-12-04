@@ -1,4 +1,26 @@
 //! Approximate bounded derivatives and share stable projected-gradient numerical operations.
+//!
+//! Numerical derivatives use three-point formulas (a stencil is the set of probe offsets and
+//! weights of one coordinate): central where room exists, or one-sided near a face (the side
+//! with more room, with `h` shortened to fit two probes). The step of coordinate `i` is
+//! `h = step_i * max(|x_i|, typical_x_i)` (relative step), or `step_i` (absolute step). Every
+//! probe stays inside the bounds, and fixed coordinates have zero derivatives. Each stencil is
+//! checked before any call: its probes must be finite, distinct, and close to their nominal
+//! offsets, or the call returns an error instead of using other weights.
+//!
+//! The step balances two errors. A central difference has `O(h^2)` truncation error and a forward
+//! difference has `O(h)`. Rounding error grows as `h` shrinks. A relative step near
+//! `cbrt(EPSILON)` ([`DEFAULT_GRADIENT_STEP`]) balances them for a central difference, and one
+//! near `sqrt(EPSILON)` ([`DEFAULT_FORWARD_GRADIENT_STEP`]) for a forward difference. Weighted
+//! differences are summed before the division by `h`, and second derivatives divide by `h` twice,
+//! so a narrow interval whose `h^2` underflows still works. Noise and rounding limit useful small
+//! steps; smoothness limits the truncation error.
+//!
+//! Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates build curvature from secant pairs: a step `s`
+//! and its gradient change `y`. Positive curvature `s^T y` keeps the matrix positive definite in
+//! exact arithmetic. The inverse update ([`bfgs_inverse_update`]) skips a pair without usable
+//! curvature. The direct update ([`damped_bfgs_hessian_update`]) mixes `y` with `B s` when
+//! `s^T y < 0.2 s^T B s` (Powell damping), so the model curvature stays positive.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +44,8 @@ pub trait Hessian {
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array2<f64>>;
 
     /// Return a Hessian with optional probes of the actual solver scalar under its objective budget.
-    /// The default preserves existing point-only analytic callbacks.
+    ///
+    /// The default implementation ignores `objective` and calls [`Hessian::evaluate`].
     fn evaluate_with_objective(
         &mut self,
         _objective: &mut dyn Objective,
@@ -33,9 +56,11 @@ pub trait Hessian {
 }
 
 /// Adapt a mutable `(scalar, point) -> Hessian` callback to native Newton and trust methods.
-/// Return a finite symmetric matrix with one row and column per coordinate.
-/// Callback probes use the solver's objective budget; the callback owns their domain and stencil.
-/// Direct point-only `evaluate` cannot supply that scalar and returns `InvalidInput`.
+///
+/// The callback returns a finite symmetric matrix with one row and column per coordinate. Its
+/// probes of the scalar use the objective budget of the solver; the callback owns their domain
+/// and stencil. The point-only [`Hessian::evaluate`] cannot supply the scalar and returns
+/// `InvalidInput`.
 pub struct ObjectiveHessian<F> {
     callback: F,
 }
@@ -51,7 +76,7 @@ impl<F> Hessian for ObjectiveHessian<F>
 where
     F: FnMut(&mut dyn Objective, ArrayView1<'_, f64>) -> Result<Array2<f64>>,
 {
-    /// Reject missing scalar context instead of supplying a fabricated model.
+    /// Return `InvalidInput`, because this adapter needs the solver scalar.
     fn evaluate(&mut self, _point: ArrayView1<'_, f64>) -> Result<Array2<f64>> {
         Err(DesignOptError::InvalidInput(
             "ObjectiveHessian requires evaluate_with_objective or a solver Hessian context".into(),
@@ -80,16 +105,15 @@ where
 
 /// Relative step balancing truncation and rounding in a three-point first derivative.
 ///
-/// The value is the cube root of the double-precision machine epsilon, `f64::EPSILON.cbrt()`.
-/// The literal is the correctly rounded cube root, the value that DesignOptPy also uses. The compiler
-/// cannot evaluate `cbrt` in a constant, so a test checks the literal against `cbrt`.
+/// The value is the correctly rounded cube root of the double-precision machine epsilon,
+/// `f64::EPSILON.cbrt()`. It is a literal because `cbrt` is not available in a constant.
 pub const DEFAULT_GRADIENT_STEP: f64 = 6.055454452393339e-6;
-/// Relative step balancing truncation and rounding in a three-point second derivative.
+/// Relative step balancing truncation and rounding in a central three-point second derivative.
 pub const DEFAULT_HESSIAN_STEP: f64 = 1e-4;
 /// Relative step balancing truncation and rounding in a two-point forward first derivative.
 ///
 /// The value is the square root of the double-precision machine epsilon. It is exactly 2^-26.
-/// Use it as the gradient step together with `FirstDerivativeStencil::Forward`.
+/// Use it as the gradient step together with [`FirstDerivativeStencil::Forward`].
 pub const DEFAULT_FORWARD_GRADIENT_STEP: f64 = 1.4901161193847656e-8;
 
 /// Select the difference formula of a numerical gradient or Jacobian.
@@ -98,7 +122,7 @@ pub const DEFAULT_FORWARD_GRADIENT_STEP: f64 = 1.4901161193847656e-8;
 /// Near a face it uses three one-sided probes, and then the known center value also enters the sum.
 /// `Forward` evaluates one probe per free coordinate and reuses the known center value.
 /// It uses x+h, or x-h when the upper face leaves less room than h. This form is a backward difference.
-/// Its truncation error is O(h), so it needs the smaller step `DEFAULT_FORWARD_GRADIENT_STEP`.
+/// Its truncation error is O(h), so it needs the smaller step [`DEFAULT_FORWARD_GRADIENT_STEP`].
 /// Even with that step, a forward derivative keeps a relative error near 1e-8. On a badly scaled
 /// problem, this error can prevent a stationarity test near 1e-6 from passing.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -152,9 +176,14 @@ impl From<f64> for CoordinateControl {
     }
 }
 impl CoordinateControl {
-    /// Expand a positive finite scalar/vector to exactly `size` coordinates.
+    /// Expand a positive finite scalar or vector to an owned vector of exactly `size` entries.
     ///
-    /// Return an owned vector, or InvalidInput for an empty dimension or invalid entries/width.
+    /// `name` labels the control in error messages.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `size` is zero, a vector has another width, or an entry is not positive
+    /// and finite.
     pub fn expand(&self, size: usize, name: &str) -> Result<Array1<f64>> {
         let values = match self {
             Self::Scalar(value) => Array1::from_elem(size, *value),
@@ -176,7 +205,12 @@ impl CoordinateControl {
         }
         Ok(values)
     }
-    /// Validate values before a design is known. Numerical boundaries also check vector width.
+    /// Check that every value is positive and finite, before the design dimension is known.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty vector or an entry that is not positive and finite. The vector
+    /// width is checked later by [`CoordinateControl::expand`].
     pub fn validate(&self, name: &str) -> Result<()> {
         let size = match self {
             Self::Scalar(_) => 1,
@@ -606,14 +640,23 @@ fn prepare_stencils(
 
 /// Approximate a scalar gradient with bounded nominal three-point differences.
 ///
-/// Inputs are a finite nonempty point, optional bounds, positive scalar/vector controls, and an optional known scalar.
-/// Return one finite derivative per coordinate. Fixed coordinates return zero.
-/// Preflight all probes before objective work. Sum differences, then divide by h.
-/// An omitted center value is evaluated only when a one-sided stencil near a face weights it,
-/// or when no coordinate has a probe. Central probes give the center zero weight, so the sum then
-/// uses the probe values directly. A supplied center value is always subtracted from each probe.
-/// The formula is exact for quadratics. Smoothness controls truncation error; callback noise limits useful small steps.
-/// The step is always relative. For absolute steps or general stencils, use `designopt_core::differentiate_stencil`.
+/// `point` is a finite nonempty design inside `bounds` (`None`: unbounded). `relative_step` and
+/// `typical_x` are positive finite controls, one scalar or one value per coordinate. The step is
+/// always relative; for absolute steps or general stencils, use
+/// `designopt_core::differentiate_stencil`. `value_at_point` is the known finite objective value
+/// at `point`. Without it, the center is evaluated only when a one-sided stencil near a face
+/// weights it, or when no coordinate has a probe; central probes give the center zero weight. A
+/// supplied center value is always subtracted from each probe. The output has one finite
+/// derivative per coordinate, zero for fixed coordinates. The formula is exact for quadratics.
+///
+/// # Errors
+///
+/// - `InvalidInput`: an empty or nonfinite `point`, a point outside `bounds` or of another
+///   dimension, an invalid control (see [`CoordinateControl::expand`]), or a nonfinite
+///   `value_at_point`.
+/// - `Numerical`: a step that cannot place distinct finite probes or that distorts a nominal
+///   offset, checked before any call, or a nonfinite derivative.
+/// - Every error of `objective`.
 pub fn finite_difference_gradient(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
@@ -687,10 +730,10 @@ fn center_is_weighted(point: &Array1<f64>, stencils: &[Stencil]) -> bool {
 
 /// Approximate a symmetric scalar Hessian, reusing known center and axial values.
 ///
-/// Inputs follow finite_difference_gradient. Return a finite square matrix with zero fixed-coordinate rows/columns.
-/// Sum weighted differences before dividing twice by h. Mixed entries divide by the smaller step first.
-/// This avoids forming h squared, so narrow representable intervals remain usable.
-/// The step is always relative. For absolute steps or general stencils, use `designopt_core::differentiate_stencil`.
+/// Inputs and errors follow [`finite_difference_gradient`]; a missing `value_at_point` is always
+/// evaluated. The output is a finite symmetric matrix with zero rows and columns for fixed
+/// coordinates. Mixed entries use four probes per coordinate pair and divide by the smaller step
+/// first, so `h` squared is never formed.
 pub fn finite_difference_hessian(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
@@ -726,9 +769,8 @@ pub fn finite_difference_hessian(
 
 /// Return a gradient and symmetric Hessian from one common second-order probe sweep.
 ///
-/// Inputs follow finite_difference_gradient. The returned gradient uses the supplied second-order step.
-/// No additional objective call is needed beyond the Hessian sweep. Both outputs must remain finite.
-/// The step is always relative. For absolute steps or general stencils, use `designopt_core::differentiate_stencil`.
+/// Inputs and errors follow [`finite_difference_hessian`]. The gradient comes from the axial
+/// probes of the Hessian sweep, so it uses the supplied second-order step and costs no extra call.
 pub fn finite_difference_gradient_and_hessian(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
@@ -807,10 +849,15 @@ pub(crate) fn projected_gradient(
     (projected, blocked)
 }
 
-/// Return the infinity norm of the feasible first-order gradient.
+/// Return the infinity norm of the projected gradient, a first-order stationarity measure.
 ///
-/// Inputs are matching finite point/gradient vectors and inclusive bounds. Return a nonnegative norm.
-/// Only an exactly active bound blocks a component. A narrow interior interval does not imply stationarity.
+/// A component is zeroed only when its descent direction is blocked by an exactly active bound.
+/// A narrow interior interval therefore does not imply stationarity. The output is nonnegative.
+///
+/// # Errors
+///
+/// `InvalidInput` for an empty or nonfinite `point`, a point outside `bounds`, or a `gradient`
+/// that is not finite or has another length.
 pub fn projected_gradient_norm(
     point: ArrayView1<'_, f64>,
     gradient: ArrayView1<'_, f64>,
@@ -830,7 +877,8 @@ pub fn projected_gradient_norm(
 
 /// Name why an inverse BFGS update kept the input matrix.
 ///
-/// The update checks the reasons in the order of the variants. DesignOptPy uses the same names.
+/// The update checks, in order: no change, a nonfinite curvature, the curvature guard, and then
+/// nonfinite update arithmetic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BfgsSkipReason {
@@ -889,12 +937,10 @@ pub struct BfgsInverseUpdateRecord {
 
 /// Update a finite symmetric inverse Hessian when a secant pair has usable positive curvature.
 ///
-/// Supply a square matrix and equally sized finite displacement `step` and gradient change.
-/// Return an owned matrix and whether the update passed the relative curvature and arithmetic guards.
-/// Invalid dimensions or controls return `InvalidInput`. A rejected update returns an unchanged copy.
-/// BFGS means Broyden-Fletcher-Goldfarb-Shanno. Its inverse secant condition is `H_new*y = step`.
-/// Positive secant curvature preserves positive definiteness in exact arithmetic.
-/// [`bfgs_inverse_update_with_record`] returns the same matrix and flag with the skip reason.
+/// The updated matrix satisfies the inverse secant condition `H_new y = step`. The output is the
+/// owned next matrix and `true` when the update was applied; a skipped update returns an
+/// unchanged copy. [`bfgs_inverse_update_with_record`] states the inputs, the skip rules, and the
+/// errors, and also returns the skip reason.
 pub fn bfgs_inverse_update(
     inverse: &Array2<f64>,
     step: ArrayView1<'_, f64>,
@@ -925,15 +971,16 @@ pub fn bfgs_inverse_update(
 /// nonfinite entries. Checks 1 to 3 run no update arithmetic, so their terms are `None`, which means
 /// unavailable, not zero.
 ///
-/// Errors: `InvalidInput` for an empty or mismatched dimension, a nonfinite input entry, an invalid
-/// tolerance, or a matrix that is not symmetric within `1e-12 + 1e-8 * max(|H_ij|, |H_ji|)`.
-///
 /// Tradeoff: `include_terms = true` stores three `n x n` matrices and costs `O(n^2)` extra work.
 ///
-/// Limits: `f64::MIN_POSITIVE` is a native guard. A positive subnormal curvature is `Curvature` here;
-/// DesignOptPy can report it as `nonfinite` after its update arithmetic overflows. An overflowing
-/// curvature is `Nonfinite` in both implementations, before the curvature test: the overflow is an
-/// arithmetic failure, not a curvature verdict. DesignOptPy has the same function name and record fields.
+/// The `f64::MIN_POSITIVE` guard makes a positive subnormal curvature a `Curvature` skip. An
+/// overflowing curvature is `Nonfinite`, before the curvature test, because the overflow is an
+/// arithmetic failure, not a curvature verdict.
+///
+/// # Errors
+///
+/// `InvalidInput` for an empty or mismatched dimension, a nonfinite input entry, an invalid
+/// tolerance, or a matrix that is not symmetric within `1e-12 + 1e-8 * max(|H_ij|, |H_ji|)`.
 pub fn bfgs_inverse_update_with_record(
     inverse: &Array2<f64>,
     step: ArrayView1<'_, f64>,
@@ -1048,11 +1095,16 @@ pub struct BfgsUpdateRecord {
 
 /// Update a symmetric Hessian using Powell damping when secant curvature is weak or negative.
 ///
-/// Supply a finite square matrix and matching finite step/gradient-change vectors.
-/// Return an owned matrix and diagnostic record. Zero steps or nonpositive model curvature are skipped.
-/// If s^T*y < 0.2*s^T*B*s, mix y with B*s so the new curvature is 0.2*s^T*B*s.
-/// Positive model curvature preserves positive definiteness in exact arithmetic.
-/// Nonfinite update arithmetic returns Numerical instead of claiming an ordinary skipped update.
+/// `hessian` (`B`) is a finite symmetric square matrix; `step` (`s`) and `change` (`y`) are finite
+/// vectors of the same size. If `s^T y < 0.2 s^T B s`, the update mixes `y` with `B s` so the new
+/// curvature is `0.2 s^T B s`. The output is the owned next matrix and its record. A zero step or a
+/// nonpositive model curvature `s^T B s` skips the update and returns an unchanged copy.
+///
+/// # Errors
+///
+/// - `InvalidInput` for an empty or mismatched dimension, a nonfinite entry, or a matrix that is
+///   not symmetric within `1e-8 * max(|B|)`.
+/// - `Numerical` when the updated matrix is not finite. This is an arithmetic failure, not a skip.
 pub fn damped_bfgs_hessian_update(
     hessian: &Array2<f64>,
     step: ArrayView1<'_, f64>,
@@ -1130,10 +1182,15 @@ pub fn damped_bfgs_hessian_update(
 
 /// Classify a displacement using ten floating-point spacings of each reference coordinate.
 ///
-/// Supply a finite step and finite reference rows with one column per step coordinate.
-/// Return (negligible, Euclidean step norm, per-coordinate tolerances).
-/// Empty reference rows use the spacing at zero. Every coordinate must satisfy its own tolerance.
-/// A large coordinate therefore cannot hide meaningful motion in a small coordinate.
+/// The tolerance of coordinate `i` is ten spacings at the largest `|reference[.., i]|`; an empty
+/// reference uses the spacing at zero. The step is negligible when every coordinate meets its own
+/// tolerance, so a large coordinate cannot hide meaningful motion in a small coordinate. The output
+/// is `(negligible, Euclidean step norm, per-coordinate tolerances)`.
+///
+/// # Errors
+///
+/// `InvalidInput` when `reference` has another column count than `step` has entries, or when an
+/// entry is not finite.
 pub fn is_negligible_step(
     step: ArrayView1<'_, f64>,
     reference: ArrayView2<'_, f64>,
@@ -2138,11 +2195,18 @@ pub(crate) fn normalize_direction(direction: &mut Array1<f64>) {
 
 /// Evaluate one finite vector response at one finite design. Responses keep a constant width.
 pub trait VectorFunction {
-    /// Return the response. Empty vectors are valid for general numerical differentiation.
+    /// Return the response. An empty vector is valid for general numerical differentiation.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>>;
 
     /// Evaluate response rows for a complete finite design matrix.
-    /// The default invokes one callback per row. Counted adapters can preflight the complete batch.
+    ///
+    /// The default implementation calls [`VectorFunction::evaluate`] once per row. An
+    /// implementation can check or evaluate the complete batch at once.
+    ///
+    /// # Errors
+    ///
+    /// The default returns `Evaluation` when a response is not finite or changes width, and
+    /// passes through the errors of `evaluate`.
     fn evaluate_batch(&mut self, points: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         let mut rows = Vec::with_capacity(points.nrows());
         let mut width = None;
@@ -2176,12 +2240,15 @@ where
 
 /// Approximate a vector Jacobian with bounded nominal three-point differences.
 ///
-/// Inputs follow finite_difference_gradient. A known center response avoids its callback.
-/// An omitted center response is evaluated only when a one-sided stencil weights it, or when no
-/// coordinate has a probe. The response width then comes from the center or from the probe rows.
-/// Return one response per row and one variable per column. Responses must remain finite and keep their width.
-/// Preflight all stencils, sum differences, then divide by h. Fixed coordinates produce zero columns.
-/// The step is always relative. For absolute steps or general stencils, use `designopt_core::differentiate_stencil`.
+/// Inputs follow [`finite_difference_gradient`]; `value_at_point` is the known response at
+/// `point`, and the center rule is the same. Without a known center, the response width comes
+/// from the probe rows. The output has one row per response and one column per design variable,
+/// with zero columns for fixed coordinates.
+///
+/// # Errors
+///
+/// The errors of [`finite_difference_gradient`], except that a nonfinite `value_at_point` is an
+/// `Evaluation` error, and `Evaluation` when a response is not finite or changes width.
 pub fn finite_difference_jacobian(
     function: &mut dyn VectorFunction,
     point: ArrayView1<'_, f64>,

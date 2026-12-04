@@ -21,9 +21,7 @@ fn disk(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     )
 }
 
-/// Check the final processing times of one run against its run time and its iteration times.
-/// Inputs: the final processing times, the policy of the run, the run time, and the sum of the iteration totals.
-/// The final leanness time is a measured, finite duration within the final processing exactly when leanness ran.
+/// Check that final processing times fit the run, and that a final leanness time exists exactly when leanness ran.
 fn assert_finalization(
     timings: &FinalizationTimings,
     leanness: LeannessPolicy,
@@ -47,9 +45,6 @@ fn assert_finalization(
 }
 
 /// Box and component runs time their final processing and their final leanness apart from the iterations.
-///
-/// The disk fixture runs 2 + 2 iterations of 20 samples with final leanness (`Always`) and without it (`Never`).
-/// Regression: final leanness time hides inside an untimed tail of the run.
 #[test]
 fn finalization_timings_separate_final_leanness() -> Result<()> {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;

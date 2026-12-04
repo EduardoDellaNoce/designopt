@@ -47,7 +47,9 @@ acceptance, so a measured count can differ from its expectation.
 :func:`~designoptpy.sso.sample_individual_feasible` draws batches of ``number_samples``
 component proposals, so its count exceeds the expectation (1600 against about 1155 with the
 default seed). :func:`~designoptpy.sso.sample_all_feasible` sizes each batch by the missing
-designs, so its count varies around the expectation (1164 against about 1273).
+designs, so its count varies around the expectation (1164 against about 1273). With the default
+seed, the joint sampler still makes 3492 membership tests against 1600 of the individual
+sampler.
 
 What a run prints, saves, and shows. A call of :func:`run`, and also direct execution, prints
 the regions, the measured counts of each sampler, and the expected counts. It records the
@@ -127,34 +129,12 @@ def disk_score(samples: FloatArray, center: FloatArray, radius: float) -> FloatA
 
 
 def lower_interval_score(samples: FloatArray) -> FloatArray:
-    """Return the score ``x - 0.4`` of the interval ``[0, 0.4]`` of component 1.
-
-    Parameters
-    ----------
-    samples : FloatArray
-        Points of shape ``(n, 1)``.
-
-    Returns
-    -------
-    FloatArray
-        Scores of shape ``(n,)``. A score at or below zero marks a point at or below 0.4.
-    """
+    """Return the score ``x - 0.4`` of ``(n, 1)`` points: at or below zero inside ``[0, 0.4]``."""
     return samples[:, 0] - 0.4
 
 
 def upper_interval_score(samples: FloatArray) -> FloatArray:
-    """Return the score ``0.5 - x`` of the interval ``[0.5, 1]`` of component 2.
-
-    Parameters
-    ----------
-    samples : FloatArray
-        Points of shape ``(n, 1)``.
-
-    Returns
-    -------
-    FloatArray
-        Scores of shape ``(n,)``. A score at or below zero marks a point at or above 0.5.
-    """
+    """Return the score ``0.5 - x`` of ``(n, 1)`` points: at or below zero inside ``[0.5, 1]``."""
     return 0.5 - samples[:, 0]
 
 
@@ -248,7 +228,7 @@ def compare_product_samplers(
     rng : numpy.random.Generator, int, or None, default=4
         Source of the shared stream, converted once with ``numpy.random.default_rng``. The
         joint sampler continues the stream after the individual sampler. A supplied Generator
-        advances. NumPy's global random state stays unchanged.
+        advances, but not on invalid input. NumPy's global random state stays unchanged.
 
     Returns
     -------
@@ -262,12 +242,6 @@ def compare_product_samplers(
         If ``number_samples`` is not an integer.
     ValueError
         If ``number_samples`` is below 4.
-
-    Notes
-    -----
-    Each sampler counts one unit of ``attempted_count`` for each component membership test.
-    The check runs before the first draw, so a supplied generator does not advance on invalid
-    input.
     """
     count = validate_integer(number_samples, "number_samples", minimum=4)
     generator = np.random.default_rng(rng)
@@ -315,21 +289,7 @@ def compare_product_samplers(
 def _print_expectations(comparison: ProductSamplingComparison) -> None:
     """Print the expected counts of both samplers and the joint acceptance probability.
 
-    Parameters
-    ----------
-    comparison : ProductSamplingComparison
-        Result of :func:`compare_product_samplers`.
-
-    Returns
-    -------
-    None
-        No return value. The function prints to standard output with ``flush=True``.
-
-    Notes
-    -----
-    Component ``i`` needs about ``N / p_i`` proposals to accept ``N`` of them, so the
-    individual sampler needs about ``N * sum(1 / p_i)``. The joint sampler needs about
-    ``N / prod(p_i)`` complete designs, and each one costs one test per component.
+    The module docstring derives the expectations.
     """
     count = comparison.individual.samples.shape[0]
     probabilities = comparison.acceptance_probabilities
@@ -355,11 +315,11 @@ def _print_expectations(comparison: ProductSamplingComparison) -> None:
 def draw_comparison(comparison: ProductSamplingComparison) -> Figure:
     """Draw both samples over component 0 and over the product of components 1 and 2.
 
-    The left panel draws the disk boundary of component 0 and both samples on ``x1`` and
+    The left panel draws the exact disk boundary of component 0 and both samples on ``x1`` and
     ``x2``. The right panel draws the box ``[0, 0.4] x [0.5, 1]`` of components 1 and 2 as a
-    dashed outline and both samples on ``x3`` and ``x4``. The individual sample uses blue dots,
-    the joint sample purple open circles. Samples are neither good nor bad designs, so they use
-    item colors. One legend above the panels names each item once.
+    dashed outline and both samples on ``x3`` and ``x4``. Both panels have equal axis scales on
+    ``[0, 1]^2``. The individual sample uses blue dots, the joint sample purple open circles.
+    One legend above the panels names each item once.
 
     Parameters
     ----------
@@ -369,15 +329,13 @@ def draw_comparison(comparison: ProductSamplingComparison) -> Figure:
     Returns
     -------
     Figure
-        Pyplot figure with two panels. Pyplot keeps the figure until
-        ``matplotlib.pyplot.close(figure)``.
+        Pyplot figure with two panels, drawn with ``figure_style()``. Pyplot keeps the figure
+        until ``matplotlib.pyplot.close(figure)``. A figure that fails to draw is closed before
+        the error propagates.
 
     Notes
     -----
-    The function draws inside ``matplotlib.pyplot.rc_context(figure_style())``. Both panels
-    have equal axis scales on ``[0, 1]^2``, so the disk looks round. The disk is the exact
-    circle, not a grid classification. A figure that fails to draw is closed before the error
-    propagates.
+    Samples are neither good nor bad designs, so they use item colors.
     """
     import matplotlib.pyplot as plt
 
@@ -458,8 +416,9 @@ def run(
 ) -> ProductSamplingComparison:
     """Compare the two product samplers, print their counts, and draw one figure.
 
-    The function calls :func:`compare_product_samplers`, prints the expected counts and the
-    joint acceptance probability, and draws the figure of :func:`draw_comparison`.
+    The function checks every input before it creates the run folder. It calls
+    :func:`compare_product_samplers`, prints the expected counts and the joint acceptance
+    probability, and draws the figure of :func:`draw_comparison`.
 
     Parameters
     ----------
@@ -471,16 +430,18 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/product_sampling_comparison/<timestamp>`` run
         folder. A relative path starts at the current folder. The run folder receives
-        ``Console Output.txt``, a copy of the console output of the call, and the Portable
-        Network Graphics (PNG) file ``product_sampling_comparison.png``. None writes no file.
+        ``Console Output.txt``, a copy of the console output of the call, and
+        ``product_sampling_comparison.png``. None writes no file.
     show_figures : bool, default=True
-        Show the figure after the run folder closes. Without ``keep_figures``, the call waits
-        until the user closes the window, and then it closes the figure.
+        Show the figure after the run folder closes, because the open run folder copies the
+        console output of the whole process. Without ``keep_figures``, the call waits until the
+        user closes the window, and then it closes the figure.
     keep_figures : bool, default=False
         Keep the figure open as a pyplot figure after the call. With ``show_figures``, the
         window opens without waiting. Without ``show_figures``, nothing is displayed until the
         caller calls ``matplotlib.pyplot.show()``. With ``results_folder=None`` and both
-        options False, the call draws no figure.
+        options False, the call draws no figure. A figure that fails to draw or save is closed
+        before the error propagates.
 
     Returns
     -------
@@ -495,19 +456,7 @@ def run(
     ValueError
         If ``number_samples`` is below 4, or ``numpy.random.default_rng`` rejects the value of
         ``rng``.
-
-    Notes
-    -----
-    Every input check runs before the run folder is created. The default run prints, for
-    example (DesignOptPy, seed 4; the seconds vary)::
-
-        sample_individual_feasible: 1600 component proposals, 1600 membership tests, 8 batches, 0.01 s
-        sample_all_feasible: 1164 complete-design proposals, 3492 membership tests, 39 batches, 0.01 s
-
-    The figure is shown only after the run folder closes, because the open run folder copies
-    the console output of the whole process. A figure that fails to draw or save is closed
-    before the error propagates.
-    """  # noqa: E501
+    """
     validate_integer(number_samples, "number_samples", minimum=4)
     generator = np.random.default_rng(rng)
     figures: list[Figure] = []

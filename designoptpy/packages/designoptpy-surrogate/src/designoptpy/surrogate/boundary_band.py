@@ -1,25 +1,36 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Select the training designs that lie near a requirement limit for a boundary-band refit.
+"""Select the training designs near a requirement limit for a boundary-band refit.
 
-Behavior: :func:`select_boundary_band` receives the requirement deficits of evaluated
-training designs. A deficit is the signed, normalized requirement margin of
-``designoptpy.core.evaluation.measure_to_deficit``; a deficit at or below zero satisfies the
-requirement. The function selects every design whose absolute deficit is at most a band.
-When fewer than a minimum number of designs lie in the band, it widens the selection to the
-designs nearest to a limit. It returns the selection as a :class:`BoundaryBandSelection`
-record, so a caller can inspect which designs a refit uses and why.
+A deficit is the signed, normalized requirement margin of
+``designoptpy.core.evaluation.measure_to_deficit``. A deficit at or below zero satisfies the
+requirement. For the requirement ``L <= y <= U`` with the normalization factor ``s`` and unit
+weights, the deficit is ``max((L - y) / s, (y - U) / s)``. Inside the limits, its absolute
+value is ``min(|y - L|, |y - U|) / s``: the normalized distance from the nearest limit.
+Outside the limits, it is the normalized violation.
 
-Theory: a surrogate fitted by least squares gives every training design the same weight,
-also the designs far from every limit. A predicted label depends only on the predicted
-boundaries, where the prediction crosses a limit. A model that cannot follow the response
-everywhere can still place its predicted boundaries correctly, but a fit to all designs
-trades boundary accuracy for small residuals far from the limits. A refit on the designs
-near a limit is a weighted least-squares fit with weight one inside the band and zero
-outside it. This is called a *local fit*: it spends the model's shape on the region that
-decides the labels. The minimum count keeps the refit well determined: with too few designs
-a least-squares fit can pass through every design, and its shape between them is arbitrary.
+The absolute deficit of a design is the absolute value of its largest deficit. A design is
+good exactly when its largest deficit is at most zero. The absolute deficit is therefore the
+normalized distance of the design from a label change in its worst-case requirement. For one
+requirement column, it is ``|deficit|``. A signed infinite deficit marks a rejected design or a
+design without an active requirement. It has no distance from a limit, so it is an input error.
+
+The boundary band holds the designs whose absolute deficit is at most a band width. Why a
+refit on them helps: a least-squares fit gives every training design the same weight, also the
+designs far from every limit. A predicted label depends only on the predicted boundaries, where
+the prediction crosses a limit. A model that cannot follow the response everywhere can still
+place its boundaries correctly, but a fit to all designs trades boundary accuracy for small
+residuals far from the limits. A refit on the band is a weighted least-squares fit with weight
+one inside the band and zero outside it. This is called a *local fit*: it spends the shape of
+the model on the region that decides the labels. A wide band admits far designs again.
+
+Too few designs in the band make the refit poorly determined: a least-squares fit can then pass
+through every design, and its shape between them is arbitrary. The selection is therefore
+widened to a minimum count of the designs nearest to a limit.
+
+Every operation of the selection (absolute value, row maximum, stable sort, and maximum) is
+exact in floating point, so the selection has no rounding error.
 """
 
 from __future__ import annotations
@@ -37,32 +48,32 @@ __all__ = ["BoundaryBandSelection", "select_boundary_band"]
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class BoundaryBandSelection(ImmutableArrayRecord):
-    """Record which training designs a boundary-band refit selects, and why.
+    """Training designs that a boundary-band refit selects, and why.
 
     :func:`select_boundary_band` returns this record. Arrays have one entry per training
     design, in the row order of the deficits.
 
-    Parameters
+    Attributes
     ----------
     band : float
-        Requested band: the largest absolute deficit of a design inside the band. Finite and
+        Requested band width: the largest absolute deficit inside the band. Finite and
         positive.
     minimum_count : int
-        Requested smallest number of selected designs. Positive.
+        Requested smallest number of selected designs, at least 1.
     absolute_deficit : ndarray of shape (n_samples,)
-        Absolute value of the largest deficit of each design, in ``[0, +inf)``. For one
-        requirement column it is ``|deficit|``.
+        Absolute deficit of each design, in ``[0, +inf)`` (see the module docstring).
     is_selected : ndarray of bool, shape (n_samples,)
         True for each design that the refit uses.
     design_count : int
-        Number of True entries of ``is_selected``, in ``[0, n_samples]``.
+        Number of selected designs, in ``[0, n_samples]``.
     largest_deficit : float or None
-        Largest absolute deficit among the selected designs. It exceeds ``band`` only when
-        the selection is widened. None when no design is selected, which happens only for
-        zero designs.
+        Largest absolute deficit among the selected designs. It exceeds ``band`` only when the
+        selection is widened. None when no design is selected, which happens only for zero
+        designs.
     is_widened : bool
-        True when fewer than ``minimum_count`` designs lie in the band, so the selection
-        holds the ``min(minimum_count, n_samples)`` designs nearest to a limit instead.
+        True when fewer than ``minimum_count`` designs lie in the band. The selection then
+        holds the ``min(minimum_count, n_samples)`` designs nearest to a limit. Zero designs
+        give True.
     """
 
     band: float
@@ -82,70 +93,37 @@ def select_boundary_band(
 ) -> BoundaryBandSelection:
     """Select the designs whose absolute deficit lies in a band, widened to a minimum count.
 
-    The function computes the absolute deficit of each design: the absolute value of the
-    largest deficit of its row. It selects every design with an absolute deficit at most
-    ``band`` (an inclusive band). When fewer than ``minimum_count`` designs lie in the band,
-    it widens the selection: it sorts the absolute deficits in ascending order with a stable
-    sort, so equal values keep their row order, and selects the first
-    ``min(minimum_count, n_samples)`` designs of that order. With fewer designs than
-    ``minimum_count``, every design is selected.
+    The function selects every design with an absolute deficit at most ``band`` (an inclusive
+    band). When fewer than ``minimum_count`` designs lie in the band, it sorts the absolute
+    deficits with a stable sort, so equal values keep their row order. It then selects the
+    first ``min(minimum_count, n_samples)`` designs of that order, which include the band.
 
     Parameters
     ----------
     deficits : array_like of shape (n_samples,) or (n_samples, n_requirements)
-        Finite real deficits of the evaluated training designs, one row per design. A
-        one-dimensional input is one requirement column. Pass the deficits of the finite
-        training rows of the model, for example from ``measure_to_deficit``.
+        Finite real deficits of the finite training rows of the model, one row per design,
+        for example from ``measure_to_deficit``. A vector is one requirement column. Zero
+        rows are valid.
     band : float, default=0.1
-        Largest absolute deficit of a design inside the band. Finite and positive.
+        Largest absolute deficit inside the band. Finite and positive.
     minimum_count : int, default=20
-        Smallest number of selected designs. A positive integer.
+        Smallest number of selected designs, at least 1. The default suits a quadratic in
+        three variables: its 10 coefficients get twice as many designs.
 
     Returns
     -------
     BoundaryBandSelection
-        The band, the minimum count, the absolute deficits, the selection mask, the number
-        of selected designs, the largest selected absolute deficit (None without a selected
-        design), and whether the selection was widened.
+        The selection and its inputs.
 
     Raises
     ------
     TypeError
         If ``band`` is a Boolean or not a real number, or if ``minimum_count`` is not an
-        integer (``validate_integer``).
+        integer.
     ValueError
-        If ``band`` is not finite or not positive, if ``minimum_count`` is below one, if
-        ``deficits`` is not a real array of rank one or two, if it has zero requirement
-        columns, or if it holds NaN or an infinite value. The controls are checked first.
-
-    Notes
-    -----
-    Absolute deficit. For the requirement ``L <= y <= U`` with the normalization factor
-    ``s``, the deficit is ``max((L - y) / s, (y - U) / s)``, so its absolute value is
-    ``min(|y - L|, |y - U|) / s`` inside the limits: the distance from the nearest limit,
-    divided by the normalization factor. Outside the limits it is the normalized violation.
-
-    Several requirements. A design is good exactly when its largest deficit is at most
-    zero. The absolute value of the largest deficit is therefore the normalized distance of
-    the design from its predicted label change in the worst-case requirement. This rule
-    gives ``|deficit|`` for one column.
-
-    Finite input. A signed infinite deficit marks a rejected design or a design without an
-    active requirement. It has no distance from a limit, so it is an input error, not a
-    ranked value.
-
-    Zero designs. Shape ``(0, m)`` with ``m >= 1`` is valid. The result has an empty mask,
-    ``design_count = 0``, ``largest_deficit = None``, and ``is_widened = True``, because
-    zero designs are fewer than the minimum.
-
-    Theory: a least-squares refit on the selected designs is a weighted fit with weight one
-    inside the band and zero outside it, a *local fit*. It moves the predicted boundaries
-    toward the true limits when the model class cannot follow the response far from them.
-    A wide band admits far designs again. The minimum count keeps the refit well
-    determined: a quadratic in three variables has 10 coefficients, so 20 designs give
-    twice as many observations as coefficients. Every operation of the selection (absolute
-    value, row maximum, stable sort, and maximum) is exact in floating point, so the
-    outputs are exact functions of the inputs.
+        If ``band`` is not finite or not positive, or ``minimum_count`` is below 1. If
+        ``deficits`` is not a real array of rank 1 or 2, has zero requirement columns, or
+        holds NaN or an infinite value. The controls are checked first.
 
     Examples
     --------

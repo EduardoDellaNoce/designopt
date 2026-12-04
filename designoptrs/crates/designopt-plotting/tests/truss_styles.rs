@@ -22,8 +22,7 @@ fn fixture_displacement() -> Array2<f64> {
     array![[0.0, 0.0], [0.0, 0.2], [0.0, 0.5]]
 }
 
-/// Borrow the fixture: members `[0,1]` and `[1,2]`, unequal areas 1 and 2, the displacement, and
-/// no responses.
+/// Borrow the two-member fixture with unequal areas 1 and 2, the displacement, and no responses.
 fn fixture<'a>(nodes: &'a Array2<f64>, displacement: &'a Array2<f64>) -> TrussData<'a> {
     TrussData {
         node_positions: nodes.view(),
@@ -34,8 +33,7 @@ fn fixture<'a>(nodes: &'a Array2<f64>, displacement: &'a Array2<f64>) -> TrussDa
     }
 }
 
-/// Parse the complete SVG document and return the attributes of every element called `name`.
-/// Malformed XML fails the test.
+/// Parse the SVG document and return the attributes of every `name` element.
 fn elements(plot: &SvgPlot, name: &str) -> Vec<BTreeMap<String, String>> {
     let mut reader = quick_xml::Reader::from_str(&plot.svg);
     let mut found = Vec::new();
@@ -72,17 +70,7 @@ fn has(element: &BTreeMap<String, String>, expected: &[(&str, &str)]) -> bool {
         .all(|(key, value)| element.get(*key).is_some_and(|found| found == value))
 }
 
-/// A layer field wins over the shared field, which wins over the layer default, on 2D axes and
-/// in a 3D scene.
-///
-/// Fixture: the two-member truss with a displacement and unequal areas. The shared color is
-/// `#112233`; the undeformed layer sets `#223344` and a dotted pattern; the deformed layer sets
-/// a 5-pixel width. The undeformed reference must be `#223344` and dotted ("1.5 3"), at the
-/// default reference width of 1.2 pixels. The deformed members must be `#112233` at 5 pixels
-/// ("5.00" on 2D axes, "5" in the scene). The default blue `#4477aa` must not appear, and the
-/// "smallest area" key must be absent, because the explicit width replaces the area widths.
-/// Regression: a layer option that does not override the shared option, a shared option that
-/// does not reach both layers, or area keys that describe widths no longer drawn.
+/// A layer style field wins over the shared field, which wins over the default, in 2D and 3D.
 #[test]
 fn layer_styles_override_shared_and_default_styles() {
     let (nodes, displacement) = (fixture_nodes(), fixture_displacement());
@@ -139,18 +127,12 @@ fn layer_styles_override_shared_and_default_styles() {
                 .all(|path| path.get("stroke").is_none_or(|color| color != "#4477aa")),
             "a default blue line remains"
         );
+        // The explicit width replaces the area widths, so no area key may remain.
         assert!(!plot.svg.contains("smallest area"));
     }
 }
 
-/// `bar_number_options` sets the font size, the color, and the chip of the member numbers, on 2D
-/// axes and in a 3D scene.
-///
-/// Fixture: the two-member truss with member numbers at 16 pixels in `#223344` without a chip.
-/// Exactly two `<text>` elements must carry both `font-size="16"` and `fill="#223344"` (3D axis
-/// names also use `font-size="16"`, so both attributes are checked on one element). These texts
-/// must have no halo (`stroke`), and no chip `<rect>` with `fill-opacity="0.92"` may appear.
-/// Regression: label styles ignored in 2D or in 3D scenes.
+/// `bar_number_options` sets the font size, color, and chip of member numbers in 2D and 3D.
 #[test]
 fn bar_number_style_sets_size_color_and_chip() {
     let (nodes, displacement) = (fixture_nodes(), fixture_displacement());
@@ -173,6 +155,7 @@ fn bar_number_style_sets_size_color_and_chip() {
         .unwrap();
         let numbers: Vec<_> = elements(&plot, "text")
             .into_iter()
+            // 3D axis names also use size 16, so both attributes are checked on one element.
             .filter(|text| has(text, &[("font-size", "16"), ("fill", "#223344")]))
             .collect();
         assert_eq!(numbers.len(), 2);
@@ -185,12 +168,7 @@ fn bar_number_style_sets_size_color_and_chip() {
     }
 }
 
-/// Style widths outside (0,32] and member-number font sizes outside (0,64] are input errors.
-///
-/// Fixture: the two-member truss. Each line width 0, 33, and NaN is tried in each of the three
-/// line styles; each font size 0, 64.5, and NaN is tried in `bar_number_options`. Every case must
-/// return `InvalidInput` with the documented message.
-/// Regression: invalid SVG attributes.
+/// Style widths outside (0, 32] and member-number font sizes outside (0, 64] are input errors.
 #[test]
 fn invalid_truss_styles_are_input_errors() {
     let (nodes, displacement) = (fixture_nodes(), fixture_displacement());
@@ -239,11 +217,7 @@ fn invalid_truss_styles_are_input_errors() {
     }
 }
 
-/// The three stroke pattern names read back to their patterns, and other spellings are rejected.
-///
-/// Fixture: `"solid"`, `"dashed"`, and `"dotted"`, `"Solid"` in another letter case, and the near
-/// misses `"--"` and `""`. Regression: a name that does not round-trip through `as_str` and
-/// `from_name`, or an alias that the shared interface names do not allow.
+/// The three stroke pattern names round-trip, and other spellings are rejected.
 #[test]
 fn line_pattern_names_round_trip() {
     for (name, pattern) in [

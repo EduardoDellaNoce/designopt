@@ -1,4 +1,30 @@
 //! Minimize finite box-bounded scalars with mirrored Nelder-Mead geometric simplex updates.
+//!
+//! The method keeps a geometric simplex, a set of `n + 1` vertices for `n` free
+//! coordinates. (It is unrelated to the simplex method of linear programming.) Each free coordinate
+//! is normalized to `[0, 1]` by its box width; fixed coordinates stay fixed. The initial simplex is
+//! the start plus one inward step per free coordinate, toward the face with more room. Each update
+//! sorts the vertices stably, takes the centroid of all but the worst, and then:
+//!
+//! 1. reflects the worst vertex through the centroid;
+//! 2. expands a reflection that beats the best vertex;
+//! 3. keeps a reflection that beats the second-worst vertex;
+//! 4. otherwise tries an outside or inside contraction;
+//! 5. shrinks all non-best vertices toward the best when the contraction fails.
+//!
+//! Every trial is mirrored into the normalized box (`1 - |mod(u, 2) - 1|`) before evaluation.
+//! When the singular values of the edge matrix show that the simplex no longer spans every free
+//! direction, the method rebuilds coordinate vertices around the best vertex.
+//!
+//! The method compares objective values only, so it needs no derivatives and tolerates nonsmooth
+//! objectives. Mirroring keeps every trial feasible without clipping many trials onto one face,
+//! which would collapse the simplex. Optional constraints qualify the returned vertex; they do not
+//! change the compared values, so the search can return an infeasible vertex (`Infeasible`).
+//! `Converged` means a small normalized diameter and a small objective spread. That describes a
+//! contracted simplex, not a stationary point or a global minimum.
+//!
+//! Limits: mirroring, bounds, and rebuilds change the classical unconstrained trajectory, and dense
+//! geometry costs quadratic storage and cubic work per rank check.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,32 +46,33 @@ use crate::{EvaluationCounts, Objective, OptimizationStatus, PointBounds};
 /// Configure mirrored bounded Nelder-Mead geometry, initialization budgets, and optional diagnostics.
 #[derive(Clone, Debug)]
 pub struct NelderMeadOptions {
-    /// Maximum recorded simplex updates. Zero still initializes the simplex.
+    /// Maximum recorded simplex updates. Zero still initializes the simplex. Default: `500`.
     pub max_iterations: usize,
-    /// Optional shared objective and constraint row cap. Zero prevents all callbacks.
+    /// Shared objective and constraint row cap; `None` means no cap. Zero prevents all callbacks.
+    /// Default: `Some(10_000)`.
     pub max_evaluations: Option<usize>,
-    /// Initial inward coordinate step relative to bound width, in `(0,1]`.
+    /// Initial inward coordinate step relative to bound width, in `(0, 1]`. Default: `0.05`.
     pub initial_step: f64,
-    /// Finite nonnegative normalized maximum distance from the best vertex.
+    /// Finite nonnegative normalized maximum distance from the best vertex. Default: `1e-7`.
     pub point_tolerance: f64,
-    /// Finite nonnegative scalar spread required together with point tolerance.
+    /// Finite nonnegative scalar spread required together with point tolerance. Default: `1e-10`.
     pub objective_tolerance: f64,
-    /// Positive finite reflection coefficient through the non-worst centroid.
+    /// Positive finite reflection coefficient through the non-worst centroid. Default: `1.0`.
     pub reflection: f64,
-    /// Finite expansion coefficient exceeding both one and reflection.
+    /// Finite expansion coefficient exceeding both one and reflection. Default: `2.0`.
     pub expansion: f64,
-    /// Inside/outside contraction factor in `(0,1)`.
+    /// Inside/outside contraction factor in `(0, 1)`. Default: `0.5`.
     pub contraction: f64,
-    /// Unsuccessful-simplex shrink factor in `(0,1)`.
+    /// Unsuccessful-simplex shrink factor in `(0, 1)`. Default: `0.5`.
     pub shrink: f64,
-    /// Positive number of updates between simplex rank checks. One, the default, checks every update.
+    /// Positive number of updates between simplex rank checks. Default: `1` (every update).
     ///
     /// Each check computes the singular values of the d by d edge matrix, which costs O(d^3).
     /// The rest of an ordinary update costs O(d^2). A larger interval saves that work, but a
     /// collapsed simplex can then wait up to `rank_check_interval - 1` updates for its rebuild.
     /// The operation history, the path, and the counts can therefore change.
     pub rank_check_interval: usize,
-    /// Evaluate nonlinear constraints only for the returned vertex. False is the default.
+    /// Evaluate nonlinear constraints only for the returned vertex. Default: `false`.
     ///
     /// The search compares raw objective values, so it never reads trial residuals. With this
     /// switch, each design costs one objective row, and one constraint row stays reserved for a
@@ -53,14 +80,14 @@ pub struct NelderMeadOptions {
     /// every objective row and needs no final callback. With the switch, the constraint counts
     /// and the budget stops change, and a constraint callback error at a trial is not seen.
     pub defer_constraints: bool,
-    /// Retain optional iteration records independently of progress callbacks.
+    /// Retain optional iteration records independently of progress callbacks. Default: `true`.
     pub retain_history: bool,
-    /// Retain physical simplex matrices in records and the final result.
+    /// Retain physical simplex matrices in records and the final result. Default: `true`.
     pub retain_simplex: bool,
-    /// Retain evaluated rejected and accepted trial points in observed records.
+    /// Retain evaluated rejected and accepted trial points in observed records. Default: `true`.
     pub retain_trials: bool,
-    /// Whether the records keep the objective decomposition (`ObjectiveEvaluation`) of the
-    /// evaluated vertices and trials. Default: false.
+    /// Whether the records keep the objective decomposition ([`ObjectiveEvaluation`]) of the
+    /// evaluated vertices and trials. Default: `false`.
     ///
     /// True builds one record per evaluated design with the default merit policy
     /// (`EvaluationOptions::default()`), because Nelder-Mead minimizes the raw objective: the
@@ -68,19 +95,19 @@ pub struct NelderMeadOptions {
     /// the residuals of the same observation (`None` without constraints, and under
     /// `defer_constraints`, where no vertex has residuals), and the default penalty sums
     /// `sum(max(c, 0)^2)` and `sum(h^2)` (barrier 0), which are nonzero at a violated constraint.
-    /// The records fill `NelderMeadTrial::evaluation`, `NelderMeadIteration::evaluation` (the best
-    /// vertex), and the three initial-simplex fields of `NelderMeadResult`. It changes no callback
-    /// row count, no design, and no status. Tradeoff: memory grows with the evaluated designs.
-    /// DesignOptPy has the same option (`NelderMeadOptions.retain_evaluations`).
+    /// The records fill [`NelderMeadTrial::evaluation`], [`NelderMeadIteration::evaluation`] (the
+    /// best vertex), and the three initial-simplex fields of [`NelderMeadResult`]. It changes no
+    /// callback row count, no design, and no status. Tradeoff: memory grows with the evaluated
+    /// designs.
     pub retain_evaluations: bool,
-    /// Positive history spacing; first and latest records are also selected.
+    /// Positive history spacing; first and latest records are also selected. Default: `1`.
     pub history_stride: usize,
-    /// Positive optional recent-record cap.
+    /// Positive cap on the most recent selected records. Default: `None` (no cap).
     pub history_limit: Option<usize>,
 }
 
 impl Default for NelderMeadOptions {
-    /// Return the Python bounded-simplex defaults with retained optional diagnostics.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             max_iterations: 500,
@@ -106,6 +133,10 @@ impl Default for NelderMeadOptions {
 
 impl NelderMeadOptions {
     /// Validate finite geometry factors, nonnegative tolerances, and positive retention settings.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         if !self.initial_step.is_finite()
             || self.initial_step <= 0.0
@@ -240,7 +271,9 @@ pub struct NelderMeadResult {
     /// Residuals of the retained vertex. By default they come from the observation of its scalar,
     /// with no final callback. With `defer_constraints` they come from one final callback there.
     pub final_constraints: Option<ConstraintResiduals>,
-    /// Geometric, budget, numerical, or requested termination reason.
+    /// Geometric, budget, numerical, or requested termination reason. `NumericalError` means a
+    /// nonfinite simplex diameter or spread; `NoRepresentableProgress` means a rank-deficient simplex
+    /// with no positive repair scale.
     pub status: OptimizationStatus,
     /// Algorithm termination before later final qualification.
     pub solver_status: OptimizationStatus,
@@ -251,7 +284,7 @@ pub struct NelderMeadResult {
     /// Largest raw residual excess (tolerance zero) of `final_constraints`: its `violation()`, or
     /// `Some(0.0)` for a run without constraints and an evaluated design. `None` when `feasible` is
     /// `None`, for example after a denied deferred final callback. The vertex lies inside the box,
-    /// so the bound excess is zero. DesignOptPy has the same result field.
+    /// so the bound excess is zero.
     pub constraint_violation: Option<f64>,
     /// Human-readable convergence evidence and limitations.
     pub message: String,
@@ -279,7 +312,7 @@ pub struct NelderMeadResult {
     /// vertex. Zero rows mean "nothing evaluated"; `None` means "not retained". All coordinates
     /// fixed give one row, the start.
     ///
-    /// Theory: in normalized coordinates `u = (x - lower) / width`, vertex `k + 1` moves free
+    /// In normalized coordinates `u = (x - lower) / width`, vertex `k + 1` moves free
     /// coordinate `k` by `min(initial_step, max(u_k, 1 - u_k))` toward the farther face. The first
     /// update sorts the vertices, best first, so the update records show the initial simplex only
     /// after sorting; this field keeps the construction order. The best initial vertex is the
@@ -348,25 +381,41 @@ impl NormalizedBox<'_> {
 
 /// Minimize a finite scalar with mirrored, normalized, box-bounded Nelder-Mead updates.
 ///
-/// Supply a mutable objective, one finite bounded starting vector, validated options, and an
-/// optional combined nonlinear constraints and a progress callback. Bounds need finite representable widths.
-/// Compare raw objective values; constraints qualify accepted vertices without changing the search merit.
-/// `defer_constraints` evaluates the constraints only once, at the returned vertex, with a reserved row.
-/// Return the best evaluated vertex, counts, geometric convergence evidence, and optional diagnostics.
-/// With `retain_evaluations`, the result also keeps the initial simplex in construction order, its
-/// values, and its decomposition records (`NelderMeadResult::initial_simplex`).
-/// Initialization admits as many complete designs as the row cap permits, in one objective batch then one constraint batch.
-/// An incomplete initialization returns its best complete vertex with `MaxEvaluations` and zero updates.
-/// A zero budget leaves the starting scalar unavailable. Invalid inputs and callback failures return `Err`.
+/// `initial_point` is a finite design inside `bounds`, and every bound width must be finite and
+/// representable. `constraints` qualify the accepted vertices without changing the compared
+/// values. `progress` observes each recorded update and returns true to stop. The result holds the
+/// best evaluated vertex, the counts, the geometric convergence evidence, and optional
+/// diagnostics. The [module docs](crate::nelder_mead) explain the simplex updates and their limits.
 ///
-/// A geometric simplex has one more vertex than free coordinates. Fixed coordinates are excluded.
-/// Reflect the worst vertex through the centroid of the other vertices. Expand a good reflection,
-/// contract an unsuitable reflection, and shrink after failed contraction.
-/// Repeated mirroring keeps each normalized proposal inside `[0,1]`.
-/// Rebuild inward coordinate vertices if the simplex loses numerical rank before convergence.
-/// Require both a small normalized vertex diameter and a small scalar spread.
-/// These geometric conditions do not certify gradient stationarity or a global minimum.
-/// This geometric simplex is distinct from the linear-programming simplex method.
+/// Initialization admits as many complete designs as the row cap permits, in one objective batch
+/// then one constraint batch. An incomplete initialization returns its best complete vertex with
+/// `MaxEvaluations` and zero updates. A zero budget leaves the starting scalar unavailable.
+///
+/// # Errors
+///
+/// `InvalidInput` when `options` fails [`NelderMeadOptions::validate`], or when `initial_point`
+/// is not finite, lies outside `bounds`, or a bound width is not finite. `Numerical` when the
+/// simplex arithmetic gives a nonfinite trial. Errors of the callbacks pass through.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::PointBounds;
+/// use designopt_point::nelder_mead::{NelderMeadOptions, nelder_mead};
+/// use ndarray::{ArrayView1, array};
+///
+/// // A nonsmooth objective: the method needs no derivatives.
+/// let mut objective = |x: ArrayView1<'_, f64>| -> designopt_core::Result<f64> {
+///     Ok((x[0] - 0.5).abs() + (x[1] + 0.25).abs())
+/// };
+/// let bounds = PointBounds::new(array![-1.0, -1.0], array![1.0, 1.0])?;
+/// let options = NelderMeadOptions::default();
+/// let start = array![0.0, 0.0];
+/// let result = nelder_mead(&mut objective, start.view(), &bounds, None, &options, None)?;
+/// assert!(result.success);
+/// assert!((result.point[0] - 0.5).abs() < 1e-4 && (result.point[1] + 0.25).abs() < 1e-4);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn nelder_mead(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,

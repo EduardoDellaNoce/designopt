@@ -16,8 +16,7 @@ fn domain() -> DesignBox {
     DesignBox::new(array![0.0], array![1.0]).unwrap()
 }
 
-/// A consumed opaque cut. Every detached clone owns its numerical cell.
-/// The mutex lets an application consume the description through a shared reference.
+/// A consumed opaque cut; each detached clone owns its cell, and the mutex allows consumption through a shared reference.
 struct UpperCut(Mutex<Option<f64>>);
 impl DynamicCutPayload for UpperCut {
     /// Return an independent payload whose consumption cannot affect a retained description.

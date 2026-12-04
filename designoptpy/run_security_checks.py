@@ -3,6 +3,7 @@
 
 """Run the security checks of the Python workspace.
 
+Run it from the ``designoptpy`` folder: ``uv run python run_security_checks.py [paths]``.
 The command runs three checks and fails when any of them fails:
 
 1. Bandit scans the Python source for common security problems, such as ``eval``,
@@ -13,8 +14,8 @@ The command runs three checks and fails when any of them fails:
 3. pip-audit compares the exact third-party requirements in ``uv.lock`` with published
    vulnerability advisories. It needs network access.
 
-Without arguments, the scan covers the source of every workspace project, ``tooling``, and
-the root scripts, and the dependency audit runs. With file or folder arguments, only those
+Without arguments, the scan covers the ``src`` folders of the workspace projects, ``tooling``,
+and the root scripts, and the dependency audit runs. With file or folder arguments, only those
 paths are scanned. The dependency audit does not run, because the lock belongs to the
 workspace, not to the selected paths.
 
@@ -45,15 +46,13 @@ BANDIT_EXCLUSIONS = "B101,B404,B603"
 
 
 def workspace_scope() -> tuple[Path, ...]:
-    """Return project source folders, the tooling folder, and the root scripts.
-
-    No inputs.
+    """Return the default scan scope: project source folders, ``tooling``, and the root scripts.
 
     Returns
     -------
-    tuple[Path, ...]
-        Current project src folders, tooling, and sorted authored root Python scripts, as
-        absolute paths.
+    tuple of pathlib.Path
+        Absolute paths: the ``src`` folder of each workspace project that has one, the
+        ``tooling`` folder, and the root Python scripts in sorted order.
     """
     return (
         *(
@@ -67,24 +66,32 @@ def workspace_scope() -> tuple[Path, ...]:
 
 
 def credential_errors(source: str, path: Path) -> list[str]:
-    """Return one finding for each string literal assigned to an extra credential name.
+    """Return one finding for each string literal assigned to a credential name of check 2.
 
-    Parse the source into an abstract syntax tree (AST) and inspect plain and annotated
-    assignments to simple names; the source is not executed. An empty string and a value
-    read at run time, such as ``os.environ["API_KEY"]``, are allowed.
+    The function parses the source into an abstract syntax tree (AST) and inspects plain and
+    annotated assignments to simple names. It does not run the source. An empty string and a
+    value read at run time, such as ``os.environ["API_KEY"]``, are allowed.
 
     Parameters
     ----------
     source : str
-        Python source text inspected without execution.
-    path : Path
-        Source label included in parse-error and credential-assignment diagnostics.
+        Python source text.
+    path : pathlib.Path
+        Source label for the findings.
 
     Returns
     -------
-    list[str]
-        Credential-assignment findings with path and line number, or a parse-error finding
-        when source is invalid.
+    list of str
+        Findings as ``<path>:<line>: <message>``. Source that does not parse gives one
+        parse-error finding.
+
+    Examples
+    --------
+    >>> from pathlib import Path
+    >>> credential_errors("API_KEY = 'abc'", Path("settings.py"))
+    ["settings.py:1: hard-coded string assigned to credential name 'API_KEY'"]
+    >>> credential_errors("api_key = ''", Path("settings.py"))
+    []
     """
     try:
         tree = ast.parse(source, filename=str(path))
@@ -110,38 +117,23 @@ def credential_errors(source: str, path: Path) -> list[str]:
 
 
 def _python_files(paths: Sequence[Path]) -> list[Path]:
-    """Return the Python files of the given files and folders, in path order.
-
-    Parameters
-    ----------
-    paths : Sequence[Path]
-        Files or directories to select. Directories are searched recursively for *.py files.
-
-    Returns
-    -------
-    list[Path]
-        Unique selected paths in sorted order. Explicit files are retained without suffix
-        filtering.
-    """
+    """Return the files and the ``*.py`` files below the folders of ``paths``, sorted, once each."""
     return sorted(
         {file for path in paths for file in (path.rglob("*.py") if path.is_dir() else [path])}
     )
 
 
 def _dependency_audit() -> int:
-    """Audit the hashed third-party requirements of ``uv.lock`` and return pip-audit's status.
+    """Audit the third-party requirements of ``uv.lock`` with pip-audit and return its status.
 
-    No inputs.
-
-    ``uv export`` writes the locked requirements of every extra and dependency group, without
-    the workspace projects themselves, because pip-audit checks published packages.
+    ``uv export`` writes the hashed requirements of every extra and dependency group, without
+    the workspace projects, because pip-audit checks published packages only.
 
     Returns
     -------
     int
-        uv's nonzero export status, or pip-audit's status after export succeeds.
-        The status is one when uv is missing. A zero audit status describes the checked
-        advisory data only.
+        pip-audit's exit status. A nonzero export status is returned instead when the export
+        fails, and one when uv is missing.
     """
     uv = shutil.which("uv")
     if uv is None:
@@ -167,9 +159,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Parameters
     ----------
-    argv : sequence of str or None, optional
-        Files or folders to scan. None reads the process arguments; no paths selects the
-        workspace scope.
+    argv : sequence of str or None, default=None
+        Files or folders to scan. None reads the process arguments. No paths selects the
+        workspace scope (see :func:`workspace_scope`).
 
     Returns
     -------

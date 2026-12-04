@@ -1,12 +1,46 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Capture declared model inputs and preserve configured collaborator behavior.
+"""Capture the declared inputs of a model and clone its configuration.
 
-The module copies supported configuration values, excludes undeclared runtime properties,
-and marks unknown executable state as unverifiable. Optional declarations identify inputs
-that affect results. Counters and caches therefore need not invalidate a model's own
-calculation.
+A configuration capture is an independent, comparable description of the inputs that can
+affect the results of a model. It keeps no live reference to the model. A result can store the
+capture of the inputs that produced it. :func:`configuration_status` compares it with a later
+capture to tell whether the result is stale.
+
+The capture reads only what it can verify. It never infers inputs from arbitrary object
+attributes:
+
+- It describes plain scalars, NumPy scalars, enumeration members, the exact container types
+  ``dict``, ``list``, ``tuple``, ``range``, ``types.MappingProxyType``, and the core read-only
+  mapping, and frozen dataclass records that are not callable and have no ``evaluate`` or
+  ``response`` attribute. A plain NumPy array without object entries is described by its shape,
+  data type, and a SHA-256 digest of its bytes, so that the capture does not keep a large model
+  array. An array with object entries is described element by element.
+- An object can declare ``configuration_snapshot()``, which returns ``(inputs, is_complete)``.
+  The declaration lists the inputs that affect results and leaves out runtime counters and
+  caches. A counter or a cache then does not make a result look stale.
+- Every other object is opaque: a callback, a model without a declaration, or a subclass of a
+  supported container, which can hold extra state. The capture records its class name, and
+  its hidden state is unverifiable.
+
+A capture is verifiable only when every visited value is supported or declared complete. An
+opaque object, a mapping key of an unsupported type, two keys with one canonical value (such as
+two NaN keys), a NaN in a float layout wider than 8 bytes (which can hold padding), and a visit
+beyond the traversal limits each make it unverifiable. Even a complete declaration cannot
+certify hidden state in nested callbacks.
+
+The description keeps the concrete type of each value, because equal numbers of different
+types can select different model behavior. It keeps the sign and payload bits of a NaN. Each
+class gets a random class token, which tells apart recreated classes with the same qualified
+name or a reused memory address. The token registry holds each class only through a weak
+reference, and a capture holds the class name and token as strings, so it keeps no live class
+and can be serialized. A class token is valid only in the capture session and process that
+made it, so a capture restored in another process is unverifiable.
+
+Cloning (:func:`clone_configuration`) copies the exact container types that a capture reads,
+except an immutable ``range``, so that a capture of the clone equals a capture of the original.
+It borrows every other object, so that overridden behavior stays intact.
 """
 
 from __future__ import annotations
@@ -36,43 +70,26 @@ _CLASS_TOKEN_LOCK = threading.RLock()
 
 
 def capture_configuration(value: object) -> ConfigurationCapture:
-    """Capture declared inputs without retaining live model references.
+    """Capture the declared inputs of a value without keeping live model references.
+
+    The module docstring states which values the capture reads and when it is verifiable.
 
     Parameters
     ----------
     value : object
         Configuration value or collaborator. A collaborator can implement
-        ``configuration_snapshot()`` returning ``(inputs, is_complete)``.
+        ``configuration_snapshot()``, which returns ``(inputs, is_complete)``.
 
     Returns
     -------
     tuple[object, bool]
-        Independent comparable input description and whether every visited input is
-        verifiable. Unknown objects and callbacks remain descriptive references.
+        The input description and whether every visited input is verifiable. The traversal visits
+        at most 4,096 values and 16 nested levels; a larger input is unverifiable.
 
     Raises
     ------
     TypeError
-        If a ``configuration_snapshot()`` declaration returns a completeness flag that is
-        not Boolean.
-
-    Notes
-    -----
-    The function traverses supported containers and frozen value records. It never infers
-    configuration from arbitrary object properties. Array fingerprints avoid retaining
-    another large model array. Traversal is limited to 4,096 values and 16 nested levels.
-    A complete declaration must exclude runtime counters and caches while including all
-    result-affecting inputs. It cannot certify hidden state in nested callbacks.
-    Each description preserves concrete scalar, container, and frozen-record types.
-    Equal numerical values can select different model behavior when their types differ.
-    Each description also preserves NaN sign and payload bits in ordinary floating-point
-    scalar layouts. Wider layouts can contain padding; their NaN evidence remains
-    unverifiable.
-    Weak class tokens distinguish classes with the same module and qualified name. Tokens
-    contain strings, retain no live classes, and support serialization. Their identity applies
-    only within this process. Captures restored in another process remain unverifiable.
-    Plain supported containers expose all their stored values. Undeclared subclasses can
-    contain additional state and therefore remain unverifiable.
+        A ``configuration_snapshot()`` declaration returns a completeness flag that is not a bool.
     """
     description, verified = _capture(value, {"remaining": 4096}, 0)
     return ("configuration", (_CAPTURE_SESSION, os.getpid()), description), verified
@@ -81,7 +98,7 @@ def capture_configuration(value: object) -> ConfigurationCapture:
 def configuration_status(
     current: ConfigurationCapture, producing: ConfigurationCapture | None
 ) -> dict[str, bool | str]:
-    """Separate changed inputs, matching unknown state, and missing producing records.
+    """Compare the current capture with the capture that produced a stored result.
 
     Parameters
     ----------
@@ -93,21 +110,21 @@ def configuration_status(
     Returns
     -------
     dict[str, bool | str]
-        Six entries. ``producing_inputs_available``, ``inputs_match``, ``inputs_changed``,
-        ``provenance_verifiable``, and ``results_are_stale`` are Boolean flags.
-        ``freshness`` is one of ``"unavailable_producing_inputs"``, ``"changed_inputs"``,
-        ``"matching_unverifiable_inputs"``, ``"matching_verified_inputs"``, or
-        ``"unverifiable_producing_inputs"``. Unknown hidden state is not a known input
-        change.
+        ``producing_inputs_available``, ``inputs_match``, ``inputs_changed``,
+        ``provenance_verifiable``, and ``results_are_stale`` are bools; ``results_are_stale``
+        equals ``inputs_changed``. ``freshness`` is one of:
 
-    Notes
-    -----
-    Compare independent input descriptions. Array fingerprints make equality independent
-    of array truth-value rules. False changed-input status alone does not certify freshness;
-    only ``"matching_verified_inputs"`` does. Class tokens apply within one capture session
-    and one process. A description from another session or process gives the category
-    ``"unverifiable_producing_inputs"``: its identity evidence is unavailable, which is not a
-    known input change.
+        - ``"unavailable_producing_inputs"``: ``producing`` is None.
+        - ``"changed_inputs"``: the descriptions differ, so the result is stale.
+        - ``"matching_unverifiable_inputs"``: the descriptions match, but at least one
+          capture is unverifiable.
+        - ``"matching_verified_inputs"``: the descriptions match and both are verifiable. Only this
+          category certifies a fresh result.
+        - ``"unverifiable_producing_inputs"``: ``producing`` comes from another capture session or
+          process, so its class tokens cannot be compared. All flags except
+          ``producing_inputs_available`` are False.
+
+        Unknown hidden state is not a known input change, so it never sets ``inputs_changed``.
     """
     available = producing is not None
     local_identity = producing is not None and all(
@@ -148,36 +165,29 @@ def configuration_status(
 
 
 def _capture(value: object, budget: dict[str, int], depth: int) -> tuple[object, bool]:
-    """Capture one configuration value and report whether its input evidence is complete.
+    """Describe one value recursively and report whether its description is verifiable.
 
     Parameters
     ----------
     value : object
-        Declared collaborator, supported plain value, or nested configuration container.
+        Declared collaborator, supported plain value, or nested container.
     budget : dict
-        Shared ``remaining`` entry count. Each recursive visit decrements this count.
+        Shared ``remaining`` count of values to visit. Each visit decrements it.
     depth : int
-        Current nesting level. Levels above 16 produce incomplete resource-limit evidence.
+        Current nesting level. A level above 16 gives an unverifiable description.
 
     Returns
     -------
     description : object
-        Independent comparison data containing values, type tokens, or array digests.
-        Opaque objects produce a descriptor without inspecting unknown instance state.
+        Tagged comparison data of values, class identities, and array digests. An opaque object
+        gives a descriptor of its class only.
     complete : bool
-        True only when every visited input has supported or explicitly declared evidence.
-        Ambiguous canonical mapping keys and truncated visits remain incomplete.
+        True only when every visited value is supported or declared complete.
 
     Raises
     ------
     TypeError
-        If a declaration returns a completeness flag that is not Boolean.
-
-    Notes
-    -----
-    Recursive tags distinguish concrete value types as well as their values. Shared visit
-    limits bound container traversal. Array digests avoid retaining live array references.
-    Incomplete descriptions can support comparison but cannot certify fresh results.
+        A declaration returns a completeness flag that is not a bool.
     """
     budget["remaining"] -= 1
     if depth > 16 or budget["remaining"] < 0:
@@ -313,73 +323,41 @@ def clone_configuration[T](value: T) -> T:
     Parameters
     ----------
     value : T
-        Model or nested configuration value. A model can implement
-        ``clone_configuration()``. Its clone must preserve the exact model class.
+        Model or nested configuration value. A model can implement ``clone_configuration()``,
+        which must return an object of the same class.
 
     Returns
     -------
     T
-        Declared model clone, independent copy of a supported container with the same
-        concrete type, or the same borrowed object.
+        One of:
+
+        - the declared clone;
+        - a copy of an exact ``dict``, ``list``, ``tuple``, ``types.MappingProxyType``, or core
+          read-only mapping, with the same concrete type and cloned entries;
+        - a read-only copy of a plain ``numpy.ndarray``. An object array clones each element, and a
+          structured array that holds objects clones each field;
+        - the same, borrowed object for every other value, for a subclass of a supported container,
+          and for values deeper than 16 nested levels.
 
     Raises
     ------
     TypeError
-        If a declared ``clone_configuration()`` returns an object of another class.
+        A declared ``clone_configuration()`` returns an object of another class.
 
     Notes
     -----
-    Copy only the exact container types that :func:`capture_configuration` reads: ``dict``,
-    ``list``, ``tuple``, ``types.MappingProxyType``, the core read-only mapping, and plain
-    ``numpy.ndarray``. An object array (data type ``object``) copies each element by these
-    same rules. A structured array (named fields in each element) that holds objects copies
-    each field array by these same rules. A subclass of these types, such as a dictionary
-    subclass that overrides item access or a named tuple, is borrowed. Rebuilding it as its base
-    type would remove its overridden behavior and change the inputs that a model receives. A copy
-    keeps the concrete container type, so a capture of the clone equals a capture of the original.
-    Borrow opaque collaborators so their overridden behavior remains intact. Their hidden
-    state remains unverifiable. Container values deeper than 16 levels remain borrowed and
-    unverifiable.
+    A subclass, such as a ``dict`` subclass that overrides item access or a named tuple, is
+    borrowed. Rebuilding it as its base type would remove its overridden behavior and change the
+    inputs that a model receives.
     """
     return cast(T, _clone(value, 0))
 
 
 def _clone(value: object, depth: int) -> object:
-    """Clone a declared collaborator or copy a supported container within the nesting limit.
+    """Clone ``value`` at nesting level ``depth``; :func:`clone_configuration` states the rules.
 
-    Parameters
-    ----------
-    value : object
-        Value to clone. A collaborator can implement ``clone_configuration()``.
-    depth : int
-        Current nesting level. Values deeper than 16 levels remain borrowed.
-
-    Returns
-    -------
-    object
-        One of these results:
-
-        - an exact-class declared clone;
-        - a copied ``dict``, ``list``, ``tuple``, ``MappingProxyType``, or core read-only
-          mapping of the same concrete type;
-        - an independent read-only copy of a plain NumPy array.
-
-        An object array (data type ``object``) copies each element by these same rules, and a
-        structured array that holds objects copies each named field by these same rules. Every
-        other value, including a subclass of a supported container, is the same borrowed
-        object.
-
-    Raises
-    ------
-    TypeError
-        If a declared clone changes the collaborator's concrete class.
-
-    Notes
-    -----
-    The exact type checks match :func:`_capture`. Copies isolate the supported entries, and
-    the unchanged concrete types keep the clone's capture equal to the original capture.
-    Explicit model cloning preserves the declared implementation instead of reconstructing it
-    as a base class.
+    The exact type checks match :func:`_capture`, so a capture of the clone equals a capture of
+    the original.
     """
     if depth > 16:
         return value
@@ -424,39 +402,18 @@ def _clone(value: object, depth: int) -> object:
 
 
 def _type_name(value: object) -> str:
-    """Describe an object class without retaining an executable object reference.
-
-    Parameters
-    ----------
-    value : object
-        Value whose concrete class is described.
-
-    Returns
-    -------
-    str
-        ``"module.QualifiedName"`` of the concrete class.
-    """
+    """Return ``"module.QualifiedName"`` of the concrete class of ``value``."""
     return f"{type(value).__module__}.{type(value).__qualname__}"
 
 
 def _type_identity(value: object) -> tuple[str, str]:
-    """Assign a serializable identity token without retaining the concrete class.
-
-    Parameters
-    ----------
-    value : object
-        Value whose concrete class determines its identity.
-
-    Returns
-    -------
-    tuple of str
-        Qualified class name and process-local random class token.
+    """Return the qualified class name and the class token of the concrete class of ``value``.
 
     Notes
     -----
-    Recreated classes can share a qualified name or reuse a released memory address.
-    A weak reference confirms the live class for each address. A fresh random token
-    distinguishes each new class while the capture keeps only the token strings.
+    A recreated class can have the same qualified name or a reused memory address. The weak
+    reference confirms that the registered class at an address is still alive, and a new class
+    gets a new random token. The registry keeps no strong reference to a class.
     """
     value_type = type(value)
     address = id(value_type)
@@ -467,22 +424,7 @@ def _type_identity(value: object) -> tuple[str, str]:
         token = uuid.uuid4().hex
 
         def release(reference: weakref.ReferenceType[type[object]]) -> None:
-            """Remove only the expired class entry, including address reuse cases.
-
-            Python calls this weak-reference callback after the class is garbage collected.
-
-            Parameters
-            ----------
-            reference : weakref.ReferenceType
-                The expired weak reference. The entry is removed only when it still stores
-                this reference, so a new class at a reused address keeps its token.
-
-            Returns
-            -------
-            None
-                Remove the matching expired entry from the process-local class-token registry.
-                A replacement entry at the same address remains unchanged.
-            """
+            """Remove the entry of a collected class, unless a new class reuses the address."""
             with _CLASS_TOKEN_LOCK:
                 entry = _CLASS_TOKENS.get(address)
                 if entry is not None and entry[0] is reference:

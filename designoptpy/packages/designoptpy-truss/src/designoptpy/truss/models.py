@@ -1,30 +1,109 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Evaluate truss designs with variable tube dimensions, materials, or node positions.
+"""Truss models with tube bars, material properties, and movable nodes.
 
-The evaluators return displacement, mass, stress, buckling, and physical feasibility measures
-as a :class:`~designoptpy.core.mapping.MappingResult`, so an evaluator can serve directly as a
-mapping. The models take the geometry as data, so no solver script needs duplication. Each
-design uses the direct-stiffness solver with its material or geometry values. The tube
-evaluators prepare a fixed geometry once per call; each design rebuilds material stiffness.
-With movable coordinates, each design prepares its own geometry.
-:func:`tube_section_properties` exposes the hollow circular section formulas that the tube
-evaluators use: area, second moment of area, and wall deficit.
-:func:`movable_node_positions` fills the NaN (movable) coordinates of a base geometry with the
-values of each design row. The movable-node evaluators use it, so one fill rule exists.
-:func:`evaluate_truss_bar_properties_movable_nodes` takes the tube properties of every bar and
-the movable node coordinates in one design row. Its density, yield strength, and Poisson ratio
-can be functions of Young's modulus (:data:`ModulusFunction`). With a Poisson ratio, it adds the
-local (thin-shell) buckling ratio of each tube wall.
+Each evaluator maps a batch of design rows to a :class:`~designoptpy.core.mapping.MappingResult`,
+so it can serve directly as a mapping. A :class:`TrussApplicationDefinition` holds the geometry,
+supports, and loads as data. Each design is solved with the linear direct-stiffness method of
+:mod:`designoptpy.truss.analysis`. All inputs use one consistent set of units.
 
-A design that the model cannot evaluate keeps ``+inf`` in every performance column and in its
-structural-rejection physical feasibility column. The other designs in the batch keep their
-responses. This is a model rejection signal.
+- :func:`evaluate_truss_bar_properties`: radius, thickness, modulus, density, and yield
+  strength of each bar.
+- :func:`evaluate_truss_bar_properties_fixed_material`: radius, thickness, and modulus of each
+  bar, with fixed density and yield strength.
+- :func:`evaluate_movable_node_truss`: movable node coordinates, with fixed bar properties.
+- :func:`evaluate_truss_bar_properties_movable_nodes`: tube properties and movable node
+  coordinates in one row, with optional material relations (:data:`ModulusFunction`) and local
+  buckling.
 
-Supported input domain: ordinary engineering magnitudes in double precision, the same domain as
-:mod:`designoptpy.truss.analysis`. Formulas are written in their plain form. A performance value
-that is not finite raises ValueError that names the quantity.
+A movable coordinate is a NaN entry of ``TrussApplicationDefinition.node_positions``: a node
+coordinate that each design chooses. :func:`movable_node_positions` fills these entries and
+defines their column order. The movable-node evaluators and the truss figures use this one
+fill rule, so a figure shows the geometry that a model evaluates.
+
+Tube sections. A tube bar has a hollow circular section with outer radius ``r`` and wall
+thickness ``t``. Its area is ``A = pi t (2 r - t)``: the outer circle minus the inner circle
+of radius ``r - t``. The factored form avoids the subtraction of two nearly equal squared radii
+for a thin wall. Its second moment of area about a diameter is
+``I = pi (r**4 - (r - t)**4) / 4 = A (r**2 + (r - t)**2) / 4``. The geometry deficit is
+``t - r``. A value at or below zero is a physical tube, and ``t == r`` is a solid bar. A wall
+thicker than the radius gives a negative inner radius, so the formulas would describe a
+fictitious annulus. The deficit is then positive, and the section values are unavailable.
+
+Invalid values. An invalid primitive value is a radius, thickness, modulus, density, or yield
+strength that is not positive and finite. Its element gets the geometry deficit ``+inf``. A
+finite nonpositive design value is a physically impossible design, not a malformed input. It
+rejects only its row, so a design space with a zero bound cannot abort a batch. NaN or
+infinity in a design row is a caller error, so it raises instead of hiding in the rejection
+signal. A fixed material value is a model parameter, not a design value, so an invalid fixed
+value raises for the whole call. A kept design has all its geometry deficits at or below zero.
+Only kept designs are solved.
+
+Rejection signal. A design that the model cannot evaluate is rejected: an invalid tube, a
+collapsed node, a mechanism, or a failed equilibrium check
+(:class:`~designoptpy.truss.analysis.TrussDesignRejectedError`). It has ``+inf`` in every
+performance column and in the last physical feasibility column, the structural-rejection
+column. An evaluated design has ``-inf`` there. The other designs of the batch keep their
+responses. The ``+inf`` performance alone is not a reliable signal: a lower-only performance
+limit, such as a minimum displacement, counts ``+inf`` as satisfied. The column is a deficit
+(nonpositive satisfies), so ``+inf`` rejects the design for every limit direction. ``-inf`` is
+the neutral value of a satisfied deficit: the check has no margin to report, and the value
+does not change the worst deficit of the row.
+
+Material scores. A material-feasibility estimator returns one material score per element. The
+score is a deficit: a value at or below zero satisfies the material conditions. It depends
+only on the materials, so it never gates the solve. A design with a positive score keeps its
+structural responses, and only its material column reports the violation. A stored score is
+never NaN, because NaN compares false with every limit. :data:`NonfiniteMaterialPolicy`
+selects how a nonfinite score is treated.
+
+Performance measures of an evaluated design, with the axial force ``N`` (positive in tension),
+the stress ``sigma = N / A``, and the bar length ``L``:
+
+- The load-direction displacement ``dot(F, u) / norm(F)`` over all nodal coordinates: the work
+  of the loads divided by their magnitude. It is one distance along the load, also when
+  several nodes are loaded. It is zero for zero load, which has no direction.
+- The total mass ``sum(density * A * L)``.
+- The stress ratio ``|sigma| / yield_strength`` of each bar.
+- The Euler buckling ratio ``max(-N, 0) / (pi**2 E I / L**2)`` of each bar. It treats the bar
+  as an ideal straight elastic column with pinned ends, separately from the axial equilibrium
+  solve, and it does not model post-buckling. Tension has zero demand.
+- With a Poisson ratio ``nu``, the local buckling ratio ``max(-sigma, 0) / sigma_local`` of
+  each tube wall.
+
+Local buckling. A thin cylindrical shell under axial compression can buckle locally, as short
+wrinkles of the wall, before the whole bar bends. Linear shell theory gives the classical
+critical stress of a perfect thin cylinder, ``E t / (R sqrt(3 (1 - nu**2)))``, with the
+mid-surface radius ``R``. The model uses ``sigma_local = E / sqrt(3 (1 - nu**2)) * (t / r)``,
+with the outer radius ``r`` instead of ``R = r - t / 2``. This lowers the critical stress by the
+factor ``(r - t / 2) / r``, so the ratio is slightly conservative. Real tubes buckle at a
+fraction of the classical stress because of imperfections (knock-down factors, often 0.2 to
+0.6). The ratio does not include such a factor, so for imperfect tubes it is optimistic. The
+formula assumes a thin wall; for a thick wall or a solid bar it is an extrapolation, and
+either computed ratio can govern. ``1 - nu**2`` must be positive, so the Poisson ratio must lie
+in (-1, 1). Isotropic materials have values in (-1, 0.5]. The critical stress has the units of
+the modulus.
+
+Stacked solve. The fixed-geometry tube evaluators share the geometry, supports, and loads of
+all designs; only the bar stiffness ``E A / L`` changes. The stacked solve assembles the free
+stiffness matrices of all kept designs as one three-dimensional array, a stack. It runs the
+solve steps of :mod:`designoptpy.truss.analysis` ("Verified solve") with one NumPy call per
+operation for a chunk of designs. For a small truss, one solve per design spends most of its
+time in the fixed cost of Python calls and sparse-matrix objects, not in arithmetic. The stack
+pays this cost once per chunk. The rejection rule, the limits, and the conditioning warning of
+each design stay the same, and warnings and errors appear in row order. A design that the
+stack cannot decide, such as one whose Cholesky factorization fails or whose values leave the
+finite range, is solved alone, with the error or rejection of the per-design solve.
+
+Supported domain: ordinary engineering magnitudes in double precision, the same domain as
+:mod:`designoptpy.truss.analysis`. The formulas use their plain form. A range failure raises
+ValueError that names the quantity: a section area, second moment of area, Euler load, or
+local buckling critical stress outside the positive finite range, or a performance value of an
+evaluated design that is not finite. Such a value is neither a prediction nor a rejection. For
+example, an infinite second moment of area would give a compressed bar zero buckling demand, a
+false "safe" signal. The section check covers every valid section, also in a row that another
+value rejects.
 """
 
 from __future__ import annotations
@@ -91,29 +170,29 @@ _POISSON_RATIO_MESSAGE = "poisson_ratio must be finite with magnitude below one"
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TrussApplicationDefinition(ImmutableArrayRecord):
-    """Store geometry, supports, and loads shared by truss application models.
+    """Geometry, supports, and loads of a truss, shared by the evaluators of this module.
+
+    The constructor validates the fields and stores read-only copies, also when no design is
+    evaluated later.
 
     Attributes
     ----------
     node_positions : ndarray of shape (n_nodes, n_dimensions)
-        Node coordinates. Movable-node models use NaN at optimized coordinates.
-    prescribed_displacements : ndarray
-        Prescribed values or a Boolean fixed/free mask accepted by
-        :class:`~designoptpy.truss.analysis.TrussModel`.
+        Nonempty node coordinates: finite values, or NaN at a movable coordinate (see the module
+        docstring).
+    prescribed_displacements : ndarray of shape (n_nodes, n_dimensions)
+        Supports, as accepted by :class:`~designoptpy.truss.analysis.TrussModel`: a Boolean
+        fixed/free mask, or finite prescribed values with NaN at the free coordinates.
     node_forces : ndarray of shape (n_nodes, n_dimensions)
-        Applied nodal forces in units consistent with the geometry and modulus.
+        Finite applied nodal forces, in units consistent with the geometry and the modulus.
     connectivity : ndarray of shape (n_elements, 2)
-        Start/end node indices starting at zero for the first node.
+        Zero-based start and end node indices of each bar. At least one bar; the two nodes of a
+        bar differ.
 
     Raises
     ------
     ValueError
-        If coordinates, loads, supports, or connectivity have invalid shapes or domains.
-
-    Notes
-    -----
-    The definition validates source values at construction, including empty evaluation
-    workflows. NaN node coordinates remain placeholders for movable-node designs.
+        If a field has an invalid shape or a value outside its domain.
     """
 
     node_positions: FloatArray
@@ -122,22 +201,7 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
     connectivity: IntArray
 
     def __post_init__(self) -> None:
-        """Validate physical source data even when no designs will be evaluated.
-
-        No call-time inputs.
-
-        The method reads node positions, forces, prescribed displacements, and connectivity.
-        Position rows are nonempty and may use NaN for movable coordinates. Force rows
-        are finite and match positions. Supports are matching Boolean masks or finite
-        values with NaN for free coordinates. Connectivity contains at least one pair
-        of distinct valid node indices. Read-only copies preserve source data before
-        any candidate design fills the movable coordinates.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields and store read-only copies; the class docstring has the domains."""
         positions = as_samples(self.node_positions, name="node_positions", finite=False)
         if not positions.size or np.any(np.isinf(positions)):
             raise ValueError("node_positions must be nonempty, finite or movable NaN coordinates")
@@ -169,20 +233,19 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class TubeSectionProperties(ImmutableArrayRecord):
-    """Store the area, second moment of area, and wall deficit of hollow circular sections.
+    """Area, second moment of area, and geometry deficit of hollow circular sections.
 
-    :func:`tube_section_properties` returns this record. Every array has the shape of the
-    radius and thickness inputs, and entry ``k`` of each array describes the section of entry
-    ``k`` of the inputs.
+    :func:`tube_section_properties` returns this record. Every array has the shape of the inputs,
+    and entry ``k`` describes the section of input entry ``k``. The module docstring gives the
+    formulas.
 
     Attributes
     ----------
     area : ndarray
-        Section area ``pi * t * (2 * r - t)`` in length squared. NaN (unavailable) where
-        ``geometry_deficit`` is positive.
+        Section area, in length squared. NaN (unavailable) where ``geometry_deficit`` is positive.
     moment_of_inertia : ndarray
-        Second moment of area about a diameter, ``area * (r**2 + (r - t)**2) / 4``, in length
-        to the fourth power. NaN (unavailable) where ``geometry_deficit`` is positive.
+        Second moment of area about a diameter, in length to the fourth power. NaN (unavailable)
+        where ``geometry_deficit`` is positive.
     geometry_deficit : ndarray
         Wall deficit ``t - r``. A value at or below zero is a valid section. ``+inf`` marks an
         invalid primitive dimension: a radius or thickness that is not positive and finite.
@@ -194,58 +257,37 @@ class TubeSectionProperties(ImmutableArrayRecord):
 
 
 def tube_section_properties(radius: ArrayLike, thickness: ArrayLike) -> TubeSectionProperties:
-    """Return the area, second moment of area, and wall deficit of hollow circular sections.
+    """Return the area, second moment of area, and geometry deficit of hollow circular sections.
 
-    A hollow circular section, or tube, has an outer radius ``r`` and a wall thickness ``t``.
-    The function evaluates each pair of corresponding entries separately. The tube evaluators
-    of this module use the same formulas.
+    The function evaluates each pair of corresponding entries separately, with the formulas of
+    the module docstring. The tube evaluators use the same formulas.
 
     Parameters
     ----------
     radius, thickness : array_like
-        Outer radius and wall thickness: real arrays of equal shape in one length unit. Any
-        shape is accepted, including scalars and empty arrays. NaN, infinity, zero, and
-        negative values are accepted. They mark an invalid primitive dimension, not an error.
+        Outer radius ``r`` and wall thickness ``t``: real arrays of equal shape, in one length
+        unit. Any shape is accepted, including scalars and empty arrays. NaN, infinity, zero, and
+        negative values mark an invalid primitive dimension, not an error.
 
     Returns
     -------
     TubeSectionProperties
-        Three arrays with the input shape:
-
-        - ``geometry_deficit`` is ``t - r``, or ``+inf`` where ``r`` or ``t`` is not positive
-          and finite. An entry is a valid section when this deficit is at or below zero.
-        - ``area`` and ``moment_of_inertia`` hold the section values of the valid entries and
-          NaN (unavailable) for every other entry.
-
-        A wall equal to the radius (``t == r``) is a solid circular bar and is a valid section.
+        Three arrays with the input shape. A wall equal to the radius (``t == r``) is a solid bar
+        and a valid section.
 
     Raises
     ------
     ValueError
-        If an input is complex, or if the two shapes differ (the function does not broadcast).
-        Also if the area or the second moment of area of a valid section is not positive and
-        finite. The message names the quantity.
+        If an input is complex, or the two shapes differ (the function does not broadcast). Also
+        if the area or the second moment of area of a valid section is not positive and finite;
+        the message names the quantity.
 
     Notes
     -----
-    The area is the outer circle minus the concentric inner circle of radius ``r - t``:
-    ``pi * (r**2 - (r - t)**2) = pi * t * (2 * r - t)``. The factored form avoids the
-    cancellation of two nearly equal squared radii for a thin wall. The second moment of area
-    is the integral of the squared distance from a bending axis through the section center
-    (a diameter). For the tube it is ``pi * (r**4 - (r - t)**4) / 4``, written as
-    ``area * (r**2 + (r - t)**2) / 4``. Bending and buckling checks use it.
-
-    A wall thicker than the radius gives a negative inner radius, so the formulas would
-    describe a fictitious annulus. The positive deficit reports this condition, and the
-    properties are unavailable. NaN, infinity, or a nonpositive value is not a dimension of a
-    physical tube, so its deficit is ``+inf`` instead of a number.
-
-    Supported numeric domain: ordinary engineering magnitudes in double precision. The
-    formulas use their plain form. A valid section whose area or second moment of area
-    overflows or underflows raises ValueError. The function never returns an infinite or zero
-    property, because an infinite second moment of area would give a compressed bar zero
-    buckling demand. For example, ``r = 1e155`` and ``t = 1e-155`` give the finite area
-    ``2 * pi`` but an infinite second moment of area, so the call raises.
+    The function never returns an infinite or zero property, because an infinite second moment
+    of area would give a compressed bar zero buckling demand. For example, ``r = 1e155`` and
+    ``t = 1e-155`` give the finite area ``2 * pi`` but an infinite second moment of area, so the
+    call raises.
 
     Examples
     --------
@@ -286,155 +328,76 @@ def evaluate_truss_bar_properties(
     condition_method: ConditionMethod = "exact",
     stacked_solve: bool = False,
 ) -> MappingResult:
-    """Evaluate variable tube geometry and material properties per truss bar.
+    """Evaluate trusses whose rows set the tube and the material of every bar.
+
+    For the local buckling ratio, use :func:`evaluate_truss_bar_properties_movable_nodes` with a
+    ``poisson_ratio``; it also accepts a definition without movable coordinates.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 5 * n_elements)
-        Finite consecutive ``radius, thickness, modulus, density, yield_strength`` values for
-        every element. Radius and thickness use length units. Modulus and yield strength use
-        force-per-area units. Density uses mass per volume. Keep all units consistent with
-        the definition. A nonpositive value is a physically impossible design: only its row
-        is rejected. NaN or infinity raises ValueError.
+        Finite design rows with the consecutive values ``radius, thickness, modulus, density,
+        yield_strength`` of each element. Radius and thickness are lengths, modulus and yield
+        strength are force per area, and density is mass per volume. A nonpositive value rejects
+        only its row. NaN or infinity raises.
     definition : TrussApplicationDefinition
         Fixed geometry, connectivity, loads, and supports. Coordinates must be finite.
-    material_feasibility_estimator : callable, optional
-        Called as ``estimator(modulus, density)`` for each design and must return one real
-        score per element. Nonpositive scores satisfy the material conditions. A score must be
-        finite, unless ``nonfinite_material_policy="reject"`` (see there). Only ``None`` omits
-        this output group; a callable object whose Boolean value is false still counts.
-    material_feasibility_estimator_batch : callable, optional
-        Batch form of the material estimator: called once as ``estimator(modulus, density)``
-        with the ``(n_samples, n_elements)`` matrices of the batch, and must return real
-        scores of the same shape, finite unless ``nonfinite_material_policy="reject"``. One
-        call replaces ``n_samples`` calls of the per-design form. Each row must get the score
-        that it would get alone; an estimator that normalizes over the batch would change the
+    material_feasibility_estimator : callable or None, default=None
+        Called once per design as ``estimator(modulus, density)`` with the element vectors of that
+        design. It returns one real material score per element (see the module docstring). Only
+        None omits the material columns; a callable whose Boolean value is false still counts.
+    material_feasibility_estimator_batch : callable or None, default=None
+        Batch form of the estimator. It is called once as ``estimator(modulus, density)`` with the
+        ``(n_samples, n_elements)`` matrices of the batch, also for an empty batch, and returns
+        scores of the same shape. One call replaces ``n_samples`` calls. Each row must get the
+        score that it would get alone; an estimator that normalizes over the batch changes the
         scores. Supply at most one of the two forms.
     nonfinite_material_policy : {"raise", "reject"}, default="raise"
-        Treatment of a nonfinite material score. ``"raise"`` raises ValueError. ``"reject"``
-        stores ``+inf`` for a NaN or ``+inf`` score, so that element's material condition is
-        violated and its design is physically infeasible; ``-inf`` stays a satisfied condition.
-        Nothing else changes: the score still does not gate the solve, so the design keeps its
-        structural responses, and the other designs continue. A wrongly shaped or complex
-        result still raises. The default raises because a NaN score usually means a broken
-        estimator; raising finds it. Use ``"reject"`` when the estimator marks an undefined
-        material with NaN or ``+inf``, for example a lookup outside its table.
+        Treatment of a nonfinite material score (see :data:`NonfiniteMaterialPolicy`). The default
+        raises, because a NaN score usually means a broken estimator. Use ``"reject"`` when the
+        estimator marks an undefined material with NaN or ``+inf``, for example a lookup outside
+        its table.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
-        Condition-number method of every equilibrium solve, passed to
-        :func:`~designoptpy.truss.analysis.analyze_truss`. The estimate saves solves on large
-        trusses. It is a lower bound, so a design near the rank limit can be accepted where the
-        exact method rejects it, and a conditioning warning can be omitted.
+        Condition-number method of every equilibrium solve, as in
+        :func:`~designoptpy.truss.analysis.analyze_truss`. Tradeoff: the estimate saves solves on
+        large trusses, but it is a lower bound. It can accept a design near the rank limit that
+        the exact method rejects, and it can omit a conditioning warning.
     stacked_solve : bool, default=False
-        Solve the equilibrium of all kept designs together, as one stack of dense systems.
-        ``False`` solves one design at a time. The stack applies to a free system that takes
-        the dense path of :func:`~designoptpy.truss.analysis.analyze_truss` (at most 100 free
-        coordinates, 250 in three dimensions); a larger system is solved one design at a time
-        also with ``True``. The stack removes the fixed cost of one solve per design, so it is
-        much faster for many designs of a small truss. Tradeoff: the summation order and the
-        LAPACK routines differ. Responses therefore change by rounding error amplified by the
-        condition number of the design: a well-conditioned design changes in its last digits,
-        a design with the conditioning warning can change in its fourth digit, and a design
-        within rounding of a rejection or warning limit can change its status. The option
-        requires ``condition_method="exact"``. The Notes describe the mechanism.
+        True solves the equilibrium of all kept designs as one stack of dense systems (see the
+        module docstring). False solves one design at a time. A free system too large for the
+        dense path of :func:`~designoptpy.truss.analysis.analyze_truss` is solved one design at a
+        time either way. The stack is much faster for many designs of a small truss. In one
+        measurement, 200 two-bar designs took 323 ms one at a time and 7.6 ms stacked; with 96
+        free coordinates the stack was about 2.7 times faster. Tradeoff: the summation order and
+        the LAPACK routines differ, so responses change by rounding error amplified by the
+        condition number. A well-conditioned design changes in its last digits, and a design with
+        the conditioning warning can change in its fourth digit. A design within rounding of a
+        rejection or warning limit can change its status. Requires ``condition_method="exact"``.
 
     Returns
     -------
     MappingResult
-        ``performance`` has shape ``(n_samples, 2 + 2 * n_elements)``: scalar load-direction
-        displacement, total mass, absolute stress/yield-strength ratios, and
-        compression/buckling ratios. ``physical_feasibility`` starts with one geometry
-        deficit per element, optionally appends one material score per element, and ends
-        with one structural-rejection column. The geometry deficit is ``thickness - radius``,
-        or ``+inf`` when the radius, thickness, modulus, density, or yield strength of that
-        element is not positive. ``metadata`` is the tuple of performance column names from
-        :func:`truss_performance_names` with ``normalized_stress=True``. A design with a
-        positive geometry deficit in any element, or whose equilibrium is rejected
-        (:class:`~designoptpy.truss.analysis.TrussDesignRejectedError`), has ``+inf`` in every
-        performance column and in the structural-rejection column. An evaluated design has
-        ``-inf`` (satisfied) in the structural-rejection column. A positive material score
-        does not skip the solve, so its row keeps its structural predictions. The other
-        designs keep their responses.
+        ``performance`` has shape ``(n_samples, 2 + 2 * n_elements)``: the load-direction
+        displacement, the total mass, the stress ratio of each element, and the Euler buckling
+        ratio of each element (see the module docstring). ``physical_feasibility`` holds one
+        geometry deficit per element, then one material score per element when an estimator is
+        given, then the structural-rejection column. ``metadata`` is
+        ``truss_performance_names(definition, normalized_stress=True)``. A design that is not kept
+        or whose equilibrium is rejected is a rejected design (see the module docstring).
 
     Raises
     ------
     ValueError
-        If the design layout is invalid, a design value is NaN or infinite, both estimator
-        forms are supplied, a material estimator returns an invalid result, or
-        ``condition_method`` or ``nonfinite_material_policy`` is not a valid name. With the
-        default policy, a nonfinite material score is an invalid result. Also if
-        ``stacked_solve`` is true with a condition method other than ``"exact"``.
-        Also if the tube section area or second moment of area of an element with a valid
-        section is not positive and finite. Also if the Euler load of an evaluated design is not
-        positive and finite. Also if a performance value of an evaluated design is not finite.
+        If the design layout is invalid, a design value is NaN or infinite, both estimator forms
+        are supplied, or an option name is invalid. Also if an estimator returns an invalid
+        result: a wrong shape, complex values, or, under ``"raise"``, a nonfinite score. Also if
+        ``stacked_solve`` is True with another condition method than ``"exact"``, and for a range
+        failure (see the module docstring).
     TypeError
         If ``stacked_solve`` is not a Boolean.
     TrussDesignRejectedError
-        If the fixed geometry has a zero-length element or its supports leave a mechanism.
-        This geometry is shared by every design, so the whole call fails.
-
-    Notes
-    -----
-    For each design, with outer radius ``r``, wall thickness ``t``, and bar length ``L``:
-
-    - tube area ``A = pi t (2 r - t)``, the difference of outer and inner circle areas;
-    - second moment of area ``I = A (r**2 + (r - t)**2) / 4``;
-    - mass ``sum(density * A * L)``;
-    - Euler load ``P = pi**2 E I / L**2``.
-
-    The function solves linear equilibrium with these areas and moduli. It divides absolute
-    stress by yield strength and compression force by the Euler load. Tension has zero
-    buckling demand. The Euler estimate treats each element as an ideal straight elastic column
-    with pinned ends. It is separate from the axial equilibrium solve and does not model
-    post-buckling. This function does not assess local (thin-shell) buckling of the tube wall;
-    :func:`evaluate_truss_bar_properties_movable_nodes` with a ``poisson_ratio`` does, also
-    for a definition without movable coordinates.
-    The factored area formula avoids subtracting nearly equal squared radii for thin walls.
-
-    A wall thicker than the outer radius has no physical tube. Its inner radius ``r - t`` is
-    negative, so the formulas above would describe a fictitious annulus, and ``t >= 2 r``
-    would even give a nonpositive area. Such an element therefore gets no section values, and
-    its design skips the solve. Its positive ``thickness - radius`` deficit and its ``+inf``
-    performance report it as infeasible. A wall exactly equal to the radius is a solid bar and
-    is evaluated.
-
-    A nonpositive radius, thickness, modulus, density, or yield strength is also a
-    physically impossible design, not a malformed input. Its element gets the geometry
-    deficit ``+inf``, and its row skips the solve like a wall thicker than its radius. The
-    other rows continue, so a design space with a zero bound cannot abort a batch. NaN or
-    infinity is not a design value but a caller error, so it raises instead of hiding in
-    the rejection signal. A positive material score leaves the structure well defined: the
-    row keeps its true structural predictions, and the material column alone reports the
-    violation. Placeholder values would mix "the model could not evaluate" with "a
-    requirement is violated".
-
-    The section and Euler formulas use their plain form. An element has a valid section when
-    its radius and thickness are positive and its wall is no thicker than the radius. If the
-    area or second moment of area of such an element leaves the positive double-precision
-    range, the function raises ValueError that names the quantity. It does so even when
-    another value rejects the design. An evaluated design whose Euler load leaves this range
-    raises the same way. An overflowing second moment of area, for example, would otherwise
-    give a compressed bar zero buckling demand, a false "safe" signal.
-
-    The structural-rejection column carries every model rejection in physical feasibility.
-    The ``+inf`` performance row alone is not a reliable signal. A lower-only performance
-    limit, such as a minimum displacement, counts ``+inf`` as satisfied unless the conversion
-    rejects positive infinity. A rejected equilibrium solve can have no other positive
-    deficit, because its walls and material scores can be valid. The column is a deficit
-    (nonpositive satisfies), so ``+inf`` rejects the design for every performance-limit
-    direction. Evaluated designs use ``-inf``, the neutral value of a satisfied deficit. The
-    check has no margin to report, and the value does not change the worst deficit of the row.
-
-    The designs share geometry, supports, and loads; only the bar stiffness ``E A / L``
-    changes. With ``stacked_solve=True``, the function therefore assembles the free stiffness
-    matrices of all kept designs as one three-dimensional array, a stack. It runs the four
-    solve steps of :func:`~designoptpy.truss.analysis.analyze_truss` on the stack, with one
-    NumPy call per operation for a chunk of designs. For a truss with few free coordinates,
-    one solve per design spends most of its time in the fixed cost of Python calls and
-    sparse-matrix objects, not in arithmetic; the stack pays this cost once per chunk. The
-    rejection rule, the limits, and the conditioning warning of each design stay the same.
-    Warnings and errors appear in row order, as without the stack. A design that the stack
-    cannot decide, such as one whose Cholesky factorization fails or whose values leave the
-    finite range, is solved alone. Its error or rejection is then that of the per-design solve.
+        If the fixed geometry has a zero-length element or its supports leave a mechanism. Every
+        design shares this geometry, so the whole call fails.
     """
     condition_method = _validate_condition_method(condition_method)
     nonfinite_material_policy = _validate_nonfinite_material_policy(nonfinite_material_policy)
@@ -472,58 +435,46 @@ def evaluate_truss_bar_properties_fixed_material(
     condition_method: ConditionMethod = "exact",
     stacked_solve: bool = False,
 ) -> MappingResult:
-    """Evaluate radius/thickness/modulus designs with fixed density and yield strength.
+    """Evaluate trusses whose rows set radius, thickness, and modulus, with a fixed material.
+
+    For density and yield strength as functions of the modulus, or for the local buckling ratio,
+    use :func:`evaluate_truss_bar_properties_movable_nodes` with a definition without movable
+    coordinates. Without those options, it gives the same result.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3 * n_elements)
-        Finite ``radius, thickness, modulus`` triplets, one per element. Radius and thickness
-        use length units. Modulus uses force-per-area units. A nonpositive value rejects only
-        its row, as in :func:`evaluate_truss_bar_properties`. NaN or infinity raises.
+        Finite ``radius, thickness, modulus`` triplets, one per element, in length and force per
+        area. A nonpositive value rejects only its row. NaN or infinity raises.
     definition : TrussApplicationDefinition
-        Truss geometry and boundary conditions. Coordinates must be finite.
+        Fixed geometry, connectivity, loads, and supports. Coordinates must be finite.
     density, yield_strength : array_like
-        Positive finite scalar, per-element vector, or sample-by-element matrix. Density uses
-        mass per volume; yield strength uses force per area. Scalar and per-element values are
-        validated even for an empty design batch.
-    material_feasibility_estimator, material_feasibility_estimator_batch : callable, optional
+        Positive finite scalar, ``(n_elements,)`` vector, or ``(n_samples, n_elements)`` matrix,
+        in mass per volume and force per area. These are model parameters, so an invalid value
+        raises for the whole call. Scalar and vector values are checked also for an empty batch.
+    material_feasibility_estimator, material_feasibility_estimator_batch : callable, default=None
         As in :func:`evaluate_truss_bar_properties`.
     nonfinite_material_policy : {"raise", "reject"}, default="raise"
-        As in :func:`evaluate_truss_bar_properties`: ``"reject"`` stores ``+inf`` for a NaN or
-        ``+inf`` material score instead of raising.
+        As in :func:`evaluate_truss_bar_properties`.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         As in :func:`evaluate_truss_bar_properties`.
     stacked_solve : bool, default=False
-        As in :func:`evaluate_truss_bar_properties`: solve all kept designs as one stack of
-        dense systems. Responses change by rounding error amplified by the condition number.
+        As in :func:`evaluate_truss_bar_properties`, with the same rounding tradeoff.
 
     Returns
     -------
     MappingResult
-        The measures, rejection rows, and metadata of :func:`evaluate_truss_bar_properties`
-        with these fixed properties.
+        The layout of :func:`evaluate_truss_bar_properties`.
 
     Raises
     ------
     ValueError
-        If designs, fixed properties, supplied scores, ``condition_method``, or
-        ``nonfinite_material_policy`` are invalid.
-        Also if ``stacked_solve`` is true with a condition method other than ``"exact"``.
-        Also if a section
-        quantity or Euler load of an evaluated design is not positive and finite. Also if a
-        performance value of an evaluated design is not finite.
+        For the errors of :func:`evaluate_truss_bar_properties`, and if ``density`` or
+        ``yield_strength`` is invalid.
     TypeError
         If ``stacked_solve`` is not a Boolean.
     TrussDesignRejectedError
         If the fixed geometry has a zero-length element or its supports leave a mechanism.
-
-    Notes
-    -----
-    Fixed density and yield strength are model parameters, not design values. A nonpositive
-    parameter therefore raises for the whole call instead of rejecting rows. For density and
-    yield strength as functions of the modulus, or for the local buckling ratio, use
-    :func:`evaluate_truss_bar_properties_movable_nodes` with a definition without movable
-    coordinates; without those options it gives the same result.
     """
     condition_method = _validate_condition_method(condition_method)
     nonfinite_material_policy = _validate_nonfinite_material_policy(nonfinite_material_policy)
@@ -550,17 +501,15 @@ def movable_node_positions(
 ) -> FloatArray:
     """Fill the movable node coordinates of a truss definition with the values of each design.
 
-    The base geometry ``definition.node_positions`` holds NaN at every movable coordinate, a
-    node coordinate that a design chooses. Each design row supplies one finite value per NaN
-    entry. The function returns one complete geometry per design. The movable-node evaluators
-    and the truss figures use this function, so a figure shows the geometry that a model
-    evaluates.
+    The base geometry ``definition.node_positions`` holds NaN at every movable coordinate. Each
+    design row supplies one finite value per NaN entry, and the function returns one complete
+    geometry per design.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, n_movable_coordinates)
         Finite design rows. ``n_movable_coordinates`` is the number of NaN entries of
-        ``definition.node_positions``; it can be zero. ``n_samples`` can be zero.
+        ``definition.node_positions``. Both dimensions can be zero.
     definition : TrussApplicationDefinition
         Base geometry with NaN at the movable coordinates.
 
@@ -573,12 +522,12 @@ def movable_node_positions(
     Raises
     ------
     ValueError
-        If ``designs`` is not a two-dimensional array of finite real values, or its column
-        count differs from the number of movable coordinates.
+        If ``designs`` is not a two-dimensional array of finite real values, or its column count
+        differs from the number of movable coordinates.
 
     Notes
     -----
-    The replacements follow C (row-major) order of the NaN entries: node rows first, then
+    The replacements follow the C (row-major) order of the NaN entries: node rows first, then
     coordinate columns within a row. This is also the node-major order of the topology
     catalogues: all movable coordinates of one node come before those of the next node. A node
     can have movable and fixed coordinates at the same time.
@@ -620,76 +569,43 @@ def evaluate_movable_node_truss(
     moments_of_inertia: ArrayLike | None = None,
     condition_method: ConditionMethod = "exact",
 ) -> MappingResult:
-    """Evaluate displacement, mass, stress, and buckling for movable nodes.
+    """Evaluate trusses whose rows set the movable node coordinates, with fixed bar properties.
+
+    Each row gets its own geometry. A collapsed node, a mechanism, or a failed equilibrium check
+    therefore rejects only its row (see the module docstring).
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, n_movable_coordinates)
-        One design per row. Each row supplies finite replacements for the NaN coordinates in
-        ``definition.node_positions``. The columns follow node rows first, then coordinate
-        columns within each row, and skip fixed coordinates. Use the same length unit as the
-        fixed coordinates.
+        Finite design rows, in the column order of :func:`movable_node_positions` and in the
+        length unit of the fixed coordinates.
     definition : TrussApplicationDefinition
-        Base geometry, connectivity, loads, and supports. Use consistent length and force units.
+        Base geometry with NaN at the movable coordinates, connectivity, loads, and supports.
     cross_section_areas, young_moduli : array_like
-        Positive finite scalar or one value per element. Areas use length squared. Young's
-        modulus uses force per area.
-    density, moments_of_inertia : array_like, optional
-        Positive finite scalar or per-element values used for mass and Euler buckling. Density
-        uses mass per volume; the second moment of area uses length to the fourth power. When
-        a value is absent, its output columns are omitted.
+        Positive finite scalar or one value per element, in length squared and force per area.
+    density : array_like or None, default=None
+        Positive finite scalar or one value per element, in mass per volume. None omits the mass
+        column.
+    moments_of_inertia : array_like or None, default=None
+        Positive finite scalar or one second moment of area per element, in length to the fourth
+        power. None omits the Euler buckling columns.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         As in :func:`evaluate_truss_bar_properties`.
 
     Returns
     -------
     MappingResult
-        ``performance`` holds the load-direction displacement and the total mass (only with
-        ``density``). It also holds the absolute stress of each element and the nonnegative
-        compression/buckling-load ratio of each element (only with ``moments_of_inertia``).
-        The first column is ``dot(force, displacement) / norm(force)`` over the complete load
-        case and is zero for zero load. Tension has zero buckling demand. ``metadata`` is the
-        tuple of the returned performance column names. ``physical_feasibility`` has one
-        structural-rejection column: ``-inf`` (satisfied) when geometry and equilibrium are
-        accepted, and ``+inf`` (violated) when they are rejected
-        (:class:`~designoptpy.truss.analysis.TrussDesignRejectedError`). A rejected row also
-        has ``+inf`` in every performance column. The other rows keep their responses.
+        ``performance`` holds the load-direction displacement, the total mass (only with
+        ``density``), the absolute stress of each element, and the Euler buckling ratio of each
+        element (only with ``moments_of_inertia``); see the module docstring. ``metadata`` holds
+        the names of the returned columns. ``physical_feasibility`` has one column, the
+        structural-rejection column.
 
     Raises
     ------
     ValueError
-        If inputs or ``condition_method`` are malformed. Also if the Euler load of an evaluated
-        design is not positive and finite. Also if a performance value of an evaluated design
-        is not finite.
-
-    Notes
-    -----
-    The function validates the loads, supports, areas, and moduli once for the batch. For each
-    design row, it fills the NaN coordinates with :func:`movable_node_positions`, prepares that
-    geometry, and solves equilibrium.
-    The Euler load is ``pi**2 * E * I / L**2``. The buckling ratio is
-    compression force divided by this load. Its numerator is constant across the batch and is
-    computed once. Each row uses the lengths already prepared for its equilibrium solve. The
-    load uses its plain formula. A load that overflows or underflows would give a false
-    buckling demand, for example zero demand for a compressed bar. It therefore raises
-    ValueError that names the Euler load.
-
-    A node that collapses onto another node or a geometry that leaves a mechanism has no
-    physical response. The ``+inf`` performance row alone is not a reliable signal. A
-    lower-only performance limit, such as a minimum displacement, counts ``+inf`` as
-    satisfied unless the conversion rejects positive infinity. The physical feasibility
-    column is a deficit (nonpositive satisfies), so ``+inf`` rejects the design for every
-    performance-limit direction. Accepted rows use ``-inf``, the neutral value of a satisfied
-    deficit. The check has no margin to report, and the value does not change the worst
-    deficit of the row. Out-of-range arithmetic raises, so it cannot masquerade as a physical
-    rejection.
-
-    Examples
-    --------
-    For ``definition.node_positions = [[0, NaN], [NaN, 2], [NaN, NaN]]``, the design row
-    ``[1, 3, 4, 5]`` gives ``[[0, 1], [3, 2], [4, 5]]``. The first replacement fills
-    node 0's second coordinate. The second fills node 1's first coordinate. The last two
-    fill node 2's coordinates in column order.
+        If an input or ``condition_method`` is malformed, or for a range failure of the Euler
+        load or of a performance value (see the module docstring).
     """
     condition_method = _validate_condition_method(condition_method)
     # One complete geometry per design row, filled by the shared rule.
@@ -773,86 +689,74 @@ def evaluate_truss_bar_properties_movable_nodes(
     nonfinite_material_policy: NonfiniteMaterialPolicy = "raise",
     condition_method: ConditionMethod = "exact",
 ) -> MappingResult:
-    """Evaluate tube bars with variable materials together with movable node coordinates.
+    """Evaluate trusses whose rows set the tube of every bar and the movable node coordinates.
 
     Each design row holds the outer radius, the wall thickness, and Young's modulus of every
-    element in connectivity order, followed by the movable node coordinates. For two bars
-    and one movable node in a plane, a row is ``[r0, t0, E0, r1, t1, E1, x, y]``. Density,
-    yield strength, and the optional Poisson ratio are fixed values or functions of the
-    modulus (material relations). With a Poisson ratio, the performance gains one local
-    buckling ratio per element.
+    element in connectivity order, followed by the movable coordinates. For two bars and one
+    movable node in a plane, a row is ``[r0, t0, E0, r1, t1, E1, x, y]``. Density, yield
+    strength, and the optional Poisson ratio are fixed values or material relations
+    (:data:`ModulusFunction`). Without movable coordinates, with fixed density and yield strength,
+    and without a Poisson ratio, the result equals that of
+    :func:`evaluate_truss_bar_properties_fixed_material`.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3 * n_elements + n_movable_coordinates)
         Finite design rows. Columns ``3 e``, ``3 e + 1``, and ``3 e + 2`` hold the radius,
-        thickness, and modulus of element ``e``. The last ``n_movable_coordinates`` columns
-        fill the NaN coordinates of ``definition.node_positions`` in the order of
-        :func:`evaluate_movable_node_truss`: node rows first, then coordinate columns.
-        ``n_movable_coordinates`` can be zero. Use the length and force-per-area units of the
-        definition. A nonpositive radius, thickness, or modulus is a physically impossible
-        design: only its row is rejected. NaN or infinity raises ValueError.
+        thickness, and modulus of element ``e``. The last columns fill the movable coordinates in
+        the order of :func:`movable_node_positions`; there can be none. A nonpositive radius,
+        thickness, or modulus rejects only its row. NaN or infinity raises.
     definition : TrussApplicationDefinition
-        Base geometry, connectivity, loads, and supports, with NaN at the movable coordinates.
+        Base geometry with NaN at the movable coordinates, connectivity, loads, and supports.
     density, yield_strength : array_like or callable
-        Mass per volume and yield strength (force per area). A fixed value is a positive
-        finite scalar, ``(n_elements,)`` vector, or ``(n_samples, n_elements)`` matrix. It is a
-        model parameter, so an invalid fixed value raises, also for an empty batch. A
-        callable is a :data:`ModulusFunction`. A function value that is not positive and
-        finite makes its element an invalid primitive value, so its row is rejected. Under the
-        default policy, a nonfinite function value raises instead, unless the design values
-        of its row already reject the row (see ``nonfinite_material_policy``).
-    poisson_ratio : array_like or callable, optional
-        Dimensionless Poisson ratio of the local buckling check. ``None`` (default) omits the
-        local buckling columns. A fixed value has one of the three shapes above, and every
-        value must be finite with magnitude below one; otherwise the call raises, also for an
-        empty batch. A callable is a :data:`ModulusFunction`; only its values in evaluated
-        rows are checked.
-    material_feasibility_estimator, material_feasibility_estimator_batch : callable, optional
-        As in :func:`evaluate_truss_bar_properties`. The estimator receives the modulus matrix
-        and the resolved density matrix. With a density function, that matrix can hold
-        nonfinite or nonpositive values: under ``"reject"`` in any row, and under ``"raise"``
-        in rows that their design values reject. Such rows are rejected whatever the
-        estimator returns.
+        Mass per volume and yield strength (force per area). A fixed value is a positive finite
+        scalar, ``(n_elements,)`` vector, or ``(n_samples, n_elements)`` matrix; an invalid fixed
+        value raises, also for an empty batch. A callable is a :data:`ModulusFunction`. A function
+        value that is not positive and finite is an invalid primitive value, so its row is
+        rejected. For a nonfinite function value, see ``nonfinite_material_policy``.
+    poisson_ratio : array_like or callable or None, default=None
+        Dimensionless Poisson ratio of the local buckling check. None omits the local buckling
+        columns. A fixed value has one of the three shapes above, and every value must be finite
+        with magnitude below one; otherwise the call raises, also for an empty batch. A callable
+        is a :data:`ModulusFunction`; only its values in kept rows are checked.
+    material_feasibility_estimator, material_feasibility_estimator_batch : callable, default=None
+        As in :func:`evaluate_truss_bar_properties`, except that an empty batch calls no
+        estimator. The estimator receives the modulus matrix and the resolved density matrix.
+        With a density function, that matrix can hold nonfinite or nonpositive values: under
+        ``"reject"`` in any row, and under ``"raise"`` in the rows that their design values
+        reject. Such rows are rejected whatever the estimator returns.
     nonfinite_material_policy : {"raise", "reject"}, default="raise"
-        Treatment of a nonfinite material score, as in :func:`evaluate_truss_bar_properties`,
-        and of a nonfinite density or yield strength from a function. ``"raise"`` raises
-        ValueError for such a function value, unless the design values of its row already
-        reject the row. ``"reject"`` never raises for it: the ``+inf`` deficit of that element
-        rejects the row. A Poisson ratio outside (-1, 1) raises under both policies.
+        Treatment of a nonfinite material score, as in :func:`evaluate_truss_bar_properties`, and
+        of a nonfinite density or yield strength from a function. ``"raise"`` raises ValueError
+        for such a function value, unless the design values of its row already reject the row,
+        because a nonfinite value in a valid row more often means a broken relation. ``"reject"``
+        never raises for it: the ``+inf`` deficit of that element rejects the row. A Poisson
+        ratio outside (-1, 1) raises under both policies.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         As in :func:`evaluate_truss_bar_properties`.
 
     Returns
     -------
     MappingResult
-        ``performance`` has shape ``(n_samples, 2 + 2 * n_elements)`` without a Poisson ratio
-        and ``(n_samples, 2 + 3 * n_elements)`` with one. The columns are the load-direction
-        displacement, the total mass, ``|stress| / yield_strength`` per element, the Euler
-        buckling ratio per element, and, with a Poisson ratio, the local buckling ratio per
-        element. ``physical_feasibility`` holds one geometry deficit per element, then one
-        material score per element when an estimator is given, then the structural-rejection
-        column. The geometry deficit is ``thickness - radius``, or ``+inf`` where the radius,
-        thickness, modulus, density, or yield strength of that element is not positive and
-        finite. ``metadata`` is :func:`truss_performance_names` with ``normalized_stress=True``
-        and ``local_buckling=poisson_ratio is not None``. A rejected design has ``+inf`` in
-        every performance column and in the structural-rejection column; an evaluated design
-        has ``-inf`` there. An empty batch returns arrays of shape ``(0, width)``, with the
-        material-score columns when an estimator is given, and calls no material function and
-        no estimator.
+        ``performance`` has the columns of :func:`evaluate_truss_bar_properties` and the shape
+        ``(n_samples, 2 + 2 * n_elements)``. With a Poisson ratio, one local buckling ratio per
+        element follows, for the shape ``(n_samples, 2 + 3 * n_elements)``. Each row uses its own
+        bar lengths. ``physical_feasibility`` has the columns of
+        :func:`evaluate_truss_bar_properties`. ``metadata`` is
+        ``truss_performance_names(definition, normalized_stress=True, local_buckling=...)`` with
+        ``local_buckling=poisson_ratio is not None``. An empty batch returns arrays of shape
+        ``(0, width)``, with the material-score columns when an estimator is given, and calls no
+        material function and no estimator.
 
     Raises
     ------
     ValueError
         If the design layout is invalid, a design value is NaN or infinite, a fixed material
         value is outside its domain, both estimator forms are supplied, or an option name is
-        invalid. Also if a material function returns another shape or complex values, or,
-        under ``"raise"``, a nonfinite density or yield strength in a row that its design
-        values do not reject. Also if a Poisson ratio of an evaluated row is not finite with
-        magnitude below one. Also for range failures, as in
-        :func:`evaluate_truss_bar_properties`: a section area, second moment of area, Euler
-        load, or local buckling critical stress outside the positive finite range, or a
-        performance value of an evaluated design that is not finite.
+        invalid. Also if a material function returns another shape or complex values, or, under
+        ``"raise"``, a nonfinite density or yield strength in a row that its design values do not
+        reject. Also if a Poisson ratio of a kept row is not finite with magnitude below one, and
+        for a range failure (see the module docstring).
     TrussDesignRejectedError
         Without movable coordinates, if the shared geometry has a zero-length element or its
         supports leave a mechanism. With movable coordinates, such a geometry rejects only its
@@ -860,66 +764,14 @@ def evaluate_truss_bar_properties_movable_nodes(
 
     Notes
     -----
-    The steps are:
-
-    1. Validate the options, the estimator pair, the designs, and the fixed material values.
-    2. Split the rows into the radius, thickness, and modulus matrices and the movable block.
-    3. Resolve density, yield strength, and Poisson ratio, in this order: expand the fixed
-       values, and call each material function once with the modulus matrix of the batch.
-    4. Store the geometry deficits of :func:`tube_section_properties`, with ``+inf`` for every
-       element whose radius, thickness, modulus, density, or yield strength is not positive
-       and finite.
-    5. Evaluate the section properties of every valid section. A range failure raises, also
-       in a row that another value rejects.
-    6. Keep the rows whose geometry deficits are all at or below zero. The other rows keep
-       ``+inf`` and are not solved.
-    7. Check the Poisson ratios of the kept rows, then compute their local critical stress.
-    8. Solve the equilibrium of each kept row. With movable coordinates, each row fills its
-       coordinates and prepares its own geometry, as in :func:`evaluate_movable_node_truss`.
-       A collapsed node, a mechanism, or a failed equilibrium check rejects only that row.
-       Without movable coordinates, all rows share one prepared geometry, as in
-       :func:`evaluate_truss_bar_properties_fixed_material`.
-    9. Compute the measures of each evaluated row with its own bar lengths ``L``: the mass
-       ``sum(density * A * L)``, the stress ratios, the Euler ratios
-       ``max(-N, 0) / (pi**2 E I / L**2)``, and the local buckling ratios.
-    10. Score the materials with the estimator, if one is given, under the nonfinite policy.
-        An empty batch has no design to score, so no estimator is called.
-
-    Without movable coordinates, with fixed density and yield strength, and without a Poisson
-    ratio, the result equals that of :func:`evaluate_truss_bar_properties_fixed_material`.
-
-    Local buckling: a thin cylindrical shell under axial compression can buckle locally, as
-    short wrinkles of the wall, before the whole bar bends (Euler buckling). Linear shell
-    theory gives the classical critical stress of a perfect thin cylinder,
-    ``E t / (R sqrt(3 (1 - nu**2)))``, with the mid-surface radius ``R`` and the Poisson
-    ratio ``nu``. The local buckling ratio is ``max(-sigma, 0) / sigma_local`` with
-    ``sigma_local = E / sqrt(3 (1 - nu**2)) * (t / r)``. Here ``sigma = N / A`` is the
-    tension-positive stress, so tension gives zero demand. The formula uses the outer radius
-    ``r`` instead of ``R = r - t / 2``. This lowers the critical stress by the factor
-    ``(r - t / 2) / r``, so the ratio is slightly conservative. Real tubes buckle at a
-    fraction of the classical stress because of imperfections (knock-down factors, often 0.2
-    to 0.6). The ratio does not include such a factor, so for imperfect tubes it is
-    optimistic. The formula assumes a thin wall (``t`` much smaller than ``r``); for a thick
-    wall or a solid bar it is an extrapolation, and the Euler ratio governs. ``1 - nu**2``
-    must be positive, so the Poisson ratio must lie in (-1, 1); isotropic materials have
-    values in (-1, 0.5]. The critical stress has the units of the modulus.
-
-    An undefined material value, such as a modulus outside the table of a material relation,
-    gives no physical tube, like a nonpositive design value. Its row is therefore rejected,
-    so a design space with such a bound cannot abort its batch. The default policy still
-    raises when the design values of the row are valid, because a nonfinite value there more
-    often means a broken relation. A fixed material value is a model parameter, not a design
-    value, so an invalid fixed value raises for the whole call. A material function must be
-    elementwise: each row must get the values that it would get alone. A relation that
-    normalizes over the batch changes the result.
-
-    Supported domain: ordinary engineering magnitudes in double precision, as for the other
-    tube evaluators.
+    Each material function is called once per nonempty batch, in the order density, yield
+    strength, Poisson ratio, with its own copy of the modulus matrix. A function that writes into
+    its input therefore cannot change the designs or the input of the next function.
 
     Examples
     --------
-    Two bars meet at a movable node. The material relation interpolates a table of moduli
-    and is undefined (NaN) outside the table.
+    Two bars meet at a movable node. The material relation interpolates a table of moduli and is
+    undefined (NaN) outside the table.
 
     >>> base = two_bar_definition()
     >>> definition = TrussApplicationDefinition(
@@ -999,7 +851,7 @@ def evaluate_truss_bar_properties_movable_nodes(
         if callable(yield_strength)
         else fixed_values["yield_strength"]
     )
-    # Step 7 checks the Poisson ratios of the evaluated rows, whatever the policy.
+    # The tube evaluation checks the Poisson ratios of the kept rows, whatever the policy.
     element_poisson_ratio: FloatArray | None = None
     if callable(poisson_ratio):
         element_poisson_ratio = _modulus_function_values(
@@ -1007,8 +859,8 @@ def evaluate_truss_bar_properties_movable_nodes(
         )
     elif poisson_ratio is not None:
         element_poisson_ratio = fixed_values["poisson_ratio"]
-    # Steps 4 to 10. Rows without movable coordinates share one geometry, so the fixed-geometry
-    # tube evaluation applies unchanged.
+    # Step 4 onward: the tube evaluation. Rows without movable coordinates share one geometry,
+    # so the fixed-geometry tube evaluation applies unchanged.
     if number_movable == 0:
         return _evaluate_tubes(
             definition,
@@ -1047,31 +899,29 @@ def truss_performance_names(
     normalized_stress: bool = False,
     local_buckling: bool = False,
 ) -> tuple[str, ...]:
-    """Return names aligned with displacement, mass, stress, and buckling output columns.
+    """Return the performance column names of the truss evaluators.
+
+    The tube evaluators return exactly this layout with ``normalized_stress=True``, and with
+    ``local_buckling=True`` when they receive a Poisson ratio. :func:`evaluate_movable_node_truss`
+    uses physical stress names and omits the columns whose properties are absent; its
+    ``metadata`` holds the names of the returned columns.
 
     Parameters
     ----------
     definition : TrussApplicationDefinition
-        Source connectivity that determines the element count.
+        Definition whose connectivity sets the element count.
     normalized_stress : bool, default=False
-        Name dimensionless stress-to-yield ratios when True; otherwise name physical stresses.
+        True names stress-to-yield ratios (``stress_to_yield_ratio[i]``); False names physical
+        stresses (``stress[i]``).
     local_buckling : bool, default=False
-        Append one ``local_buckling_ratio`` name per element when True.
+        True appends one ``local_buckling_ratio[i]`` name per element.
 
     Returns
     -------
     tuple[str, ...]
         ``displacement_in_load_direction``, ``mass``, one stress name per element, one
-        ``buckling_ratio`` name per element, and, with ``local_buckling``, one
-        ``local_buckling_ratio`` name per element. Element indices start at zero.
-
-    Notes
-    -----
-    The tube models return exactly this layout with ``normalized_stress=True``.
-    :func:`evaluate_truss_bar_properties_movable_nodes` with a Poisson ratio also returns the
-    local buckling columns. The movable-node model uses physical stress names and omits the
-    mass and buckling columns whose properties are absent; its result metadata holds the names
-    of the returned columns.
+        ``buckling_ratio[i]`` per element, and, with ``local_buckling``, one
+        ``local_buckling_ratio[i]`` per element. Element indices ``i`` start at zero.
     """
     elements = range(_number_elements(definition))
     names = ["displacement_in_load_direction", "mass"]
@@ -1084,27 +934,24 @@ def truss_performance_names(
 
 
 def two_bar_definition(*, load: float = -60_000.0) -> TrussApplicationDefinition:
-    """Return the planar two-bar structure with a vertical load at its free node.
+    """Return the planar two-bar truss with a vertical load at its free node.
+
+    Two bars join the fixed nodes (0, 0) and (0, 1) to the free node (1, 0.5).
 
     Parameters
     ----------
-    load : float, default=-60000
-        Finite vertical force applied to the free node; negative acts downward.
+    load : float, default=-60000.0
+        Finite vertical force at the free node; a negative value acts downward.
+
+    Returns
+    -------
+    TrussApplicationDefinition
+        Three nodes and two elements; the first two nodes are fixed.
 
     Raises
     ------
     ValueError
         If ``load`` is not finite.
-
-    Returns
-    -------
-    TrussApplicationDefinition
-        Three-node, two-element geometry with the first two nodes fixed.
-
-    Notes
-    -----
-    Two bars connect fixed nodes at (0,0) and (0,1) to the free node at (1,0.5). The supplied
-    vertical load acts at that free node.
     """
     return TrussApplicationDefinition(
         node_positions=np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.5]]),
@@ -1130,95 +977,49 @@ def _evaluate_tubes(
     poisson_ratio: FloatArray | None = None,
     score_empty_batch: bool = True,
 ) -> MappingResult:
-    """Evaluate tube designs given as sample-by-element property matrices.
+    """Evaluate tube designs, given as sample-by-element matrices, on the fixed geometry.
+
+    The function prepares the geometry once, stores the geometry deficits, and solves each kept
+    design, or the stack of kept designs. It scores the materials last, for every design, so the
+    scores never gate a solve.
 
     Parameters
     ----------
     definition : TrussApplicationDefinition
         Fixed geometry, connectivity, loads, and supports. Coordinates must be finite.
     radius, thickness, modulus, density, yield_strength : ndarray of shape (n_samples, n_elements)
-        Validated tube and material properties, one row per design. Radius, thickness, and
-        modulus are finite. Density and yield strength from a material function can be
-        nonfinite. A value that is not positive and finite rejects its row.
-    material_feasibility_estimator : callable or None
-        Called as ``estimator(modulus_row, density_row)``; it must return one real score per
-        element. ``None`` omits the material columns.
-    material_feasibility_estimator_batch : callable or None
-        Called once as ``estimator(modulus, density)`` with the sample-by-element matrices; it
-        must return real scores of the same shape. At most one of the two forms is given.
+        Tube and material properties, one row per design. Radius, thickness, and modulus are
+        finite. Density and yield strength from a material function can be nonfinite.
+    material_feasibility_estimator, material_feasibility_estimator_batch : callable or None
+        Per-design and batch estimator forms, as in :func:`evaluate_truss_bar_properties`.
     condition_method : {"exact", "hager-higham-estimate"}
-        Condition-number method of each equilibrium solve (see
-        :func:`~designoptpy.truss.analysis.analyze_truss`).
+        Validated condition-number method of each equilibrium solve.
     stacked_solve : bool
-        Solve the kept designs as one stack of dense systems (see
-        :func:`evaluate_truss_bar_properties`). Requires ``condition_method="exact"``.
+        Solve the kept designs as one stack. Requires ``condition_method="exact"``.
     nonfinite_material_policy : {"raise", "reject"}
-        Validated treatment of a nonfinite material score (see :func:`_material_scores`).
-    poisson_ratio : ndarray of shape (n_samples, n_elements), optional
-        Poisson ratio of every element. ``None`` omits the local buckling columns. Values in
-        rows that are not kept are not used.
+        Validated policy, applied by :func:`_material_scores`.
+    poisson_ratio : ndarray of shape (n_samples, n_elements) or None, default=None
+        Poisson ratio of every element. None omits the local buckling columns. Only the kept rows
+        are used.
     score_empty_batch : bool, default=True
-        Call the batch estimator also for an empty batch, as the fixed-geometry tube
-        evaluators do. :func:`evaluate_truss_bar_properties_movable_nodes` passes False,
-        because it calls no callback for an empty batch. The material-score columns stay in
-        the output either way.
+        False calls no estimator for an empty batch. The material columns stay either way.
 
     Returns
     -------
     MappingResult
-        The record described in :func:`evaluate_truss_bar_properties`, which also documents
-        the formulas and the rejection rule. With ``poisson_ratio``, the performance ends
-        with the local buckling ratios of
-        :func:`evaluate_truss_bar_properties_movable_nodes`.
+        The result of :func:`evaluate_truss_bar_properties`. With ``poisson_ratio``, the
+        performance ends with the local buckling ratios.
 
     Raises
     ------
     TypeError
         If ``stacked_solve`` is not a Boolean.
     ValueError
-        If ``stacked_solve`` is true with another condition method than ``"exact"``, or if
-        both estimator forms are given. Also if the estimator returns an invalid result. Also
-        if the section area or second moment
-        of area of an element with a valid section is not positive and finite. Also if a
-        Poisson ratio of a kept design is not finite with magnitude below one. Also if the
-        Euler load or the local buckling critical stress of a kept design is not positive and
-        finite. Also if a performance value of an evaluated design is not finite.
+        If ``stacked_solve`` is True with another condition method than ``"exact"``, both
+        estimator forms are given, or an estimator result is invalid. Also if a Poisson ratio of
+        a kept design is not finite with magnitude below one, and for a range failure.
     TrussDesignRejectedError
         If the fixed geometry has a zero-length element or its supports leave a mechanism.
-
-    Notes
-    -----
-    The steps are:
-
-    1. The function prepares the fixed geometry once and validates the loads and supports
-       once. The rigidity does not depend on the materials.
-    2. It stores the geometry deficits of every design. The deficit is ``thickness - radius``,
-       or ``+inf`` for an element whose radius, thickness, modulus, density, or yield
-       strength is not positive and finite (an invalid primitive value).
-    3. It evaluates the section formulas of :func:`tube_section_properties` in one array
-       operation, because they do not need the equilibrium solve.
-
-       - It raises when the area or second moment of area of an element with a valid section
-         leaves the positive finite range. A valid section has a positive radius and
-         thickness and a wall no thicker than the radius. The check also covers a design that
-         another value rejects.
-       - It keeps the designs with no invalid primitive value and walls no thicker than their
-         radii.
-       - With a Poisson ratio, it checks the Poisson ratios of the kept designs and raises
-         when one is not finite with magnitude below one.
-       - It raises when the Euler load or, with a Poisson ratio, the local buckling critical
-         stress of a kept design leaves the positive finite range.
-    4. It solves equilibrium for each kept design. A rejected solve keeps the ``+inf`` row.
-       Each accepted solve is marked as satisfied (``-inf``) in the structural-rejection
-       column. Every other design keeps ``+inf`` there. With ``stacked_solve``, one stacked
-       solve of the kept designs comes first. The loop then takes each outcome in row order:
-       it emits the conditioning warning of the design, skips a rejected design, and solves a
-       design alone when the stack could not decide it.
-    5. It calls the material-feasibility estimator for every design, or the batch estimator
-       once for the batch, when one is supplied, and applies the nonfinite material policy.
-       The estimator depends only on the materials, so it also scores designs with an
-       invalid tube. Its scores never gate the solve of step 4. With ``score_empty_batch``
-       false, an empty batch calls no estimator.
     """
     names = truss_performance_names(
         definition, normalized_stress=True, local_buckling=poisson_ratio is not None
@@ -1340,7 +1141,12 @@ def _evaluate_tubes_with_movable_nodes(
     nonfinite_material_policy: NonfiniteMaterialPolicy,
     poisson_ratio: FloatArray | None,
 ) -> MappingResult:
-    """Evaluate tube designs whose rows also choose the movable node coordinates.
+    """Evaluate tube designs whose rows also set the movable node coordinates.
+
+    The steps follow :func:`_evaluate_tubes`, except that each kept design builds its own
+    geometry, so a geometry or equilibrium rejection rejects only that design. The Euler load
+    depends on the bar lengths of each design, so its range check follows the solve of that
+    design. An empty batch calls no estimator.
 
     Parameters
     ----------
@@ -1349,37 +1155,27 @@ def _evaluate_tubes_with_movable_nodes(
     radius, thickness, modulus, density, yield_strength : ndarray of shape (n_samples, n_elements)
         Tube and material properties, as in :func:`_evaluate_tubes`.
     coordinates : ndarray of shape (n_samples, n_movable_coordinates)
-        Finite values of the movable coordinates of each design, in the fill order of
+        Finite movable coordinates of each design, in the order of
         :func:`movable_node_positions`.
     material_feasibility_estimator, material_feasibility_estimator_batch : callable or None
-        Estimator forms, as in :func:`_evaluate_tubes`; at most one is given.
+        Estimator forms, as in :func:`_evaluate_tubes`.
     condition_method : {"exact", "hager-higham-estimate"}
-        Condition-number method of each equilibrium solve.
+        Validated condition-number method of each equilibrium solve.
     nonfinite_material_policy : {"raise", "reject"}
-        Validated treatment of a nonfinite material score (see :func:`_material_scores`).
+        Validated policy, applied by :func:`_material_scores`.
     poisson_ratio : ndarray of shape (n_samples, n_elements) or None
-        Poisson ratio of every element, or ``None`` to omit the local buckling columns.
+        Poisson ratio of every element, or None to omit the local buckling columns.
 
     Returns
     -------
     MappingResult
-        The record described in :func:`evaluate_truss_bar_properties_movable_nodes`.
+        The result of :func:`evaluate_truss_bar_properties_movable_nodes`.
 
     Raises
     ------
     ValueError
-        For the invalid estimator results and range failures of :func:`_evaluate_tubes`, and
-        if a Poisson ratio of a kept design is not finite with magnitude below one.
-
-    Notes
-    -----
-    The steps follow :func:`_evaluate_tubes`, except that each kept design prepares its own
-    geometry. The function validates the loads and supports once, with placeholder zero
-    coordinates; every design then fills its own coordinates. A geometry or equilibrium
-    rejection (:class:`~designoptpy.truss.analysis.TrussDesignRejectedError`) therefore rejects
-    only its design, as in :func:`evaluate_movable_node_truss`. The Euler load depends on the
-    bar lengths of each design, so its range check follows the solve of that design. An
-    empty batch calls no estimator.
+        For an invalid estimator result, a Poisson ratio of a kept design that is not finite
+        with magnitude below one, or a range failure.
     """
     names = truss_performance_names(
         definition, normalized_stress=True, local_buckling=poisson_ratio is not None
@@ -1476,7 +1272,7 @@ def _tube_feasibility(
     *,
     material_columns: int,
 ) -> tuple[FloatArray, TubeSectionProperties, IntArray]:
-    """Return the geometry deficits, the section values, and the designs to evaluate.
+    """Return the geometry deficits, the section values, and the kept designs.
 
     Parameters
     ----------
@@ -1489,9 +1285,9 @@ def _tube_feasibility(
     Returns
     -------
     feasibility : ndarray of shape (n_samples, n_elements + material_columns + 1)
-        Physical feasibility matrix. The first ``n_elements`` columns hold the geometry
-        deficits, the material columns are unset, and the last column is ``+inf`` until a
-        solve is accepted.
+        Physical feasibility matrix. The first ``n_elements`` columns hold the geometry deficits,
+        with ``+inf`` for an invalid primitive value. The material columns are unset. The last
+        column is ``+inf`` until a solve is accepted.
     sections : TubeSectionProperties
         Section values of :func:`tube_section_properties`.
     kept : ndarray of int64
@@ -1501,14 +1297,6 @@ def _tube_feasibility(
     ------
     ValueError
         If the area or second moment of area of a valid section is not positive and finite.
-
-    Notes
-    -----
-    :func:`tube_section_properties` gives the deficit ``thickness - radius`` and ``+inf`` for a
-    radius or thickness that is not positive and finite. A modulus, density, or yield
-    strength that is not positive and finite is an invalid primitive value too, so its
-    element also gets ``+inf``. A design is kept when every element has a physical tube and
-    valid values. The section range check also covers a design that another value rejects.
     """
     number_samples, number_elements = radius.shape
     sections = tube_section_properties(radius, thickness)
@@ -1529,7 +1317,7 @@ def _tube_feasibility(
 def _local_buckling_critical_stress(
     radius: FloatArray, thickness: FloatArray, modulus: FloatArray, poisson_ratio: FloatArray
 ) -> FloatArray:
-    """Check the Poisson ratios and return the local (thin-shell) buckling critical stress.
+    """Check the Poisson ratios and return the local buckling critical stress.
 
     Parameters
     ----------
@@ -1541,20 +1329,13 @@ def _local_buckling_critical_stress(
     Returns
     -------
     ndarray
-        ``modulus / sqrt(3 * (1 - poisson_ratio**2)) * (thickness / radius)`` in the units of
-        the modulus, positive and finite.
+        ``sigma_local`` of the module docstring, positive and finite, in the units of the modulus.
 
     Raises
     ------
     ValueError
-        If a Poisson ratio is not finite with magnitude below one, or if a critical stress is
-        not positive and finite (an overflow or underflow).
-
-    Notes
-    -----
-    ``1 - nu**2`` must be positive for the square root, so the Poisson ratio must lie in the
-    open interval (-1, 1). :func:`evaluate_truss_bar_properties_movable_nodes` explains the
-    formula and its limits.
+        If a Poisson ratio is not finite with magnitude below one, or if a critical stress is not
+        positive and finite.
     """
     if not np.all(np.isfinite(poisson_ratio) & (np.abs(poisson_ratio) < 1.0)):
         raise ValueError(_POISSON_RATIO_MESSAGE)
@@ -1579,13 +1360,8 @@ def _validate_estimator_pair(
     Returns
     -------
     bool
-        True when one form is given, so the result has material-score columns. Only ``None``
-        omits them; a callable object whose Boolean value is false still counts.
-
-    Raises
-    ------
-    ValueError
-        If both forms are given.
+        True when one form is given, so the result has material-score columns. Only None omits
+        them; a callable whose Boolean value is false still counts.
     """
     if (
         material_feasibility_estimator is not None
@@ -1612,20 +1388,20 @@ def _modulus_function_values(
 
     Parameters
     ----------
-    function : callable
-        Material relation; called with a copy of the modulus matrix.
+    function : ModulusFunction
+        Material relation; it receives a copy of ``modulus``.
     modulus : ndarray of shape (n_samples, n_elements)
         Young's modulus of every element in every design.
     name : str
         Property name used in the error messages, such as ``"density"``.
     finite_rows : ndarray of bool of shape (n_samples,) or None
-        Rows whose values must be finite. ``None`` checks no row.
+        Rows whose values must be finite. None checks no row.
 
     Returns
     -------
     ndarray of shape (n_samples, n_elements)
-        Real property values. They can be nonfinite or nonpositive outside ``finite_rows``.
-        An empty batch gives an empty matrix without a call.
+        Real property values. They can be nonfinite or nonpositive outside ``finite_rows``. An
+        empty batch gives an empty matrix without a call.
 
     Raises
     ------
@@ -1635,8 +1411,8 @@ def _modulus_function_values(
 
     Notes
     -----
-    The function receives its own copy, so a function that writes into its input cannot
-    change the designs or the input of the next function.
+    The copy keeps a function that writes into its input from changing the designs or the input
+    of the next function.
     """
     if not len(modulus):
         return np.empty(modulus.shape)
@@ -1661,7 +1437,7 @@ def _material_scores(
     Parameters
     ----------
     modulus, density : ndarray of shape (n_samples, n_elements)
-        Young's modulus and density of every element in every design, passed to the estimator.
+        Young's modulus and density of every element in every design.
     material_feasibility_estimator : callable or None
         Called once per design as ``estimator(modulus_row, density_row)``; it returns one real
         score per element.
@@ -1669,15 +1445,13 @@ def _material_scores(
         Called once as ``estimator(modulus, density)``; it returns a real
         ``(n_samples, n_elements)`` score matrix. At most one of the two forms is given.
     nonfinite_material_policy : {"raise", "reject"}
-        ``"raise"`` rejects a nonfinite score as an invalid result. ``"reject"`` maps NaN to
+        ``"raise"`` treats a nonfinite score as an invalid result. ``"reject"`` maps NaN to
         ``+inf`` and keeps ``+inf`` and ``-inf``.
 
     Returns
     -------
     ndarray of shape (n_samples, n_elements) or None
-        Material deficits; a value at or below zero satisfies the material condition. Under
-        ``"raise"`` every value is finite. Under ``"reject"`` a value can be ``+inf``
-        (violated) or ``-inf`` (satisfied without margin), never NaN. ``None`` when no
+        Material scores, never NaN. Under ``"raise"`` every value is finite. None when no
         estimator is given.
 
     Raises
@@ -1685,13 +1459,6 @@ def _material_scores(
     ValueError
         If a result is complex or has the wrong size, or, under ``"raise"``, if a score is not
         finite. The message names the estimator form.
-
-    Notes
-    -----
-    A deficit must not be NaN, because NaN compares false with every limit, so neither a
-    satisfied nor a violated condition can be read from it. Under ``"reject"``, NaN therefore
-    becomes ``+inf``: an undefined material condition counts as violated. The scores depend
-    only on the materials, so the caller never uses them to gate the equilibrium solve.
     """
     number_samples, number_elements = modulus.shape
     requirement = "one finite score" if nonfinite_material_policy == "raise" else "one score"
@@ -1732,21 +1499,8 @@ def _validate_nonfinite_material_policy(
 ) -> NonfiniteMaterialPolicy:
     """Return the canonical policy that ``nonfinite_material_policy`` names.
 
-    Parameters
-    ----------
-    nonfinite_material_policy : str
-        Requested policy; one of :data:`NONFINITE_MATERIAL_POLICIES`.
-
-    Returns
-    -------
-    NonfiniteMaterialPolicy
-        The canonical policy. Names follow the choice-name rule of
-        :mod:`designoptpy.core.choices`.
-
-    Raises
-    ------
-    ValueError
-        If the value is not ``"raise"`` or ``"reject"``.
+    Names follow the choice-name rule of :mod:`designoptpy.core.choices`. Raises ValueError for a
+    name other than ``"raise"`` or ``"reject"``.
     """
     return parse_choice(
         nonfinite_material_policy, NONFINITE_MATERIAL_POLICIES, name="nonfinite_material_policy"
@@ -1756,17 +1510,10 @@ def _validate_nonfinite_material_policy(
 def _model(
     definition: TrussApplicationDefinition, area: FloatArray, modulus: FloatArray
 ) -> TrussModel:
-    """Combine a fixed-coordinate definition with element areas and moduli into a model.
+    """Return the validated model of a fixed-coordinate definition with these areas and moduli.
 
-    ``area`` and ``modulus`` hold one positive finite value per element. The function returns
-    the validated :class:`~designoptpy.truss.analysis.TrussModel`. Its construction raises
-    ValueError for invalid values.
-
-    Returns
-    -------
-    TrussModel
-        Validated model combining definition geometry, supports, and forces with
-        the supplied positive finite per-element area and modulus vectors.
+    ``area`` and ``modulus`` hold one positive finite value per element. The construction of
+    :class:`~designoptpy.truss.analysis.TrussModel` raises ValueError for invalid values.
     """
     return TrussModel(
         definition.node_positions,
@@ -1779,47 +1526,29 @@ def _model(
 
 
 def _number_elements(definition: TrussApplicationDefinition) -> int:
-    """Return the element count: one connectivity row per bar.
-
-    Parameters
-    ----------
-    definition : TrussApplicationDefinition
-        Validated truss geometry whose connectivity has one row per bar.
-
-    Returns
-    -------
-    int
-        Number of connectivity rows, equal to the number of truss elements.
-    """
+    """Return the element count: one connectivity row per bar."""
     return int(definition.connectivity.shape[0])
 
 
 def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) -> float:
-    """Return the displacement along the complete load vector, or zero when unloaded.
+    """Return the load-direction displacement of the module docstring.
 
     Parameters
     ----------
-    displacements, forces : ndarray of shape (n_nodes, dimension)
+    displacements, forces : ndarray of shape (n_nodes, n_dimensions)
         Solved nodal displacements and applied nodal forces.
 
     Returns
     -------
     float
-        ``dot(force, displacement) / norm(force)`` over all nodal coordinates, in length
-        units. It is zero when every force is zero.
+        ``dot(force, displacement) / norm(force)`` over all nodal coordinates, in length units.
+        Zero when every force is zero.
 
     Notes
     -----
-    Force times displacement is work, so dividing the work by the load magnitude gives one
-    distance along the load even when several nodes are loaded. A zero load has no direction,
-    so the value is zero instead of a division by zero.
-
-    The calculation has three steps. It divides the forces by their largest magnitude, divides
-    this direction by its norm, and projects the displacements onto the unit direction.
-    Dividing by the largest component keeps the norm inside the double range. The scaled
-    entries lie in ``[-1, 1]``, so their squares cannot overflow. The largest square is one,
-    so the sum cannot underflow to zero. The result is the same
-    ``dot(force, displacement) / norm(force)``.
+    The forces are divided by their largest magnitude before the norm. The scaled entries lie in
+    ``[-1, 1]``, so their squares cannot overflow, and the largest square is one, so the sum cannot
+    underflow to zero.
     """
     force = forces.reshape(-1)
     scale = float(np.max(np.abs(force)))
@@ -1831,79 +1560,25 @@ def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) 
 
 
 def _is_positive_finite(values: FloatArray) -> NDArray[np.bool_]:
-    """Return which entries are positive and finite.
-
-    Parameters
-    ----------
-    values : ndarray
-        Real values of any shape, such as radii or material properties.
-
-    Returns
-    -------
-    ndarray of bool
-        Array of the input shape: True where the value is finite and above zero. NaN,
-        infinity, zero, and negative values give False.
-    """
+    """Return a Boolean array that is True where a value is finite and above zero."""
     return np.isfinite(values) & (values > 0.0)
 
 
 def _require_positive_finite(values: FloatArray, name: str) -> None:
-    """Raise ValueError that names a section quantity outside the positive finite range.
+    """Raise ValueError, naming the quantity ``name``, unless every value is positive and finite.
 
-    Parameters
-    ----------
-    values : ndarray
-        Computed tube area or second moment of area of the valid sections, or Euler load or
-        local buckling critical stress of the evaluated designs.
-    name : str
-        Quantity name used in the error message.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Raises
-    ------
-    ValueError
-        If any value is NaN, infinite, zero, or negative.
-
-    Notes
-    -----
-    The inputs are valid, so a nonpositive or nonfinite result means that the plain formula
-    overflowed or underflowed. Such a value is not a prediction: an infinite second moment of
-    area would give a compressed bar zero buckling demand. It is not a model rejection either.
-    Raising keeps this range failure separate from both signals.
+    The inputs of these formulas are valid, so such a value is a range failure (see the module
+    docstring).
     """
     if not np.all(np.isfinite(values) & (values > 0.0)):
         raise ValueError(f"{name} is outside the positive finite double range")
 
 
 def _require_finite_performance(row: FloatArray, names: tuple[str, ...]) -> None:
-    """Raise ValueError that names the first performance value that is not finite.
+    """Raise ValueError that names the first performance column of ``row`` that is not finite.
 
-    Parameters
-    ----------
-    row : ndarray of shape (n_measures,)
-        Performance measures of one evaluated design.
-    names : tuple[str, ...]
-        Performance column names aligned with ``row``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Raises
-    ------
-    ValueError
-        If any value in ``row`` is NaN or infinite. The message names the first such column.
-
-    Notes
-    -----
-    An evaluated design has passed the geometry and equilibrium checks, so a value that is
-    not finite is a numeric range failure, not a model rejection. Raising keeps this failure
-    separate from the ``+inf`` rejection signal.
+    An evaluated design has passed the geometry and equilibrium checks, so such a value is a range
+    failure, not a model rejection.
     """
     invalid = np.flatnonzero(~np.isfinite(row))
     if invalid.size:
@@ -1916,8 +1591,8 @@ def _tube_triplets(designs: ArrayLike, number_elements: int) -> FloatArray:
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3 * number_elements)
-        Finite ``radius, thickness, modulus`` triplets, one triplet per element. Nonpositive
-        values are allowed; :func:`_evaluate_tubes` rejects their rows.
+        Finite ``radius, thickness, modulus`` triplets, one per element. Nonpositive values are
+        kept; :func:`_evaluate_tubes` rejects their rows.
     number_elements : int
         Number of truss elements.
 
@@ -1956,14 +1631,8 @@ def _finite_design_blocks(value: ArrayLike, *, block_count: int) -> FloatArray:
     Raises
     ------
     ValueError
-        If ``value`` is not real and two-dimensional, or has no columns. Also if its column
-        count is not a multiple of ``block_count``, or if it holds NaN or infinity.
-
-    Notes
-    -----
-    NaN or infinity is not a design, so it raises: mapping it to a rejected row would hide a
-    caller error and bias a search. A finite nonpositive value is a physically impossible
-    design. The tube evaluation rejects only its row.
+        If ``value`` is not real and two-dimensional, has no columns, has a column count that is
+        not a multiple of ``block_count``, or holds NaN or infinity.
     """
     samples = as_samples(value, name="designs")
     if samples.shape[1] == 0 or samples.shape[1] % block_count != 0:
@@ -1972,13 +1641,12 @@ def _finite_design_blocks(value: ArrayLike, *, block_count: int) -> FloatArray:
 
 
 def _element_property(value: ArrayLike, rows: int, columns: int, name: str) -> FloatArray:
-    """Repeat a positive property to a ``(rows, columns)`` sample-by-element matrix.
+    """Check a positive fixed property and repeat it to a ``(rows, columns)`` matrix.
 
     Parameters
     ----------
     value : float or array_like
-        Positive finite scalar, per-element vector of shape ``(columns,)``, or complete
-        matrix of shape ``(rows, columns)``.
+        Positive finite scalar, ``(columns,)`` vector, or ``(rows, columns)`` matrix.
     rows, columns : int
         Number of designs and number of elements.
     name : str
@@ -1992,13 +1660,8 @@ def _element_property(value: ArrayLike, rows: int, columns: int, name: str) -> F
     Raises
     ------
     ValueError
-        If a value is not finite or not positive, or the shape is none of the three accepted
-        forms.
-
-    Notes
-    -----
-    Scalar and vector values are checked before repetition, so an invalid value fails even
-    when ``rows`` is zero.
+        If a value is not finite or not positive, also when ``rows`` is zero, or the shape is
+        none of the three accepted forms.
     """
     array = as_float_array(value, name=name)
     if np.any(~np.isfinite(array)) or np.any(array <= 0.0):
@@ -2007,13 +1670,13 @@ def _element_property(value: ArrayLike, rows: int, columns: int, name: str) -> F
 
 
 def _poisson_ratio_property(value: ArrayLike, rows: int, columns: int) -> FloatArray:
-    """Repeat a fixed Poisson ratio to a ``(rows, columns)`` sample-by-element matrix.
+    """Check a fixed Poisson ratio and repeat it to a ``(rows, columns)`` matrix.
 
     Parameters
     ----------
     value : float or array_like
-        Dimensionless scalar, per-element vector of shape ``(columns,)``, or complete matrix of
-        shape ``(rows, columns)``, with every value finite and in the open interval (-1, 1).
+        Scalar, ``(columns,)`` vector, or ``(rows, columns)`` matrix, with every value finite and
+        in the open interval (-1, 1).
     rows, columns : int
         Number of designs and number of elements.
 
@@ -2025,13 +1688,8 @@ def _poisson_ratio_property(value: ArrayLike, rows: int, columns: int) -> FloatA
     Raises
     ------
     ValueError
-        If a value is not finite with magnitude below one, or the shape is none of the three
-        accepted forms.
-
-    Notes
-    -----
-    A fixed Poisson ratio is a model parameter, so the check precedes the repetition and
-    fails even when ``rows`` is zero.
+        If a value is not finite with magnitude below one, also when ``rows`` is zero, or the
+        shape is none of the three accepted forms.
     """
     array = as_float_array(value, name="poisson_ratio")
     if not np.all(np.isfinite(array) & (np.abs(array) < 1.0)):
@@ -2040,27 +1698,10 @@ def _poisson_ratio_property(value: ArrayLike, rows: int, columns: int) -> FloatA
 
 
 def _expand_element_values(array: FloatArray, rows: int, columns: int, name: str) -> FloatArray:
-    """Repeat a validated scalar or element vector to a sample-by-element matrix.
+    """Repeat a validated scalar or element vector to a ``(rows, columns)`` matrix.
 
-    Parameters
-    ----------
-    array : ndarray
-        Validated property values: one entry, a ``(columns,)`` vector, or a
-        ``(rows, columns)`` matrix.
-    rows, columns : int
-        Number of designs and number of elements.
-    name : str
-        Argument name used in the error message.
-
-    Returns
-    -------
-    ndarray of shape (rows, columns)
-        Property value of each element in each design.
-
-    Raises
-    ------
-    ValueError
-        If the shape is none of the three accepted forms.
+    ``array`` holds one entry, a ``(columns,)`` vector, or a ``(rows, columns)`` matrix, which is
+    returned unchanged. Raises ValueError, naming ``name``, for any other shape.
     """
     if array.size == 1:
         return np.full((rows, columns), float(array.reshape(-1)[0]))

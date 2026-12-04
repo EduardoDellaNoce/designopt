@@ -2,10 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 """Check the landscape controls of the point plots: cap, batches, prepared grids, and masking.
-
-A landscape is the plotted scalar on a grid of two design coordinates. Counting objectives show
-when and how often a view calls the model. Literal value patterns show how unavailable values
-(positive infinity) are drawn and how malformed values are rejected.
+A landscape is the plotted scalar on a grid of two design coordinates.
 """
 
 from __future__ import annotations
@@ -37,85 +34,33 @@ from designoptpy.point.results import OptimizationResult
 def _with_objective(
     result: OptimizationResult, objective: Callable[[FloatArray], FloatArray]
 ) -> OptimizationResult:
-    """Return the result with another problem objective.
-
-    Parameters
-    ----------
-    result : OptimizationResult
-        Fixture result without a saved evaluation policy, so its plots evaluate the objective.
-    objective : Callable[[FloatArray], FloatArray]
-        Model that maps sample-major design rows to one value per row.
-
-    Returns
-    -------
-    OptimizationResult
-        Copy of ``result`` whose problem calls ``objective``.
-    """
+    """Return a copy of the result whose problem calls another objective."""
     return replace(result, problem=replace(result.problem, objective=objective))
 
 
 def test_landscape_cap_rejects_the_grid_before_any_objective_call() -> None:
-    """A landscape larger than the cap raises before the first objective or constraint call.
-
-    Regression: grid work, or the start-constraint call of the constrained progress view, that
-    starts before the grid size is checked.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The dashboard needs ``11**2 = 121`` grid points and the three-variable progress view
-    ``3 * 6**2 = 108`` (three pairs), both above the cap of 100. The constrained progress view
-    needs ``3**2 = 9`` grid points, above the cap of 0. Its first record is iteration 1, so it
-    would otherwise evaluate the constraints at the start design once. The counter of calls
-    stays at zero.
-    """
+    """A landscape above the cap raises before the first objective or constraint call."""
 
     calls: list[int] = []
 
     def counting(points: FloatArray) -> FloatArray:
-        """Count one objective call and return the sum of squares of each row.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major design rows.
-
-        Returns
-        -------
-        FloatArray
-            One value per row.
-        """
+        """Count one objective call and return the sum of squares of each row."""
         calls.append(points.shape[0])
         return np.sum(points**2, axis=1)
 
     def counting_constraint(points: FloatArray) -> FloatArray:
-        """Count one constraint call and return the residual ``x0 + x1 - 0.75`` of each row.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major design rows.
-
-        Returns
-        -------
-        FloatArray
-            One residual column, shape (rows, 1).
-        """
+        """Count one constraint call and return the residual ``x0 + x1 - 0.75`` per row."""
         calls.append(points.shape[0])
         return points[:, [0]] + points[:, [1]] - 0.75
 
+    # 11**2 = 121 grid points exceed the cap of 100.
     with pytest.raises(ValueError, match="needs 121 grid points"):
         plot_point_optimization_results(
             _with_objective(gradient_trace_result(2), counting),
             contour_resolution=11,
             max_landscape_evaluations=100,
         )
+    # Three pairs of 6**2 points give 108 grid points.
     with pytest.raises(ValueError, match=r"needs 108 grid points.*show fewer pairs"):
         plot_objective_value_progress_nd(
             _with_objective(gradient_trace_result(3), counting),
@@ -128,6 +73,8 @@ def test_landscape_cap_rejects_the_grid_before_any_objective_call() -> None:
         objective=counting,
         constraints=NonlinearConstraints(inequality=counting_constraint),
     )
+    # 3**2 = 9 points exceed the cap of 0. The first record is iteration 1, so the
+    # view would otherwise evaluate the constraints at the start design.
     with pytest.raises(ValueError, match="needs 9 grid points"):
         plot_constraint_optimization_progress(
             replace(constrained, problem=counted_problem),
@@ -138,89 +85,39 @@ def test_landscape_cap_rejects_the_grid_before_any_objective_call() -> None:
 
 
 def test_landscape_batches_split_rows_without_changing_values() -> None:
-    """Batched landscape rows reach the objective in consecutive blocks with unchanged values.
-
-    Regression: lost or reordered rows.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A five-by-five grid has 25 rows; blocks of at most seven give ``[7, 7, 7, 4]``. The
-    objective depends on both coordinates, so a lost or reordered row changes the values.
-    The same cases are in the reference vector ``G131-landscape-budget.json``.
-    """
+    """Batched landscape rows reach the objective in consecutive blocks with unchanged values."""
 
     calls: list[int] = []
 
     def counting(points: FloatArray) -> FloatArray:
-        """Record the rows of one objective call and return an asymmetric value per row.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major design rows.
-
-        Returns
-        -------
-        FloatArray
-            ``x0 + 10 * x1`` of each row.
-        """
+        """Record the row count of one call and return ``x0 + 10 * x1`` per row."""
         calls.append(points.shape[0])
         return points[:, 0] + 10.0 * points[:, 1]
 
     result = _with_objective(gradient_trace_result(2), counting)
     batched = objective_landscape(result, resolution=5, batch_size=7)
+    # A 5-by-5 grid has 25 rows; blocks of at most 7 give [7, 7, 7, 4]. The Rust
+    # reference vector G131-landscape-budget.json holds the same cases.
     assert calls == [7, 7, 7, 4]
     whole = objective_landscape(result, resolution=5)
     assert calls[4:] == [25]
     assert batched.values is not None and whole.values is not None
     np.testing.assert_array_equal(batched.values, whole.values)
+    # The value depends on both coordinates, so a lost or reordered row changes it.
     np.testing.assert_array_equal(batched.values, batched.x[None, :] + 10.0 * batched.y[:, None])
 
 
 def test_prepared_landscape_is_reused_without_objective_calls() -> None:
-    """Three views draw one prepared landscape without calling the objective again.
-
-    Regression: repeated landscape evaluation across views.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The grid is evaluated once on the fixture result. The views then get a result whose
-    objective raises when called. The dashboard takes ``gradient_arrow_scale=0.0``, because its
-    schematic finite-difference arrow evaluates the objective by design.
-    """
+    """Three views draw one prepared landscape without calling the objective again."""
 
     def forbidden(points: FloatArray) -> NoReturn:
-        """Reject any objective call after the landscape is prepared.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major design rows.
-
-        Returns
-        -------
-        NoReturn
-            Does not return. Raises AssertionError if a view calls the objective.
-        """
+        """Fail the test if a view calls the objective after the landscape is prepared."""
         raise AssertionError("a prepared landscape must not call the objective")
 
     fixture = gradient_trace_result(2)
     grid = objective_landscape(fixture, resolution=7)
     result = _with_objective(fixture, forbidden)
+    # The schematic finite-difference arrow evaluates the objective, so it is disabled.
     dashboard = plot_point_optimization_results(
         result, landscape_grid=grid, gradient_arrow_scale=0.0
     )
@@ -234,33 +131,17 @@ def test_prepared_landscape_is_reused_without_objective_calls() -> None:
 
 
 def _patterned_objective(pattern: str) -> Callable[[FloatArray], FloatArray]:
-    """Return an objective with a literal pattern of unavailable or malformed values.
+    """Return ``x0 + x1`` with a literal pattern of unavailable or malformed values.
 
     Parameters
     ----------
     pattern : str
         ``"half"`` (``+inf`` where ``x0 > 0``), ``"all"`` (``+inf`` everywhere), ``"nan"``
-        (one NaN), or ``"negative infinity"`` (one ``-inf``); other values are ``x0 + x1``.
-
-    Returns
-    -------
-    Callable[[FloatArray], FloatArray]
-        Model that maps sample-major design rows to one value per row.
+        (one NaN), or ``"negative infinity"`` (one ``-inf``).
     """
 
     def objective(points: FloatArray) -> FloatArray:
-        """Return ``x0 + x1`` with the requested pattern.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major design rows.
-
-        Returns
-        -------
-        FloatArray
-            One value per row.
-        """
+        """Return ``x0 + x1`` with the requested pattern."""
         values = points[:, 0] + points[:, 1]
         if pattern == "half":
             values[points[:, 0] > 0.0] = np.inf
@@ -287,29 +168,7 @@ def _patterned_objective(pattern: str) -> Callable[[FloatArray], FloatArray]:
 def test_positive_infinity_is_masked_and_nan_or_negative_infinity_is_rejected(
     pattern: str, message: str | None
 ) -> None:
-    """Unavailable values are hatched and left out of the levels; malformed values raise.
-
-    Regression: a rejected-design region drawn as a low-value region, or malformed data drawn.
-
-    Parameters
-    ----------
-    pattern : str
-        Value pattern of the objective. Cases: ``"half"``, ``"all"``, ``"nan"``,
-        ``"negative infinity"``.
-    message : str | None
-        Expected part of the error message, or None when the plot succeeds.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A step of 0.25 gives a five-by-five grid on ``[-1, 1]^2``. With ``+inf`` where
-    ``x0 > 0``, the finite values ``x0 + x1`` lie in ``[-2, 1]``, so every contour level lies
-    in that range, and the hatched area and its legend entry name the unavailable values.
-    """
+    """Positive infinity is hatched and left out of the levels; NaN and -inf raise."""
 
     bounds = Bounds([-1.0, -1.0], [1.0, 1.0])
     objective = _patterned_objective(pattern)
@@ -326,6 +185,7 @@ def test_positive_infinity_is_masked_and_nan_or_negative_infinity_is_rejected(
     )
     levels = np.asarray(lines.levels)
     assert levels.size and np.all(np.isfinite(levels))
+    # With +inf where x0 > 0, the finite values x0 + x1 lie in [-2, 1].
     assert np.all((levels > -2.0) & (levels < 1.0))
     legend = axis.get_legend()
     assert legend is not None
@@ -333,28 +193,9 @@ def test_positive_infinity_is_masked_and_nan_or_negative_infinity_is_rejected(
 
 
 def test_landscape_field_and_lines_leave_out_every_hatched_cell() -> None:
-    """The objective field and its lines draw nothing inside a cell with an unavailable corner.
+    """Field and lines draw nothing in a hatched cell; a caller corner mask is rejected."""
 
-    Regression: field bands or contour lines in the finite triangle of a hatched cell, so the
-    hatch of unavailable values overlaps drawn values. This includes lines that a caller
-    ``corner_mask=True`` contour option restores.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The prepared grid has the single cell ``[0, 1]^2`` with values ``[[0, 1], [2, +inf]]``, so
-    the hatch covers the whole cell. Corner masking would still fill the lower-left triangle
-    (corners 0, 1, and 2) and draw the level lines through it. The point ``(0.25, 0.25)`` lies
-    in that triangle. A caller ``corner_mask=True`` raises ``ValueError``; an explicit
-    ``corner_mask=False`` gives the default drawing.
-    """
-
+    # One cell [0, 1]^2 with one unavailable corner: the hatch covers the whole cell.
     grid = LandscapeGrid(
         first=0,
         second=1,
@@ -378,6 +219,7 @@ def test_landscape_field_and_lines_leave_out_every_hatched_cell() -> None:
         for contour in contours:
             for path in contour.get_paths():
                 if contour.filled:
+                    # Corner masking would fill the lower-left triangle, which holds (0.25, 0.25).
                     assert not path.contains_point((0.25, 0.25))
                 else:
                     assert path.vertices.size == 0

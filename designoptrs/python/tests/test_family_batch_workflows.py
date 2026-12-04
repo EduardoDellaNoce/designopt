@@ -93,12 +93,7 @@ class FamilyBatchBehavior(unittest.TestCase):
         np.testing.assert_array_equal(design, before)
 
     def test_reused_check_costs_keep_the_family_design_and_save_two_cost_calls(self) -> None:
-        """Protect family_options["reuse_evaluated_costs"]: the reuse keeps the checked design with fewer cost calls.
-
-        The default SQP solve evaluates the cost at its start and at its final design, so the two checks of the solve
-        take stored costs. Regression: the key is rejected, the reuse changes the checked design, cost or evaluation
-        count, or it does not save the two check cost calls.
-        """
+        """reuse_evaluated_costs keeps the checked family design and saves two cost calls."""
         boxes = [DesignBox([0.0], [1.0]), DesignBox([0.0], [1.0])]
         calls: dict[bool, int] = {True: 0, False: 0}
 
@@ -119,6 +114,7 @@ class FamilyBatchBehavior(unittest.TestCase):
 
         reused = solve(True)
         fresh = solve(False)
+        # SQP evaluates the cost at its start and its final design, so both checks reuse stored costs.
         self.assertEqual(calls[False], calls[True] + 2)
         reused_design = reused["design"]
         fresh_design = fresh["design"]
@@ -326,11 +322,7 @@ class FamilyBatchBehavior(unittest.TestCase):
             self.assertEqual(cases[1]["options"]["number_samples"], 7)
 
     def test_batch_readers_take_an_explicit_delimiter(self) -> None:
-        """Protect the `delimiter` keyword of the box and component case readers.
-
-        A semicolon table saved as `.csv` reads only with `delimiter=";"`, and the cases equal those of the comma
-        table. A text of two characters and a delimiter with a workbook path raise ValueError instead of being ignored.
-        """
+        """The box and component case readers take an explicit `delimiter` and reject one they cannot apply."""
         with tempfile.TemporaryDirectory(prefix="designopt-native-batch-") as directory:
             comma = Path(directory) / "comma.csv"
             semicolon = Path(directory) / "semicolon.csv"
@@ -406,14 +398,7 @@ class FamilyExecutionBehavior(unittest.TestCase):
         self.assertEqual(adapter["detail"], "Prepared Solver V1")
 
     def test_generator_closes_when_native_request_budget_stops_work(self) -> None:
-        """An exhausted request budget closes the generator, and the result keeps only the checked start.
-
-        A subproblem search stops two evaluations before its allowance, so the start check always runs
-        (designopt-sso CHANGELOG, commit 32320ee5a). With an allowance of one, the search admits no row,
-        the start check evaluates the box midpoint, and the result keeps that checked start.
-        Regression: an unadmitted optimizer row or an unchecked reported proposal must never become the
-        verified best design, and the generator must be closed.
-        """
+        """An exhausted request budget closes the generator, and the result keeps only the checked start."""
         closed: list[bool] = []
 
         def optimizer(request: FamilyOptimizerRequest, seed: int) -> Generator[FloatArray, list[FamilyTrial], FamilyOptimizerReport | None]:
@@ -426,6 +411,7 @@ class FamilyExecutionBehavior(unittest.TestCase):
             finally:
                 closed.append(True)
 
+        # A search stops two evaluations before its allowance, so an allowance of one admits no row.
         result = optimize_product_family(lambda point, sharing: float(point[0] ** 2),
             boxes=[DesignBox([0.0], [1.0])], optimizer=optimizer,
             options={"continuous": {"maximum_evaluations": 1}})

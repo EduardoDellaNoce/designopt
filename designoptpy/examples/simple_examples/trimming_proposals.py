@@ -210,8 +210,7 @@ def _checked_settings(
     Notes
     -----
     The messages equal those of the library proposal functions, which check the same values
-    again. The lesson checks them first, before the padding draw, so a caller's generator does
-    not advance on invalid input.
+    again. The lesson checks them first, before the padding draw.
     """
     matched = [name for name in PROPOSAL_KINDS if name == kind]
     if not matched:
@@ -283,10 +282,8 @@ def proposal_lesson(
     Notes
     -----
     The function checks every input before the padding draw, so a caller's generator does not
-    advance on invalid input. Padding never limits a cut, because only preferred keep rows
-    limit the displacement (``consider_only_keep_in_slack=True``). The corner sample bounds
-    include the padding rows, so the padding can still cap a corner shift. The proposals
-    classify points only; no requirement is evaluated.
+    advance on invalid input. The module docstring explains how the padding and the keep rows
+    limit each cut.
     """
     name, slack, normalize = _checked_settings(kind, trimming_slack, normalize_variables)
     fixed = FIXED_ROWS_3D if name == "corner-3d" else FIXED_ROWS_2D
@@ -321,18 +318,7 @@ def proposal_lesson(
 
 
 def _vector_text(values: FloatArray) -> str:
-    """Return a vector as plain text with three decimals, for example ``[0.474, -0.880]``.
-
-    Parameters
-    ----------
-    values : FloatArray
-        Finite vector of shape ``(d,)``.
-
-    Returns
-    -------
-    str
-        Bracketed, comma-separated values in ``{:.3f}`` format.
-    """
+    """Return a vector as plain text with three decimals, for example ``[0.474, -0.880]``."""
     return "[" + ", ".join(f"{value:.3f}" for value in values) + "]"
 
 
@@ -364,20 +350,13 @@ def _corner_text(direction: BoolArray, *, math_text: bool) -> str:
 def _print_lesson(lesson: ProposalLesson) -> None:
     """Print the settings of one lesson and one line for each of its proposals.
 
+    A removal count counts every removed row: the target, the removed preferred keep rows,
+    and the removed padding rows.
+
     Parameters
     ----------
     lesson : ProposalLesson
         Lesson of :func:`proposal_lesson`.
-
-    Returns
-    -------
-    None
-        No return value. The function prints to standard output with ``flush=True``.
-
-    Notes
-    -----
-    A removal count counts every removed row: the target, the removed preferred keep rows,
-    and the removed padding rows.
     """
     fixed_rows = int(np.count_nonzero(lesson.is_keep)) + 1
     dimension = lesson.samples.shape[1]
@@ -420,6 +399,8 @@ def _print_lesson(lesson: ProposalLesson) -> None:
 def _boundary_segment(cut: PlanarCut, lower: FloatArray, upper: FloatArray) -> FloatArray | None:
     """Return the part of a two-coordinate cut line that lies inside a box.
 
+    The function clips the line by parameter intervals (the Liang-Barsky method).
+
     Parameters
     ----------
     cut : PlanarCut
@@ -440,8 +421,7 @@ def _boundary_segment(cut: PlanarCut, lower: FloatArray, upper: FloatArray) -> F
     ``j`` with ``v[j] != 0`` stays inside its bounds for ``t`` between
     ``(lower[j] - anchor[j]) / v[j]`` and ``(upper[j] - anchor[j]) / v[j]``. A coordinate with
     ``v[j] == 0`` is constant: the whole line is inside its bounds or outside them. The segment
-    runs between the ends of the intersection of these parameter intervals. This method is
-    line clipping by parameter intervals (the Liang-Barsky method).
+    runs between the ends of the intersection of these parameter intervals.
     """
     anchor = cut.anchor
     along = np.array([-cut.direction[1], cut.direction[0]])
@@ -466,6 +446,9 @@ def _boundary_segment(cut: PlanarCut, lower: FloatArray, upper: FloatArray) -> F
 def _draw_cut_geometry(axes: Axes, cut: PlanarCut | CornerCut, dimension: int) -> None:
     """Draw the geometry of one cut in the unit domain: a plane line and arrow, or a corner.
 
+    The artists carry the identifiers ``"trimming-boundary"``, ``"trimming-inside-direction"``,
+    and ``"trimming-removed-region"``.
+
     Parameters
     ----------
     axes : Axes
@@ -474,12 +457,6 @@ def _draw_cut_geometry(axes: Axes, cut: PlanarCut | CornerCut, dimension: int) -
         Cut to draw. A planar cut needs two coordinates.
     dimension : int
         Number of coordinates, 2 or 3.
-
-    Returns
-    -------
-    None
-        No return value. The artists carry the identifiers ``"trimming-boundary"``,
-        ``"trimming-inside-direction"``, and ``"trimming-removed-region"``.
 
     Notes
     -----
@@ -548,11 +525,6 @@ def _draw_panel(axes: Axes, lesson: ProposalLesson, index: int, *, show_cut_geom
     show_cut_geometry : bool
         Draw the cut line and arrow, or the removed corner, first.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
     Later categories lie on top: cut geometry, retained rows, removed rows, preferred keep
@@ -569,20 +541,7 @@ def _draw_panel(axes: Axes, lesson: ProposalLesson, index: int, *, show_cut_geom
         _draw_cut_geometry(axes, cut, dimension)
 
     def scatter(rows: FloatArray, **style: object) -> None:
-        """Draw ``rows`` with ``style`` on the panel, or nothing when ``rows`` is empty.
-
-        Parameters
-        ----------
-        rows : FloatArray
-            Points of shape ``(n, d)``.
-        **style : object
-            Matplotlib scatter properties.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Draw ``rows`` with ``style`` on the panel, or nothing when ``rows`` is empty."""
         if rows.shape[0]:
             axes.scatter(*rows.T, **style)  # type: ignore[arg-type]
 
@@ -671,10 +630,8 @@ def draw_proposals(lesson: ProposalLesson, *, show_cut_geometry: bool = True) ->
 
     Notes
     -----
-    The function draws inside ``matplotlib.pyplot.rc_context(figure_style())``, the look of
-    the library views. Every axis spans the unit domain ``[0, 1]``. Two-coordinate panels have
-    equal axis scales, so the arrow looks perpendicular to its line. Three-coordinate panels
-    have a cube box and the camera elevation 25 degrees and azimuth 35 degrees. A figure that
+    The function draws with ``figure_style()``, the look of the library views. Two-coordinate
+    panels have equal axis scales, so the arrow looks perpendicular to its line. A figure that
     fails to draw is closed before the error propagates.
     """
     import matplotlib.pyplot as plt

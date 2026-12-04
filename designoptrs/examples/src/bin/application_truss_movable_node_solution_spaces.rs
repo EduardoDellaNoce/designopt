@@ -70,9 +70,9 @@ use ndarray::{Array1, Array2, Axis};
 struct Arguments {
     options: MovableNodeStudyOptions,
     run: RunOptions,
-    /// Save the metric views of each method. Default true; a run without a folder saves no figure.
+    /// Save the metric views of each method. Default: true; a run without a folder saves no figure.
     case_figures: bool,
-    /// Save one camera turn of each spatial truss figure. Default true.
+    /// Save one camera turn of each spatial truss figure. Default: true.
     rotating_views: bool,
 }
 

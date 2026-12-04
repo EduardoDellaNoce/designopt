@@ -4,7 +4,8 @@
 """Validate samples, binary labels, and trimming indices for solution space optimization (SSO).
 
 Each matrix row is one sample. Labels have one entry per row, and trimming indices are zero based.
-Validation rejects invalid shapes or values before geometry uses them.
+Validation rejects invalid shapes or values before geometry uses them, so that malformed input
+cannot silently become membership evidence.
 """
 
 from __future__ import annotations
@@ -16,21 +17,16 @@ from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array, as_sa
 
 
 def _points(value: ArrayLike, dimension: int, name: str = "samples") -> FloatArray:
-    """Convert points to a finite matrix with the required number of columns.
-
-    Each row is one sample.
-
-    Converting an accepted input form to the required numeric array type is coercion. Validation
-    rejects invalid values before later calculations.
+    """Return points as a finite real matrix with ``dimension`` columns.
 
     Parameters
     ----------
     value : array-like
-        Real point matrix with one sample per row, including a shaped empty batch.
+        Real point matrix with one sample per row, possibly with zero rows.
     dimension : int
         Required number of design coordinates per row.
-    name : str
-        Parameter name to include in validation errors.
+    name : str, default="samples"
+        Parameter name in the error messages.
 
     Returns
     -------
@@ -50,27 +46,26 @@ def _points(value: ArrayLike, dimension: int, name: str = "samples") -> FloatArr
 
 
 def _binary_labels(value: ArrayLike, count: int, name: str = "is_inside") -> BoolArray:
-    """Validate Boolean labels or real numeric zero and one labels before converting them.
+    """Return Boolean labels, or numeric labels of zero and one, as a Boolean vector.
 
     Parameters
     ----------
     value : array-like
-        Boolean or finite real binary label vector.
+        Boolean or real numeric label vector.
     count : int
-        Required number of entries, including zero for processed empty rows.
-    name : str
-        Parameter name to include in validation errors.
+        Required number of entries, at least zero.
+    name : str, default="is_inside"
+        Parameter name in the error messages.
 
     Returns
     -------
     BoolArray
-        Aligned Boolean vector with shape ``(count,)``.
+        Boolean vector with shape ``(count,)``.
 
     Raises
     ------
     ValueError
-        If NaN, text, complex, nonbinary, or misaligned labels would otherwise
-        silently become membership evidence.
+        If the labels have another length, or hold NaN, text, complex, or nonbinary values.
     """
     raw = np.asarray(value)
     # A Boolean array is binary by its type, so only numeric labels need a value check.
@@ -95,12 +90,12 @@ def _trim_inputs(
     mask : array-like
         One binary label per sample row.
     order : array-like
-        Zero-based integer sample indices in one vector or one order per
-        matrix column. Empty integer or ordinary empty arrays are accepted.
+        Zero-based integer sample indices: one vector, or a matrix with one order per column.
+        An empty array of any dtype is accepted.
     dimension : int or None
         Required point width, or ``None`` when the caller has no declared width.
     mask_name : str
-        Label parameter name to include in validation errors.
+        Label parameter name in the error messages.
 
     Returns
     -------

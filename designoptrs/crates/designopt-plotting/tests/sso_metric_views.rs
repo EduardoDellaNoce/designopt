@@ -13,8 +13,7 @@ use ndarray::{Array2, Axis, array};
 use serde_json::Value;
 use std::path::Path;
 
-/// Stage times of the box fixture per iteration: the nine stages of the box metrics, summing to
-/// 0.08 s, so 0.02 s of each 0.1 s iteration is not attributed to a stage.
+/// Box stage times per iteration: nine stages that sum to 0.08 s of each 0.1 s iteration.
 const BOX_STAGES: [(SsoStage, f64); 9] = [
     (SsoStage::AdaptGrowthRate, 0.0008),
     (SsoStage::Grow, 0.0012),
@@ -55,9 +54,7 @@ fn stages(table: &[(SsoStage, f64)]) -> Vec<StageTimeSeries> {
         .collect()
 }
 
-/// Return the series shared by the box and the component fixture: five iterations, three of
-/// exploration and two of consolidation, 20 samples each, an early measure peak of 100, and a
-/// growth target of 0.7.
+/// Return the series of the box and component fixtures: five iterations of 20 samples.
 fn shared(kind: SsoRunKind) -> SsoRunHistory {
     let after = vec![1.0, 1.5, 1.8, 1.5, 1.5];
     SsoRunHistory {
@@ -86,8 +83,7 @@ fn shared(kind: SsoRunKind) -> SsoRunHistory {
     }
 }
 
-/// Return the box fixture: the shared series, two variables of normalized widths and bounds,
-/// and the nine box stages.
+/// Return the box fixture: the shared series, two variables, and the nine box stages.
 fn box_fixture() -> SsoRunHistory {
     let before = array![
         [0.5, 0.4],
@@ -119,8 +115,7 @@ fn box_fixture() -> SsoRunHistory {
     }
 }
 
-/// Return the component fixture: the shared series, two components with raw and normalized
-/// measures, the 13 component stages, and a padding share.
+/// Return the component fixture: the shared series, two components, 13 stages, and padding.
 fn component_fixture() -> SsoRunHistory {
     let before = array![[60.0, 40.0], [1.2, 0.8], [1.4, 1.0], [0.9, 0.7], [0.8, 0.7]];
     let after = array![[0.6, 0.4], [0.9, 0.6], [1.0, 0.8], [0.8, 0.7], [0.8, 0.7]];
@@ -170,9 +165,6 @@ fn parsed(svg: &str) -> String {
 }
 
 /// The box fixture gives the ten box views in the documented order, each a well-formed SVG.
-/// Fixture: [`box_fixture`].
-///
-/// Regression: a missing, extra, or reordered view.
 #[test]
 fn box_history_gives_the_views_in_order() {
     let views = sso_metric_views(&box_fixture(), &SsoMetricOptions::default()).unwrap();
@@ -198,10 +190,7 @@ fn box_history_gives_the_views_in_order() {
     }
 }
 
-/// The component fixture gives component measures and the padding view instead of the box views.
-/// Fixture: [`component_fixture`].
-///
-/// Regression: box views on a component run, or a lost padding view.
+/// A component run gives component measures and the padding view instead of the box views.
 #[test]
 fn component_history_gives_component_measures_and_padding() {
     assert_eq!(
@@ -221,13 +210,10 @@ fn component_history_gives_component_measures_and_padding() {
     );
 }
 
-/// Over more than 40 iterations, the padding share is drawn as a step area, and an iteration
-/// without a recorded share (NaN) splits that area. Fixture: a component history of 41
-/// exploration iterations with the share 0.5, NaN at iteration 21.
-///
-/// Regression: the dense fill joined the iterations on both sides of an unavailable share.
+/// A dense padding area is split at an iteration without a recorded share.
 #[test]
 fn dense_padding_area_leaves_an_unavailable_share_open() {
+    // More than 40 iterations draw the padding share as a step area.
     let n = 41;
     let mut padding = vec![0.5; n];
     padding[20] = f64::NAN;
@@ -259,11 +245,7 @@ fn dense_padding_area_leaves_an_unavailable_share_open() {
     );
 }
 
-/// Without item matrices, bounds, stage times, and iteration time, only the views of the
-/// recorded series remain; `cumulative_time` keeps the cumulative view. Fixture:
-/// [`sparse_fixture`].
-///
-/// Regression: an empty view drawn for an unrecorded series.
+/// Views of optional series that a run did not record are left out.
 #[test]
 fn views_without_optional_series_are_left_out() {
     assert_eq!(
@@ -280,8 +262,6 @@ fn views_without_optional_series_are_left_out() {
 }
 
 /// A history without iterations gives no view.
-///
-/// Regression: a figure drawn from no evidence.
 #[test]
 fn a_run_without_iterations_has_no_views() {
     let views = sso_metric_views(&SsoRunHistory::default(), &SsoMetricOptions::default()).unwrap();
@@ -299,15 +279,7 @@ fn root_size(svg: &str) -> [u32; 2] {
     })
 }
 
-/// A view with one or two rows of panels is saved in the golden landscape frame: 640 x 396 pixels
-/// at full width, with its title, legend, and notes inside. In a single column the frame is
-/// 453 x 280; `TotalMeasure` fits it, and a view whose text would leave a row less than 60 pixels
-/// grows instead. `IntervalBounds` with three variables keeps 84 pixels per variable row, and
-/// `TotalTimeElapsed` keeps 30 pixels per stage bar, so both are higher than the frame. Fixture:
-/// [`box_fixture`], and the same history with a third variable for the bounds.
-///
-/// Regression: a legend or note that grows a one- or two-row view beyond its golden frame, text
-/// pushed out of a single-column view, or stacked rows squeezed into a frame too low for them.
+/// One- and two-row views fill the golden landscape frame; taller views grow.
 #[test]
 fn one_and_two_row_views_fill_the_golden_frame() {
     for view in sso_metric_views(&box_fixture(), &SsoMetricOptions::default()).unwrap() {
@@ -347,22 +319,14 @@ fn one_and_two_row_views_fill_the_golden_frame() {
     assert!(root_size(&bounds_view.plot.svg)[1] > 396);
 }
 
-/// Return the value of the attribute `name` in one SVG element, such as `y` in `<text y="8.50">`,
-/// or `None` when the element lacks it.
+/// Return the value of attribute `name` in one SVG element, or `None` when it is missing.
 fn attribute(element: &str, name: &str) -> Option<f64> {
     let start = element.find(&format!(" {name}=\""))? + name.len() + 3;
     let end = start + element[start..].find('"')?;
     element[start..end].parse().ok()
 }
 
-/// Every line-end name of `IntervalSizeNormalized` stays inside the saved image when the name
-/// stack is taller than the golden frame allows: the row grows to the stack height, and the
-/// figure grows with it. The check reads every variable name with its own font size (the line-end
-/// names and the legend entries); a name occupies one font size above its baseline and a quarter
-/// font size below it. Fixture: the [`shared`] box series with 30 normalized interval columns,
-/// all 0.9 before and after trimming, and default options.
-///
-/// Regression: the stack kept its spacing by pushing the lower names below the 396-pixel image.
+/// A tall line-end name stack grows its row and the figure, so every name stays in the image.
 #[test]
 fn tall_name_stack_grows_the_item_view() {
     let widths = Array2::from_elem((5, 30), 0.9);
@@ -398,11 +362,7 @@ fn tall_name_stack_grows_the_item_view() {
     assert!(names >= 30, "only {names} variable names drawn");
 }
 
-/// The growth view draws the target that the run used, and only that one: the run's own target
-/// without a caller value, an error for a different or an unused caller value, and the caller
-/// value for precomputed metrics without a recorded target. Fixture: [`box_fixture`].
-///
-/// Regression: a target that the adaptation never used.
+/// The growth view draws only the target that the run used.
 #[test]
 fn growth_view_draws_only_the_run_target() {
     let growth = |history: &SsoRunHistory, target: Option<f64>| {
@@ -458,22 +418,17 @@ fn growth_view_draws_only_the_run_target() {
     );
 }
 
-/// The early peak of 100 lies above five times the largest measure after trimming (1.8), so the
-/// axis stops at 4.5 and the peak is named on the top edge. Fixture: [`box_fixture`].
-///
-/// Regression: an early peak that squeezes the run to the floor of the axes.
+/// An early peak far above the trimmed measure is named on the top edge of the axis.
 #[test]
 fn off_scale_measure_names_its_value() {
+    // The peak 100 lies above five times the largest trimmed measure 1.8, so the axis stops at 4.5.
     let views = sso_metric_views(&box_fixture(), &SsoMetricOptions::default()).unwrap();
     let total = &views[0];
     assert_eq!(total.name, "TotalMeasure");
     assert!(total.plot.svg.contains("k = 1: 100 (off scale)"));
 }
 
-/// Misaligned series and a stage of the wrong run kind are input errors with the documented
-/// messages. Fixture: [`box_fixture`].
-///
-/// Regression: a silently truncated history, or a stage drawn on the wrong run kind.
+/// Misaligned series and a stage of the wrong run kind are input errors.
 #[test]
 fn misaligned_series_are_input_errors() {
     let short = SsoRunHistory {
@@ -512,13 +467,7 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The view names and the view texts of the three fixtures equal those of DesignOptPy
-/// (`G015-metric-views.json`): the final-value lines, the off-scale marks, the
-/// `TotalTimeElapsed` row labels, bar texts, and title. Names and texts compare exactly after the
-/// plain-text mapping of the specification; the derived series are compared by the private test
-/// of `sso_metrics`.
-///
-/// Regression: view texts or skip decisions that differ from DesignOptPy.
+/// The view names and texts of the three fixtures match DesignOptPy.
 #[test]
 fn metric_views_match_the_reference_vectors() {
     let vectors = reference("G015-metric-views.json");

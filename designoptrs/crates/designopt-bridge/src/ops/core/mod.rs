@@ -1,7 +1,4 @@
-//! Native core bindings. Arrays use sample rows and copied, row-major storage.
-//!
-//! Every handler calls the same native routine as the corresponding Python binding.
-//! Object states and callbacks stay on their owner thread. No numerical algorithm lives here.
+//! Core family handlers. Arrays hold one sample per row in copied, row-major storage.
 
 mod auxiliary_integration;
 pub(crate) mod conversion;
@@ -33,7 +30,7 @@ use ndarray::{
     Dimension, ErrorKind, IxDyn, ShapeError,
 };
 
-/// Register implemented core handlers. This function performs no numerical work.
+/// Register the core handlers. This function performs no numerical work.
 pub(crate) fn register(registry: &mut Registry) {
     core_evaluation::register(registry);
     geometry::register(registry);
@@ -87,7 +84,7 @@ const fn kw(name: &'static str, kind: ParamKind, default: &'static str) -> Param
     }
 }
 
-/// Add one real handler with its public signature. Duplicate names indicate a source integration error.
+/// Add one handler with its public signature. Duplicate names indicate a source integration error.
 fn add_op(
     registry: &mut Registry,
     name: &'static str,
@@ -308,12 +305,12 @@ fn text_or<'a>(args: &'a Args, name: &str, default: &'a str) -> BridgeResult<&'a
     args.get(name).map_or(Ok(default), Value::as_text)
 }
 
-/// Read a strict seed for a call-local random stream.
+/// Read the seed of a call-local random stream: an unsigned integer, 0 when omitted.
 fn seed(args: &Args) -> BridgeResult<u64> {
     args.get("seed").map_or(Ok(0), Value::as_uint)
 }
 
-/// Read an optional options record, rejecting unknown keys with the owning Python family's message.
+/// Read an optional options record. An unknown key fails with `unknown <family> option: <key>`.
 fn options<'a>(
     value: Option<&'a Value>,
     family: &str,
@@ -370,7 +367,7 @@ fn coordinates(value: &Value) -> BridgeResult<Vec<Option<f64>>> {
         .collect()
 }
 
-/// Return indices as a list, matching Python sequence fields rather than fabricating numeric observations.
+/// Return indices as a list of unsigned integers, not as an index array.
 fn index_list(values: &[usize]) -> Value {
     Value::List(values.iter().map(|v| Value::UInt(*v as u64)).collect())
 }

@@ -102,11 +102,7 @@ fn function_output_validation_rejects_inconsistent_or_nonfinite_results() {
     );
 }
 
-/// A thread-safe per-row model on one or three threads gives the serial per-row values and the
-/// error of the lowest failing row.
-///
-/// Regression: a parallel per-row adapter that stores rows out of order, skips a shape check, or
-/// reports the error of a later row than the serial loop does.
+/// A thread-safe per-row model on one or three threads gives the serial values and the lowest failing row's error.
 #[test]
 fn threaded_per_row_evaluation_keeps_values_and_the_first_row_error() {
     let samples = Array2::from_shape_fn((12, 2), |(row, column)| (row * 2 + column) as f64);

@@ -1,5 +1,4 @@
-//! Objective progress view: design path and populations in coordinate-pair panels beside the
-//! objective history.
+//! Objective progress view.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,11 +22,10 @@ use crate::{
 use ndarray::{ArrayView1, ArrayView2};
 use std::fmt::Write;
 
-/// Largest number of variables whose coordinate pairs form a triangular panel matrix
-/// (DesignOptPy `MAX_TRIANGLE_VARIABLES`).
+/// Largest number of variables whose coordinate pairs form a triangular panel matrix.
 const MAX_TRIANGLE_VARIABLES: usize = 6;
 
-/// Contour slice of one coordinate pair (other coordinates at the initial design).
+/// Contour slice of one coordinate pair, with the other coordinates at the initial design.
 #[derive(Clone, Copy, Debug)]
 pub struct PairContour<'a> {
     /// Zero-based `[across, up]` coordinates of the shown pair panel.
@@ -39,20 +37,22 @@ pub struct PairContour<'a> {
 /// Recorded path, objective history, and optional populations of one run.
 #[derive(Clone, Debug)]
 pub struct ObjectiveProgressData<'a> {
-    /// Start then recorded designs, at least two columns; coordinates are finite.
+    /// Start design, then the recorded designs, one per row; at least two columns. Coordinates
+    /// are finite.
     pub path: ArrayView2<'a, f64>,
     /// One solver iteration identifier per path row (0 for the start).
     pub iterations: &'a [usize],
-    /// One objective per path row; nonfinite values are omitted and counted.
+    /// One objective per path row; nonfinite values are omitted and counted as skipped.
     pub objective: &'a [f64],
     /// Lower bounds, one per path column; `-inf` allowed.
     pub lower: ArrayView1<'a, f64>,
     /// Upper bounds, one per path column; `+inf` allowed.
     pub upper: ArrayView1<'a, f64>,
-    /// Population of each path row (row 0 = initial population, row `j` = the population of
-    /// record `j - 1`), for population results; nonfinite members are omitted and counted.
+    /// Population of each path row, for population results: row 0 holds the initial population,
+    /// row `j` the population of record `j - 1`. Nonfinite members are omitted and counted as
+    /// skipped.
     pub populations: Option<&'a [ArrayView2<'a, f64>]>,
-    /// Backgrounds of shown pairs; may be empty. Each names a shown pair once.
+    /// Backgrounds of shown pairs, at most one per pair; may be empty.
     pub contours: &'a [PairContour<'a>],
 }
 
@@ -66,38 +66,36 @@ impl ObjectiveProgressData<'_> {
 /// Pair selection, legend, arrow, and history-line options of [`objective_progress_svg`].
 #[derive(Clone, Debug)]
 pub struct ObjectiveProgressOptions {
-    /// Algorithm name of the title, or `None`. It labels the figure and runs no solver.
+    /// Algorithm name in the title. Default: `None`.
     pub algorithm: Option<String>,
-    /// Shown pairs `[across, up]` in this order and orientation (a pair may repeat), or `None` for
-    /// all unordered pairs in lexicographic order.
+    /// Shown pairs `[across, up]`, zero-based, in this order and orientation; a pair may repeat.
+    /// Default: `None`, which shows all unordered pairs in lexicographic order.
     pub selected_pairs: Option<Vec<[usize; 2]>>,
-    /// Positive panel count: the first `panel_budget - 1` pairs and the objective history, or
-    /// `None` for no limit.
+    /// Positive panel count: the first `panel_budget - 1` pairs and the objective history.
+    /// Default: `None`, which sets no limit.
     pub panel_budget: Option<usize>,
-    /// Draw the legends and their titles. Default true.
+    /// Draw the legends and their titles. Default: `true`.
     pub include_legend: bool,
-    /// Draw an arrow on the last shown step in every pair panel. Default true.
+    /// Draw an arrow on the last shown step in every pair panel. Default: `true`.
     pub include_arrow: bool,
-    /// Head width of the step arrow as a fraction of the larger display span, finite and
-    /// nonnegative. Default 0.01.
+    /// Head width of the step arrow as a fraction of the screen length of the axis with the larger
+    /// display span, finite and nonnegative. Default: `0.01`.
     pub arrow_scale: f64,
-    /// History renderer of the objective panel, the DesignOptPy keyword `line_type` with its six
-    /// values: `Line` (`"line"`, default) and `Stairs` (`"stairs"`) draw straight segments or steps
-    /// and choose a logarithmic objective axis for a wide positive history; `Stem` (`"stem"`) draws
-    /// a stem from zero to each value on linear axes; `SemilogX`, `SemilogY`, and `LogLog` draw
-    /// straight segments on a fixed logarithmic iteration axis, objective axis, or both.
+    /// Renderer of the objective history. Default: [`HistoryRenderer::Line`]. In this view, `Line`
+    /// and `Stairs` take a logarithmic objective axis for a wide positive history; see
+    /// [`objective_progress_svg`].
     pub line_type: HistoryRenderer,
-    /// One name per variable, or `None` for "x1", "x2", ....
+    /// One name per variable. Default: `None`, which writes "x1", "x2", and so on.
     pub variable_names: Option<Vec<String>>,
-    /// Use the design limits (true, default) or automatic limits for the pair panels.
+    /// Limit the pair panels to the design limits of [`design_limits`](crate::design_limits)
+    /// (`true`) or to the path and all populations (`false`). Default: `true`.
     pub use_design_space_as_axis_limits: bool,
-    /// Name of the background quantity in the legend title. Default "objective".
+    /// Name of the background quantity in the legend title. Default: `"objective"`.
     pub background_label: String,
 }
 
 impl Default for ObjectiveProgressOptions {
-    /// Return the DesignOptPy defaults: no algorithm, all pairs, no budget, legends and arrows,
-    /// arrow scale 0.01, the line renderer, default names, design-space axes, and "objective".
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             algorithm: None,
@@ -115,9 +113,14 @@ impl Default for ObjectiveProgressOptions {
 }
 
 impl ObjectiveProgressOptions {
-    /// Validate the texts (bounded valid XML text), a positive `panel_budget`, and a finite,
-    /// nonnegative `arrow_scale`. The pair indices need the dimension; [`objective_progress_pairs`]
-    /// checks them.
+    /// Check the options that do not depend on the dimension. [`objective_progress_pairs`] checks
+    /// the pair indices.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when a text is too
+    /// long or holds characters that XML forbids, when `panel_budget` is zero, or when
+    /// `arrow_scale` is not finite and nonnegative.
     pub fn validate(&self) -> Result<()> {
         for text in self
             .algorithm
@@ -137,23 +140,21 @@ impl ObjectiveProgressOptions {
     }
 }
 
-/// Return the shown coordinate pairs and the number of available pairs, by the DesignOptPy rules.
+/// Return the shown coordinate pairs and the number of available pairs.
 ///
-/// Inputs: the design `dimension`, the optional `selected_pairs` (`[across, up]`, zero-based), and
-/// the optional `panel_budget`. Output: all unordered pairs `[i, j]` with `i < j` in lexicographic
-/// order (`dimension (dimension - 1) / 2` available), or the selected pairs in their order and
-/// orientation (their count available; a pair may repeat); a `panel_budget` keeps the first
-/// `panel_budget - 1` of them, because the objective history takes one panel. Call it before
-/// computing contour slices, so only shown pairs are evaluated. The function stores the shown
-/// pairs only: with a `panel_budget`, its memory grows with the budget, not with the square of
-/// `dimension`; without a budget or a selection, it stores all `dimension (dimension - 1) / 2`
-/// pairs. This function has no panel bound; [`objective_progress_svg`] checks its bound of 63
-/// pairs before it stores a pair.
+/// Without `selected_pairs`, the available pairs are all unordered pairs `[i, j]` with `i < j`, in
+/// lexicographic order. With it, they are the selected pairs `[across, up]` (zero-based) in their
+/// order and orientation; a pair may repeat. A `panel_budget` keeps the first `panel_budget - 1`
+/// available pairs, because the objective history takes one panel. Call this function before you
+/// compute contour slices, so that only shown pairs are evaluated. It stores the shown pairs only,
+/// so with a `panel_budget` its memory grows with the budget, not with the square of `dimension`.
+/// It has no panel bound; [`objective_progress_svg`] rejects more than 63 shown pairs.
 ///
-/// Errors: "panel_budget must be a positive integer" for a zero budget, "selected_pairs must
-/// contain distinct valid zero-based coordinate pairs" for a pair with equal coordinates or a
-/// coordinate not below `dimension`, and an input error when `dimension (dimension - 1) / 2`
-/// exceeds `usize`.
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when `panel_budget` is
+/// zero, when a selected pair has equal coordinates or a coordinate not below `dimension`, or when
+/// `dimension (dimension - 1) / 2` exceeds `usize`.
 pub fn objective_progress_pairs(
     dimension: usize,
     selected_pairs: Option<&[[usize; 2]]>,
@@ -300,7 +301,7 @@ fn layout(
 }
 
 /// Return the path rows that get a recorded-design marker: every `stride`-th row from 0, and the
-/// last row (DesignOptPy `marked_rows`).
+/// last row.
 fn marked_rows(rows: usize) -> Vec<usize> {
     let stride = super::gradient::landmark_stride(rows);
     let mut marked: Vec<usize> = (0..rows).step_by(stride).collect();
@@ -324,10 +325,9 @@ fn order_color(row: usize, rows: usize) -> [u8; 3] {
 const ORDER_EDGE: [u8; 3] = [0x33, 0x33, 0x33];
 
 /// Return the horizontal (iteration) and vertical (objective) scales of the objective panel for a
-/// renderer, by the DesignOptPy rules (`_plot_objective_history`): `Line` and `Stairs` take a
-/// logarithmic objective axis when the objective spans more than two decades
-/// ([`AxisScale::log_if_wide`]); `Stem` keeps linear axes, because a stem starts at zero;
-/// `SemilogX`, `SemilogY`, and `LogLog` take their fixed logarithmic axes.
+/// renderer: `Line` and `Stairs` take a logarithmic objective axis when the objective spans more
+/// than two decades ([`AxisScale::log_if_wide`]); `Stem` keeps linear axes, because a stem starts
+/// at zero; `SemilogX`, `SemilogY`, and `LogLog` take their fixed logarithmic axes.
 pub(crate) fn objective_scales(
     renderer: HistoryRenderer,
     objective: &[f64],
@@ -341,76 +341,79 @@ pub(crate) fn objective_scales(
     }
 }
 
-/// Draw the design path and, for population results, the populations in coordinate-pair panels
+/// Draw the design path, and the populations of a population result, in coordinate-pair panels
 /// beside the objective history.
 ///
-/// Inputs: `data.path` holds the start and the recorded designs (finite, at least two columns), one
-/// iteration identifier and one objective per path row, the bounds, optional populations (one per
-/// path row), and optional contour slices of shown pairs. `frame: None` draws the static view;
-/// `frame: Some(k)` draws animation frame `k <` path rows. `plot.width` and `plot.height` are the
-/// size of one panel cell, `plot.max_points` bounds the records, and a nonempty `plot.title`
-/// replaces the generated title. `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`,
-/// `plot.color_label`, and `plot.equal_aspect` are not used, because each panel names, limits, and
-/// scales itself; for the same reason `plot.x_scale` and `plot.y_scale` must stay linear.
+/// A pair panel is a projection: designs that coincide in a pair can differ in other coordinates.
+/// A contour slice holds the other coordinates at the initial design, so it is not the landscape
+/// that later designs see. A population result records the best design of each generation, not
+/// the movement of one member.
 ///
-/// Output: the pairs of [`objective_progress_pairs`]. All pairs of three to six variables form the
+/// `frame: None` draws the static view; `frame: Some(k)` draws path row `k`. `plot.width` and
+/// `plot.height` set the size of one panel cell, `plot.max_points` bounds the drawn records, and a
+/// nonempty `plot.title` replaces the generated title. Each panel names, limits, and scales its own
+/// axes, so the axis labels and limits, `color_label`, and `equal_aspect` of `plot` have no effect.
+/// The [crate docs](crate) state the rules that all progress views share.
+///
+/// # Panels
+///
+/// The pairs come from [`objective_progress_pairs`]. All pairs of three to six variables form the
 /// lower triangle of a scatterplot matrix (pair `[a, b]` in row `b - 1` and column `a`), with the
-/// objective history in the upper-right block; otherwise a grid of up to three columns holds the
-/// pairs, and the objective history takes the rest of the last row. Each pair panel draws its
-/// contour slice, the "final population" (open grey circles), the blue "design path" (or
-/// "best-so-far design sequence" for population results), the recorded designs colored by
-/// iteration from light to dark ("recorded design", or "1 of every {stride}" above 40 designs), the
-/// open circle "start", the open diamond "final", and an arrow on the last step whose head width is
-/// `arrow_scale` times the screen length of the axis with the larger display span. A background
-/// with unavailable values (omitted cells) adds the legend entry "objective unavailable" for its
-/// grey hatch. The objective panel draws the objective against the iteration with the renderer
-/// `line_type`, the same iteration colors, and the dotted line "final value, {v}". The static title
-/// is the algorithm and, when pairs are left out, "first {k} of {m} coordinate pairs".
+/// objective history in the upper-right block. Otherwise a grid of up to three columns holds the
+/// pairs, and the objective history takes the rest of the last row.
+/// - Pair panel: the contour slice; the "final population" (open grey circles); the blue "design
+///   path" ("best-so-far design sequence" for population results); the recorded designs, colored
+///   from light to dark by iteration ("recorded design", or "1 of every {stride}" above 40
+///   designs); the open "start" circle; the open "final" diamond; and an arrow on the last step. A
+///   background with unavailable values adds the legend entry "objective unavailable" for its grey
+///   hatch.
+/// - Objective panel: the objective against the iteration with the renderer `line_type`, in the
+///   same iteration colors, and the dotted line "final value, {v}". `Stem` draws a stem from 0 to
+///   each value above a grey baseline at 0, with the objective axis including 0.
 ///
-/// Frame `k` reveals path rows `0..=k`, moves the arrow to step `k` (no arrow for `k = 0`), shows the
-/// population of row `k` and the final diamond on the last frame only, rings the current design in
-/// every panel ("current design"), and titles "{algorithm or 'Optimization'}, iteration {i}".
+/// The static title is the algorithm and, when pairs are left out, "first {k} of {m} coordinate
+/// pairs". Frame `k` reveals path rows `0..=k`, moves the arrow to step `k` (none for `k = 0`),
+/// shows the population of row `k`, rings the "current design" in every panel, and has the title
+/// "{algorithm or 'Optimization'}, iteration {i}". The final diamond appears on the last frame
+/// only.
 ///
-/// Renderers of the objective panel (the six DesignOptPy `line_type` values, chosen once from the
-/// whole record, so the static view and every frame keep one scale and one size):
-/// - `Line` and `Stairs`: straight segments, or steps that hold each value until the next record;
-///   the objective axis is base-10 logarithmic when the finite objectives are at least two, all
-///   positive, and the largest is more than 100 times the smallest ([`AxisScale::log_if_wide`]),
-///   else linear.
-/// - `Stem`: a vertical stem from 0 to the objective of each revealed row and a grey baseline at 0
-///   across the iteration range of the record; no line joins two values, and the markers show them.
-///   Both axes are linear, and the objective axis includes 0.
-/// - `SemilogX`, `SemilogY`, `LogLog`: straight segments on a fixed logarithmic iteration axis,
-///   objective axis, or both; the wide-history rule does not apply.
+/// # Axis scales
 ///
-/// On a logarithmic iteration axis the start row (iteration 0) has no place, and on a logarithmic
-/// objective axis a row whose objective is not positive has none. The objective panel omits the
-/// line vertex, the marker, and the ring of such a row, breaks the line there, and counts the row in
-/// `skipped` ("omitted as nonpositive on a log axis" in the count note). The final-value line and
-/// its legend entry are omitted when the final value has no place. The pair panels draw every row.
+/// The objective scales come from the whole record, so the static view and every frame have one
+/// scale and one size. With `Line` and `Stairs`, the objective axis is base-10 logarithmic when
+/// [`AxisScale::log_if_wide`] selects it, else linear. `Stem` keeps linear axes. `SemilogX`,
+/// `SemilogY`, and `LogLog` keep their fixed logarithmic axes. A logarithmic iteration axis has no
+/// place for the start row (iteration 0), and a logarithmic objective axis has none for an
+/// objective at or below zero. The objective panel omits such a row, breaks the line there, and
+/// notes it as "omitted as nonpositive on a log axis". It also omits the final-value line and its
+/// legend entry when the final value has no place. The pair panels draw every row.
 ///
-/// Counts: each pair panel counts its revealed path rows, its drawn population members, and its
-/// drawn arrow; the objective panel counts its drawn rows. Nonfinite objectives and population
-/// members, and rows that a logarithmic axis cannot place, are omitted and counted in `skipped`.
+/// # Counts
 ///
-/// Errors (`InvalidInput`): fewer than two variables; iterations, objectives, bounds, or
-/// populations that do not match the path; a nonfinite design coordinate; the errors of
-/// [`objective_progress_pairs`]; more than 63 shown pairs ("objective progress shows {p} pairs; at
-/// most 63 fit one figure: set panel_budget or selected_pairs"); a contour of a pair that is not
-/// shown, or two contours of one pair; a names list of the wrong length; an `arrow_scale` that is
-/// not finite and nonnegative; a frame outside the path rows; more records than
-/// `plot.max_points`; the errors of `plot.validate()`; and "this plot draws linear axes only: set
-/// x_scale and y_scale to linear" for a caller scale that is not linear. The pair errors and the bound of 63
-/// pairs depend only on the dimension and the options. They are checked before the bounds, the
-/// coordinates, and the populations are read and before any pair is stored, so they take
-/// precedence over those data errors, and the rejection of a figure with too many pairs costs no
-/// time or memory that grows with the dimension, with or without `panel_budget` and
-/// `selected_pairs`.
+/// Each pair panel counts its revealed path rows, its drawn population members, and its drawn
+/// arrow; the objective panel counts its drawn rows. Nonfinite objectives and population members,
+/// and rows that a logarithmic axis cannot place, are counted as skipped.
 ///
-/// Theory: a pair panel is a projection: designs that coincide in a pair can differ in other
-/// coordinates, and a contour slice holds the other coordinates at the initial design, so it is not
-/// the landscape that later designs see. A population result records the best design of each
-/// generation, not the movement of one member.
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when:
+/// - the path has fewer than two columns, or the iterations, objectives, bounds, or populations do
+///   not match the path;
+/// - `options` fail [`ObjectiveProgressOptions::validate`], or the pairs fail
+///   [`objective_progress_pairs`];
+/// - more than 63 pairs would be shown (set `panel_budget` or `selected_pairs`);
+/// - a design coordinate is not finite, or the bounds break `lower <= upper`;
+/// - a contour names a pair that is not shown, or two contours name one pair;
+/// - a contour has a nonfinite segment or level, more than 64 levels, or an omitted cell that is
+///   not a finite ordered rectangle;
+/// - the names list has the wrong length;
+/// - `frame` is not below the path rows;
+/// - the drawn records exceed `plot.max_points`;
+/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
+///
+/// The pair errors and the bound of 63 pairs depend only on the dimension and the options. They
+/// come before the checks of the bounds, the coordinates, and the populations, so a figure with
+/// too many pairs is rejected at a cost that does not grow with the dimension.
 pub fn objective_progress_svg(
     data: &ObjectiveProgressData<'_>,
     frame: Option<usize>,

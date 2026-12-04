@@ -6,8 +6,7 @@
 use designopt_plotting::SvgPlot;
 use std::fs;
 
-/// Publish one complete SVG, preserve a rejected directory destination, and leave no temporary siblings.
-/// A temporary directory owns all files. Missing parents remain missing after a failed write.
+/// A failed SVG write keeps the destination, creates no missing parent, and leaves no temp file.
 #[test]
 fn svg_publication_preserves_failed_destinations_and_removes_temporary_files() {
     let folder = tempfile::tempdir().unwrap();

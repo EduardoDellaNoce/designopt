@@ -45,12 +45,7 @@ fn position(value: &Value) -> Option<usize> {
     }
 }
 
-/// `convert_index_base` returns the DesignOptPy positions and masks of every reference case exactly: both
-/// directions, a full position outside the subset, a sorted subset order, several queries in one row, an empty
-/// subset, and Boolean queries with padding of shorter columns.
-///
-/// Regression: reversed order, lost repetitions, padding replaced by invented positions, or a full position
-/// outside the subset reported as a position.
+/// `convert_index_base` returns exactly the DesignOptPy positions and masks of every reference case.
 #[test]
 fn index_conversion_matches_designoptpy_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -99,11 +94,7 @@ fn index_conversion_matches_designoptpy_reference_vectors() {
     }
 }
 
-/// `convert_index_base` rejects an empty mask, a position at or above the source length, and a Boolean query
-/// with another row count than the source list. The direction names follow the choice-name rule: case and `_`
-/// variants name a direction, and a name with spaces names none.
-///
-/// Regression: ambiguous or out-of-range inputs accepted, or a near miss of a direction name accepted.
+/// `convert_index_base` rejects invalid masks, positions, and query shapes, and direction names follow the choice-name rule.
 #[test]
 fn index_conversion_rejects_invalid_inputs() {
     let mask = array![true, false, true, false, true];

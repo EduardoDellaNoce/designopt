@@ -1,7 +1,4 @@
-//! Check analytic benchmark minima, nonzero reference values, and input/output validation.
-//!
-//! Inputs are sample-major finite design matrices. These anchors protect mathematical behavior
-//! without prescribing implementation structure or a stochastic optimization trajectory.
+//! Check analytic benchmark minima, nonzero reference values, and input and output validation.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -66,8 +63,7 @@ fn ackley_and_branin_accept_finite_configurable_coefficients() {
 }
 
 #[test]
-/// Registry metadata retains study limits, output meanings, and regimes without changing formulas.
-/// The checks protect all-good task labels and physical actuator units from becoming implicit.
+/// Registry metadata keeps study limits, output meanings, task labels, and actuator units without changing formulas.
 fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {
     for definition in BENCHMARK_REGISTRY.iter() {
         definition.validate().unwrap();
@@ -301,9 +297,6 @@ fn benchmark_validation_is_explicit() {
 }
 
 /// The log10-voltage actuator entry keeps the good designs of the volt entry.
-///
-/// It protects against a regression where the log entry changes the limit, the domain, or the
-/// displacement column, so that the two entries no longer describe the same requirement problem.
 #[test]
 fn log10_voltage_actuator_keeps_the_good_designs() {
     use rand::{Rng, SeedableRng};

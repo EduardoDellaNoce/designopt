@@ -14,10 +14,15 @@ centered at the origin with unit steps.
 
 A call of :func:`run`, and also direct execution, prints both recovered models, the probe
 row counts, the probe center and steps, and, when SymPy is installed, the symbolic Hessian
-of the quadratic program form with the check ``H == 2 Q``. It records this console output in
-a new ``RESULTS/coefficient_extraction/<timestamp>`` folder below the current folder and
-writes the recovered coefficients there as ``coefficients.json``. The lesson draws no
-figure. ``results_folder=None``, or the script option ``--no-save``, writes no file.
+of the quadratic program form with the check ``H == 2 Q``. With the default probes, the
+affine model uses 5 probe rows and the quadratic model 15. The expected values are
+``linear = [[-1, 2, -3, 4]]`` and ``constant = [-5]`` for the affine polynomial;
+``Q = [[1, 2.5, 3, 3.5], [2.5, 2, 4, 4.5], [3, 4, 3, 5], [3.5, 4.5, 5, 4]]``,
+``linear = [[11, 12, 13, 14]]``, and ``constant = [15]`` for the quadratic polynomial. The call
+records this console output in a new ``RESULTS/coefficient_extraction/<timestamp>`` folder
+below the current folder and writes the recovered coefficients there as ``coefficients.json``.
+The lesson draws no figure. ``results_folder=None``, or the script option ``--no-save``,
+writes no file.
 
 Theory: an affine function is fixed by its value at one center and its change along one step
 per coordinate, so ``n + 1`` probes recover it. A quadratic function also needs the second
@@ -87,25 +92,14 @@ class RecoveredExampleCoefficients(ImmutableArrayRecord):
 
 
 def affine_example(designs: FloatArray) -> FloatArray:
-    """Evaluate ``f(x) = -x1 + 2 x2 - 3 x3 + 4 x4 - 5`` for each design row.
-
-    Parameters
-    ----------
-    designs : numpy.ndarray of shape (n_samples, 4)
-        Finite design rows.
-
-    Returns
-    -------
-    numpy.ndarray of shape (n_samples,)
-        One function value per row.
-    """
+    """Evaluate ``f(x) = -x1 + 2 x2 - 3 x3 + 4 x4 - 5`` for each design row of shape (n, 4)."""
     return -designs[:, 0] + 2.0 * designs[:, 1] - 3.0 * designs[:, 2] + 4.0 * designs[:, 3] - 5.0
 
 
 def quadratic_example(
     designs: NDArray[np.float64] | NDArray[np.object_],
 ) -> NDArray[np.float64] | NDArray[np.object_]:
-    """Evaluate the known quadratic polynomial ``g(x)`` for each design row.
+    """Evaluate the quadratic polynomial ``g(x)`` of the module docstring for each design row.
 
     The function uses only arithmetic and indexing, so it also accepts the ``(1, 4)`` object
     array of SymPy symbols of the symbolic extractor and then returns one expression.
@@ -118,9 +112,7 @@ def quadratic_example(
     Returns
     -------
     numpy.ndarray of shape (n_samples,)
-        One value per row, float64 for numeric rows and a SymPy expression for symbolic rows:
-        ``x1^2 + 2 x2^2 + 3 x3^2 + 4 x4^2 + 5 x1 x2 + 6 x1 x3 + 7 x1 x4 + 8 x2 x3 + 9 x2 x4 +
-        10 x3 x4 + 11 x1 + 12 x2 + 13 x3 + 14 x4 + 15``.
+        One value per row, float64 for numeric rows and a SymPy expression for symbolic rows.
     """
     x1, x2, x3, x4 = (designs[:, index] for index in range(NUMBER_VARIABLES))
     squares = x1**2 + 2 * x2**2 + 3 * x3**2 + 4 * x4**2
@@ -177,13 +169,8 @@ def run(
     ``constant``, ``probe_rows``), and ``symbolic`` (``hessian``, ``linear``, ``constant``).
     Every array is a nested list in the shape of the record field. ``symbolic`` is null
     without a symbolic result, and ``probe_rows`` is null when the probe evidence is not
-    retained. The file has no NaN or infinity.
-
-    With the default probes, the affine model uses 5 probe rows and the quadratic model 15.
-    The expected values are ``linear = [[-1, 2, -3, 4]]`` and ``constant = [-5]`` for the
-    affine polynomial; ``Q = [[1, 2.5, 3, 3.5], [2.5, 2, 4, 4.5], [3, 4, 3, 5],
-    [3.5, 4.5, 5, 4]]``, ``linear = [[11, 12, 13, 14]]``, and ``constant = [15]`` for the
-    quadratic polynomial.
+    retained. The file has no NaN or infinity, so it leaves out the probe bounds: absent
+    bounds are infinite.
     """
     if probe_options is not None and not isinstance(probe_options, CoefficientProbeOptions):
         raise TypeError(
@@ -255,19 +242,7 @@ def run(
 
 
 def _print_probes(model: AffineCoefficients) -> None:
-    """Print the probe row count and the probe center and steps of one recovered model.
-
-    Parameters
-    ----------
-    model : AffineCoefficients
-        Recovered affine or quadratic model.
-
-    Returns
-    -------
-    None
-        The function prints two lines. Without retained evidence, the row count reads
-        "not retained"; without geometry, the center and steps read "unavailable".
-    """
+    """Print the probe row count and the probe center and steps of one recovered model."""
     rows = _probe_rows(model)
     print(f"  probe rows {'not retained' if rows is None else rows}", flush=True)
     if model.geometry is None:
@@ -281,18 +256,7 @@ def _print_probes(model: AffineCoefficients) -> None:
 
 
 def _probe_rows(model: AffineCoefficients) -> int | None:
-    """Return the number of probe rows of a model, or None when no evidence is retained.
-
-    Parameters
-    ----------
-    model : AffineCoefficients
-        Recovered affine or quadratic model.
-
-    Returns
-    -------
-    int or None
-        Row count of the retained probe points; None when ``retain_probes`` was False.
-    """
+    """Return the number of probe rows of a model, or None when no evidence is retained."""
     return None if model.evaluation is None else int(model.evaluation.points.shape[0])
 
 
@@ -301,22 +265,7 @@ def _archive_content(
     quadratic: QuadraticCoefficients,
     symbolic: ProgramCoefficients | None,
 ) -> dict[str, object]:
-    """Return the JSON object of ``coefficients.json``.
-
-    Parameters
-    ----------
-    affine, quadratic : AffineCoefficients, QuadraticCoefficients
-        Recovered models.
-    symbolic : ProgramCoefficients or None
-        Symbolic quadratic program form, or None.
-
-    Returns
-    -------
-    dict
-        The keys ``description``, ``affine``, ``quadratic``, and ``symbolic`` of the shared
-        schema, with nested lists of floats. The probe bounds are left out, because absent
-        bounds are infinite and strict JSON has no infinity.
-    """
+    """Return the JSON object of ``coefficients.json``; :func:`run` describes its keys."""
     symbolic_content = None
     if symbolic is not None and symbolic.quadratic is not None:
         symbolic_content = {

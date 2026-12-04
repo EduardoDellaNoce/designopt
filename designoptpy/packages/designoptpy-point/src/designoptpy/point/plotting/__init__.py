@@ -3,8 +3,8 @@
 
 """Draw optimization results and recorded algorithm steps with Matplotlib.
 
-Import public plot functions and option records from ``designoptpy.point.plotting``.
-Each submodule holds one kind of view:
+Import the public plot functions and option records from ``designoptpy.point.plotting``. Each
+submodule holds one kind of view:
 
 - ``results``: result dashboards, a standalone objective contour, Pareto fronts, and
   scalarized objective views.
@@ -14,14 +14,11 @@ Each submodule holds one kind of view:
 - ``population``: population movement and, through ``stages``, the decisions of each population
   algorithm.
 - ``animation``: frame sliders, image and animation export, and their options.
-- ``base``: figure and style options, the prepared objective landscape (``LandscapeGrid``,
+- ``base``: figure and style options, the objective landscape (``LandscapeGrid``,
   ``objective_landscape``) that several views can share, and the drawing steps they share.
 
-Plots use recorded results. Some optional backgrounds also evaluate objective or constraint
-callbacks.
-
-A surrogate is a model fitted to recorded observations.
-Acquisition is the score used to select the next evaluation.
+The plots use recorded results. Some optional backgrounds also evaluate the objective or
+constraint callbacks again (see ``base``).
 """
 
 from .animation import (

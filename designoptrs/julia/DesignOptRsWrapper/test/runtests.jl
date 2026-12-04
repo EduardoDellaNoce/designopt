@@ -1,4 +1,4 @@
-# Run foundation transport checks and the family-owned behavioral test files.
+# Run the transport checks, then one behavior test file per native family.
 using Test
 using Libdl
 using DesignOptRsWrapper
@@ -7,7 +7,7 @@ using DesignOptRsWrapper
     include("foundation.jl")
     include("error_and_finalizer_lifetimes.jl")
     foundation_only = get(ENV, "DESIGNOPT_JULIA_FOUNDATION_ONLY", "0") == "1"
-    # This transport regression uses the exact S3 production zero-admission fixture.
+    # error_details.jl needs the truss and evaluator families, so foundation-only mode skips it.
     foundation_only || include("error_details.jl")
     for family in ("core", "point", "sso_regions", "surrogate")
         file = joinpath(@__DIR__, family * ".jl")

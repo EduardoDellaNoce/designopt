@@ -13,30 +13,33 @@ Assumptions: the time grid holds ``t_k = k * time_step`` for ``k = 0, 1, ..., K`
 ``end_time``. The noise is ``noise_standard_deviation`` times standard normal values from one
 seeded generator, one value per time.
 
+Theory: differentiation amplifies rapid noise, because a finite difference divides a noise
+difference by a small time step. Near the ends of the signal, the seven-point stencil is
+one-sided; its weights are larger, so the noise grows most there. A derivative filter limits
+this amplification. Spencer smoothing and a first-order low-pass filter weight the samples
+differently. Spencer smoothing is a symmetric 15-point weighted average: it reduces the noise
+with little delay. The low-pass filter solves ``tau * y' + y = signal`` from the past samples
+only, so its output lags the signal by about its time constant ``tau``.
+
+A filter state (the last output, input, time, and effective time constant) continues the
+recurrence in a later chunk of the signal, so a chunked run equals the complete run. The
+``"clamp"`` policy, the library default, raises a time constant below the largest sample
+interval to that interval. This keeps the weight of the previous output in the recurrence at
+or above 1/3, so the step response does not alternate in sign. The ``"error"`` policy refuses
+such a time constant instead.
+
 A call of :func:`run`, and also direct execution, prints the root-mean-square (RMS) errors of
 the noisy, smoothed, and filtered signals against ``sin(t)`` and of the raw and filtered
-derivatives against ``cos(t)``. It prints whether the chunked filter equals the complete run,
-the clamped time constant beside the largest sample interval, the message of the ``"error"``
+derivatives against ``cos(t)``. Smoothing lowers the error of the noisy signal; the low-pass
+error is larger, because it is mostly lag. The filtered derivative error is much smaller than
+the raw one. The call then prints whether the chunked filter equals the complete run, the
+clamped time constant beside the largest sample interval, the message of the ``"error"``
 policy, and the two final filter states. It records this console output in a new
 ``RESULTS/signal_filtering/<timestamp>`` folder below the current folder and saves two
 figures, ``signal_smoothing.png`` and ``signal_derivative.png``. Then it shows the figures
 and waits until their windows close. ``results_folder=None``, or the script option
 ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows no window.
 ``keep_figures=True`` keeps the figures open after the call for interactive inspection.
-
-Theory: differentiation amplifies rapid noise, because a finite difference divides a noise
-difference by a small time step. Near the ends of the signal, the seven-point stencil is
-one-sided; its weights are larger, so the noise grows most there. A derivative filter limits
-this amplification. Spencer
-smoothing and a first-order low-pass filter weight the samples differently. Spencer
-smoothing is a symmetric 15-point weighted average: it reduces the noise with little delay.
-The low-pass filter solves ``tau * y' + y = signal`` from the past samples only, so its
-output lags the signal by about its time constant ``tau``. A filter state (the last output,
-input, time, and effective time constant) continues the recurrence in a later chunk of the
-signal, so a chunked run equals the complete run. The default ``"clamp"`` policy raises a
-time constant below the largest sample interval to that interval. This keeps the weight of
-the previous output in the recurrence at or above 1/3, so the step response does not
-alternate in sign. The ``"error"`` policy refuses such a time constant instead.
 """
 
 from __future__ import annotations
@@ -182,11 +185,11 @@ def run(
     Notes
     -----
     Spencer smoothing needs at least nine samples. The chunk split is
-    ``floor(n_times / 2)``; the first chunk requests the effective time constant of the
+    ``floor(n_times / 2)``. The first chunk requests the effective time constant of the
     complete run, so both chunks use the same dynamics as the complete run. With the
-    defaults, the RMS errors are about 0.0101 (noisy), 0.0045 (smoothed), 0.0687 (filtered,
-    mostly lag), 1.42 (raw derivative), and 0.188 (filtered derivative). A figure that fails
-    to draw or save is closed before the error propagates.
+    defaults, the RMS errors are about 0.0101 (noisy), 0.0045 (smoothed), 0.0687 (filtered),
+    1.42 (raw derivative), and 0.188 (filtered derivative). A figure that fails to draw or
+    save is closed before the error propagates.
     """
     time_step = _finite_number(time_step, "time_step", allow_zero=False)
     end_time = _finite_number(end_time, "end_time", allow_zero=False)
@@ -331,21 +334,7 @@ def run(
 
 
 def _finite_number(value: object, name: str, *, allow_zero: bool) -> float:
-    """Return a positive (or nonnegative) finite real number as a built-in float.
-
-    Parameters
-    ----------
-    value : object
-        Candidate value. A Boolean is not a number here.
-    name : str
-        Keyword name for the error message.
-    allow_zero : bool
-        Accept zero (a nonnegative number) when True; require a positive number otherwise.
-
-    Returns
-    -------
-    float
-        ``float(value)``, in ``[0, +inf)`` or ``(0, +inf)``.
+    """Return a positive (or, with ``allow_zero``, nonnegative) finite real number as a float.
 
     Raises
     ------
@@ -367,16 +356,6 @@ def _finite_number(value: object, name: str, *, allow_zero: bool) -> float:
 
 def _time_grid(time_step: float, end_time: float) -> FloatArray:
     """Return the grid ``k * time_step`` for ``k = 0, ..., floor(end_time / time_step + 1e-9)``.
-
-    Parameters
-    ----------
-    time_step, end_time : float
-        Positive finite grid spacing and grid end.
-
-    Returns
-    -------
-    numpy.ndarray of shape (n_times,)
-        Grid times; the last time is at most ``end_time`` up to the ``1e-9`` allowance.
 
     Raises
     ------
@@ -401,40 +380,15 @@ def _time_grid(time_step: float, end_time: float) -> FloatArray:
 
 
 def _rms(values: FloatArray) -> float:
-    """Return the root mean square ``sqrt(mean(values^2))``.
-
-    Parameters
-    ----------
-    values : numpy.ndarray
-        Finite error values.
-
-    Returns
-    -------
-    float
-        Nonnegative root mean square.
-    """
+    """Return the root mean square ``sqrt(mean(values^2))``."""
     return float(np.sqrt(np.mean(values**2)))
 
 
 def _draw_smoothing(axes: Axes, comparison: SignalFilteringComparison) -> None:
-    """Draw the signal, the noisy signal, Spencer smoothing, and the low-pass filter.
+    """Draw the signal, the noisy signal, Spencer smoothing, and the low-pass filter on ``axes``.
 
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Empty destination axes, created inside the figure style.
-    comparison : SignalFilteringComparison
-        Result to draw.
-
-    Returns
-    -------
-    None
-        The function adds four lines, the axis labels, the legend, and the title.
-
-    Notes
-    -----
-    The noise-free signal is the grey dashed reference. The noisy signal is a thin line, so
-    the smoothed and filtered lines stay visible on top of it.
+    The noisy signal is a thin line, so the smoothed and filtered lines stay visible on top of
+    it.
     """
     from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
 
@@ -461,24 +415,9 @@ def _draw_smoothing(axes: Axes, comparison: SignalFilteringComparison) -> None:
 
 
 def _draw_derivative(axes: Axes, comparison: SignalFilteringComparison) -> None:
-    """Draw the analytic derivative, the finite-difference derivative, and the filtered one.
+    """Draw the analytic, finite-difference, and filtered derivatives on ``axes``.
 
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Empty destination axes, created inside the figure style.
-    comparison : SignalFilteringComparison
-        Result to draw.
-
-    Returns
-    -------
-    None
-        The function adds three lines, the axis labels, the legend, and the title.
-
-    Notes
-    -----
-    The analytic derivative is the grey dashed reference. The finite-difference derivative is
-    a thin line, because its noise covers a wide band.
+    The finite-difference derivative is a thin line, because its noise covers a wide band.
     """
     from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
 

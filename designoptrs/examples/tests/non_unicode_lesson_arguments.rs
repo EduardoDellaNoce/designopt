@@ -1,10 +1,5 @@
 //! Protect the command-line reading of the lessons against words that are not valid Unicode.
-//!
-//! A command-line word is an operating-system string. On Windows it can hold an unpaired UTF-16 surrogate,
-//! and on Linux a byte sequence that is not UTF-8. Both are valid folder names. `std::env::args` panics on
-//! such a word, while `std::env::args_os` keeps it. The tests run the lesson binaries as child processes.
-//! Every lesson reads its words with `args_os`, so such a word is an input error (exit code 1) or, after
-//! `--output`, a valid directory.
+//! `std::env::args` panics on such a word; a lesson must reject it or, after `--output`, use it as a folder.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,8 +17,7 @@ use designopt_examples::CONSOLE_OUTPUT_FILE;
 mod lesson_binaries;
 use lesson_binaries::{ScratchFolder, lesson_executables};
 
-/// Return the word `lesson-X`, where `X` is not valid Unicode: the unpaired surrogate `D800` on Windows,
-/// or the byte `FF` on Linux. The file systems of both accept the word as a folder name.
+/// Return a valid folder name `lesson-X` with a non-Unicode `X`: `D800` on Windows, byte `FF` on Linux.
 fn non_unicode_word() -> OsString {
     #[cfg(windows)]
     {
@@ -40,9 +34,6 @@ fn non_unicode_word() -> OsString {
 }
 
 /// A lesson with its own option parser saves its run folder below a non-Unicode `--output` directory.
-///
-/// Regression: a lesson parser that read `std::env::args` panicked (exit code 101) on the directory word,
-/// so the run stopped before it created its folder.
 #[test]
 fn a_non_unicode_output_directory_receives_the_run_folder() {
     let scratch = ScratchFolder::new("output");
@@ -68,9 +59,6 @@ fn a_non_unicode_output_directory_receives_the_run_folder() {
 }
 
 /// A non-Unicode option name or option value is an input error with the message of the lesson, not a panic.
-///
-/// Regression: the lesson parser panicked (exit code 101) instead of the input error (exit code 1), or a
-/// non-Unicode value reached the run. `--no-save` keeps a wrongly accepted run from writing a folder.
 #[test]
 fn a_non_unicode_option_or_value_is_an_input_error() {
     let word = non_unicode_word();
@@ -81,6 +69,7 @@ fn a_non_unicode_option_or_value_is_an_input_error() {
             "--evaluation-budget must be a nonnegative integer or none",
         ),
     ] {
+        // `--no-save` keeps a wrongly accepted run from writing a folder.
         let run = Command::new(env!("CARGO_BIN_EXE_product_family_clique_policies"))
             .arg("--no-save")
             .args(&arguments)
@@ -93,12 +82,6 @@ fn a_non_unicode_option_or_value_is_an_input_error() {
 }
 
 /// Every lesson rejects a word that is not valid Unicode with an input error, not a panic.
-///
-/// Fixture: each binary of `src/bin`, run as `<binary> --no-save <non-Unicode word>` with the current folder in a
-/// new, empty scratch folder. `--no-save` keeps a wrongly accepted run from writing a folder, and the empty
-/// scratch folder shows that no file was written.
-///
-/// Regression: a lesson parser that reads `std::env::args` and panics with exit code 101.
 #[test]
 fn every_lesson_rejects_a_non_unicode_word_as_an_input_error() {
     let word = non_unicode_word();
@@ -106,6 +89,7 @@ fn every_lesson_rejects_a_non_unicode_word_as_an_input_error() {
     for (name, executable) in lesson_executables() {
         let scratch = ScratchFolder::new("non-unicode-word");
         fs::create_dir_all(&scratch.0).unwrap();
+        // `--no-save` keeps a wrongly accepted run from writing a folder, so the folder stays empty.
         let run = Command::new(&executable)
             .arg("--no-save")
             .arg(&word)

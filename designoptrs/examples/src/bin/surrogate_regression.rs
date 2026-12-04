@@ -2,7 +2,20 @@
 //! From `designoptrs`: `cargo run -p designopt-examples --bin surrogate_regression -- --diagnostics`.
 //! A plain run saves its console lines and `surrogate_validation.svg` in a new run folder below `RESULTS`,
 //! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
-//! `--help` lists the options.
+//! `--diagnostics` also prints the fit diagnostics of both models. `--help` lists the options.
+//!
+//! Problem: approximate the cubic spring force `F = 1000 x + 10000 x^3` (newtons, `x` in metres) on
+//! displacements from -0.1 to 0.1. The spring law is a teaching model without hysteresis or rate effects.
+//! Nine training displacements lie on the grid `-0.1, -0.075, ..., 0.1`. Eight validation displacements lie at
+//! the midpoints between them, so no validation point was used in training.
+//!
+//! Models: a degree-three polynomial contains the exact spring law, so least squares recovers it up to
+//! rounding. A Gaussian process fits a smooth covariance model; its uncertainty depends on the kernel and
+//! noise assumptions. A constant equal to the mean training force is the baseline.
+//!
+//! Output: the root-mean-square validation error in newtons of each model, and whether each model reports a
+//! prediction uncertainty. A predictive standard deviation describes the fitted model; it does not certify
+//! the physical prediction error. The figure compares the Gaussian-process predictions with the true forces.
 //!
 //! Read tutorials 01 and 02 first. Tutorial 03 continues with surrogate models: it trains a surrogate of a
 //! three-variable distance by two-stage active learning and checks its labels.
@@ -24,9 +37,7 @@ use ndarray::Array2;
 const USAGE: &str =
     "Fit two native response models and validate them at points excluded from training.";
 
-/// Approximate a cubic spring force on displacements from -0.1 to 0.1 metres.
-/// Print root-mean-square prediction errors in newtons. Save the validation figure unless `--no-save` is given.
-/// The spring law is `F = 1000*x + 10000*x^3`. It is a teaching model without hysteresis or rate effects.
+/// Fit both models to the spring force of the file header and print their validation errors.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -45,7 +56,7 @@ fn main() -> Result<()> {
     let validation = Array2::from_shape_fn((8, 1), |(row, _)| -0.0875 + row as f64 * 0.025);
     let truth = validation.mapv(|x| 1000.0 * x + 10000.0 * x.powi(3));
 
-    // A degree-three polynomial contains the exact spring law. Least squares recovers its coefficients up to rounding.
+    // Model 1: the degree-three polynomial, which contains the exact spring law.
     let mut polynomial = PolynomialSurrogate::new(PolynomialOptions {
         degree: 3,
         ..Default::default()
@@ -59,7 +70,7 @@ fn main() -> Result<()> {
         polynomial.n_predictors(),
     )?;
 
-    // A Gaussian process learns a smooth covariance model. Its uncertainty depends on the kernel and noise assumptions.
+    // Model 2: the Gaussian process with its default kernel search.
     let mut gaussian = GaussianProcessSurrogate::new(GaussianProcessOptions {
         retain_history: out.diagnostics(),
         ..Default::default()

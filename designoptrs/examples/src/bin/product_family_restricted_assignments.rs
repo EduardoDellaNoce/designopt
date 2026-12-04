@@ -21,9 +21,8 @@
 //! `RESULTS/product_family_restricted_assignments/YYYY-MM-DD_HH-MM-SS` below the current folder. `--no-save` writes no
 //! file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder. Options:
 //! `--maximum-variants N` (2 to 6, default 4), `--trials N` (at least 1, default 3), and `--seed N` (default 4).
-//! `--help` lists them. The lesson draws no figure. The generator is `ChaCha8Rng`; native seeds do not reproduce the
-//! NumPy draws of DesignOptPy, so the random allowed sets differ between the implementations. The checked property,
-//! the equality of the two assignment sets, does not depend on the draws.
+//! `--help` lists them. The lesson draws no figure. The generator is `ChaCha8Rng`. The checked property, the equality
+//! of the two assignment sets, does not depend on the draws, so every seed must pass.
 //!
 //! Printed product numbers are one-based ("product 2"). Arrays, pattern masks, and assignment group labels are
 //! zero-based, as the library returns them; mask `110` selects products 1 and 2.
@@ -45,7 +44,7 @@ use rand_chacha::ChaCha8Rng;
 
 /// Probability with which a trial keeps each nonempty pattern.
 const KEEP_PROBABILITY: f64 = 0.3;
-/// Domain message of `--maximum-variants`, the DesignOptPy message of `maximum_variants`.
+/// Domain message of `--maximum-variants`.
 const VARIANTS_MESSAGE: &str = "maximum_variants must be an integer from 2 through 6";
 /// Domain message of `--trials`.
 const TRIALS_MESSAGE: &str = "trials must be a positive integer";
@@ -171,10 +170,10 @@ fn labels(schemes: &[AssignmentScheme]) -> String {
 
 /// Compare the restricted assignment search with an exhaustive filter on random allowed sets.
 ///
-/// Expected result: every trial reports equality, and the joint enumeration gives no assignment for the first
-/// component type and `(0, 0)`, `(0, 1)` for the second, as in DesignOptPy. The pruned search extends a partial
-/// assignment only while each of its groups can still grow into an allowed pattern, so it visits far fewer states than
-/// the `B(n)` partitions of the filter when few patterns are allowed.
+/// Expected result: every trial reports equality, and the joint enumeration gives no assignment for the first component
+/// type and `(0, 0)`, `(0, 1)` for the second. The pruned search extends a partial assignment only while each of its
+/// groups can still grow into an allowed pattern, so it visits far fewer states than the `B(n)` partitions of the
+/// filter when few patterns are allowed.
 ///
 /// Limits: small random cases do not prove correctness for every family; the exhaustive filter grows with the Bell
 /// number, so it is a reference only for few products.
@@ -183,7 +182,7 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let mut run = arguments.run;
-    // The DesignOptPy counterpart displays INFO records, so library INFO records appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let mut rng = ChaCha8Rng::seed_from_u64(arguments.seed);

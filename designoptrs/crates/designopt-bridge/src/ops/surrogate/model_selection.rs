@@ -394,7 +394,7 @@ pub(super) const SELECTION_PARAMS: &[Param] = &[
     keyword("loss", ParamKind::Optional(&ParamKind::Callback), "None"),
 ];
 
-/// Register implemented validation and model-selection operations and immutable plan objects.
+/// Register the validation and model-selection operations and immutable plan objects.
 pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,

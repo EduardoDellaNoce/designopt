@@ -1,4 +1,4 @@
-//! Retain checked native XRay candidates, live input declarations, and synchronous session workflows.
+//! Bind the X-Ray session, its input declarations, checked results, job control, and persistence.
 
 use super::xray::{
     InputBinder, PyXRayDomain, PyXRayEvaluation, XRayErrors, callback_error, metadata_to_python,
@@ -23,7 +23,8 @@ use std::sync::Arc;
 
 const DEFAULT_PROTOCOL: &str = "python-configuration-v1";
 
-/// Copy a finite JSON-compatible mapping into owned native values; reject nonfinite numbers and executable payloads.
+/// Copy a JSON-compatible mapping into native values; nonfinite numbers raise `ValueError` and a
+/// non-mapping raises `TypeError`.
 pub(super) fn object_to_json(value: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     let py = value.py();
     if !value.is_instance(&PyModule::import(py, "collections.abc")?.getattr("Mapping")?)? {
@@ -43,7 +44,8 @@ pub(super) fn object_to_json(value: &Bound<'_, PyAny>) -> PyResult<serde_json::V
     serde_json::from_str(&json).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
-/// Reject key coercion and recursive container cycles before JSON copying can hide distinct declared input names.
+/// Reject non-string keys and container cycles before the JSON copy, so distinct declared input
+/// names stay distinct.
 fn validate_json_keys(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<()> {
     if depth > 128 {
         return Err(PyValueError::new_err(
@@ -71,11 +73,21 @@ fn validate_json_keys(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<()> {
     Ok(())
 }
 
-/// Own a versioned finite JSON declaration of result-affecting collaborator inputs.
+/// A versioned JSON declaration of the inputs that affect the results of an evaluator or sampler.
 ///
-/// Inputs are a mapping of JSON-compatible numerical values and metadata. Complete
-/// is the author's explicit coverage claim. Runtime counters and caches belong
-/// outside this declaration. Getter results are independent copied containers.
+/// A session compares these declarations to decide whether retained evidence is still current. Put
+/// numerical values and metadata in the declaration. Keep runtime counters and caches out of it.
+/// Each getter returns an independent copy.
+///
+/// Parameters:
+/// - `version` (str): nonempty declaration protocol version.
+/// - `inputs` (mapping): JSON-compatible values with string keys; NaN and infinity are not allowed.
+///   None marks an unavailable value.
+/// - `complete` (bool): the author's claim that the declaration covers every input that affects the
+///   results. It does not certify undeclared inputs.
+///
+/// Raises `TypeError` for a non-mapping or a non-string key, and `ValueError` for an empty version,
+/// a nonfinite value, or nesting deeper than 128 levels (or a cycle).
 #[pyclass(name = "XRayInputSnapshot", frozen, module = "designoptrs")]
 pub(super) struct PyXRayInputSnapshot {
     pub(super) inner: InputSnapshot,
@@ -83,7 +95,7 @@ pub(super) struct PyXRayInputSnapshot {
 
 #[pymethods]
 impl PyXRayInputSnapshot {
-    /// Copy a named JSON input mapping and a strict Boolean completeness claim into a validated native declaration.
+    /// Copy and check the declaration.
     #[new]
     #[pyo3(signature = (version, inputs, *, complete))]
     fn new(
@@ -96,31 +108,33 @@ impl PyXRayInputSnapshot {
                 .map_err(xray_error)?,
         })
     }
-    /// Return the nonempty declaration/protocol version.
+    /// The declaration protocol version.
     #[getter]
     fn version(&self) -> &str {
         &self.inner.version
     }
-    /// Return independent JSON-compatible input containers, preserving explicit unavailable null values.
+    /// The declared inputs as JSON-compatible containers; None marks an unavailable value.
     #[getter]
     fn inputs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         metadata_to_python(py, &self.inner.inputs)
     }
-    /// Return the author's actual completeness claim; it does not certify undeclared inputs.
+    /// The author's completeness claim.
     #[getter]
     fn complete(&self) -> bool {
         self.inner.complete
     }
 }
 
-/// Retain the actual input-observation callback separately from frozen numerical declarations.
+/// The live source of an input declaration: the `configuration_snapshot` protocol of a model, or an
+/// explicit provider.
 pub(super) enum InputDeclaration {
     Protocol { model: Py<PyAny>, version: String },
     Explicit { provider: Py<PyAny> },
 }
 
 impl InputDeclaration {
-    /// Clone Python ownership under the submitting interpreter without cloning hidden numerical state.
+    /// Clone the Python references under the submitting interpreter; hidden numerical state is not
+    /// cloned.
     pub(super) fn clone_ref(&self, py: Python<'_>) -> Self {
         match self {
             Self::Protocol { model, version } => Self::Protocol {
@@ -132,7 +146,7 @@ impl InputDeclaration {
             },
         }
     }
-    /// Capture one owned input declaration on the calling thread; original Python failures propagate unchanged.
+    /// Capture one declaration on the calling thread; a Python failure propagates unchanged.
     pub(super) fn capture(&self, py: Python<'_>) -> PyResult<InputSnapshot> {
         match self {
             Self::Protocol { model, version } => protocol_snapshot(model.bind(py), version)?
@@ -150,7 +164,8 @@ impl InputDeclaration {
             }
         }
     }
-    /// Build a thread-safe native observer that acquires Python only while copying its owned declaration.
+    /// Build a thread-safe native observer that holds the interpreter lock only while it copies the
+    /// declaration.
     pub(super) fn provider(&self, py: Python<'_>, errors: &XRayErrors) -> InputProvider {
         let declaration = self.clone_ref(py);
         let errors = errors.clone();
@@ -161,14 +176,16 @@ impl InputDeclaration {
             })
         })
     }
-    /// Rebind one live observer to each operation's original-exception channel without changing its declaration.
+    /// Bind the same observer to the exception channel of each operation; the declaration does not
+    /// change.
     pub(super) fn binder(&self, py: Python<'_>) -> InputBinder {
         let declaration = self.clone_ref(py);
         Arc::new(move |errors| Python::attach(|py| declaration.provider(py, errors)))
     }
 }
 
-/// Read the established configuration_snapshot()->(mapping,bool) protocol without generic object introspection.
+/// Read the `configuration_snapshot() -> (mapping, complete)` protocol of a model, or None when the
+/// model has no such method.
 fn protocol_snapshot(model: &Bound<'_, PyAny>, version: &str) -> PyResult<Option<InputSnapshot>> {
     if !model.hasattr("configuration_snapshot")? {
         return Ok(None);
@@ -186,7 +203,8 @@ fn protocol_snapshot(model: &Bound<'_, PyAny>, version: &str) -> PyResult<Option
     ))
 }
 
-/// Observe only explicitly declared model inputs; missing protocol means unknown configuration rather than an empty verified model.
+/// Return the live declaration of a model, or None without the protocol: an unknown configuration,
+/// not an empty verified one.
 pub(super) fn protocol_declaration(
     model: &Bound<'_, PyAny>,
     version: &str,
@@ -200,11 +218,20 @@ pub(super) fn protocol_declaration(
     }))
 }
 
-/// Own one validated sampler return and optional actual completed predictor counts.
+/// The return value of a custom X-Ray sampler: design rows and optional prediction work.
 ///
-/// Samples are finite row-major design rows. Bounds/count validation occurs in
-/// the native projection engine before any evaluator call. Prediction work stays
-/// None when unobservable. Counts are a sampler-author claim about completed work.
+/// A custom sampler has the protocol `sampler(bounds, count, seed, policy, control) ->
+/// XRaySamplingOutcome`. It receives the sampling box (`DesignBox`), the number of rows, a fresh
+/// seed (int), the sampling policy (dict), and an `XRayJobControl`. The projection engine checks
+/// the bounds and the row count before any evaluator call.
+///
+/// Parameters:
+/// - `samples` (2D array of float): finite design rows.
+/// - `prediction_work` (dict or None): `{rows, batches}`, the nonnegative completed predictor rows
+///   and batches that the sampler reports. Positive rows need positive batches. Default None,
+///   unknown work.
+///
+/// Raises `ValueError` for a nonfinite sample, another key, or a missing key.
 #[pyclass(name = "XRaySamplingOutcome", frozen, module = "designoptrs")]
 pub(super) struct PyXRaySamplingOutcome {
     inner: SamplingOutcome,
@@ -212,7 +239,7 @@ pub(super) struct PyXRaySamplingOutcome {
 
 #[pymethods]
 impl PyXRaySamplingOutcome {
-    /// Copy real sample rows and optional strict nonnegative predictor rows/batches, without inventing unknown work.
+    /// Copy and check the outcome.
     #[new]
     #[pyo3(signature = (samples, *, prediction_work=None))]
     fn new(samples: RealArray2, prediction_work: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -255,19 +282,26 @@ impl PyXRaySamplingOutcome {
             },
         })
     }
-    /// Return independent finite design rows; reading them does not run a sampler or model.
+    /// The design rows, as a new array.
     #[getter]
     fn samples<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
         self.inner.samples.to_owned().into_pyarray(py)
     }
-    /// Return reported actual predictor work, or None when that work is unavailable.
+    /// The reported prediction work `{rows, batches}`, or None when it is unknown.
     #[getter]
     fn prediction_work<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         metadata_to_python(py, &self.inner.prediction_work)
     }
 }
 
-/// Share native cooperative cancellation, completed-work progress, and a positive finite elapsed-time allowance.
+/// Cooperative cancellation, completed-work progress, and a time allowance for one X-Ray job.
+///
+/// Cooperative means that the job stops at its next check; a running callback is not interrupted.
+///
+/// Parameters:
+/// - `maximum_seconds` (float): positive finite time allowance.
+///
+/// Raises `ValueError` for an invalid allowance.
 #[pyclass(name = "XRayJobControl", frozen, module = "designoptrs")]
 pub(super) struct PyXRayJobControl {
     pub(super) inner: JobControl,
@@ -276,7 +310,7 @@ pub(super) struct PyXRayJobControl {
 
 #[pymethods]
 impl PyXRayJobControl {
-    /// Start a native cooperative clock; callbacks already running cannot be forcibly interrupted.
+    /// Start the clock.
     #[new]
     fn new(
         #[pyo3(from_py_with = super::scalars::checked_extract)] maximum_seconds: f64,
@@ -286,39 +320,40 @@ impl PyXRayJobControl {
             maximum_seconds,
         })
     }
-    /// Request cancellation at the next native or custom-policy cooperative check.
+    /// Request cancellation at the next cooperative check.
     fn cancel(&self) {
         self.inner.cancel();
     }
-    /// Raise a native cancellation/deadline error when the cooperative control has expired.
+    /// Raise when the job is cancelled (`RuntimeError`) or the time allowance has passed
+    /// (`TimeoutError`).
     fn check(&self) -> PyResult<()> {
         self.inner.check().map_err(xray_error)
     }
-    /// Return actual completed rows, pairs, iterations, and separately optional sampler prediction work.
+    /// The completed progress, as the dictionary of `compute_xray_projections`.
     #[getter]
     fn progress<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         progress_to_python(py, &self.inner.progress().map_err(xray_error)?)
     }
-    /// Return the explicit cancellation request independently of the elapsed-time allowance.
+    /// True after `cancel`; the time allowance does not change it.
     #[getter]
     fn cancellation_requested(&self) -> bool {
         self.inner.cancellation_requested()
     }
-    /// Return the original positive finite elapsed-time allowance in seconds.
+    /// The time allowance in seconds.
     #[getter]
     fn maximum_seconds(&self) -> f64 {
         self.maximum_seconds
     }
 }
 
-/// Own a Python evaluator only on the thread that constructs and uses this adapter.
+/// Hold a Python evaluator only on the thread that constructs and uses this adapter.
 pub(super) struct PythonEvaluator {
     pub(super) callback: Option<Py<PyAny>>,
     pub(super) errors: XRayErrors,
 }
 
 impl Drop for PythonEvaluator {
-    /// Release worker-created Python models under that worker's interpreter lock, including unsendable native captures.
+    /// Release worker-created Python models under the interpreter lock of that worker.
     fn drop(&mut self) {
         if let Some(callback) = self.callback.take() {
             Python::attach(|_py| drop(callback));
@@ -327,7 +362,8 @@ impl Drop for PythonEvaluator {
 }
 
 impl XRayEvaluator for PythonEvaluator {
-    /// Copy finite sample rows into Python and retain checked deficit/raw channels or the original Python failure.
+    /// Send copied sample rows to Python and keep the checked evaluation or the original Python
+    /// failure.
     fn evaluate(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -365,7 +401,7 @@ impl XRayEvaluator for PythonEvaluator {
     }
 }
 
-/// Own a Python sampling policy whose returned designs and work reports stay subject to native validation.
+/// Hold a Python sampler whose returned designs and work reports stay subject to native checks.
 pub(super) struct PythonSampler {
     pub(super) callback: Py<PyAny>,
     pub(super) errors: XRayErrors,
@@ -373,7 +409,7 @@ pub(super) struct PythonSampler {
 }
 
 impl Drop for PythonSampler {
-    /// Release worker-created sampler closures and native captures on their owning worker under the interpreter lock.
+    /// Release worker-created sampler objects under the interpreter lock of that worker.
     fn drop(&mut self) {
         Python::attach(|py| {
             let callback = std::mem::replace(&mut self.callback, py.None());
@@ -383,7 +419,8 @@ impl Drop for PythonSampler {
 }
 
 impl ProjectionSampler for PythonSampler {
-    /// Supply an owned mixed box, exact count, fresh native-stream seed, copied policy, and shared cooperative control.
+    /// Call the sampler with the box, the row count, a fresh seed, the copied policy, and the
+    /// shared job control.
     fn sample(
         &mut self,
         bounds: &designopt_core::DesignBox,
@@ -423,10 +460,11 @@ impl ProjectionSampler for PythonSampler {
     }
 }
 
-/// Retain a complete native candidate and producing inputs until a native session accepts it.
+/// A complete X-Ray result and its producing inputs, kept until a session commits it.
 ///
-/// Construction from arbitrary dictionaries is unavailable. Evidence properties
-/// return owned copies. A candidate has no committed-currentness claim.
+/// A worker or a session compute method returns this record; it cannot be built from a dictionary.
+/// A result does not claim that it is current; `XRaySession.commit` checks that.
+/// `CheckedXRayResult[T]` returns the class itself, so type hints can name a metadata type.
 #[pyclass(name = "CheckedXRayResult", frozen, module = "designoptrs")]
 pub(super) struct PyCheckedXRayResult {
     pub(super) inner: JobResult,
@@ -435,7 +473,7 @@ pub(super) struct PyCheckedXRayResult {
 
 #[pymethods]
 impl PyCheckedXRayResult {
-    /// Support type-only metadata parameterization while retaining one native runtime class.
+    /// Return the class itself for `CheckedXRayResult[T]`.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -444,7 +482,7 @@ impl PyCheckedXRayResult {
         class.clone().into_any().unbind()
     }
 
-    /// Identify the actual native operation represented by this complete candidate.
+    /// The operation of the result: "projections", "optimization", or "stored-trim".
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner {
@@ -453,7 +491,14 @@ impl PyCheckedXRayResult {
             JobResult::StoredTrim(_) => "stored-trim",
         }
     }
-    /// Return copied numerical evidence and optional actual control progress, without losing native commit provenance.
+    /// The numerical evidence, as a new dictionary.
+    ///
+    /// Projections give the dictionary of `compute_xray_projections`. An optimization gives
+    /// `producing_configuration`, `configuration_json`, `candidate_lower`, `candidate_upper`,
+    /// `options`, `seed`, `random_algorithm`, `evaluated_rows`, `evaluation_batches`,
+    /// `n_iterations`, `termination_reason`, `final_measure`, `elapsed_seconds`,
+    /// `iteration_history`, and `diagnostics`. A stored trim gives the dictionary of
+    /// `XRayDomain.trim_stored_box`. Each form adds `kind` and `progress` (None when not known).
     #[getter]
     fn evidence<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let item = match &self.inner {
@@ -473,7 +518,7 @@ impl PyCheckedXRayResult {
         )?;
         Ok(item)
     }
-    /// Return the native optimization candidate box, or None for a projection-only result.
+    /// The candidate box of an optimization or a stored trim, or None for projections.
     #[getter]
     fn candidate_box(&self) -> PyResult<Option<PyDesignBox>> {
         match &self.inner {
@@ -488,7 +533,8 @@ impl PyCheckedXRayResult {
     }
 }
 
-/// Copy actual native optimization fields and detailed retained SSO arrays without JSON float coercion.
+/// Copy the optimization fields and the retained SSO (solution space optimization) arrays; floats
+/// are not converted through JSON.
 fn optimization_to_python<'py>(
     py: Python<'py>,
     result: &OptimizationResult,
@@ -561,7 +607,8 @@ fn optimization_to_python<'py>(
     Ok(item)
 }
 
-/// Clone only explicitly opted-in arbitrary Python collaborators, and verify their declared numerical inputs before computation.
+/// Clone a collaborator that has `clone_configuration`, and check that the clone declares the
+/// captured inputs.
 fn clone_collaborator(
     model: &Bound<'_, PyAny>,
     expected: Option<&InputSnapshot>,
@@ -584,7 +631,7 @@ fn clone_collaborator(
     Ok((cloned.unbind(), true))
 }
 
-/// Freeze cloned collaborator declarations and retain live observers for every shared collaborator.
+/// Freeze the declarations of cloned collaborators and keep live observers for the shared ones.
 #[allow(
     clippy::too_many_arguments,
     reason = "Preserve distinct model, sampler, and native input-declaration boundaries."
@@ -652,7 +699,7 @@ fn prepare_sync(
     Ok((frozen, evaluator, sampler.map(|(model, _)| model)))
 }
 
-/// Choose a checked native cooperative allowance without exceeding the domain resource limit.
+/// Choose the job control: `control` or `maximum_seconds`, at most the configured resource limit.
 fn control_for(
     domain: &XRayDomain,
     supplied: Option<&PyXRayJobControl>,
@@ -679,11 +726,28 @@ fn control_for(
     }
 }
 
-/// Retain one native session, its live Python collaborators, and distinct native input observers.
+/// A live X-Ray study: a domain, its Python evaluator and sampler, and its committed evidence.
 ///
-/// Synchronous model callbacks remain on the submitting Python thread. Compute
-/// methods return complete checked candidates. Commit methods compare against
-/// the original live session and reject stale results before changing evidence.
+/// The compute methods run the model callbacks on the calling thread and return a
+/// `CheckedXRayResult`; they do not change the session. `commit` installs a result only when its
+/// producing inputs still match the live session. `XRaySession[T]` returns the class itself, so
+/// type hints can name a metadata type.
+///
+/// An evaluator or sampler declares the inputs that affect its results with
+/// `configuration_snapshot() -> (mapping, complete)`. Without that method, its results stay
+/// unverifiable. An optional `clone_configuration()` returns an independent copy of the same class
+/// with an equal declaration for each computation. Without it, the collaborator is shared.
+///
+/// Parameters:
+/// - `domain` (`XRayDomain`): the domain; the session copies it.
+/// - `evaluator` (callable or None): the evaluator of `compute_xray_projections`. Default None.
+/// - `sampler` (callable or None): a custom sampler with the protocol of `XRaySamplingOutcome`.
+///   Default None, the sampler of the configuration.
+/// - `protocol_version` (str): nonempty version of the declarations. Default
+///   "python-configuration-v1".
+///
+/// Raises `ValueError` for an empty protocol version, and the errors of `bind_evaluator` and
+/// `bind_sampler`.
 #[pyclass(name = "XRaySession", unsendable, module = "designoptrs")]
 pub(super) struct PyXRaySession {
     pub(super) inner: XRaySession,
@@ -696,7 +760,7 @@ pub(super) struct PyXRaySession {
 }
 
 impl PyXRaySession {
-    /// Restore data-only native evidence without manufacturing executable Python models or live input verification.
+    /// Restore a session from data only: no Python model and no live input observer.
     fn restored(inner: XRaySession) -> Self {
         Self {
             inner,
@@ -712,7 +776,7 @@ impl PyXRaySession {
 
 #[pymethods]
 impl PyXRaySession {
-    /// Support type-only metadata parameterization while retaining one native runtime class.
+    /// Return the class itself for `XRaySession[T]`.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -721,7 +785,7 @@ impl PyXRaySession {
         class.clone().into_any().unbind()
     }
 
-    /// Copy a checked domain and optionally bind Python evaluator/sampler objects with explicit configuration protocols.
+    /// Copy the domain and bind the optional collaborators.
     #[new]
     #[pyo3(signature = (domain, evaluator=None, *, sampler=None, protocol_version="python-configuration-v1"))]
     fn new(
@@ -748,7 +812,11 @@ impl PyXRaySession {
         Ok(session)
     }
 
-    /// Bind one callable original evaluator and its live configuration_snapshot declaration, without evaluating sample rows.
+    /// Bind an evaluator and its live `configuration_snapshot` declaration; no sample row is
+    /// evaluated.
+    ///
+    /// Raises `ValueError` for a stored domain, `TypeError` for a non-callable, and the first
+    /// exception of the declaration.
     fn bind_evaluator(&mut self, py: Python<'_>, evaluator: Bound<'_, PyAny>) -> PyResult<()> {
         if self.inner.domain.config().sample_data.is_some() {
             return Err(PyValueError::new_err(
@@ -771,7 +839,11 @@ impl PyXRaySession {
         Ok(())
     }
 
-    /// Bind an optional custom sampler and its live declaration; None restores the native sampler selected by configuration.
+    /// Bind a custom sampler and its live declaration; None restores the sampler of the
+    /// configuration.
+    ///
+    /// Raises `ValueError` for a sampler on a stored domain, `TypeError` for a non-callable, and
+    /// the first exception of the declaration.
     #[pyo3(signature = (sampler=None))]
     fn bind_sampler(&mut self, py: Python<'_>, sampler: Option<Bound<'_, PyAny>>) -> PyResult<()> {
         if self.inner.domain.config().sample_data.is_some() && sampler.is_some() {
@@ -802,7 +874,7 @@ impl PyXRaySession {
         Ok(())
     }
 
-    /// Return a copied native domain that retains live observers and the original process-local identity/revision.
+    /// A copy of the session domain with the live observers, the identity, and the revision.
     #[getter]
     fn domain(&self) -> PyXRayDomain {
         PyXRayDomain {
@@ -813,7 +885,10 @@ impl PyXRaySession {
         }
     }
 
-    /// Atomically replace complete native configuration JSON; numerical changes advance revision and retain historical evidence.
+    /// Replace the complete JSON configuration in one step.
+    ///
+    /// A numerical change increases the revision; retained evidence stays as history. Raises
+    /// `ValueError` for invalid JSON or an invalid configuration.
     fn replace_configuration_json(&mut self, configuration: &str) -> PyResult<()> {
         let configuration: XRayConfig = serde_json::from_str(configuration)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -823,7 +898,8 @@ impl PyXRaySession {
             .map_err(xray_error)
     }
 
-    /// Replace finite contained solution bounds through native dimension/containment validation, without model evaluation.
+    /// Replace the solution box; it must have the dimension of the domain and lie inside the design
+    /// space. No model is evaluated.
     fn set_solution_box(&mut self, bounds: &PyDesignBox) -> PyResult<()> {
         self.inner
             .domain
@@ -831,7 +907,14 @@ impl PyXRaySession {
             .map_err(xray_error)
     }
 
-    /// Select a named native/custom projection policy with an owned JSON options mapping and explicit version.
+    /// Select the projection sampling policy.
+    ///
+    /// Parameters:
+    /// - `id` (str): "uniform", "latin-hypercube", or the ID of a custom sampler.
+    /// - `version` (str): the policy version. Default "1".
+    /// - `options` (mapping or None): JSON-compatible policy options. Default None, `{}`.
+    ///
+    /// Raises `ValueError` for an invalid policy.
     #[pyo3(signature = (id, *, version="1", options=None))]
     fn set_sampling(
         &mut self,
@@ -856,7 +939,8 @@ impl PyXRaySession {
             .map_err(xray_error)
     }
 
-    /// Install checked native box-SSO controls; these controls affect numerical work and retained optimization diagnostics.
+    /// Set the box SSO options of the configuration (`BoxSsoOptions` keys). They change the
+    /// numerical work and the retained diagnostics.
     fn set_optimization_options(&mut self, options: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut configuration = self.inner.domain.config().clone();
         configuration.optimization_options = Some(super::sso::sso_options(Some(options))?);
@@ -866,7 +950,8 @@ impl PyXRaySession {
             .map_err(xray_error)
     }
 
-    /// Plan admitted native optimization rows and estimated library array work without evaluating any model.
+    /// The planned optimization rows and array work, as JSON-compatible values; no model is
+    /// evaluated.
     #[getter]
     fn optimization_work_plan<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         metadata_to_python(
@@ -875,11 +960,28 @@ impl PyXRaySession {
         )
     }
 
-    /// Compute complete checked projections on submission-time cloned/shared collaborators without changing the live session.
+    /// Compute the projections of the session domain and return a checked result; the live session
+    /// does not change.
     ///
-    /// Clones require the exact concrete class and matching captured declarations.
-    /// Shared collaborators keep live observers. Every sampler return is checked
-    /// natively before evaluator calls. Cancellation/deadlines commit no partial data.
+    /// Each computation uses a clone of a collaborator that has `clone_configuration`, or the
+    /// shared collaborator with its live observer. The engine checks every sampler return before
+    /// any evaluator call. A cancellation or a passed deadline returns no partial data.
+    ///
+    /// Parameters:
+    /// - `seed` (int): Default 0.
+    /// - `control` (`XRayJobControl` or None): Default None.
+    /// - `maximum_seconds` (float or None): time allowance, at most the configured resource limit.
+    ///   Give `control` or `maximum_seconds`, not both. Default None, the configured limit.
+    ///
+    /// Returns a `CheckedXRayResult` of kind "projections".
+    ///
+    /// Raises:
+    /// - `ValueError` for both `control` and `maximum_seconds`, a model domain without an
+    ///   evaluator, a custom sampler without a custom sampling policy ID, a clone whose declaration
+    ///   differs from the captured inputs, or invalid input.
+    /// - `TypeError` for a clone of another class.
+    /// - `TimeoutError` when the time allowance passes.
+    /// - The first exception of a collaborator, unchanged.
     #[pyo3(signature = (*, seed=0, control=None, maximum_seconds=None))]
     fn compute_projections(
         slf: Py<Self>,
@@ -970,7 +1072,13 @@ impl PyXRaySession {
         })
     }
 
-    /// Compute a native solution-space optimization candidate while preserving actual native arrays, counts, and producing inputs.
+    /// Compute a box SSO candidate on the session domain and return a checked result with its
+    /// arrays, counts, and producing inputs.
+    ///
+    /// Parameters and errors are those of `compute_projections`. A stored domain raises
+    /// `ValueError`; use `trim_stored_box`.
+    ///
+    /// Returns a `CheckedXRayResult` of kind "optimization".
     #[pyo3(signature = (*, seed=0, control=None, maximum_seconds=None))]
     fn compute_optimization(
         slf: Py<Self>,
@@ -1027,14 +1135,24 @@ impl PyXRaySession {
         })
     }
 
-    /// Relabel the retained model projections for the current inputs without a sampler or model call.
+    /// Relabel the retained model projections for the current inputs without a sampler or model
+    /// call.
     ///
-    /// `scope` is "labels" (activation, requirement space, marker criterion, and optimization
-    /// options) or "labels-and-limits" (also quantity limits; the deficits of a group with changed
-    /// limits are converted again from the retained raw measures). Pass "labels-and-limits" only for
-    /// an evaluator whose raw measures do not depend on the limits. Return a checked candidate that
-    /// keeps the samples, seed, and counts of the earlier model run; `evidence["relabel"]` names that
-    /// run. Commit it with `commit`. Missing projections or another edit raise ValueError.
+    /// The result keeps the samples, seed, and counts of the earlier model run;
+    /// `evidence["relabel"]` names that run. Commit it with `commit`.
+    ///
+    /// Parameters:
+    /// - `scope` (str): "labels" (activation, requirement space, marker criterion, and optimization
+    ///   options) or "labels-and-limits" (also the quantity limits; the deficits of a group with
+    ///   changed limits are converted again from the retained raw measures). Use
+    ///   "labels-and-limits" only for an evaluator whose raw measures do not depend on the limits.
+    ///   Default "labels".
+    /// - `seed`, `control`, `maximum_seconds`: those of `compute_projections`.
+    ///
+    /// Returns a `CheckedXRayResult` of kind "projections".
+    ///
+    /// Raises `ValueError` for an unknown scope, missing projections, or an edit that the scope
+    /// does not cover.
     #[pyo3(signature = (*, scope="labels", seed=0, control=None, maximum_seconds=None))]
     fn relabel_projections(
         &self,
@@ -1071,7 +1189,10 @@ impl PyXRaySession {
         })
     }
 
-    /// Commit only a native checked candidate whose producing inputs still match the original live session.
+    /// Install a checked result when its producing inputs still match the live session.
+    ///
+    /// Raises `RuntimeError` for a stale result (the live configuration differs from the producing
+    /// one), `ValueError` for an invalid result record, and the first exception of a declaration.
     fn commit(&mut self, result: &PyCheckedXRayResult) -> PyResult<()> {
         let applied = match &result.inner {
             JobResult::Projections(value) => self.inner.commit_projections(value.as_ref().clone()),
@@ -1084,7 +1205,7 @@ impl PyXRaySession {
         applied.map_err(xray_error)
     }
 
-    /// Return retained projection evidence as an independent native holder, including historical data; None means no evidence.
+    /// The retained projection result, also when it is history; None without evidence.
     #[getter]
     fn projection_result(&self) -> Option<PyCheckedXRayResult> {
         self.inner
@@ -1095,7 +1216,8 @@ impl PyXRaySession {
             })
     }
 
-    /// Return retained optimization evidence and actual optional native arrays; portable restoration leaves omitted arrays unavailable.
+    /// The retained optimization result; None without evidence. A restored session has no omitted
+    /// detail arrays.
     #[getter]
     fn optimization_result(&self) -> Option<PyCheckedXRayResult> {
         self.inner
@@ -1106,7 +1228,8 @@ impl PyXRaySession {
             })
     }
 
-    /// Return native declaration-aware freshness for retained projection inputs, without evaluating sample rows.
+    /// The freshness record of the retained projections, from the input declarations; no sample row
+    /// is evaluated.
     #[getter]
     fn projections_configuration_status<'py>(
         &self,
@@ -1117,7 +1240,7 @@ impl PyXRaySession {
         metadata_to_python(py, &result.map_err(xray_error)?)
     }
 
-    /// Return native declaration-aware freshness for the accepted optimization configuration.
+    /// The freshness record of the accepted optimization configuration.
     #[getter]
     fn optimization_configuration_status<'py>(
         &self,
@@ -1128,7 +1251,8 @@ impl PyXRaySession {
         metadata_to_python(py, &result.map_err(xray_error)?)
     }
 
-    /// Report native numerical matching for retained projections; matching undeclared inputs remain separately unverifiable.
+    /// True when the retained projections match the numerical inputs; undeclared inputs stay
+    /// unverifiable.
     #[getter]
     fn projections_current(&self) -> PyResult<bool> {
         let current = self.inner.projections_current();
@@ -1136,7 +1260,8 @@ impl PyXRaySession {
         Ok(current)
     }
 
-    /// Report whether retained optimization evidence matches the installed candidate box and live declarations.
+    /// True when the retained optimization matches the installed candidate box and the live
+    /// declarations.
     #[getter]
     fn optimization_current(&self) -> PyResult<bool> {
         let current = self.inner.optimization_current();
@@ -1144,12 +1269,23 @@ impl PyXRaySession {
         Ok(current)
     }
 
-    /// Discard retained optimization evidence while preserving the current domain and any historical projection evidence.
+    /// Discard the retained optimization; the domain and the projection evidence stay.
     fn discard_optimization(&mut self) {
         self.inner.discard_optimization();
     }
 
-    /// Select the nearest cached full design at finite bounded pair coordinates; native selection performs no model calls.
+    /// Select the retained full design nearest to a point of one projection; no model is called.
+    ///
+    /// The distance uses the pair coordinates divided by the design-space widths.
+    ///
+    /// Parameters:
+    /// - `projection_index` (int): the panel.
+    /// - `x`, `y` (float): finite coordinates of the pair, inside its bounds.
+    ///
+    /// Returns the dictionary of `selected`.
+    ///
+    /// Raises `RuntimeError` without current projections, and `ValueError` for an invalid panel or
+    /// point.
     fn select_nearest<'py>(
         &mut self,
         py: Python<'py>,
@@ -1162,7 +1298,9 @@ impl PyXRaySession {
         selected_to_python(py, &selected.map_err(xray_error)?, &self.inner)
     }
 
-    /// Return the actual cached selection with copied arrays and unavailable raw measures preserved as None.
+    /// The selected sample `{projection_index, sample_index, values, performance_deficit,
+    /// physical_deficit, performance_measure, physical_measure}`, or None. A measure is None when
+    /// its projection did not retain raw measures.
     #[getter]
     fn selected<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         self.inner
@@ -1171,14 +1309,24 @@ impl PyXRaySession {
             .transpose()
     }
 
-    /// Encode a current versioned native session as bytes; stale evidence is rejected before publication.
+    /// Return the versioned session JSON as bytes; stale evidence raises before any byte is
+    /// returned.
     fn session_json<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = self.inner.session_json();
         take_error(&self.errors)?;
         Ok(PyBytes::new(py, &bytes.map_err(xray_error)?))
     }
 
-    /// Restore bounded native versioned session bytes with no executable model and no fabricated detailed optimization arrays.
+    /// Restore a session from versioned JSON bytes, with no executable model and no invented detail
+    /// arrays.
+    ///
+    /// Parameters:
+    /// - `data` (bytes).
+    /// - `limits` (dict or None): the X-Ray resource limits `{maximum_wall_time_seconds}`. Default
+    ///   None.
+    /// - `input_limits` (dict or None): the session input limits `{maximum_bytes}`. Default None.
+    ///
+    /// Raises `ValueError` for invalid data or limits.
     #[staticmethod]
     #[pyo3(signature = (data, *, limits=None, input_limits=None))]
     fn from_session_json(
@@ -1196,7 +1344,10 @@ impl PyXRaySession {
         ))
     }
 
-    /// Read and validate a bounded native session file; changed caller resource limits retain historical producing inputs.
+    /// Read and check a session file; the parameters are those of `from_session_json`.
+    ///
+    /// Changed resource limits keep the historical producing inputs. Raises `OSError` for a file
+    /// error and `ValueError` for invalid data.
     #[staticmethod]
     #[pyo3(signature = (path, *, limits=None, input_limits=None))]
     fn read_session(
@@ -1214,36 +1365,47 @@ impl PyXRaySession {
         ))
     }
 
-    /// Return the native quoted CSV bytes for current projections, preserving explicit signed infinite deficit signals.
+    /// Return the quoted CSV bytes of the current projections; signed infinite deficits stay
+    /// explicit.
     fn results_csv<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = self.inner.results_csv();
         take_error(&self.errors)?;
         Ok(PyBytes::new(py, &bytes.map_err(xray_error)?))
     }
 
-    /// Return the XLSX bytes of the results workbook of the current projections: sheet `Results`
-    /// with one row per projection row (the panel index and axes, the designs, the measures and
-    /// deficits when retained, the classification, and the label columns), continued on
-    /// `Results 2` and later sheets after 1,048,575 rows, and a last sheet `Columns` that describes
-    /// each column. A nonfinite number is the text `inf`, `-inf`, or `nan`. Errors: `RuntimeError`
-    /// without current projections; `ValueError` for more than 16,384 columns, a name with a
-    /// control character, or a text cell above 32,767 characters.
+    /// Return the XLSX bytes of the results workbook of the current projections.
+    ///
+    /// Sheet `Results` has one row per projection row: the panel index and axes, the designs, the
+    /// measures and deficits when retained, the classification, and the label columns. It continues
+    /// on `Results 2` and later sheets after 1,048,575 rows. A last sheet `Columns` describes each
+    /// column. A nonfinite number is the text `inf`, `-inf`, or `nan`.
+    ///
+    /// Raises `RuntimeError` without current projections, and `ValueError` for more than 16,384
+    /// columns, a name with a control character, or a text cell above 32,767 characters.
     fn results_workbook<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = self.inner.results_workbook();
         take_error(&self.errors)?;
         Ok(PyBytes::new(py, &bytes.map_err(xray_error)?))
     }
 
-    /// Write the results workbook of `results_workbook` to a new file. The destination must not
-    /// exist (`OSError`); a rejected export creates no file, and a failed write removes the
-    /// incomplete file.
+    /// Write the results workbook of `results_workbook` to a new file.
+    ///
+    /// The destination must not exist (`OSError`). A rejected export creates no file, and a failed
+    /// write removes the incomplete file.
     fn export_results_workbook(&self, path: PathBuf) -> PyResult<()> {
         let result = self.inner.export_results_workbook(path);
         take_error(&self.errors)?;
         result.map_err(xray_error)
     }
 
-    /// Render one current native projection as a bounded SVG document without opening a window.
+    /// Render one current projection as a bounded SVG (scalable vector graphics) document without a
+    /// window.
+    ///
+    /// Parameters:
+    /// - `projection_index` (int): the panel.
+    /// - `width`, `height` (int): size in pixels. Default 720 and 540.
+    ///
+    /// Returns an `SvgPlot`.
     #[pyo3(signature = (projection_index, *, width=720, height=540))]
     fn projection_svg(
         &self,
@@ -1258,15 +1420,16 @@ impl PyXRaySession {
         })
     }
 
-    /// Return the projection style of the session configuration, as the DesignOptPy X-Ray app
-    /// passes its classes and display options to `plot_projection`.
+    /// Return the projection style of the session configuration, for `projection_svg_with_style`.
     ///
-    /// Output: a `ProjectionStyle` mapping with every field (an unset override is None): the
-    /// requirement colors and labels of the performance quantities (one "Bad design" class with
-    /// the common bad class, `marker_criterion` None), and the marker, line, and text overrides of
-    /// the display options, in typographic points. `axes_labels` is None, because the labels depend
-    /// on the pair. Errors (`ValueError`): invalid display options, an `edgecolors` without or
-    /// different from `facecolors`, and a set window-only option (`draggable_lines_color`,
+    /// Returns a `ProjectionStyle` mapping with every field (an unset override is None): the
+    /// requirement colors and labels of the performance quantities (one "Bad design" class with the
+    /// common bad class, `marker_criterion` None), and the marker, line, and text overrides of the
+    /// display options, in typographic points. `axes_labels` is None, because the labels depend on
+    /// the pair.
+    ///
+    /// Raises `ValueError` for invalid display options, an `edgecolors` without or different from
+    /// `facecolors`, or a set window-only option (`draggable_lines_color`,
     /// `draggable_line_options`, `patch_relative_width`, `patch_alpha`, `patch_options`).
     fn projection_style<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let style =
@@ -1274,14 +1437,20 @@ impl PyXRaySession {
         super::plotting_sso::projection_style_to_python(py, &style)
     }
 
-    /// Render one current projection with a caller style, as the DesignOptPy X-Ray app draws it.
+    /// Render one current projection with a caller style.
     ///
-    /// Inputs: `projection_index`, a retained panel; `style`, a `ProjectionStyle` mapping (such as
-    /// `projection_style()`, or `{}` for the default style; see `projection_svg`); `options`, the
-    /// plot options. With `style["axes_labels"]` None, the axes take the labels of the pair's
-    /// variables; without explicit limits, they span the design-space bounds of the pair. Errors:
-    /// `RuntimeError` without current projections, `ValueError` for an invalid panel index, style,
-    /// or plot option.
+    /// Parameters:
+    /// - `projection_index` (int): a retained panel.
+    /// - `style` (dict): a `ProjectionStyle` mapping, such as `projection_style()`, or `{}` for the
+    ///   default style. With `style["axes_labels"]` None, the axes take the labels of the variables
+    ///   of the pair.
+    /// - `options` (dict or None): the plot options. Without explicit limits, the axes span the
+    ///   design-space bounds of the pair. Default None.
+    ///
+    /// Returns an `SvgPlot`.
+    ///
+    /// Raises `RuntimeError` without current projections, and `ValueError` for an invalid panel
+    /// index, style, or plot option.
     #[pyo3(signature = (projection_index, style, *, options=None))]
     fn projection_svg_with_style(
         &self,
@@ -1300,14 +1469,16 @@ impl PyXRaySession {
         })
     }
 
-    /// Write current native sample tables to a new path; native export refuses existing files and removes incomplete writes.
+    /// Write the current sample tables as CSV to a new path. An existing file raises `OSError`; a
+    /// failed write removes the incomplete file.
     fn export_csv(&self, path: PathBuf) -> PyResult<()> {
         let result = self.inner.export_csv(path);
         take_error(&self.errors)?;
         result.map_err(xray_error)
     }
 
-    /// Write one current native SVG panel to a new path under actual encoded-byte limits.
+    /// Write one current SVG panel to a new path, within the encoded-byte limits; the parameters
+    /// follow `projection_svg`.
     #[pyo3(signature = (path, projection_index, *, width=720, height=540))]
     fn export_svg(
         &self,
@@ -1321,21 +1492,23 @@ impl PyXRaySession {
         result.map_err(xray_error)
     }
 
-    /// Write current versioned native session evidence to a new path without overwriting existing data.
+    /// Write the versioned session evidence to a new path; an existing file raises `OSError`.
     fn export_session(&self, path: PathBuf) -> PyResult<()> {
         let result = self.inner.export_session(path);
         take_error(&self.errors)?;
         result.map_err(xray_error)
     }
 
-    /// Publish native CSV, session JSON, and every SVG panel into a new directory under a combined actual-byte limit.
+    /// Write the CSV, the session JSON, and every SVG panel into a new directory within one
+    /// combined byte limit; return the written paths.
     fn export_bundle(&self, path: PathBuf) -> PyResult<Vec<PathBuf>> {
         let result = self.inner.export_bundle(path);
         take_error(&self.errors)?;
         result.map_err(xray_error)
     }
 
-    /// Return the actual native SSO diagnostic archive, including retained empty arrays and explicit missing metadata.
+    /// Return the SSO diagnostic archive as a `RunArchive`, with retained empty arrays and explicit
+    /// missing metadata.
     fn diagnostic_archive(&self) -> PyResult<super::scientific_io::PyRunArchive> {
         let result = self.inner.diagnostic_archive();
         take_error(&self.errors)?;
@@ -1344,8 +1517,10 @@ impl PyXRaySession {
         })
     }
 
-    /// Encode actual native diagnostic arrays with exact floating-point bit patterns; omitted portable arrays remain unavailable.
-    /// `compression` is `"deflated"` (default, smallest file) or `"stored"` (faster, larger file).
+    /// Return the diagnostic archive as bytes, with exact floating-point bit patterns.
+    ///
+    /// Arrays that the portable session omitted stay unavailable. `compression` is "deflated"
+    /// (default, smallest file) or "stored" (faster, larger file).
     #[pyo3(signature = (*, compression="deflated"))]
     fn diagnostic_archive_bytes<'py>(
         &self,
@@ -1360,8 +1535,8 @@ impl PyXRaySession {
         Ok(PyBytes::new(py, &result.map_err(xray_error)?))
     }
 
-    /// Write the native bounded diagnostic archive to a new path, preserving historical-evidence metadata.
-    /// `compression` has the meaning of `diagnostic_archive_bytes`.
+    /// Write the diagnostic archive to a new path; `compression` is that of
+    /// `diagnostic_archive_bytes`.
     #[pyo3(signature = (path, *, compression="deflated"))]
     fn export_diagnostics(&self, path: PathBuf, compression: &str) -> PyResult<()> {
         let compression = super::scientific_io::archive_compression(compression)?;
@@ -1372,7 +1547,8 @@ impl PyXRaySession {
         result.map_err(xray_error)
     }
 
-    /// Write the native five-sheet XRay configuration workbook with its native configuration extension to a new path.
+    /// Write the five-sheet X-Ray configuration workbook to a new path; `workbook_limits` are the
+    /// limits of `Workbook` (default None).
     #[pyo3(signature = (path, *, workbook_limits=None))]
     fn write_workbook(
         &self,
@@ -1387,9 +1563,10 @@ impl PyXRaySession {
         .map_err(xray_error)
     }
 
-    /// Select an observed-only box without mutating the session. Installing its bounds is a separate explicit edit.
-    /// None uses reduced passes and a 200-pass cap. No sampling or model evaluation occurs.
-    /// `measure`, `ordering`, and `trimmer` have the rules of `XRayDomain.trim_stored_box`.
+    /// Shrink a box around the valid stored rows; the session does not change.
+    ///
+    /// Installing the bounds is a separate edit (`set_solution_box`). The parameters, result, and
+    /// errors are those of `XRayDomain.trim_stored_box`.
     #[pyo3(signature = (*, options=None, seed=0, measure=None, ordering=None, trimmer=None))]
     fn trim_stored_box<'py>(
         &self,
@@ -1412,7 +1589,7 @@ impl PyXRaySession {
     }
 }
 
-/// Copy cached selected channels and preserve optional raw-measure absence from its producing projection.
+/// Copy the selected sample; a raw measure is None when its projection did not retain it.
 fn selected_to_python<'py>(
     py: Python<'py>,
     selected: &designopt_xray::SelectedSample,
@@ -1448,7 +1625,18 @@ fn selected_to_python<'py>(
     Ok(item)
 }
 
-/// Read a bounded native XLSX or ODS XRay workbook using explicit evaluator identity/version without loading executable code.
+/// Read an X-Ray configuration workbook (XLSX or ODS) into a domain; no executable code is loaded.
+///
+/// Parameters:
+/// - `path` (path-like).
+/// - `evaluator_id`, `evaluator_version` (str): the model identity of the domain.
+/// - `limits` (dict or None): the X-Ray resource limits `{maximum_wall_time_seconds}`. Default
+///   None.
+/// - `workbook_limits` (dict or None): the limits of `Workbook`. Default None.
+///
+/// Returns an `XRayDomain`.
+///
+/// Raises `OSError` for a file error and `ValueError` for invalid content.
 #[pyfunction(name = "read_xray_workbook", signature = (path, evaluator_id, evaluator_version, *, limits=None, workbook_limits=None))]
 fn py_read_workbook(
     path: PathBuf,
@@ -1473,7 +1661,13 @@ fn py_read_workbook(
     })
 }
 
-/// Read a bounded native XRay diagnostic archive for inspection without installing results or reconstructing an executable model.
+/// Read an X-Ray diagnostic archive for inspection; no result is installed and no model is rebuilt.
+///
+/// Parameters:
+/// - `path` (path-like).
+/// - `limits` (dict or None): the limits of `RunArchive`. Default None.
+///
+/// Returns a `RunArchive`.
 #[pyfunction(name = "read_xray_diagnostic_archive", signature = (path, *, limits=None))]
 fn py_read_diagnostics(
     path: PathBuf,
@@ -1488,7 +1682,7 @@ fn py_read_diagnostics(
     })
 }
 
-/// Register complete native session, declaration, checked-candidate, control, sampling, and persistence workflows.
+/// Register the session, declaration, result, control, and sampling classes and the read functions.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyXRayInputSnapshot>()?;
     module.add_class::<PyXRaySamplingOutcome>()?;

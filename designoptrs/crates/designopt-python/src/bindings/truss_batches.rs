@@ -1,4 +1,5 @@
-//! Native parametric tube and movable-node truss batches with explicit row rejection.
+//! Bind the tube and movable-node truss batch evaluators, their topology catalogues, and their row
+//! rejection.
 
 use super::scalars::checked_extract;
 use super::truss::{condition_method, result_to_python, truss_error};
@@ -18,9 +19,21 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use std::cell::RefCell;
 
-/// Checked shared geometry, supports, loads, and connectivity for parametric native truss evaluations.
-/// Position NaNs identify movable coordinates. Support NaNs identify free displacement coordinates.
-/// Connectivity contains distinct zero-based endpoint pairs. Use consistent engineering units throughout.
+/// Shared geometry, supports, loads, and connectivity of a parametric truss.
+///
+/// Each batch evaluator fills the design values of each row into this definition. Use consistent
+/// engineering units throughout.
+///
+/// Parameters:
+/// - `node_positions` (2D array of float): shape `(nodes, dimension)`. A NaN coordinate is movable:
+///   the movable-node evaluators fill it from the design row.
+/// - `prescribed_displacements` (2D array of float): shape `(nodes, dimension)`. A finite value
+///   fixes that displacement coordinate; NaN leaves it free.
+/// - `node_forces` (2D array of float): finite, shape `(nodes, dimension)`.
+/// - `connectivity` (sequence of int pairs): distinct zero-based node index pairs, one per element.
+///
+/// Raises `ValueError` for arrays of different shapes, a nonfinite load, or an invalid element
+/// pair.
 #[pyclass(name = "TrussApplicationDefinition", frozen, module = "designoptrs")]
 struct PyApplicationDefinition {
     inner: TrussApplicationDefinition,
@@ -28,7 +41,7 @@ struct PyApplicationDefinition {
 
 #[pymethods]
 impl PyApplicationDefinition {
-    /// Copy matching nodal arrays and validate finite loads, support markers, and integer element endpoints.
+    /// Copy and check the definition.
     #[new]
     fn new(
         node_positions: RealArray2,
@@ -52,12 +65,12 @@ impl PyApplicationDefinition {
         })
     }
 
-    /// Return an owned Cartesian coordinate matrix; NaNs preserve movable-coordinate markers.
+    /// The node coordinates, as a new array; NaN marks a movable coordinate.
     #[getter]
     fn node_positions<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.node_positions().to_owned().into_pyarray(py)
     }
-    /// Return owned finite prescribed displacements and NaN free-coordinate markers.
+    /// The prescribed displacements, as a new array; NaN marks a free coordinate.
     #[getter]
     fn prescribed_displacements<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner
@@ -65,20 +78,21 @@ impl PyApplicationDefinition {
             .to_owned()
             .into_pyarray(py)
     }
-    /// Return owned finite nodal loads in the definition's coordinate order.
+    /// The nodal loads, as a new array.
     #[getter]
     fn node_forces<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.node_forces().to_owned().into_pyarray(py)
     }
-    /// Return owned zero-based integer endpoint pairs with shape (elements, 2).
+    /// The zero-based element end nodes, as a new array of shape `(elements, 2)`.
     #[getter]
     fn connectivity<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<usize>> {
         self.inner.connectivity().to_owned().into_pyarray(py)
     }
 }
 
-/// Parse native fixed properties with scalar, per-element, or sample-by-element layout.
-/// Scalar properties use strict real extraction. Boolean arrays follow the documented numeric-array contract.
+/// Read a fixed property: a real scalar, one value per element, or a sample-by-element matrix.
+///
+/// A scalar uses strict real extraction. Another number of dimensions raises `ValueError`.
 fn sample_elements(value: &Bound<'_, PyAny>, name: &str) -> PyResult<SampleElementValues> {
     let values = value.extract::<RealArrayDyn>()?;
     match values.0.ndim() {
@@ -101,7 +115,8 @@ fn sample_elements(value: &Bound<'_, PyAny>, name: &str) -> PyResult<SampleEleme
     }
 }
 
-/// Restrict movable-node properties to native scalar or per-element forms without changing scalar validation.
+/// Read a fixed property as a scalar or one value per element; a sample-by-element matrix raises
+/// `ValueError`.
 fn fixed_elements(value: &Bound<'_, PyAny>, name: &str) -> PyResult<ElementValues> {
     match sample_elements(value, name)? {
         SampleElementValues::Scalar(value) => Ok(ElementValues::Scalar(value)),
@@ -112,14 +127,16 @@ fn fixed_elements(value: &Bound<'_, PyAny>, name: &str) -> PyResult<ElementValue
     }
 }
 
-/// Invoke a mutable Python material model on owned modulus/density vectors and retain its original exception.
+/// Call a Python per-row material model on owned modulus and density vectors and keep its first
+/// exception.
 struct PythonMaterial<'a, 'py> {
     py: Python<'py>,
     callback: Bound<'py, PyAny>,
     errors: &'a RefCell<Option<PyErr>>,
 }
 impl MaterialFeasibilityEstimator for PythonMaterial<'_, '_> {
-    /// Return copied element-aligned material deficits; native code validates their length; nonfinite values follow nonfinite_material_policy.
+    /// Return the copied deficit vector; native code checks its length and applies the nonfinite
+    /// material policy.
     fn estimate(
         &mut self,
         modulus: ArrayView1<'_, f64>,
@@ -146,9 +163,10 @@ impl MaterialFeasibilityEstimator for PythonMaterial<'_, '_> {
     }
 }
 
-/// Invoke a mutable Python batch material model once per evaluated batch and retain its original exception.
-/// It receives owned sample-by-element modulus and density matrices and returns a sample-by-element deficit matrix.
-/// Native code checks the returned shape; NaN and infinite deficits follow `nonfinite_material_policy`.
+/// Call a Python batch material model once per evaluated batch and keep its first exception.
+///
+/// It receives owned sample-by-element modulus and density matrices and returns a sample-by-element
+/// deficit matrix. Native code checks the shape and applies the nonfinite material policy.
 struct PythonMaterialBatch<'a, 'py> {
     py: Python<'py>,
     callback: Bound<'py, PyAny>,
@@ -198,7 +216,8 @@ impl MaterialFeasibilityEstimator for PythonMaterialBatch<'_, '_> {
     }
 }
 
-/// Select the optional per-row or batch Python material callback. Supplying both raises ValueError.
+/// Select the optional per-row or batch Python material callback. Supplying both raises
+/// `ValueError`.
 fn python_material<'a, 'py>(
     py: Python<'py>,
     per_row: Option<Bound<'py, PyAny>>,
@@ -228,7 +247,7 @@ where
     })
 }
 
-/// Copy native engineering measures, structural/material deficits, column names, and optional per-row response evidence.
+/// Copy the batch result into the result dictionary of the tube and movable-node evaluators.
 fn mapping_to_python<'py>(
     py: Python<'py>,
     result: TrussMappingResult,
@@ -262,12 +281,8 @@ fn mapping_to_python<'py>(
     Ok(output)
 }
 
-/// Return the batch options for diagnostic retention, the number of row-solve threads, the condition method
-/// of every row solve, and the policy for nonfinite material values.
-/// `workers` must be at least one; zero raises ValueError. `method` is `exact` or
-/// `hager-higham-estimate`; other text raises ValueError. `policy` is `raise` (an input error for a NaN or
-/// infinite material score or property value) or `reject` (NaN and positive infinity mark the design
-/// physically infeasible; negative infinity stays satisfied); other text raises ValueError.
+/// Build the batch options; an invalid worker count, condition method, or policy name raises
+/// `ValueError`.
 fn evaluation_options(
     keep_diagnostics: bool,
     workers: usize,
@@ -284,8 +299,16 @@ fn evaluation_options(
     })
 }
 
-/// Return the native planar two-bar teaching definition under a finite vertical load.
-/// Fixed nodes are (0,0) and (0,1); the free node is (1,0.5). Negative load acts downward.
+/// Return the planar two-bar teaching definition under a vertical load.
+///
+/// The fixed nodes are (0, 0) and (0, 1). The free node (1, 0.5) carries the load.
+///
+/// Parameters:
+/// - `load` (float): finite vertical load. A negative load acts downward.
+///
+/// Returns a `TrussApplicationDefinition`.
+///
+/// Raises `ValueError` for a nonfinite load.
 #[pyfunction(name = "two_bar_definition")]
 fn py_two_bar(
     #[pyo3(from_py_with = checked_extract)] load: f64,
@@ -295,18 +318,53 @@ fn py_two_bar(
     })
 }
 
-/// Evaluate positive radius/thickness/modulus/density/yield-strength blocks in native truss batches.
-/// Designs have shape (samples, 5*elements). Each element contributes five consecutive columns.
-/// Return displacement, mass, absolute stress/yield ratios, and compression/Euler-load ratios.
-/// Physical columns retain thickness-radius, optional material deficits, and structural rejection.
-/// Rejected rows contain positive infinity. Arithmetic failures raise errors; they never become design rejection.
-/// `material_feasibility_estimator(modulus_row, density_row)` is called once per design row.
-/// `material_feasibility_estimator_batch(modulus, density)` is called once per batch with sample-by-element
-/// matrices and returns a sample-by-element deficit matrix. Supply at most one of them.
-/// `workers` is the number of threads that solve the design rows (default 1, the serial loop).
-/// The result does not depend on it. Material callbacks always run on the calling thread.
-/// `condition_method` is that of `analyze_truss` (default `exact`) and applies to every row solve.
-/// `nonfinite_material_policy` is `raise` (default) or `reject` for NaN or infinite material scores.
+/// Evaluate tube bars whose design rows hold five properties per element.
+///
+/// Each element contributes five consecutive columns: radius, thickness, Young's modulus, density,
+/// and yield strength. A nonpositive design value or a wall thicker than its radius rejects only
+/// its row. A rejected row holds positive infinity in every performance column and in the
+/// structural-rejection column. An arithmetic failure raises an error; it never becomes a rejected
+/// row.
+///
+/// Parameters:
+/// - `designs` (2D array of float): finite, shape `(samples, 5*elements)`.
+/// - `definition` (`TrussApplicationDefinition`): a definition without movable coordinates.
+/// - `material_feasibility_estimator` (callable or None): `f(modulus_row, density_row) ->
+///   deficits`, called once per design row with 1D arrays; it returns one deficit per element.
+///   Default None.
+/// - `material_feasibility_estimator_batch` (callable or None): `f(modulus, density) -> deficits`,
+///   called once per batch with sample-by-element matrices; it returns a sample-by-element deficit
+///   matrix. Supply at most one of the two callbacks. Default None.
+/// - `keep_diagnostics` (bool): also return the elapsed time, the accepted responses, and the
+///   rejection reasons. Default False.
+/// - `workers` (int): at least 1; the number of threads that solve the design rows. Default 1, the
+///   serial loop. The result does not depend on it. Material callbacks always run on the calling
+///   thread.
+/// - `condition_method` (str): the condition method of `analyze_truss`, applied to every row solve.
+///   Default "exact".
+/// - `nonfinite_material_policy` (str): "raise" (default) raises `ValueError` for a NaN or infinite
+///   callback deficit. "reject" reads NaN and positive infinity as a violated material condition of
+///   that design only; negative infinity stays satisfied.
+///
+/// Returns a dictionary:
+/// - `performance` (2D array of float): the load-direction displacement, the mass,
+///   `|stress|/yield_strength` per element, and the Euler ratio `max(-N, 0)/(pi^2*E*I/L^2)` per
+///   element.
+/// - `physical_feasibility` (2D array of float): one wall deficit `thickness - radius` per element,
+///   then one material deficit per element when a callback is given, then the structural-rejection
+///   column (negative infinity for an accepted row).
+/// - `performance_names` (list of str): the names of `truss_performance_names`.
+/// - `diagnostics` (dict or None): with `keep_diagnostics`, `elapsed_seconds`, `responses` (the
+///   `analyze_truss` dictionary per accepted row, None per rejected row), and `rejection_reasons`
+///   (a string per rejected row, None per accepted row).
+///
+/// Raises:
+/// - `ValueError` for invalid input, both callbacks, or an invalid callback result.
+/// - `TrussDesignRejected` when the shared geometry has an unresolved bar length or a mechanism.
+/// - `RuntimeError` for a section property, Euler load, row solve, or performance value outside the
+///   floating-point range. A failed batch raises the error of the first failed row in row order,
+///   for any worker count.
+/// - The first exception of a material callback.
 #[pyfunction(name = "evaluate_truss_bar_properties", signature = (designs, definition, *, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false, workers=1, condition_method="exact", nonfinite_material_policy="raise"))]
 #[allow(
     clippy::too_many_arguments,
@@ -350,11 +408,21 @@ fn py_bar_properties<'py>(
     mapping_to_python(py, result.map_err(truss_error)?)
 }
 
-/// Evaluate positive radius/thickness/modulus blocks with fixed positive density and yield-strength properties.
-/// Designs have shape (samples, 3*elements). Fixed properties accept scalar, element-vector, or sample-element matrix layout.
-/// Return the same native measures and physical deficits as evaluate_truss_bar_properties, including empty-batch validation.
-/// The material callback forms, `workers`, `condition_method`, and `nonfinite_material_policy` are those of
-/// evaluate_truss_bar_properties.
+/// Evaluate tube bars whose design rows hold radius, thickness, and Young's modulus, with fixed
+/// density and yield strength.
+///
+/// Parameters:
+/// - `designs` (2D array of float): finite, shape `(samples, 3*elements)`.
+/// - `definition` (`TrussApplicationDefinition`): a definition without movable coordinates.
+/// - `density`, `yield_strength` (float, 1D array, or 2D array): positive and finite; one scalar,
+///   one value per element, or a sample-by-element matrix. They are checked also for an empty
+///   batch.
+/// - The other parameters are those of `evaluate_truss_bar_properties`.
+///
+/// Returns the dictionary of `evaluate_truss_bar_properties`.
+///
+/// Raises the errors of `evaluate_truss_bar_properties`, and `ValueError` for an invalid density or
+/// yield strength.
 #[pyfunction(name = "evaluate_truss_bar_properties_fixed_material", signature = (designs, definition, density, yield_strength, *, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false, workers=1, condition_method="exact", nonfinite_material_policy="raise"))]
 #[allow(
     clippy::too_many_arguments,
@@ -404,13 +472,31 @@ fn py_fixed_material<'py>(
     mapping_to_python(py, result.map_err(truss_error)?)
 }
 
-/// Replace NaN position coordinates in node-row order and evaluate each native movable-node truss independently.
-/// Designs contain one finite column per movable coordinate. Areas/moduli and optional properties are positive scalar/element vectors.
-/// Return load-direction displacement, optional mass, absolute stresses, optional buckling ratios, and structural rejection deficits.
-/// Collapsed/nonrigid rows reject independently. Euler ratios assume straight elastic bars with pinned ends.
-/// The batch takes no callback, so the structural analysis runs without the GIL and other Python threads can run.
-/// `workers` is the number of threads that solve the design rows (default 1). The result does not depend on it.
-/// `condition_method` is that of `analyze_truss` (default `exact`) and applies to every row solve.
+/// Evaluate trusses whose design rows choose the movable node coordinates.
+///
+/// Each row fills the NaN coordinates of the definition with the rule of `movable_node_positions`.
+/// A collapsed node, a mechanism, or a failed equilibrium check rejects only its row. The Euler
+/// ratios assume straight elastic bars with pinned ends. The batch takes no callback, so the
+/// analysis runs without the GIL (global interpreter lock) and other Python threads can run.
+///
+/// Parameters:
+/// - `designs` (2D array of float): finite, one column per NaN coordinate of
+///   `definition.node_positions`.
+/// - `definition` (`TrussApplicationDefinition`).
+/// - `cross_section_areas`, `young_moduli` (float or 1D array of float): positive finite, one
+///   scalar or one value per element.
+/// - `density` (float, 1D array, or None): adds the mass column. Default None.
+/// - `moments_of_inertia` (float, 1D array, or None): second moments of area; add one Euler ratio
+///   per element. Default None.
+/// - `keep_diagnostics`, `workers`, `condition_method`: those of `evaluate_truss_bar_properties`.
+///
+/// Returns the dictionary of `evaluate_truss_bar_properties`. `performance` holds the
+/// load-direction displacement, the optional mass, `|stress|` per element, and the optional Euler
+/// ratios. `physical_feasibility` has only the structural-rejection column.
+///
+/// Raises:
+/// - `ValueError` for another design width, a nonfinite design value, or an invalid property.
+/// - `RuntimeError` for a row solve, Euler load, or performance value outside the finite range.
 #[pyfunction(name = "evaluate_movable_node_truss", signature = (designs, definition, cross_section_areas, young_moduli, *, density=None, moments_of_inertia=None, keep_diagnostics=false, workers=1, condition_method="exact"))]
 #[allow(
     clippy::too_many_arguments,
@@ -450,10 +536,10 @@ fn py_movable<'py>(
     mapping_to_python(py, result.map_err(truss_error)?)
 }
 
-/// Call one Python material relation with the sample-by-element modulus matrix of a batch.
+/// Call a Python material relation with the sample-by-element modulus matrix of a batch.
 ///
-/// The callback returns a real matrix of the same shape. The first Python exception is kept and raised after the
-/// native call; the native evaluation then stops with a numerical error.
+/// The callback returns a real matrix of the same shape. The first Python exception is kept and
+/// raised after the native call; the native evaluation then stops with a numerical error.
 struct PythonModulus<'a, 'py> {
     callback: Bound<'py, PyAny>,
     errors: &'a RefCell<Option<PyErr>>,
@@ -484,14 +570,16 @@ impl designopt_truss::ModulusFunction for PythonModulus<'_, '_> {
     }
 }
 
-/// Hold either fixed property values or a Python material relation until the native call borrows it.
+/// Hold either fixed property values or a Python material relation until the native call borrows
+/// it.
 enum PropertySource<'a, 'py> {
     Values(SampleElementValues),
     Relation(PythonModulus<'a, 'py>),
 }
 
 impl<'a, 'py> PropertySource<'a, 'py> {
-    /// Read a callable as a material relation of the modulus, or fixed scalar, element, or sample-element values.
+    /// Read a callable as a material relation of the modulus, or fixed scalar, element, or
+    /// sample-element values.
     fn read(
         value: &Bound<'py, PyAny>,
         name: &str,
@@ -518,11 +606,30 @@ impl<'a, 'py> PropertySource<'a, 'py> {
 
 /// Evaluate tube bars with variable materials together with movable node coordinates.
 ///
-/// Each design row holds radius, thickness, and Young's modulus of every element in connectivity order, then the
-/// movable coordinates (NaN coordinates of the definition, node rows first). `density`, `yield_strength`, and the
-/// optional `poisson_ratio` are fixed values (scalar, per element, or per design) or callables
-/// `f(modulus) -> property` that receive the sample-by-element modulus matrix once per nonempty batch. A Poisson
-/// ratio adds one local buckling ratio per element. Other inputs follow evaluate_truss_bar_properties.
+/// Each design row holds the radius, thickness, and Young's modulus of every element in
+/// connectivity order, then the movable coordinates in the order of `movable_node_positions`. A
+/// material relation of the modulus can return NaN for an undefined material, such as a modulus
+/// outside its table; under the "reject" policy that row is rejected. Without movable coordinates,
+/// a geometry with an unresolved bar length or a mechanism raises `TrussDesignRejected`; with
+/// movable coordinates, it rejects only its row.
+///
+/// Parameters:
+/// - `designs` (2D array of float): finite, shape `(samples, 3*elements + movable coordinates)`.
+/// - `definition` (`TrussApplicationDefinition`).
+/// - `density`, `yield_strength` (float, array, or callable): positive and finite fixed values (one
+///   scalar, one value per element, or a sample-by-element matrix), or a callable `f(modulus) ->
+///   property` that receives the sample-by-element modulus matrix once per nonempty batch and
+///   returns a matrix of the same shape.
+/// - `poisson_ratio` (float, array, callable, or None): the same forms, with magnitude below one.
+///   It adds one local buckling ratio per element. Default None.
+/// - The other parameters are those of `evaluate_truss_bar_properties`. The nonfinite material
+///   policy also covers the density and yield-strength values of a callable.
+///
+/// Returns the dictionary of `evaluate_truss_bar_properties`, with the `local_buckling_ratio[e]`
+/// columns when a Poisson ratio is given.
+///
+/// Raises the errors of `evaluate_truss_bar_properties`, the first exception of a material
+/// relation, and `ValueError` for an invalid fixed value or a relation result of another shape.
 #[pyfunction(name = "evaluate_truss_bar_properties_movable_nodes", signature = (designs, definition, *, density, yield_strength, poisson_ratio=None, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false, workers=1, condition_method="exact", nonfinite_material_policy="raise"))]
 #[allow(
     clippy::too_many_arguments,
@@ -582,10 +689,18 @@ fn py_bar_properties_movable_nodes<'py>(
 
 /// Return the area, second moment of area, and wall deficit of hollow circular sections.
 ///
-/// `radius` and `thickness` are real arrays of one shape (scalars included). The result arrays have that shape.
-/// `area = pi*t*(2*r - t)` and `moment_of_inertia = area*(r*r + (r - t)*(r - t))/4` are NaN where the section is
-/// invalid; `geometry_deficit = t - r` is at most zero for a valid section and positive infinity for a radius or
-/// thickness that is not positive and finite.
+/// Parameters:
+/// - `radius`, `thickness` (float or array of float): outer radius and wall thickness, of one
+///   shape.
+///
+/// Returns a dictionary of arrays of that shape:
+/// - `area`: `pi*t*(2*r - t)`, NaN where the section is invalid.
+/// - `moment_of_inertia`: `area*(r*r + (r - t)*(r - t))/4`, NaN where the section is invalid.
+/// - `geometry_deficit`: `t - r`, at most zero for a valid section, and positive infinity for a
+///   radius or thickness that is not positive and finite.
+///
+/// Raises `ValueError` for arrays of different shapes, and `RuntimeError` for a valid section whose
+/// area or second moment of area is outside the positive floating-point range.
 #[pyfunction(name = "tube_section_properties")]
 fn py_tube_section_properties<'py>(
     py: Python<'py>,
@@ -614,8 +729,16 @@ fn optional_box(bounds: &Option<designopt_core::DesignBox>) -> Option<super::PyD
     })
 }
 
-/// Return one library truss topology: the definition with NaN at the movable coordinates, its start and design
-/// space (None without movable coordinates), a figure size factor, and an optional camera position.
+/// Return one library truss topology.
+///
+/// Parameters:
+/// - `name` (str): one of `TRUSS_TOPOLOGY_NAMES`.
+///
+/// Returns a dictionary: `name`, `definition` (`TrussApplicationDefinition` with NaN at the movable
+/// coordinates), `initial_design` (1D array), `design_space` (`DesignBox`, or None without movable
+/// coordinates), `figure_size_multiplier` (float), and `camera_position` (or None).
+///
+/// Raises `ValueError` for an unknown name.
 #[pyfunction(name = "truss_topology")]
 fn py_truss_topology<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyDict>> {
     let topology = designopt_truss::truss_topology(
@@ -637,6 +760,14 @@ fn py_truss_topology<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, Py
 }
 
 /// Return one fixed-node topology of the bar-property teaching study with its SSO settings.
+///
+/// Parameters:
+/// - `name` (str): one of `BAR_PROPERTY_TRUSS_STUDY_NAMES`.
+///
+/// Returns a dictionary: `name`, `definition`, `maximum_iterations_per_phase`, `growth_rate`, and
+/// `trimming_passes`.
+///
+/// Raises `ValueError` for an unknown name.
 #[pyfunction(name = "bar_property_truss_study")]
 fn py_bar_property_study<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyDict>> {
     let study = designopt_truss::bar_property_truss_study(
@@ -659,8 +790,19 @@ fn py_bar_property_study<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py
     Ok(output)
 }
 
-/// Return one movable-node topology of the movable-node teaching studies with its bar properties, units,
-/// design spaces, and SSO settings.
+/// Return one topology of the movable-node teaching studies with its bar properties, units, design
+/// spaces, and SSO settings.
+///
+/// Parameters:
+/// - `name` (str): one of `MOVABLE_NODE_TRUSS_STUDY_NAMES`.
+///
+/// Returns a dictionary: `name`, `definition`, `cross_section_area`, `young_modulus`, `density`,
+/// `units`, `initial_design`, `displacement_design_space` and `mass_design_space` (`DesignBox`),
+/// `number_samples`, the maximum iterations per phase of the displacement, mass, and combined
+/// studies, `displacement_growth_rate`, `mass_growth_rate`, `trimming_passes`,
+/// `random_truss_count`, `camera_position`, and `figure_size_multiplier`.
+///
+/// Raises `ValueError` for an unknown name.
 #[pyfunction(name = "movable_node_truss_study")]
 fn py_movable_node_study<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyDict>> {
     let study = designopt_truss::movable_node_truss_study(
@@ -715,12 +857,18 @@ fn py_movable_node_study<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py
 
 /// Return one complete node geometry per design of a movable-node truss.
 ///
-/// Inputs: `designs`, shape `(n_samples, n_movable)`, finite, where `n_movable` is the number of
-/// NaN entries of `definition.node_positions` (both counts can be zero), and the definition.
-/// Output: a new float64 array of shape `(n_samples, n_nodes, n_dimensions)`: the base geometry
-/// with its NaN entries replaced by each design in row-major order (node rows first, then the
-/// coordinate columns of a row), the fill rule of the movable-node evaluators. Fixed coordinates
-/// are copied unchanged. Errors (`ValueError`): another column count or a nonfinite design value.
+/// The design values replace the NaN entries of the base geometry in row-major order: node rows
+/// first, then the coordinate columns of a row. The movable-node evaluators use this fill rule.
+/// Fixed coordinates are copied unchanged.
+///
+/// Parameters:
+/// - `designs` (2D array of float): finite, shape `(samples, movable)`, where `movable` is the
+///   number of NaN entries of `definition.node_positions`. Both counts can be zero.
+/// - `definition` (`TrussApplicationDefinition`).
+///
+/// Returns a new float64 array of shape `(samples, nodes, dimension)`.
+///
+/// Raises `ValueError` for another column count or a nonfinite design value.
 #[pyfunction(name = "movable_node_positions", signature = (designs, definition))]
 fn py_movable_node_positions<'py>(
     py: Python<'py>,
@@ -734,7 +882,8 @@ fn py_movable_node_positions<'py>(
     )
 }
 
-/// Register checked application definitions and complete native tube/movable-node batch interfaces.
+/// Register the definition class, the batch evaluators, the topology catalogues, and their name
+/// tuples.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyApplicationDefinition>()?;
     module.add_function(wrap_pyfunction!(py_movable_node_positions, module)?)?;
@@ -779,9 +928,20 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Return complete native displacement, mass, element stress, and buckling column names without evaluating designs.
-/// Movable-node results omit mass/buckling names when their optional properties are absent; their result names remain authoritative.
-/// `local_buckling=True` appends one `local_buckling_ratio[e]` name per element, the columns that a Poisson ratio adds.
+/// Return the performance column names of the tube evaluators without evaluating designs.
+///
+/// The names are `displacement_in_load_direction`, `mass`, `stress[e]` (or
+/// `stress_to_yield_ratio[e]`) per element, and `buckling_ratio[e]` per element. A movable-node
+/// result omits the mass and buckling names when their optional properties are absent; its own
+/// `performance_names` is authoritative.
+///
+/// Parameters:
+/// - `definition` (`TrussApplicationDefinition`).
+/// - `normalized_stress` (bool): name the stress columns `stress_to_yield_ratio[e]`. Default True.
+/// - `local_buckling` (bool): append one `local_buckling_ratio[e]` name per element, the columns
+///   that a Poisson ratio adds. Default False.
+///
+/// Returns a list of str.
 #[pyfunction(signature = (definition, *, normalized_stress=true, local_buckling=false))]
 fn truss_performance_names(
     definition: &PyApplicationDefinition,

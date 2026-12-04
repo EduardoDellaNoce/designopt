@@ -1,4 +1,4 @@
-//! Protect CLI validation, current package discovery, and truthful failed-command reports.
+//! Qualification CLI behavior: option validation, package discovery, lanes, and truthful failure reports.
 
 use serde_json::Value;
 use std::env;
@@ -13,7 +13,6 @@ struct Fixture {
 
 impl Fixture {
     /// Create an isolated Rust workspace below the test artifact directory.
-    /// The returned fixture owns every created file and removes them when dropped.
     fn new() -> Self {
         let target = env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
@@ -45,8 +44,7 @@ impl Fixture {
         fixture
     }
 
-    /// Add a small library package with optional manifest content to this fixture.
-    /// Inputs are fixture-controlled names and TOML text. No compiler process runs here.
+    /// Add a small library package with extra manifest text to this fixture.
     fn add_package(&self, name: &str, extra_manifest: &str) {
         let package = self.root.join("designoptrs/crates").join(name);
         fs::create_dir_all(package.join("src")).expect("create package source folder");
@@ -56,8 +54,7 @@ impl Fixture {
             .expect("write package source");
     }
 
-    /// Run a command with fixture-local outputs and supplied extra arguments.
-    /// Return captured process output. The child process alone receives local environment settings.
+    /// Run the qualification CLI on this fixture and return its captured output.
     fn execute(&self, action: &str, folder: &str, extra: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_xtask"))
             .arg(action)
@@ -73,8 +70,7 @@ impl Fixture {
             .expect("run qualification CLI")
     }
 
-    /// Read a fixture result JSON file and return its parsed value.
-    /// Invalid or missing evidence fails the calling test.
+    /// Read and parse the `results.json` file of one fixture output folder.
     fn report(&self, folder: &str) -> Value {
         serde_json::from_slice(
             &fs::read(
@@ -90,15 +86,13 @@ impl Fixture {
 }
 
 impl Drop for Fixture {
-    /// Remove all fixture files after a test, including during unwinding.
-    /// The owned path is a unique folder created by Fixture::new.
+    /// Remove all fixture files, also during unwinding.
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
 
-/// Invalid CLI options return a usage error before running any check.
-/// This test supplies conflicting policies and an unknown lane, and checks their diagnostics.
+/// Invalid CLI options return a usage error and a diagnostic before any check runs.
 #[test]
 fn invalid_options_reject_conflicting_policies_and_unknown_lanes() {
     for options in [
@@ -124,8 +118,7 @@ fn invalid_options_reject_conflicting_policies_and_unknown_lanes() {
     }
 }
 
-/// Inventory discovers newly added packages and excludes optional Python packages by default.
-/// A disposable workspace has no Git metadata. No package list is supplied to the runner.
+/// Inventory discovers new packages without Git metadata, excludes optional Python packages by default, and keeps existing evidence.
 #[test]
 fn inventory_discovers_current_packages_without_git_metadata() {
     let fixture = Fixture::new();
@@ -168,11 +161,11 @@ fn inventory_discovers_current_packages_without_git_metadata() {
     );
 }
 
-/// An explicit target directory receives actual Cargo products and appears in the result.
-/// A small headless binary proves the override reaches both compilation and entry-point execution.
+/// An explicit target directory receives the Cargo products and appears in the result.
 #[test]
 fn explicit_target_directory_receives_cargo_products_and_is_reported() {
     let fixture = Fixture::new();
+    // A headless binary shows that the override reaches both compilation and binary execution.
     fs::write(
         fixture.root.join("designoptrs/crates/native_first/src/main.rs"),
         "/// Report successful headless execution.\nfn main() { println!(\"target override binary ran\"); }\n",
@@ -219,11 +212,11 @@ fn explicit_target_directory_receives_cargo_products_and_is_reported() {
     );
 }
 
-/// A missing Cargo executable returns failure and retains a machine-readable launch error.
-/// The test injects a nonexistent path. It changes no process-wide environment or tool installation.
+/// A missing Cargo executable fails the run and records a machine-readable launch error.
 #[test]
 fn missing_required_product_records_failure_without_a_success_signal() {
     let fixture = Fixture::new();
+    // Inject a nonexistent path instead of changing the environment or the tool installation.
     let missing = fixture.root.join("missing-cargo-executable");
     let output = fixture.execute(
         "inventory",
@@ -247,11 +240,11 @@ fn missing_required_product_records_failure_without_a_success_signal() {
     }
 }
 
-/// Failed behavior tests stop later checks by default, while continued checking retains failures.
-/// Two tiny packages provide one deliberate compile error and one independent passing test target.
+/// Fail-fast stops later checks after a failed behavior test, and continued checking runs them but keeps the failure.
 #[test]
 fn failure_policy_controls_later_checks_without_hiding_failure() {
     let fixture = Fixture::new();
+    // native_first fails to compile; native_second is an independent passing test target.
     fixture.add_package("native_second", "");
     fs::write(
         fixture
@@ -292,8 +285,7 @@ fn failure_policy_controls_later_checks_without_hiding_failure() {
     }
 }
 
-/// Native selection rejects an optional Python workspace dependency activated by a default feature.
-/// The fixture supplies dependency metadata only. No Python package or interpreter is needed.
+/// Native selection rejects an optional Python workspace dependency that a default feature activates.
 #[test]
 fn native_inventory_rejects_default_enabled_python_dependency() {
     let fixture = Fixture::new();
@@ -310,8 +302,7 @@ fn native_inventory_rejects_default_enabled_python_dependency() {
     );
 }
 
-/// Explicit foreign selection discovers the bridge and C API without selecting native or Python packages.
-/// A small workspace without Git metadata also verifies that default native selection excludes both foreign packages.
+/// Foreign selection picks only the bridge and C API, and default native selection excludes both.
 #[test]
 fn foreign_inventory_selects_declared_packages_and_preserves_native_selection() {
     let fixture = Fixture::new();
@@ -343,8 +334,7 @@ fn foreign_inventory_selects_declared_packages_and_preserves_native_selection() 
     }
 }
 
-/// A C API dependency cannot bypass the bridge, including through an optional renamed edge.
-/// Current Cargo metadata identifies the real dependency. Inventory fails before any compilation or runtime command.
+/// Inventory rejects a C API dependency that bypasses the bridge, also through an optional renamed edge.
 #[test]
 fn foreign_inventory_rejects_a_declared_dependency_outside_the_capi_boundary() {
     let fixture = Fixture::new();
@@ -368,6 +358,7 @@ fn foreign_inventory_rejects_a_declared_dependency_outside_the_capi_boundary() {
         "{diagnostic}"
     );
     assert!(diagnostic.contains("native_alias"), "{diagnostic}");
+    // Only inventory steps ran: the rejection occurs before any compilation or runtime command.
     assert!(
         report["steps"]
             .as_array()
@@ -377,12 +368,12 @@ fn foreign_inventory_rejects_a_declared_dependency_outside_the_capi_boundary() {
     );
 }
 
-/// Declared headless binaries run without options despite optional GUI support and retain unsuccessful exit codes.
-/// Two fixture binaries prove automatic discovery, the runtime policy, continued execution, and failure propagation.
+/// Discovered headless binaries run without options despite optional GUI support, and their failed exit codes are kept.
 #[test]
 fn native_binary_discovery_runs_entry_points_and_preserves_exit_codes() {
     let fixture = Fixture::new();
     fixture.add_package("native_first", "[features]\ndefault = []\ngui = []\n[package.metadata.qualification]\nbinary_runtime = \"headless\"\n");
+    // No binary is named in the manifest. One exits with code 7; the other passes only with no options.
     let binary_directory = fixture.root.join("designoptrs/crates/native_first/src/bin");
     fs::create_dir(&binary_directory).expect("create binary source folder");
     fs::write(
@@ -424,11 +415,7 @@ fn native_binary_discovery_runs_entry_points_and_preserves_exit_codes() {
     assert!(stdout.contains("new binary ran with no options"));
 }
 
-/// Every executed binary receives the package opt-out arguments, then its own declared arguments.
-///
-/// Regression: a binary that saved files or opened a viewer during qualification because the
-/// package-level `binary_default_arguments` list was not passed, a per-binary list that replaced the
-/// package list, or a report that recorded fewer arguments than the binary received.
+/// Each executed binary receives the package default arguments, then its own arguments, and the report records all of them.
 #[test]
 fn headless_binaries_receive_package_default_then_per_binary_arguments() {
     let fixture = Fixture::new();
@@ -476,8 +463,7 @@ fn headless_binaries_receive_package_default_then_per_binary_arguments() {
     }
 }
 
-/// A headless engine remains native while its optional GUI receives an explicit qualification lane.
-/// Local fixture crates verify dependency selection, GUI feature activation, and unexecuted GUI-capable binaries.
+/// A headless engine stays in the native lane, and its optional GUI runs only in the explicit GUI lane.
 #[test]
 fn headless_engine_and_optional_gui_have_separate_qualification_configurations() {
     let fixture = Fixture::new();
@@ -574,7 +560,7 @@ fn headless_engine_and_optional_gui_have_separate_qualification_configurations()
     );
 }
 
-/// Protects against the behavior group failing on a binary that needs caller input: it compiles the binary with its features and does not run it.
+/// The behavior group compiles a binary with its required features enabled.
 #[test]
 fn behavior_group_compiles_binaries_with_required_features() {
     let fixture = Fixture::new();
@@ -602,8 +588,7 @@ fn behavior_group_compiles_binaries_with_required_features() {
     assert_eq!(step["status"], "passed");
 }
 
-/// Package qualification builds featureless and native feature-required examples without running them.
-/// A small fixture checks actual executables, per-example feature arguments, and unchanged default library controls.
+/// Package qualification builds plain and feature-required examples without running them, and builds the library without features.
 #[test]
 fn package_examples_enable_required_native_features_and_preserve_default_builds() {
     let fixture = Fixture::new();
@@ -666,11 +651,11 @@ fn package_examples_enable_required_native_features_and_preserve_default_builds(
     assert!(!steps.iter().any(|step| step["arguments"][0] == "run"));
 }
 
-/// Native example features cannot activate renamed GUI or Python dependencies, including an external transitive alias.
-/// Pure Rust marker crates fail compilation if reached. Guard rejection must occur before a featureful build.
+/// Example features that reach GUI or Python dependencies, also through renamed or external aliases, are refused before any build.
 #[test]
 fn native_example_features_reject_runtime_dependencies_before_build_and_preserve_policy() {
     let fixture = Fixture::new();
+    // Each marker crate fails to compile, so any build that reaches it fails.
     for name in ["eframe", "pyo3", "numpy"] {
         fixture.add_package(
             name,

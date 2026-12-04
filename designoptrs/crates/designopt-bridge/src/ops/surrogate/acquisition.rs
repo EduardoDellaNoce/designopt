@@ -154,7 +154,7 @@ fn optimize_acquisition(args: &Args, context: &mut CallContext) -> BridgeResult<
     Ok(optimization_result(&result)?.into_value())
 }
 
-/// Register only real native response-limit and acquisition handlers.
+/// Register the native response-limit and acquisition handlers.
 pub(super) fn register(registry: &mut Registry) {
     registry
         .register_class(

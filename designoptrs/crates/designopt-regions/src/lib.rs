@@ -1,8 +1,18 @@
 //! Native region geometry with explicit evidence and bounded numerical work.
 //!
-//! A sample occupies one matrix row. Membership labels are authoritative.
-//! Scores rank rows and need not equal physical distances. Finite evidence never certifies
-//! that designs between samples are good. Geometry failures never become successful empty results.
+//! A sample occupies one matrix row. A region fits labeled sample rows, its evidence. Membership
+//! labels are authoritative. Scores rank rows and need not equal physical distances. Finite evidence
+//! never certifies that designs between samples are good. Geometry failures never become successful
+//! empty results.
+//!
+//! - [`CandidateRegion`]: the shared queries, and the roles of the membership, proposal, and plot boxes.
+//! - Region types: [`BoundingBoxRegion`], [`ConvexHullRegion`], [`PlanarRegion`], [`CornerRemovalRegion`],
+//!   and [`DynamicRegion`] (with [`analytical_region`]). [`Region`] holds any of them.
+//! - Trimming: [`planar_trimming_candidates`] and [`corner_removal_candidates`] return [`TrimmingProposal`]s.
+//! - Sampling and measure: [`sample_rejection`], [`sample_hit_and_run`], and [`estimate_measure`].
+//! - Comparison: [`geometry_change`], [`geometry_is_subset`], and [`describe_geometry`].
+//! - Point-matrix hulls without a domain: [`compute_convex_hull`] and the functions it lists.
+//! - Work limits and failure statuses: [`GeometryWorkPolicy`] and [`GeometryStatus`].
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

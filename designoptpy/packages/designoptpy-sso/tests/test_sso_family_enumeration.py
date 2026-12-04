@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test product-family partition counts, assignment enumeration, and commonality restrictions.
-
-An assignment scheme partitions product variants into groups that share one component design.
-Restricted growth string (RGS) labels number the groups by their first occurrence. A commonality
-pattern lists the variants that one shared design can serve.
-"""
+"""Test product-family partition counts, assignment enumeration, and commonality restrictions."""
 
 from __future__ import annotations
 
@@ -41,47 +36,16 @@ from designoptpy.sso.family import (
 
 
 def test_stirling_and_bell_numbers() -> None:
-    """Count partitions by group count and by their total.
+    """Stirling and Bell counts agree with the enumerated partitions."""
 
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A Stirling count gives partitions into a specified number of nonempty, unlabeled groups.
-    Four variants give counts (1, 7, 6, 1), whose sum is the Bell count 15. The Bell count for
-    five variants is 52.
-
-    Regression: Preserve partition counts and agreement between counting and enumeration.
-    """
-
+    # Four variants give Stirling counts (1, 7, 6, 1), whose sum is the Bell count 15.
     assert stirling_numbers(4) == (1, 7, 6, 1)
     assert bell_number(5) == 52
     assert len(all_assignment_schemes(4)) == 15
 
 
 def test_bell_result_exposes_row_and_complete_stirling_table() -> None:
-    """Return fifteen partitions and the Stirling counts for one through four groups.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Stirling numbers count partitions into a fixed number of nonempty groups. The row 1, 7, 6, 1
-    sums to the Bell number 15. Preceding rows retain smaller-set counts; the empty set has one
-    partition.
-
-    Regression: Preserve the full Stirling table, current row, and empty-set boundary.
-    """
+    """The Bell result holds the count, the current Stirling row, and the full table."""
 
     result = compute_bell_number(4)
     assert isinstance(result, BellNumberResult)
@@ -92,21 +56,7 @@ def test_bell_result_exposes_row_and_complete_stirling_table() -> None:
 
 
 def test_empty_partition_has_one_assignment() -> None:
-    """The empty set has one partition and one zero-order Stirling value.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The empty partition is the unique assignment of zero variants.
-
-    Regression: Prevent the empty set from being assigned zero partitions.
-    """
+    """The empty set has one partition and one zero-order Stirling value."""
 
     assert bell_number(0) == 1
     assert stirling_numbers(0) == (1,)
@@ -114,21 +64,7 @@ def test_empty_partition_has_one_assignment() -> None:
 
 
 def test_three_variant_partitions_and_order_validation() -> None:
-    """All five literal partitions preserve zero-based restricted-growth labels.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Restricted growth labels remove equivalent relabelings of the same partition.
-
-    Regression: Preserve all five three-variant partitions and reject unknown enumeration orders.
-    """
+    """Three variants give five restricted-growth partitions; an unknown order raises."""
 
     assert {scheme.groups for scheme in all_assignment_schemes(3)} == {
         (0, 0, 0),
@@ -143,21 +79,7 @@ def test_three_variant_partitions_and_order_validation() -> None:
 
 
 def test_assignment_stream_returns_calculated_three_variant_partitions() -> None:
-    """Return all five partitions in the requested restricted growth string (RGS) order.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    RGS labels number groups by their first occurrence, which removes duplicate partitions.
-
-    Regression: Preserve the literal restricted-growth order of streamed partitions.
-    """
+    """The stream returns the five three-variant partitions in restricted-growth order."""
 
     actual = tuple(
         scheme.groups for scheme in iter_assignment_schemes(3, order="restricted-growth")
@@ -167,41 +89,13 @@ def test_assignment_stream_returns_calculated_three_variant_partitions() -> None
 
 
 def test_arbitrary_group_labels_are_canonicalized() -> None:
-    """Canonical labels preserve the original equivalence relation.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    First-occurrence relabeling preserves equality relationships between original labels.
-
-    Regression: Prevent canonicalization from changing which variants share a group.
-    """
+    """Canonical labels keep which variants share a group."""
 
     assert canonicalize_assignment(np.array([3, 5, 3, 2, 5])).groups == (0, 1, 0, 2, 1)
 
 
 def test_block_reordering_preserves_assignment_values() -> None:
-    """Canonical group relabeling moves each corresponding value block.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each value block must follow its group's new canonical position.
-
-    Regression: Prevent group relabeling from leaving associated design blocks in the old order.
-    """
+    """Canonical relabeling moves each value block with its group."""
 
     assignment, arrays = canonicalize_assignment_with_arrays(
         np.array([1, 1, 0]),
@@ -212,31 +106,16 @@ def test_block_reordering_preserves_assignment_values() -> None:
 
 
 def test_gapped_labels_move_companion_blocks_by_label_rank() -> None:
-    """Gapped group labels own the companion blocks of their ascending rank.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The blocks of a companion array follow the ascending distinct labels. For labels
-    ``[9, 5, 9]``, label 5 has rank 0 and owns columns 0-1, and label 9 has rank 1 and owns
-    columns 2-3. Relabeling by first appearance makes 9 the group 0, so its block moves first.
-    The labels ``[7, 3, 7, 4]`` have the ranks of ``[2, 0, 2, 1]``, so both give the same result.
-
-    Regression: Gapped labels raise the former label-index error, or a block moves by label value
-    instead of label rank.
-    """
+    """Gapped group labels move companion blocks by label rank, not label value."""
+    # Label 5 has rank 0 (columns 0-1) and label 9 has rank 1 (columns 2-3).
+    # First-appearance relabeling makes 9 the group 0, so its block moves first.
     assignment, arrays = canonicalize_assignment_with_arrays(
         np.array([9, 5, 9]), np.array([[50, 51, 90, 91]]), np.array([5, 9])
     )
     assert assignment.groups == (0, 1, 0)
     np.testing.assert_array_equal(arrays[0], [[90, 91, 50, 51]])
     np.testing.assert_array_equal(arrays[1], [9, 5])
+    # The labels [7, 3, 7, 4] have the ranks [2, 0, 2, 1], so both give the same result.
     for labels in ([7, 3, 7, 4], [2, 0, 2, 1]):
         assignment, arrays = canonicalize_assignment_with_arrays(
             np.array(labels), np.array([[0, 1, 10, 11, 20, 21]]), np.array([[5, 6, 7]])
@@ -249,22 +128,7 @@ def test_gapped_labels_move_companion_blocks_by_label_rank() -> None:
 
 
 def test_binary_vectors_and_patterns() -> None:
-    """Enumerate two-of-four choices and shared subsets of three variants.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Choosing two positions from four gives six binary vectors. Three variants have three shared
-    pairs and one shared triple after removing singletons.
-
-    Regression: Preserve complete fixed-cardinality vectors and non-singleton commonality patterns.
-    """
+    """Enumerate two-of-four binary vectors and non-singleton patterns of three variants."""
 
     assert all_binary_vectors(4, 2).shape == (6, 4)
     assert all_commonality_patterns(3, exclude_singletons=True).shape == (4, 3)
@@ -282,21 +146,7 @@ def test_binary_vectors_and_patterns() -> None:
 
 
 def test_common_combinatorial_boundaries_and_validation() -> None:
-    """Zero and full cardinalities give unique vectors. Invalid binary inputs are rejected.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Choosing none or all positions has one result; cardinality beyond width has no result.
-
-    Regression: Preserve zero/full cardinality boundaries and reject nonbinary growth inputs.
-    """
+    """Zero and full cardinalities give one vector; nonbinary growth input raises."""
 
     np.testing.assert_array_equal(
         all_binary_vectors(3, 0),
@@ -312,21 +162,7 @@ def test_common_combinatorial_boundaries_and_validation() -> None:
 
 
 def test_binary_cardinality_growth_is_unique_and_deterministic() -> None:
-    """Each result activates exactly one additional entry.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Different parents can generate the same child, so equivalent binary rows must be merged.
-
-    Regression: Prevent duplicate or missing vectors when activating one more position.
-    """
+    """Growth activates one more entry and merges children shared by several parents."""
 
     result = increase_binary_cardinality(np.array([[1, 0, 0, 1], [0, 0, 1, 1], [0, 1, 0, 1]]))
     np.testing.assert_array_equal(
@@ -336,23 +172,7 @@ def test_binary_cardinality_growth_is_unique_and_deterministic() -> None:
 
 
 def test_lazy_enumerators_match_eager_order_and_support_prefixes() -> None:
-    """Functions that produce results one at a time preserve exact order without precomputing total
-    spaces.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A lazy iterator produces only requested entries instead of materializing the Bell-sized
-    result space.
-
-    Regression: Preserve eager ordering while allowing partial consumption of huge spaces.
-    """
+    """Lazy enumerators match the eager order and yield prefixes of huge spaces."""
 
     for order in ("by-groups", "restricted-growth"):
         assert tuple(iter_assignment_schemes(5, order=order)) == all_assignment_schemes(
@@ -390,21 +210,7 @@ def test_lazy_enumerators_match_eager_order_and_support_prefixes() -> None:
 
 
 def test_lazy_prefixes_respect_restricted_singleton_groups() -> None:
-    """Partially consumed result sequences and restricted covers retain their requested membership.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Singleton-only patterns admit exactly the partition containing one group per variant.
-
-    Regression: Preserve first streamed entries and singleton-only restricted assignments.
-    """
+    """Streamed first entries and singleton-only restricted covers have the expected members."""
 
     width = 12
     for order in ("restricted-growth", "by-groups"):
@@ -418,72 +224,26 @@ def test_lazy_prefixes_respect_restricted_singleton_groups() -> None:
 
 
 def test_eager_enumerations_have_no_item_cap() -> None:
-    """Complete pattern and vector requests above the former 100,000-item default succeed.
+    """Complete pattern and vector requests above 100,000 items are not truncated."""
 
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Seventeen variants have ``2**17 - 1 = 131071`` nonempty patterns, and twenty positions have
-    ``C(20, 10) = 184756`` vectors with ten true entries.
-
-    Regression: Prevent an implicit item cap from truncating complete enumeration requests.
-    """
-
+    # 17 variants have 2**17 - 1 = 131071 nonempty patterns; 20 positions have
+    # C(20, 10) = 184756 vectors with ten true entries.
     assert all_commonality_patterns(17).shape == (131071, 17)
     assert all_binary_vectors(20, 10).shape == (184756, 20)
 
 
+# 60 variants need more bytes than the largest array index; 20,000 give a count with more
+# than 4,300 decimal digits, which a decimal conversion in the message cannot handle.
 @pytest.mark.parametrize("n_variants", [60, 20_000])
 def test_unrepresentable_pattern_counts_raise_memory_error(n_variants: int) -> None:
-    """A pattern matrix that no array can hold raises the documented ``MemoryError``.
-
-    Parameters
-    ----------
-    n_variants : int
-        Variant count selected by pytest: 60 gives more bytes than the largest array index,
-        and 20,000 gives a count with more than 4,300 decimal digits.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevents NumPy's ``ValueError`` for an array larger than the largest index, or
-    the ``ValueError`` of a decimal conversion of a huge count in the error message, from
-    replacing the documented ``MemoryError``.
-    """
+    """A pattern matrix too large for any array raises ``MemoryError``, not ``ValueError``."""
     with pytest.raises(MemoryError, match="do not fit in memory"):
         all_commonality_patterns(n_variants)
 
 
 @pytest.mark.parametrize("order", ["by-groups", "restricted-growth"])
 def test_overlapping_pairs_require_an_allowed_remaining_singleton(order: str) -> None:
-    """Pairs 01 and 12 each give one partition when their remaining singleton is allowed.
-
-    Parameters
-    ----------
-    order : str
-        Enumeration order: 'by-groups' or 'restricted-growth'.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A partition must cover each variant exactly once with allowed commonality patterns.
-
-    Regression: Preserve pair partitions only when their remaining singleton is allowed.
-    """
+    """Pairs 01 and 12 each give one partition when their remaining singleton is allowed."""
     patterns = np.array([[1, 1, 0], [0, 1, 1], [1, 0, 0], [0, 0, 1]], dtype=bool)
     result = restricted_assignment_schemes(patterns, order=order)  # type: ignore[arg-type]
     assert tuple(scheme.groups for scheme in result.schemes) == ((0, 0, 1), (0, 1, 1))
@@ -491,24 +251,7 @@ def test_overlapping_pairs_require_an_allowed_remaining_singleton(order: str) ->
 
 @pytest.mark.parametrize("order", ["by-groups", "restricted-growth"])
 def test_complete_three_variant_patterns_have_five_manual_partitions(order: str) -> None:
-    """Three variants have one whole group, three pair partitions, and all singletons.
-
-    Parameters
-    ----------
-    order : str
-        Enumeration order: 'by-groups' or 'restricted-growth'.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Complete nonempty patterns admit every partition of the three variants.
-
-    Regression: Prevent restricted enumeration from omitting any allowed three-variant partition.
-    """
+    """All nonempty patterns of three variants admit all five partitions."""
     patterns = np.array(
         [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]],
         dtype=bool,
@@ -524,21 +267,7 @@ def test_complete_three_variant_patterns_have_five_manual_partitions(order: str)
 
 
 def test_independent_pairs_allow_four_manual_partitions() -> None:
-    """Each disjoint pair can share or split, giving four combinations.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two independent binary choices produce four legal partitions.
-
-    Regression: Preserve independent share-or-split choices for disjoint variant pairs.
-    """
+    """Two disjoint pairs that can each share or split give four partitions."""
     patterns = np.array(
         [[1, 1, 0, 0], [0, 0, 1, 1], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
         dtype=bool,
@@ -553,21 +282,7 @@ def test_independent_pairs_allow_four_manual_partitions() -> None:
 
 
 def test_normalization_and_infeasible_inputs() -> None:
-    """Empty rows and duplicates are normalized. Uncovered variants cannot form assignments.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Empty patterns cover no variant; duplicate patterns cannot create additional partitions.
-
-    Regression: Reject uncovered assignments and normalize redundant patterns.
-    """
+    """Empty and duplicate patterns are normalized; uncovered variants give no assignment."""
 
     normalized = np.array([[1, 1, 0], [0, 0, 1]], dtype=np.bool_)
     redundant = np.array(
@@ -591,24 +306,7 @@ def test_normalization_and_infeasible_inputs() -> None:
 
 @pytest.mark.parametrize("order", ["by-groups", "restricted-growth"])
 def test_complete_patterns_restrict_to_every_assignment_scheme(order: str) -> None:
-    """Allowing every commonality pattern leaves all fifteen four-variant partitions.
-
-    Parameters
-    ----------
-    order : str
-        Enumeration order: 'by-groups' or 'restricted-growth'.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    When every nonempty group is allowed, restricted and unrestricted partition sets coincide.
-
-    Regression: Prevent unrestricted patterns from accidentally pruning four-variant assignments.
-    """
+    """Allowing every pattern leaves all fifteen four-variant partitions."""
     complete = all_commonality_patterns(4, sort_by_shared_count=False)
     assert restricted_assignment_schemes(complete, order=order).schemes == all_assignment_schemes(  # type: ignore[arg-type]
         4,
@@ -617,21 +315,7 @@ def test_complete_patterns_restrict_to_every_assignment_scheme(order: str) -> No
 
 
 def test_pruning_solves_a_case_brute_force_cannot_enumerate() -> None:
-    """Sixteen variants restricted to sliding windows stay tractable.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Exact coverage by length-four windows permits only the four disjoint consecutive groups.
-
-    Regression: Preserve complete restricted search on the sixteen-variant window problem.
-    """
+    """Sixteen variants restricted to length-four windows give the one disjoint cover."""
 
     n_variants = 16
     window = 4
@@ -645,22 +329,8 @@ def test_pruning_solves_a_case_brute_force_cannot_enumerate() -> None:
 
 
 def test_restricted_budget_stops_before_the_next_search_state() -> None:
-    """Eight singleton-only variants enter one search state per variant position.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The complete search enters eight states and finds the single analytic scheme. A budget of
-    seven stops before the final state, so it keeps no scheme and reports incomplete work.
-
-    Regression: Search exceeding its state budget or claiming incomplete work is complete.
-    """
+    """A state budget stops the restricted search and reports incomplete work."""
+    # Eight singleton-only variants enter one search state per variant position.
     complete = restricted_assignment_schemes(np.eye(8, dtype=bool))
     assert complete.schemes == (AssignmentScheme((0, 1, 2, 3, 4, 5, 6, 7)),)
     assert complete.complete and complete.stop_reason == "completed"
@@ -703,38 +373,7 @@ def test_budgeted_enumeration_returns_the_group_count_prefix_and_state_count(
     n_schemes: int,
     complete: bool,
 ) -> None:
-    """A state budget returns a prefix of the complete enumeration and counts entered states.
-
-    Parameters
-    ----------
-    n_variants : int
-        Number of product variants.
-    order : str
-        Enumeration order, ``"by-groups"`` or ``"restricted-growth"``.
-    budget : int | None
-        Visited-state budget; ``None`` means no limit.
-    n_schemes : int
-        Expected number of schemes found within the budget.
-    complete : bool
-        Whether the budget suffices for the complete search.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A search state is one partial assignment, counted when the search enters it. For three
-    variants, the restricted-growth search enters ``(0)``, ``(0, 0)``, ``(0, 0, 0)``,
-    ``(0, 0, 1)``, ``(0, 1)``, and the three completions of ``(0, 1)``: eight states. The
-    group-count search runs one pruned traversal per target count: 3, 6, and 3 states, twelve in
-    total. A budget ``b`` keeps the schemes among the first ``b`` entered states. Zero
-    variants enter one state, the empty partition.
-
-    Regression: The budget counts returned schemes instead of entered states, a budgeted prefix
-    leaves the group-count order, or an exhausted budget reports a complete search.
-    """
+    """A state budget returns a prefix of the complete enumeration and counts entered states."""
     result = enumerate_assignment_schemes(
         n_variants,
         order=order,  # type: ignore[arg-type]
@@ -744,30 +383,18 @@ def test_budgeted_enumeration_returns_the_group_count_prefix_and_state_count(
     assert result.schemes == expected[:n_schemes]
     assert result.complete is complete
     assert result.stop_reason == ("completed" if complete else "evaluation-budget")
+    # A search state is one partial assignment, counted when the search enters it.
+    # Restricted growth enters (0), (0, 0), (0, 0, 0), (0, 0, 1), (0, 1), and the three
+    # completions of (0, 1): eight states. The group-count order runs one pruned traversal
+    # per target group count: 3 + 6 + 3 = 12 states. Zero variants enter one state.
     complete_states = {0: 1, 1: 1, 3: 12 if order == "by-groups" else 8}[n_variants]
     assert result.visited_states == (complete_states if budget is None else budget)
 
 
 def test_assignment_order_names_are_exact() -> None:
-    """Only the hyphenated order names select an enumeration order.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The names ``"by-groups"`` and ``"restricted-growth"`` are the one shared spelling of the two
-    orders. The former names ``"by_groups"`` and ``"rgs"`` are not aliases. The complete state
-    counts of four variants are 35 (group count) and ``B(1) + B(2) + B(3) + B(4) = 23``
-    (restricted growth), and both complete searches return the order of the iterator.
-
-    Regression: An alias or the former spelling survives, or the budgeted enumeration leaves
-    the iterator order.
-    """
+    """Only the hyphenated order names are accepted, and both match the iterator order."""
+    # Four variants take 35 states by group count and B(1) + B(2) + B(3) + B(4) = 23 by
+    # restricted growth.
     for order, states in (("by-groups", 35), ("restricted-growth", 23)):
         result = enumerate_assignment_schemes(4, order=order)  # type: ignore[arg-type]
         assert result.schemes == tuple(iter_assignment_schemes(4, order=order))  # type: ignore[arg-type]
@@ -784,21 +411,7 @@ def test_assignment_order_names_are_exact() -> None:
 
 
 def test_restricted_budget_is_shared_across_component_types() -> None:
-    """The whole-family matrix uses eight states; the second component then gets none.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Component types after the budget stop receive empty scheme tuples.
-
-    Regression: Prevent each component type from restarting the family's search budget.
-    """
+    """Component types share one state budget; later types get no schemes after it ends."""
     patterns = [np.ones((1, 8), dtype=bool), np.eye(3, dtype=bool)]
     complete = restricted_assignment_schemes(patterns)
     assert complete.schemes.schemes_by_component == (
@@ -813,21 +426,7 @@ def test_restricted_budget_is_shared_across_component_types() -> None:
 
 
 def test_restricted_assignments_support_independent_component_types() -> None:
-    """A sequence of matrices supplies separate component inputs.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each component's pattern matrix defines its own partition restrictions.
-
-    Regression: Preserve separate allowed assignments for each component type.
-    """
+    """Each component pattern matrix restricts its own assignment schemes."""
 
     patterns = (
         np.array([[1, 1, 0], [0, 0, 1]], dtype=np.bool_),
@@ -842,21 +441,7 @@ def test_restricted_assignments_support_independent_component_types() -> None:
 
 
 def test_component_scheme_record_owns_nested_sequences_after_pickle() -> None:
-    """Caller edits cannot change immutable stored schemes before or after serialization.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Immutable tuple snapshots detach nested input lists from the stored record.
-
-    Regression: Prevent caller edits from mutating stored component schemes across serialization.
-    """
+    """Caller edits do not change stored component schemes, also after pickling."""
     shared = AssignmentScheme((0, 0))
     inputs = [[shared]]
     record = ComponentAssignmentSchemes(inputs)  # type: ignore[arg-type]
@@ -869,21 +454,7 @@ def test_component_scheme_record_owns_nested_sequences_after_pickle() -> None:
 
 
 def test_vectorization_supports_multiple_inputs_and_automatic_schemes() -> None:
-    """The pattern-vector helper expands a unique supported assignment into grouped values.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A unique allowed partition fixes the block order for every supplied input array.
-
-    Regression: Keep automatic schemes and grouped blocks aligned across inputs.
-    """
+    """A unique allowed scheme groups the blocks of every input array in the same order."""
 
     patterns = np.array([[1, 1, 0], [0, 0, 1]], dtype=bool)
     lower = np.array([[10, 20], [30, 40]])
@@ -902,24 +473,9 @@ def test_vectorization_supports_multiple_inputs_and_automatic_schemes() -> None:
 
 
 def test_vector_packing_reads_the_logical_value_of_boolean_patterns() -> None:
-    """A true pattern entry stored as a byte other than 1 matches and repeats by its value.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A NumPy Boolean array can hold any nonzero byte as true, for example after a view of
-    ``uint8`` data. The pattern ``[[255]]`` viewed as Booleans is ``[[True]]``, and the
-    patterns ``[[1], [2]]`` viewed as Booleans are one pattern listed twice.
-
-    Regression: Prevents pattern lookup by raw storage bytes from rejecting a listed membership
-    as absent and from accepting a repeated pattern row as unique.
-    """
+    """Pattern lookup uses logical Boolean values, not raw storage bytes."""
+    # A Boolean view of uint8 data holds any nonzero byte as true: [[255]] is [[True]], and
+    # [[1], [2]] is one pattern listed twice.
     true_byte = np.array([[255]], dtype=np.uint8).view(np.bool_)
     single = vectors_for_assignment_scheme(true_byte, AssignmentScheme((0,)), np.array([[7.0]]))
     np.testing.assert_array_equal(single[0], [7.0])
@@ -929,21 +485,7 @@ def test_vector_packing_reads_the_logical_value_of_boolean_patterns() -> None:
 
 
 def test_vector_packing_supports_multiple_components_and_inputs() -> None:
-    """Packed bounds preserve component, scheme, and input dimensions.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each component retains its own schemes and matching lower/upper value blocks.
-
-    Regression: Prevent packing from mixing component, assignment, or input dimensions.
-    """
+    """Packing keeps component, scheme, and input dimensions separate."""
 
     patterns = (
         np.array([[1, 1, 0], [0, 0, 1]], dtype=np.bool_),

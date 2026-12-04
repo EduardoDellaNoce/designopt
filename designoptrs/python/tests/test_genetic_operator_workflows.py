@@ -16,7 +16,7 @@ class NativeGeneticOperatorBehavior(unittest.TestCase):
     """Check public genetic outputs without treating variation as an optimization certificate."""
 
     def test_fitness_and_weighted_pairs_retain_safe_weights_distinct_indices_and_seed_replay(self) -> None:
-        """Finite fitness remains scaled. Reciprocal fitness requires positive objectives and avoids overflow."""
+        """Fitness scaling stays finite at extreme objectives, and weighted pairs keep distinct indices and replay by seed."""
         np.testing.assert_allclose(normalized_fitness([-1e308, 0.0, 1e308]), [1.0, 0.5, 0.0])
         np.testing.assert_array_equal(normalized_fitness([7.0, 7.0]), [1.0, 1.0])
         np.testing.assert_allclose(inverse_fitness([1e-310, 2e-310]), [1.0, 0.5])

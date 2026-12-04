@@ -3,24 +3,53 @@
 
 """Find qualified quadrotor starting designs (seeds) with a phase I repair.
 
-A seed is a starting design that meets every requirement of one product. Solution-space and
-product-family searches start from such a design. :func:`uav_seed_search` checks each start
-first, repairs only a start that fails, and then checks the repaired design again.
-:func:`uav_problem` holds the product definitions: the design bounds, the payload and the
-requirement limits of five products, their stored starting designs, and their production and
-cost parameters. :func:`uav_variant_evaluator` builds the deficit evaluator of one product
-from :func:`quadrotor_uav_model`.
+A seed is a starting design that meets every requirement of one product. Solution space and
+product-family searches start from such a design. This module holds the product definitions
+(:func:`uav_problem`), the deficit evaluator of one product (:func:`uav_variant_evaluator`),
+and the seed search (:func:`uav_seed_search`). ``uav_product_family.py`` runs the
+product-family study from these seeds.
 
-Running the module checks the stored starting design of each product, repairs the designs that
-fail, and prints the outcome. Importing the module reads no catalogue files and runs no search.
+Qualification. A deficit ``g_i(x)`` is at or below zero when requirement ``i`` holds. A design
+qualifies when it lies inside the bounds and every deficit that the evaluator returns is at or
+below zero. ``-inf`` is a satisfied inactive limit; ``+inf`` (a model rejection) and NaN never
+qualify. :func:`uav_seed_search` checks each start first, repairs only a start that fails, and
+then checks the repaired design again with the same rule. The solver status never qualifies a
+design; only this independent check does.
 
-This module contains the seed search and the product definitions, including the cost parameters
-of the product family. ``uav_product_family.py`` runs the product-family study; the seeds of
-this module are its starting designs.
+Phase I repair. :func:`repair_seed` solves the feasibility problem
 
-:func:`run`, imported or direct, records its console output in a new
+    minimize s  subject to  g_i(x) <= s for every i,  lower <= x <= upper,
+
+from the start ``(x0, max g_i(x0))``, which satisfies every constraint. This is the standard
+phase I problem of constrained optimization: it finds a feasible point before any objective
+is optimized. A result with ``s < 0`` meets every requirement with the margin ``-s``. A design
+exactly on a boundary can fail the strict check by rounding, so the repair maximizes the
+margin instead of the closeness to the start. The repaired design therefore moves away from
+the start while its margin grows. The repair scales the coordinates to ``[0, 1]`` by the
+bounds, because the unscaled coordinates span four orders of magnitude. It uses SciPy
+Sequential Least Squares Programming (SLSQP), a sequential quadratic programming (SQP)
+algorithm. SQP can start on the constraint boundary and follows the active constraints.
+
+Thrust bridge. The quadrotor model returns zero speed when the thrust ``T`` is below the
+weight ``W``, so the speed deficit has no gradient there. A flat region without a gradient is
+a plateau. On this plateau :func:`bridged_deficits` adds the thrust shortfall ``1 - T/W`` to a
+positive speed deficit. The sum is continuous at ``T/W = 1`` and decreases as thrust grows, so
+a gradient-based repair can climb off the plateau. The term only raises a deficit that is
+already positive, so the set of qualified designs does not change. This continuation is the
+bridge across the plateau. The solver also needs finite values, so the bridge replaces
+``-inf`` by ``-1`` and ``+inf`` by ``+1``; their signs do not change.
+
+Limits. The repair is local. Its result can be unqualified, and an exhausted start budget does
+not prove that no qualified design exists.
+
+Output. :func:`run` checks the stored starting design of each product, repairs a design that
+fails, and prints one line per product when its search ends. Then it prints the outcome of each
+product: qualified as stored, qualified after the repair, or no qualified seed, with the
+largest deficit of the stored start. Importing the module reads no catalogue files and runs no
+search. :func:`run`, imported or direct, records its console output in a new
 ``RESULTS/uav_seed_search/<timestamp>`` folder below the current folder. To write no file, call
-``run(results_folder=None)`` or run ``python uav_seed_search.py --no-save``.
+``run(results_folder=None)`` or run ``python uav_seed_search.py --no-save``. Direct execution
+also displays the INFO progress records of each product search.
 """
 
 from __future__ import annotations
@@ -74,9 +103,8 @@ type FloatArray = NDArray[np.float64]
 
 _LOGGER = logging.getLogger(__name__)
 
-#: Default solver controls of :func:`repair_seed`: SciPy Sequential Least Squares Programming
-#: (SLSQP) with at most 60 iterations. The iteration limit sets the work unless the call also
-#: sets ``maximum_evaluations``, a cap on the objective and constraint callback rows. On the
+#: Default solver controls of :func:`repair_seed`: SLSQP with at most 60 iterations. The
+#: iteration limit sets the work unless the call also sets ``maximum_evaluations``. On the
 #: five stored starts of :func:`uav_problem`, 60 SLSQP iterations used 755 to 1017 model
 #: evaluations; Racer, Surveyor, and Spot-sprayer reached the iteration limit with qualified
 #: designs.
@@ -176,8 +204,9 @@ class UavSeedSearchResult(ImmutableArrayRecord):
     repairs : tuple of (SeedRepair or None)
         Repair of each attempt; ``None`` when the start qualified without a repair.
     best_candidate : ndarray of shape (d,) or None
-        In-bound evaluated design with the smallest largest deficit. It can be unqualified.
-        ``None`` when no design was evaluated.
+        In-bound evaluated design that minimizes ``max(0, largest deficit)``; ties keep the
+        earlier design. It can be unqualified. An unqualified design with a ``+inf`` or NaN deficit
+        never becomes the best candidate. ``None`` when no usable design was evaluated.
     elapsed_seconds : float
         Wall-clock time of the search.
     """
@@ -206,7 +235,7 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
     """Return the bounds, requirements, payloads, stored starts, and costs of five quadrotors.
 
     The products are an indoor, a cinematic, a racer, a surveyor, and a spot-sprayer
-    quadrotor. A quadrotor is an aircraft with four rotors; the payload is its carried mass.
+    quadrotor. The payload is the carried mass.
 
     ============  ===========  ================  ================  ===========  ============
     Product       Payload [g]  Thrust-to-weight  Hover time [min]  Speed [m/s]  Package size
@@ -239,24 +268,18 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
 
     Notes
     -----
-    Design columns: motor speed constant ``[rpm/V]``, maximum current ``[A]``, and mass
-    ``[g]``; frame size ``[inch]`` and mass ``[g]``; electronic speed controller (ESC) current
-    rating ``[A]`` and mass ``[g]``; battery capacity ``[mAh]``, maximum discharge current
-    ``[A]``, and mass ``[g]``; propeller diameter ``[inch]``, pitch ``[inch]``, and mass of
-    four propellers ``[g]``.
+    The design columns are those of :func:`quadrotor_uav_model`.
 
-    The racer speed and the surveyor hover time suit the model with the no-load rotor-speed cap
-    of :func:`quadrotor_uav_model`. The cap lowers the thrust of a motor with a low speed
-    constant. With a faster racer (75 m/s) and a longer surveyor hover time (90 min), the
-    solution spaces of these products were too small to share a frame with the other
-    products. The racer still is the fastest product and the surveyor the longest-flying
-    product: the cinematic product needs 45 min.
+    The racer speed and the surveyor hover time are chosen for the no-load speed bound of
+    :func:`quadrotor_uav_model`, which lowers the thrust of a motor with a low speed
+    constant. With a faster racer (75 m/s) or a longer surveyor hover time (90 min), the
+    solution spaces of these products are too small to share a frame with the other
+    products. The racer is still the fastest product and the surveyor the longest-flying one.
 
     Production and cost parameters: the products are built in the volumes 60,000, 90,000,
     30,000, 20,000, and 15,000. The economies-of-scale exponent is ``-0.01``, and each distinct
-    component design adds the complexity cost 3,500,000. A product has four motors and four
-    propellers (see :data:`~quadrotor_uav.QUADROTOR_COMPONENTS`), so these components have four
-    times the product demand.
+    component design adds the complexity cost 3,500,000. Motors and propellers have four times
+    the product demand (see :data:`~quadrotor_uav.QUADROTOR_COMPONENTS`).
     """
 
     voltage = as_float_array(battery_voltage, name="battery_voltage")
@@ -327,13 +350,12 @@ def uav_variant_evaluator(
         Product definitions from :func:`uav_problem`.
     variant : int
         Zero-based product row of ``problem``.
-    feasibility_data_folder : pathlib.Path, optional
-        Alternate catalogue folder, passed to :func:`quadrotor_uav_model`.
-    hulls : mapping, optional
-        Preloaded catalogue facets of the five components, passed to
-        :func:`quadrotor_uav_model`. ``None`` (default) checks the catalogue files in every
-        evaluation. Preloaded facets make one-row evaluations faster, but the evaluator then
-        does not detect a catalogue file that changes during the run.
+    feasibility_data_folder : pathlib.Path or None, default=None
+        Passed to :func:`quadrotor_uav_model`.
+    hulls : mapping or None, default=None
+        Passed to :func:`quadrotor_uav_model`. Preloaded facets make one-row evaluations
+        faster, but the evaluator then does not detect a catalogue file that changes during
+        the run.
 
     Returns
     -------
@@ -348,9 +370,8 @@ def uav_variant_evaluator(
 
     Notes
     -----
-    The model call is a :func:`functools.partial` of the module-level function
-    :func:`_product_responses`, not a local closure. The evaluator can therefore be pickled
-    and sent to a worker process (``workers`` of the product-family study).
+    The model call is a :func:`functools.partial` of a module-level function, not a local
+    closure, so the evaluator can be pickled and sent to a worker process.
     """
 
     count = len(problem.variant_names)
@@ -380,28 +401,7 @@ def _product_responses(
     feasibility_data_folder: Path | None,
     hulls: Mapping[ComponentName, tuple[FloatArray, FloatArray]] | None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Return the quadrotor performance measures and catalogue-hull scores of one product.
-
-    Parameters
-    ----------
-    designs : FloatArray
-        Finite real quadrotor design matrix of shape (n_samples, 13), in quadrotor_uav_model
-        column order.
-    payload : float
-        Payload of the product in grams.
-    battery_voltage : float
-        Supply voltage in volts.
-    feasibility_data_folder : pathlib.Path or None
-        Alternate catalogue folder, passed to :func:`quadrotor_uav_model`.
-    hulls : mapping or None
-        Preloaded catalogue facets, passed to :func:`quadrotor_uav_model`.
-
-    Returns
-    -------
-    tuple[FloatArray, FloatArray]
-        Performance matrix of shape (n_samples, 5) and catalogue-hull scores of shape
-        (n_samples, 5).
-    """
+    """Return the (n_samples, 5) performance and catalogue hull scores of one product."""
     result = quadrotor_uav_model(
         designs,
         payload,
@@ -415,10 +415,9 @@ def _product_responses(
 def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:
     """Return the finite phase I deficits of evaluated quadrotor designs with the thrust bridge.
 
-    For each row, the function adds the thrust shortfall ``1 - T/W`` to the speed deficit.
-    This happens when the thrust-to-weight ratio ``T/W`` is below one and the speed deficit is
-    already positive. Then the function replaces ``-inf`` deficits by ``-1`` and ``+inf``
-    deficits by ``+1``.
+    Where ``T/W < 1`` and the speed deficit is positive, the function adds ``1 - T/W`` to the
+    speed deficit. Then it replaces ``-inf`` by ``-1`` and ``+inf`` by ``+1``. The module
+    docstring explains why.
 
     Parameters
     ----------
@@ -439,20 +438,6 @@ def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:
         If the metadata is not a :class:`MappingEvaluationMetadata`.
     ValueError
         If the evaluation has fewer than three performance deficits or no performance measure.
-
-    Notes
-    -----
-    The quadrotor model returns zero speed when the thrust ``T`` is below the weight ``W``,
-    so the speed deficit has no gradient there. A flat region without a gradient is a
-    plateau. On this plateau the bridge adds the thrust shortfall ``1 - T/W`` to a positive
-    speed deficit. The sum is continuous at ``T/W = 1`` and decreases as thrust grows, so a
-    gradient-based repair can climb off the plateau. The term only raises a deficit that is
-    already positive, so the set of qualified designs does not change. This continuation is
-    a bridge across the plateau.
-
-    An inactive limit gives a ``-inf`` deficit, and a rejected design gives ``+inf``. The
-    solver needs finite values, so these become ``-1`` and ``+1``. Their signs, and therefore
-    the qualification of the design, do not change.
     """
 
     output = evaluation.metadata
@@ -482,8 +467,8 @@ def repair_seed(
     """Solve the phase I feasibility problem from one start.
 
     The function minimizes the largest bridged deficit ``s`` of :func:`bridged_deficits` over
-    the design box. The search runs in coordinates scaled to ``[0, 1]`` and starts from the
-    scaled start and ``s = max g_i(start)``.
+    the design box, in coordinates scaled to ``[0, 1]`` (see "Phase I repair" in the module
+    docstring).
 
     Parameters
     ----------
@@ -495,17 +480,17 @@ def repair_seed(
         moved to the nearest bound.
     lower, upper : ndarray of shape (d,)
         Finite design bounds with ``lower < upper``.
-    options : ScipyMinimizeOptions, optional
-        SciPy solver controls. ``None`` uses :data:`DEFAULT_REPAIR_OPTIONS`: SLSQP with at
-        most 60 iterations. Pass a record through ``functools.partial`` to change them in
-        :func:`uav_seed_search`.
+    options : ScipyMinimizeOptions or None, default=None
+        SciPy solver controls. None uses :data:`DEFAULT_REPAIR_OPTIONS`. Pass a record through
+        ``functools.partial`` to change them in :func:`uav_seed_search`.
     maximum_evaluations : int or None, default=None
-        Most objective and constraint callback rows of the repair, counted at the accounting
-        boundary of the point solvers (:class:`~designoptpy.point.EvaluationBudget`), an
-        integer of at least 1. ``None`` sets no cap, so the iteration limit alone bounds the
-        work. A row that reuses a recent deficit still counts. An exhausted allowance stops
-        the repair with the status ``MAX_EVALUATIONS`` and its last accepted iterate; the
-        independent check still decides whether that design qualifies.
+        Most objective and constraint callback rows of the repair, an integer of at least 1,
+        counted by :class:`~designoptpy.point.EvaluationBudget`. The count includes the
+        finite-difference probes and the rows that reuse a recent deficit. Only a constraint
+        row can evaluate the model, so the model evaluations of the solve stay within the cap;
+        the evaluation of the start before the solve is not counted. None sets no cap, so the
+        iteration limit alone bounds the work. Before a batch that would exceed the cap, the
+        repair stops with the status ``MAX_EVALUATIONS`` and its last accepted iterate.
 
     Returns
     -------
@@ -521,44 +506,12 @@ def repair_seed(
 
     Notes
     -----
-    A deficit ``g_i(x)`` is nonpositive when requirement ``i`` holds. The repair solves the
-    feasibility problem
-
-        minimize s  subject to  g_i(x) <= s for every i,  lower <= x <= upper,
-
-    from the start ``(x0, max g_i(x0))``, which satisfies every constraint. Each solver step
-    lowers the largest deficit ``s``. A result with ``s < 0`` meets every requirement with the
-    margin ``-s``. This formulation is the standard phase I problem of constrained
-    optimization: it finds a feasible point before any objective is optimized. When ``-s``
-    exceeds the solver constraint tolerance, the independent check accepts the design. A
-    design exactly on a boundary can fail that strict check by rounding, so the repair
-    maximizes the margin instead of the closeness to the start.
-
-    The repair scales the coordinates to ``[0, 1]`` by the bounds, because the unscaled
-    coordinates span four orders of magnitude. It uses SciPy SLSQP through
-    :func:`designoptpy.point.scipy_minimize`. SLSQP is a sequential quadratic programming
-    (SQP) algorithm. SQP can start on the constraint boundary and follows the active
-    constraints.
-
     SLSQP estimates the constraint derivatives by forward differences: one row per design
     coordinate and one step in ``s``, which leaves the design unchanged. The constraint
     callback keeps the deficits of the last ``d + 2`` distinct rows and reuses them for an
-    identical row (exact reuse of a deterministic model), so the step in ``s`` costs no model
-    evaluation. Each iteration then costs about ``d + 1`` model evaluations. The iteration
-    limit ``maxiter`` sets the work, unless ``maximum_evaluations`` caps the callback rows
-    first. The cap counts every objective and constraint row that SciPy and the adapter
-    request, including the finite-difference probes and the rows that reuse a recent deficit.
-    Only a constraint row can evaluate the model, so the model evaluations of the solve stay
-    within the cap; the evaluation of the start in step 1 runs before the solve and is not
-    counted. Before a batch that would exceed the cap, the adapter stops SciPy and returns
-    ``MAX_EVALUATIONS``. On the five stored starts of
-    :func:`uav_problem`, the default 60 iterations used 755 to 1017 model evaluations. The
-    Racer, Surveyor, and Spot-sprayer repairs reached the iteration limit with qualified
-    designs. The independent check, not the solver status or the work limit, decides whether
-    a repaired design qualifies.
-
-    The repair is local. Its result can be unqualified, and the solver status never qualifies
-    a design. The repaired design moves away from the start while its margin grows.
+    identical row, which is exact for a deterministic model. The step in ``s`` therefore costs
+    no model evaluation, and each iteration costs about ``d + 1`` model evaluations. The
+    solver status never qualifies the returned design; the caller checks it.
     """
 
     lower_bound, upper_bound = _bounds(lower, upper)
@@ -584,21 +537,7 @@ def repair_seed(
     recent: dict[bytes, FloatArray] = {}
 
     def deficits(scaled: FloatArray) -> FloatArray:
-        """Return the bridged deficits of one scaled row, reusing a recent identical row.
-
-        Parameters
-        ----------
-        scaled : FloatArray
-            One design vector of shape (d,) in normalized box coordinates, normally in [0, 1].
-
-        Returns
-        -------
-        FloatArray
-            One-dimensional performance and physical deficit vector for the reconstructed
-            physical design.
-            A row with the same bits as one of the last ``d + 2`` evaluated rows reuses its
-            array. Infinite rejection signals are bridged to finite values for the repair solver.
-        """
+        """Return the bridged deficits of one scaled row; reuse a row with the same bits."""
         key = np.ascontiguousarray(scaled, dtype=np.float64).tobytes()
         if key in recent:
             return recent[key]
@@ -612,37 +551,11 @@ def repair_seed(
         return deficit
 
     def largest_deficit(points: FloatArray) -> FloatArray:
-        """Return the objective ``s``, the last coordinate of each scaled row.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Scaled candidate matrix of shape (n_samples, d + 1). Its final coordinate is the
-            auxiliary scalar s.
-
-        Returns
-        -------
-        FloatArray
-            Final coordinate s for each row, with shape (n_samples,).
-            The phase I problem minimizes this upper bound on all bridged deficits.
-        """
+        """Return the objective ``s``, the last coordinate of each scaled row."""
         return points[:, -1]
 
     def margin_constraints(points: FloatArray) -> FloatArray:
-        """Return ``g_i(x) - s`` for each scaled row; nonpositive values are feasible.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Scaled candidate matrix of shape (n_samples, d + 1), including the final auxiliary
-            scalar s.
-
-        Returns
-        -------
-        FloatArray
-            Inequality matrix of shape (n_samples, n_deficits), with entries g_i(x) - s.
-            Nonpositive entries make s an upper bound on each reconstructed design's deficit.
-        """
+        """Return ``g_i(x) - s`` for each scaled row; nonpositive values are feasible."""
         return np.vstack([deficits(point[:dimension]) - point[-1] for point in points])
 
     # Step 1: scale the start to [0, 1] and set s to its largest deficit.
@@ -681,10 +594,8 @@ def uav_seed_search(
     """Find qualified quadrotor starting designs (seeds) within a declared budget.
 
     The function takes the starts in ``initial_samples``, or ``maximum_attempts`` starts from
-    ``sampler``. It checks each start first. It repairs only a start that fails, and then
-    checks the repaired design again. It stops when ``number_seeds`` designs qualify or the
-    starts are used up. A design qualifies when it lies inside the bounds and every returned
-    deficit is nonpositive.
+    ``sampler``, and uses at most ``maximum_attempts`` of them. It stops when ``number_seeds``
+    designs qualify or the starts are used up. The module docstring defines qualification.
 
     Parameters
     ----------
@@ -698,14 +609,14 @@ def uav_seed_search(
         Largest number of starts, a nonnegative integer.
     number_seeds : int
         Number of qualified designs to collect, a positive integer.
-    initial_samples : array_like of shape (n_starts, d), optional
-        Starts, one per row. Give either ``initial_samples`` or ``sampler``.
-    sampler : callable, optional
-        Called as ``sampler(lower, upper, maximum_attempts)``; returns start rows inside the
-        bounds.
-    repair : callable, optional
+    initial_samples : array_like of shape (n_starts, d) or None, default=None
+        Starts, one per row. Give exactly one of ``initial_samples`` and ``sampler``.
+    sampler : callable or None, default=None
+        Called as ``sampler(lower, upper, maximum_attempts)`` with copies of the bounds;
+        returns start rows inside the bounds.
+    repair : callable or None, default=None
         Called as ``repair(evaluator, start, lower, upper)`` for a start that fails; returns a
-        :class:`SeedRepair`. ``None`` selects :func:`repair_seed` with
+        :class:`SeedRepair`. None selects :func:`repair_seed` with
         :data:`DEFAULT_REPAIR_OPTIONS`. Use ``functools.partial(repair_seed, options=...)`` to
         change the solver controls.
 
@@ -726,19 +637,9 @@ def uav_seed_search(
     -----
     The search has three steps for each start:
 
-    1. The search checks the start: it must be finite, inside the bounds, and give only
-       nonpositive deficits. A start that qualifies needs no repair.
-    2. The search repairs a start that fails with ``repair``. The default is the phase I
-       repair of :func:`repair_seed`.
-    3. The search checks the repaired design with the same independent rule as the start.
-
-    Solver status never qualifies a design; only the independent check does. The best
-    candidate is the evaluated in-bound design with the smallest largest deficit. A design
-    with a ``+inf`` deficit, a model rejection, or a NaN deficit, malformed model data, never
-    becomes the best candidate.
-
-    The repair is local. An exhausted start budget does not prove that no qualified design
-    exists.
+    1. Check the start. A start that qualifies needs no repair.
+    2. Repair a start that fails with ``repair``.
+    3. Check the repaired design with the same independent rule as the start.
     """
 
     started = time.perf_counter()
@@ -808,13 +709,13 @@ def run(
     """Check the stored starting design of each product, repair a failing one, print the outcome.
 
     Each product gets one attempt from its stored starting design and needs one seed. The
-    default phase I repair runs only for a stored design that fails its requirements.
+    module docstring describes the console output.
 
     Parameters
     ----------
     feasibility_data_folder : pathlib.Path or None, default=None
-        Alternate catalogue folder, passed to :func:`quadrotor_uav_model`; ``None`` uses the
-        adjacent catalogue snapshots.
+        Catalogue folder, passed to :func:`~quadrotor_uav.component_hull_facets`. None uses
+        the catalogue snapshots beside ``quadrotor_uav.py``.
     results_folder : str or pathlib.Path or None, default="RESULTS"
         Parent of a new ``uav_seed_search/<timestamp>`` run folder; a relative path starts at
         the current folder. The run folder records the console output in
@@ -833,14 +734,10 @@ def run(
 
     Notes
     -----
-    The function prints the run folder, one line per product when its search ends, and then
-    the outcome of each product: qualified as stored, qualified after the repair, or no
-    qualified seed, with the largest deficit of the stored start. It also writes one INFO
-    progress record before and one after each product search to the logger of this module.
-
-    It loads the catalogue facets once, before the run folder opens, so a missing catalogue
-    creates no folder. The repairs call the model with one row at a time, so one load saves
-    many file reads; a catalogue file that changes during the run is not detected.
+    The function writes one INFO progress record before and one after each product search to
+    the logger of this module. It loads the catalogue facets once, before the run folder
+    opens. The repairs call the model with one row at a time, so one load saves many file
+    reads; a catalogue file that changes during the run is not detected.
     """
 
     problem = uav_problem()
@@ -899,22 +796,12 @@ def run(
 def _qualify_design(
     evaluator: DesignEvaluator, design: FloatArray, lower: FloatArray, upper: FloatArray
 ) -> tuple[bool, FloatArray | None]:
-    """Check the bounds and every returned deficit of one design.
-
-    Parameters
-    ----------
-    evaluator : DesignEvaluator
-        Deficit evaluator.
-    design : ndarray of shape (d,)
-        Candidate design in physical coordinates.
-    lower, upper : ndarray of shape (d,)
-        Validated design bounds.
+    """Apply the qualification rule of the module docstring to one design.
 
     Returns
     -------
     accepted : bool
-        True only when every deficit is nonpositive. ``-inf`` is a satisfied inactive limit;
-        ``+inf`` never qualifies.
+        True when the design qualifies.
     residual : ndarray of shape (n_performance + n_physical,) or None
         Performance deficits followed by physical deficits. ``None`` when a nonreal,
         nonfinite, misshaped, or out-of-bound design is rejected before any evaluation.
@@ -942,35 +829,13 @@ def _keep_best(
     best: FloatArray | None,
     best_violation: float,
 ) -> tuple[FloatArray | None, float]:
-    """Keep the evaluated design with the smallest largest deficit.
+    """Return the better of ``best`` and ``candidate`` with its violation.
 
-    A design without a residual failed the preliminary checks. An unqualified design with a
-    ``+inf`` deficit is a model rejection, and a NaN deficit is malformed model data. None of
-    them replaces the best design. The test ``residual < inf``
-    is false for both ``+inf`` and NaN; without it, ``max`` would ignore a NaN and give it
-    violation zero. The violation is ``max(0, largest deficit)``, so every qualified design has
-    violation zero and the first one is kept.
-
-    Parameters
-    ----------
-    candidate : FloatArray
-        Current evaluated design vector of shape (d,), in physical coordinates.
-    accepted : bool
-        Whether the independent design check qualified candidate.
-    residual : FloatArray | None
-        One-dimensional bridged deficit vector, or None when preliminary checks rejected the
-        design.
-    best : FloatArray | None
-        Previously retained design vector, or None when no usable design has been retained.
-    best_violation : float
-        Nonnegative retained max(0, largest deficit), initially positive infinity.
-
-    Returns
-    -------
-    tuple[FloatArray | None, float]
-        Retained design and its violation. A strict improvement copies candidate; ties keep
-        the earlier design.
-        Unavailable residuals and nonfinite rejected evaluations keep the prior pair.
+    The violation is ``max(0, largest deficit)``, so every qualified design has violation zero
+    and the first one is kept; ties keep the earlier design. A design without a residual, or an
+    unqualified design with a ``+inf`` or NaN deficit, never replaces ``best``. The test
+    ``residual < inf`` is false for both ``+inf`` and NaN; without it, ``max`` would ignore a
+    NaN and give it violation zero.
     """
 
     if residual is None or (not accepted and not np.all(residual < np.inf)):
@@ -982,22 +847,7 @@ def _keep_best(
 
 
 def _bounds(lower: ArrayLike, upper: ArrayLike) -> tuple[FloatArray, FloatArray]:
-    """Flatten and validate finite design bounds with lower < upper in every coordinate.
-
-    Parameters
-    ----------
-    lower : object
-        Real array-like lower bounds, flattened to a nonempty vector of length d.
-    upper : object
-        Real array-like upper bounds, flattened to the same length, finite and strictly
-        above lower.
-
-    Returns
-    -------
-    tuple[FloatArray, FloatArray]
-        Finite floating lower and upper vectors, each with shape (d,).
-        Input dimensions are flattened; this helper does not require an initially
-        one-dimensional array.
+    """Return the bounds flattened to two finite (d,) vectors with ``lower < upper``.
 
     Raises
     ------
@@ -1023,21 +873,7 @@ def _bounds(lower: ArrayLike, upper: ArrayLike) -> tuple[FloatArray, FloatArray]
 
 
 def _is_integer(value: object, minimum: int) -> bool:
-    """Return True for an integer (not a Boolean) of at least ``minimum``.
-
-    Parameters
-    ----------
-    value : object
-        Candidate Python value. Python and NumPy integers are recognized; Boolean values are
-        rejected.
-    minimum : int
-        Inclusive integer lower bound used in the comparison.
-
-    Returns
-    -------
-    bool
-        True only for a recognized non-Boolean integer at least minimum.
-    """
+    """Return True for a Python or NumPy integer (not a Boolean) of at least ``minimum``."""
     return (
         not isinstance(value, bool)
         and isinstance(value, (int, np.integer))

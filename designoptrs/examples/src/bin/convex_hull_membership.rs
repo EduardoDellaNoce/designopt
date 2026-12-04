@@ -15,7 +15,7 @@
 //! scores with all digits, whether the methods agree, the rank error of the segment hull, and the segment labels of
 //! the linear-programming method. The figure shows the hull edges and the queries that the facet method classifies.
 //!
-//! Theory: a point is in the convex hull when nonnegative weights that sum to one reproduce its coordinates.
+//! Theory. A point is in the convex hull when nonnegative weights that sum to one reproduce its coordinates.
 //! Such a weighted sum is a convex combination. The facet method computes the hull boundary faces (facets)
 //! and their inward unit normals once. A query is inside when it lies on the inner side of every facet plane,
 //! so each further query costs only dot products. The method needs a hull that spans every coordinate
@@ -25,7 +25,7 @@
 //! call. Both methods agree on full-dimensional hulls, up to their boundary tolerances.
 //!
 //! The automatic facet tolerance moves each facet plane outward by a few units in the last place, so the facet
-//! scores are close to, but not exactly, `[-0.5, -0.1, 0.5, 0.1]`. Their last digits can differ from DesignOptPy;
+//! scores are close to, but not exactly, `[-0.5, -0.1, 0.5, 0.1]`. Their last digits can differ between platforms;
 //! the labels are the contract.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce

@@ -6,33 +6,45 @@
 The design variables are ``x_1``, ``x_2``, and ``x_3``. A design is good when its distance from
 a center lies between an inner and an outer radius, both included; the good designs fill a
 hollow sphere. A surrogate is a cheap model trained on a few evaluated designs that predicts
-the response of new designs. The study trains four surrogates with the same number of
-training designs:
+the response of new designs. A regression surrogate predicts the distance, and the two radii
+classify the prediction, inclusively. A classifier predicts the labels directly.
 
-- top-down active learning: a regression model of the distance that samples near the limits;
-- a Latin hypercube: the same regression model on space-filling designs;
-- Bayesian uncertainty: a Gaussian-process regression model that samples where it is most
-  uncertain;
-- SVM active learning: a support vector machine (SVM) classifier that predicts the labels
-  directly and samples near its decision boundary.
+The study trains four surrogates with the same number ``n`` of training designs. Top-down active
+learning runs first, and its training count sets ``n`` for the other three methods:
 
-A regression model predicts the distance, and the two radii classify the prediction. Every
-model then predicts the labels of the same independent validation designs. A false positive
-is a bad design predicted good; a false negative is a good design predicted bad.
+- Top-down active learning: a regression model of the distance that samples near the two
+  limits and, at the cadence of pure exploration, between and beyond them.
+- Latin hypercube: the same model family on space-filling designs. A Latin hypercube divides
+  each coordinate into ``n`` equal intervals and places one design in each.
+- Bayesian uncertainty: a Gaussian-process regression model that evaluates the most uncertain
+  novel candidate of each batch. A known design cannot win the selection.
+- SVM active learning: a support vector machine (SVM) classifier that samples near its
+  decision boundary.
+
+Each training method receives a copy of one start generator, so the three active methods start
+from the same initial designs, and a change of one method cannot change the designs of another.
+The validation designs come from a separate generator, so they are independent of the training,
+and ``validation_samples`` never changes the training.
+Their distances are evaluated once and shared, so every method meets the same truth. A false
+positive is a bad design predicted good; a false negative is a good design predicted bad. The
+error fraction ``e`` is an estimate with the binomial standard error
+``sqrt(e (1 - e) / n_validation)``.
+
+Limits: a smaller training budget usually increases the error fraction. Validation cannot
+replace missing training evidence, so a method without a model stops the run.
 
 A call of :func:`run`, and also direct execution, prints the run folder, the validation good
-fraction, one line per method with its error fraction, and the elapsed time. It records a new
-``RESULTS/hollow_sphere_surrogate_comparison/<timestamp>`` folder below the current folder with
-``Console Output.txt``, three figures per method, ``<method>_training.png``,
+fraction, one line per method with its error fraction and standard error, and the elapsed time.
+It records a new ``RESULTS/hollow_sphere_surrogate_comparison/<timestamp>`` folder below the
+current folder with ``Console Output.txt``, three figures per method, ``<method>_training.png``,
 ``<method>_errors.png``, and ``<method>_boundary.png``, and ``Results.json``, the settings with
 the training count, stop reason, and validation errors of each method, and then shows the 12
-figures.
-``results_folder=None``, or the script option ``--no-save``, writes no file; ``--no-show`` opens
-no window.
+figures. ``results_folder=None``, or the script option ``--no-save``, writes no file;
+``--no-show`` opens no window.
 
-The default study is long (a few minutes): 18 top-down iterations and 100,000 validation
-designs. ``FAST_FIRST_RUN`` (script option ``--fast-first-run``) runs 4 iterations, 2,000
-validation designs, and 41 grid points per axis for the boundary figures. Interactive path::
+The default study is long (a few minutes; see ``examples/README.md``, "Relative run times").
+Top-down active learning and Bayesian uncertainty take most of its search time.
+``FAST_FIRST_RUN`` (script option ``--fast-first-run``) runs a short study. Interactive path::
 
     from examples.simple_examples.hollow_sphere_surrogate_comparison import FAST_FIRST_RUN, run
 
@@ -215,20 +227,6 @@ class HollowSphereSurrogateStudy(ImmutableArrayRecord):
 def _radius(value: float, name: str, *, allow_zero: bool) -> float:
     """Return a radius as a finite float that is positive, or nonnegative with ``allow_zero``.
 
-    Parameters
-    ----------
-    value : float
-        Candidate radius.
-    name : str
-        Argument name for the error text.
-    allow_zero : bool
-        Accept zero.
-
-    Returns
-    -------
-    float
-        The radius.
-
     Raises
     ------
     TypeError
@@ -246,19 +244,7 @@ def _radius(value: float, name: str, *, allow_zero: bool) -> float:
 
 
 def _cadence(value: int | float | None, name: str) -> int | float | None:
-    """Return a top-down cadence: a positive integer, infinity, or ``None``.
-
-    Parameters
-    ----------
-    value : int, float, or None
-        Candidate cadence.
-    name : str
-        Argument name for the error text.
-
-    Returns
-    -------
-    int, float, or None
-        The cadence; ``math.inf`` and ``None`` keep their value.
+    """Return a top-down cadence: a positive integer, ``math.inf``, or ``None`` unchanged.
 
     Raises
     ------
@@ -336,11 +322,8 @@ def run(
 ) -> HollowSphereSurrogateStudy:
     """Train four surrogates of a hollow sphere, validate them, and draw their figures.
 
-    The function checks every input, then opens the run folder. It draws and evaluates the
-    validation designs once, trains top-down active learning, takes its training count ``n``,
-    and trains the Latin hypercube, Bayesian uncertainty, and SVM active learning methods with
-    ``n`` training designs each. It validates every model on the shared designs, prints one
-    line per method, draws three figures per method, and prints the elapsed time.
+    The function checks every input before it opens the run folder. The module docstring explains
+    the methods, the random streams, and the output.
 
     Parameters
     ----------
@@ -354,7 +337,9 @@ def run(
     design_space : Box or None, default=None
         Three-dimensional design space. ``None`` uses ``[-6, 6]`` for every coordinate.
     top_down_iterations : int, default=18
-        Nonnegative number of top-down iterations.
+        Nonnegative number of top-down iterations. The Bayesian and SVM methods run
+        ``max(0, n - number_initial_evaluations)`` iterations, with the top-down training count
+        ``n``.
     max_evaluations : int or None, default=None
         Positive cap on the evaluated designs of each active method; ``None`` sets no cap.
     number_initial_evaluations : int, default=6
@@ -367,14 +352,20 @@ def run(
         Top-down exploration: a positive integer ``k`` samples between and beyond the limits
         every ``k``-th iteration; ``math.inf`` or ``None`` never does.
     model_type : {"gaussian", "point-prediction"}, default="gaussian"
-        Model family of top-down active learning and of the Latin hypercube model.
+        Model family of top-down active learning and of the Latin hypercube model, which is a
+        new model of that family with default options. ``"point-prediction"`` usually works
+        with the line-search samplers of ``train_top_down_mapping``
+        (``sample_limit_line_search`` and ``sample_exploration_line_search``), which this study
+        does not expose.
     batch_size : int, default=10
         Positive number of candidates of each Bayesian uncertainty iteration.
     validation_samples : int, default=100000
-        Positive number of uniform validation designs.
+        Positive number of uniform validation designs. Near an error fraction of 0.05, the
+        standard error is about 0.0007 with 100,000 designs and about 0.0022 with 10,000.
     interpolation_points : int, default=100
         Grid points per axis of the boundary figures, at least two. It changes only the
-        figures.
+        figures, which cost ``6 * interpolation_points ** 3`` regression predictions (two
+        levels for each of three models) and ``interpolation_points ** 3`` classifier scores.
     rng : numpy.random.Generator, int, or None, default=4
         Source of the training start generator: a Generator, an integer seed, or None for
         fresh operating-system entropy. Each method receives its own copy, so a supplied
@@ -384,10 +375,7 @@ def run(
         global random state stays unchanged.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/hollow_sphere_surrogate_comparison/<timestamp>``
-        run folder. A relative path starts at the current folder. The run folder holds
-        ``Console Output.txt``, the 12 figures as PNG files, and ``Results.json``, the settings
-        with the training count, stop reason, and validation errors of each method. None
-        writes no file.
+        run folder. A relative path starts at the current folder. None writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the windows, and then closes the figures.
@@ -405,47 +393,13 @@ def run(
     ------
     ValueError
         If an input is outside its domain, for example ``inner_radius > outer_radius`` or an
-        unknown ``model_type``. Every check runs before the run folder is created.
+        unknown ``model_type``.
     TypeError
         If an input has the wrong type, for example a float count.
     RuntimeError
         If a training method returns no model (the message names its stop reason), or SVM
         active learning returns a classifier without decision scores. The run folder then
         keeps the console log.
-
-    Notes
-    -----
-    Surrogates. A regression surrogate predicts the distance; the radii classify the
-    prediction, inclusively. A classifier predicts the labels directly.
-
-    Training methods. Top-down active learning samples near the two limits and, at the cadence
-    of pure exploration, between and beyond them. The Latin hypercube divides each coordinate
-    into ``n`` equal intervals and places one design in each, with the top-down training count
-    ``n``; it fits a new model of the top-down family with default options. Bayesian
-    uncertainty evaluates the most uncertain novel candidate of each batch: a known design
-    cannot win the selection. SVM active learning trains a classifier and samples near its
-    decision boundary. The Bayesian and SVM methods run ``max(0, n - number_initial_evaluations)``
-    iterations. ``model_type="point-prediction"`` usually works with the line-search samplers
-    of ``train_top_down_mapping`` (``sampling_limits_function=sample_limit_line_search`` and
-    ``sampling_exploration_function=sample_exploration_line_search``), which this study does
-    not expose.
-
-    Random streams. Each training method receives a copy of one start generator, so the three
-    active methods start from the same initial designs, and a change of one method cannot
-    change the designs of another. The validation generator is separate, so
-    ``validation_samples`` never changes the training.
-
-    Validation. The validation designs are independent of the training. Their distances are
-    evaluated once and shared, so every method meets the same truth. The error fraction ``e``
-    is an estimate with the binomial standard error ``sqrt(e (1 - e) / n_validation)``: near
-    ``e = 0.05`` about 0.0007 with 100,000 designs and about 0.0022 with 10,000.
-
-    Limits. A smaller budget usually increases the error fraction. Validation cannot replace
-    missing training evidence, so a method without a model stops the run. The default study
-    is long (see ``examples/README.md``, "Relative run times"). Top-down active learning and
-    Bayesian uncertainty take most of its search time. The boundary figures add
-    ``6 * interpolation_points ** 3`` regression predictions (two levels for each of three
-    models) and ``interpolation_points ** 3`` classifier scores.
     """
     # Input checks: an invalid input raises before the run folder exists.
     center_row = as_float_array(center, name="center").reshape(1, -1)
@@ -492,18 +446,7 @@ def run(
 
         # Step 1: the shell model, one distance column from the center.
         def shell_distance(designs: FloatArray) -> FloatArray:
-            """Return the distance of each design from the sphere center.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Finite real design matrix of shape ``(n_samples, 3)``, one design per row.
-
-            Returns
-            -------
-            FloatArray
-                ``(n_samples, 1)`` matrix of Euclidean distances ``||x - center||``.
-            """
+            """Return the distance ``||x - center||`` of each design row as an ``(n, 1)`` matrix."""
             return distance_to_centers(designs, center_row)
 
         # Step 2: the validation designs, evaluated once and shared by every method.
@@ -761,10 +704,8 @@ def _draw_figures(
 
     Notes
     -----
-    Green circles mark good training designs and red crosses bad ones. Two item colors with two
-    marker shapes mark the false positives and the false negatives, which are not good or bad
-    designs but prediction errors. The real spheres are grey references. The boundary grids
-    span the training designs of each model.
+    The false positives and false negatives use item colors, not the good and bad colors,
+    because they are prediction errors, not good or bad designs.
     """
     # Matplotlib and the plotting views load only when a figure is drawn.
     import matplotlib.pyplot as plt

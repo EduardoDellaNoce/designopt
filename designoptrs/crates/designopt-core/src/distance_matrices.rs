@@ -1,8 +1,4 @@
-//! Bounded public matrix kernels and compact error terms for optional decision refinement.
-//!
-//! This module changes no scalar metric calculation. An ineligible input returns `None`.
-//! The caller then retains its checked stable algorithm, including its first numerical error.
-//! Error terms describe distance values, not squared distances. No second pairwise matrix is stored.
+//! Fast matrix kernels for bounded inputs, with error envelopes for decision refinement.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,6 +15,10 @@ mod matrix_error_envelopes;
 
 /// Approximate distances and an absolute error envelope relative to stable scalar comparisons.
 /// Rows and columns follow the two finite input row orders. The matrix is standard layout.
+///
+/// The kernels change no scalar metric calculation. An ineligible input gives `None`, and the caller keeps its
+/// checked stable algorithm, including its first numerical error. Error terms describe distance values, not
+/// squared distances. No second pairwise matrix is stored.
 pub(super) struct FastDistanceMatrix {
     pub(super) values: Array2<f64>,
     pub(super) roundoff: MatrixRoundoff,

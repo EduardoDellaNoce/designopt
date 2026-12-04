@@ -1,48 +1,4 @@
-//! Named truss topologies and the study settings of the truss teaching studies.
-//!
-//! A truss topology is the layout of a truss: the node positions, the bars that connect the nodes
-//! (the connectivity), the supports, and the loads. A support fixes a displacement coordinate of a
-//! node at zero. A movable coordinate is a node coordinate that a design chooses. The base node
-//! positions hold NaN there, as [`TrussApplicationDefinition`] expects. "Planar" topologies have two
-//! coordinates per node and "spatial" topologies three. The number before `-bar` in a name counts the
-//! bars. The number before `-coordinate` counts the movable coordinates, which are the design
-//! variables of a movable-node study.
-//!
-//! The module has three catalogues:
-//!
-//! - [`truss_topology`] returns one of ten library topologies ([`TrussTopologyName::ALL`]): the base
-//!   geometry, the start of the movable coordinates (`initial_design`), their design space, and two
-//!   figure suggestions. Lengths are in metres and forces in newtons. The load is 60 kN downward at
-//!   one node; the crane jib carries 12 kN at its tip.
-//! - [`bar_property_truss_study`] returns one of eight fixed-node topologies
-//!   ([`BarPropertyTrussStudyName::ALL`]) with the settings of the bar-property teaching study. Its
-//!   design variables are the cross-section and the material of each bar.
-//! - [`movable_node_truss_study`] returns one of seven movable-node topologies
-//!   ([`MovableNodeTrussStudyName::ALL`]) in millimetres, with the bar properties, the units, two
-//!   design spaces, and the settings of the movable-node teaching studies.
-//!
-//! The movable coordinates follow the node-major order of
-//! [`evaluate_movable_node_truss`](crate::evaluate_movable_node_truss): all
-//! coordinates of the first movable node in node-row order, then those of the next movable node.
-//! `initial_design`, the design spaces, and the evaluator columns use this order. The supports are
-//! zero prescribed displacements from [`prescribed_displacements_from_mask`].
-//!
-//! The catalogue values are teaching benchmarks, not optimized designs. Every entry is rigid at its
-//! start, and every start lies inside its design spaces. The functions are infallible, because the
-//! data is fixed; the tests build every entry.
-//!
-//! The study settings are plain values, because the truss crate does not depend on the SSO crate.
-//! `trimming_passes` is therefore text with the spelling of the SSO `TrimmingPasses` names
-//! (`single`, `reduced`, `full`). Convert it with `designopt_sso::TrimmingPasses::from_name`. The
-//! truss crate never acts on it.
-//!
-//! `camera_position` is a viewpoint in data coordinates for spatial figures. No plotting code is in
-//! this crate. Figure code converts the viewpoint to the view angles of its figure library. Let
-//! `d = camera_position - target`, where `target` is the center of the bounding box of the plotted
-//! nodes. Then the azimuth is `atan2(d_y, d_x)` and the elevation is `atan2(d_z, hypot(d_x, d_y))`.
-//! The angles give the viewpoint exactly only with equal axis scaling, because a figure library
-//! applies the view angles to the scaled plot box, not to data coordinates. With other scaling, the
-//! view is an approximation. `figure_size_multiplier` scales a requested figure size for larger trusses.
+//! Named truss topologies and the settings of the truss teaching studies.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -58,7 +14,8 @@ use crate::{
 /// Name of a library topology of [`truss_topology`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub enum TrussTopologyName {
-    /// `2-bar-planar`: 3 nodes, 2 bars, no movable coordinate. Equals `two_bar_definition(-60000.0)`.
+    /// `2-bar-planar`: 3 nodes, 2 bars, no movable coordinate. Equals
+    /// [`two_bar_definition`](crate::two_bar_definition)`(-60000.0)`.
     #[serde(rename = "2-bar-planar")]
     TwoBarPlanar,
     /// `4-bar-planar`: 4 nodes, 4 bars, 2 movable coordinates.
@@ -121,7 +78,12 @@ impl TrussTopologyName {
         }
     }
 
-    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error that lists the valid names for any other text.
+    /// Read a stable name (see [`Self::name`]) under the choice-name rule of
+    /// [`designopt_core::choice_names`].
+    ///
+    /// # Errors
+    ///
+    /// [`TrussError::InvalidInput`], which lists the valid names, for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
         Self::ALL
             .into_iter()
@@ -141,8 +103,8 @@ designopt_core::assert_choice_names!(TrussTopologyName, name);
 /// One library topology: geometry, movable-coordinate start, design space, and figure suggestions.
 ///
 /// [`truss_topology`] returns this record. Lengths are in metres and forces in newtons.
-/// The fields are public, so a hand-built record is not checked; the catalogue entries satisfy
-/// the invariants stated on each field.
+/// The catalogue entries satisfy the invariants stated on each field. A hand-built record is not
+/// checked.
 #[derive(Debug, Clone)]
 pub struct TrussTopology {
     /// Library name.
@@ -150,16 +112,24 @@ pub struct TrussTopology {
     /// Base geometry with NaN at the movable coordinates, zero prescribed displacements at the
     /// supported coordinates (NaN marks a free coordinate), loads, and zero-based connectivity.
     pub definition: TrussApplicationDefinition,
-    /// Finite start of the movable coordinates, node-major; one value per NaN coordinate of the
-    /// definition. Empty when no coordinate moves.
+    /// Finite start of the movable coordinates; one value per NaN coordinate of the definition, in
+    /// the order of [`movable_node_positions`](crate::movable_node_positions). Empty when no
+    /// coordinate moves.
     pub initial_design: Array1<f64>,
     /// Bounds of the movable coordinates, in the order of `initial_design`.
     /// `None` exactly when no coordinate moves.
     pub design_space: Option<DesignBox>,
-    /// Positive finite factor for a requested figure size.
+    /// Positive finite factor for a requested figure size; larger trusses get larger figures.
     pub figure_size_multiplier: f64,
     /// Finite viewpoint in data coordinates for spatial figures, or `None` when the entry suggests
-    /// none. The module documentation gives the conversion to view angles.
+    /// none.
+    ///
+    /// Figure code converts the viewpoint to the view angles of its figure library. Let
+    /// `d = camera_position - target`, where `target` is the center of the bounding box of the
+    /// plotted nodes. Then the azimuth is `atan2(d_y, d_x)` and the elevation is
+    /// `atan2(d_z, hypot(d_x, d_y))`. The angles give the viewpoint exactly only with equal axis
+    /// scaling, because a figure library applies the view angles to the scaled plot box, not to data
+    /// coordinates. With other scaling, the view is an approximation.
     pub camera_position: Option<[f64; 3]>,
 }
 
@@ -167,7 +137,8 @@ pub struct TrussTopology {
 ///
 /// Input: a library name. Output: the topology in metres and newtons. Every entry carries a 60 kN
 /// downward load at one node, except the crane jib with 12 kN at its tip. `2-bar-planar` equals
-/// `two_bar_definition(-60000.0)`.
+/// [`two_bar_definition`](crate::two_bar_definition)`(-60000.0)`. The function never fails, because
+/// the data is fixed.
 ///
 /// The planar chains (`18-bar-planar`, `38-bar-planar`) repeat a square panel with a top and a
 /// bottom node between two supports and a loaded tip. The spatial chains (`12-bar-spatial`,
@@ -260,7 +231,12 @@ impl BarPropertyTrussStudyName {
         self.topology().name()
     }
 
-    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error that lists the valid names for any other text.
+    /// Read a stable name (see [`Self::name`]) under the choice-name rule of
+    /// [`designopt_core::choice_names`].
+    ///
+    /// # Errors
+    ///
+    /// [`TrussError::InvalidInput`], which lists the valid names, for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
         Self::ALL
             .into_iter()
@@ -309,7 +285,8 @@ pub struct BarPropertyTrussStudy {
     pub maximum_iterations_per_phase: usize,
     /// Positive finite initial growth rate of the candidate solution spaces (SSO option `growth_rate`).
     pub growth_rate: f64,
-    /// SSO trimming-pass name: `single` or `reduced`. Convert with `designopt_sso::TrimmingPasses::from_name`.
+    /// Trimming-pass name of the SSO options: `single` or `reduced`. This crate never acts on it.
+    /// Convert it with `designopt_sso::TrimmingPasses::from_name`.
     pub trimming_passes: &'static str,
 }
 
@@ -317,8 +294,8 @@ pub struct BarPropertyTrussStudy {
 ///
 /// Input: a study name. Output: the library topology of the same name with its movable coordinates
 /// at their start, in metres and newtons (60 kN load). One exception: `4-bar-planar` places node 1
-/// at (1, 0), not at the library start (1, 0.5). The study settings
-/// (`maximum_iterations_per_phase`, `growth_rate`, `trimming_passes`) are:
+/// at (1, 0), not at the library start (1, 0.5). The function never fails, because the data is
+/// fixed. The study settings (`maximum_iterations_per_phase`, `growth_rate`, `trimming_passes`) are:
 ///
 /// | Name | Iterations per phase | Growth rate | Trimming passes |
 /// | --- | --- | --- | --- |
@@ -408,7 +385,12 @@ impl MovableNodeTrussStudyName {
         }
     }
 
-    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error that lists the valid names for any other text.
+    /// Read a stable name (see [`Self::name`]) under the choice-name rule of
+    /// [`designopt_core::choice_names`].
+    ///
+    /// # Errors
+    ///
+    /// [`TrussError::InvalidInput`], which lists the valid names, for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
         Self::ALL
             .into_iter()
@@ -468,7 +450,8 @@ pub struct MovableNodeTrussStudy {
     pub density: f64,
     /// Units of the study values.
     pub units: TrussUnits,
-    /// Finite start of the movable coordinates, node-major.
+    /// Finite start of the movable coordinates, in the order of
+    /// [`movable_node_positions`](crate::movable_node_positions).
     pub initial_design: Array1<f64>,
     /// Design space of the displacement study and of the combined study, in the order of `initial_design`.
     pub displacement_design_space: DesignBox,
@@ -487,11 +470,13 @@ pub struct MovableNodeTrussStudy {
     pub displacement_growth_rate: f64,
     /// Positive finite initial growth rate of the candidate solution spaces of the mass study.
     pub mass_growth_rate: f64,
-    /// SSO trimming-pass name (`reduced` for every entry); convert with `designopt_sso::TrimmingPasses::from_name`.
+    /// Trimming-pass name of the SSO options (`reduced` for every entry). This crate never acts on
+    /// it. Convert it with `designopt_sso::TrimmingPasses::from_name`.
     pub trimming_passes: &'static str,
     /// Nonnegative number of sampled trusses that the study draws for illustration.
     pub random_truss_count: usize,
-    /// Finite viewpoint for spatial figures, or `None` (see the module documentation).
+    /// Finite viewpoint for spatial figures, or `None`. [`TrussTopology::camera_position`] gives the
+    /// conversion to view angles.
     pub camera_position: Option<[f64; 3]>,
     /// Positive finite factor for a requested figure size.
     pub figure_size_multiplier: f64,
@@ -500,7 +485,8 @@ pub struct MovableNodeTrussStudy {
 /// Return a new record of one movable-node topology of the movable-node teaching studies.
 ///
 /// Input: a study name. Output: the positions, supports, connectivity, start, and displacement
-/// design space of a library topology, read as millimetres, with a study load and settings:
+/// design space of a library topology, read as millimetres, with a study load and the settings of
+/// this table. The function never fails, because the data is fixed.
 ///
 /// | Name | Library geometry | Load | Iterations (displacement, mass, both) | Growth (displacement, mass) | Random trusses |
 /// | --- | --- | --- | --- | --- | --- |

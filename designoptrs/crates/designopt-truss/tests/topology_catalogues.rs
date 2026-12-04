@@ -22,11 +22,8 @@ use reference_vectors::{
 use serde_json::Value;
 
 /// Assert that a definition holds the geometry of a catalogue vector entry exactly.
-///
-/// The entry stores the positions at the start, the movable mask, the support mask, the forces, and
-/// the connectivity. The expected base positions are the start positions with NaN where a coordinate
-/// moves; the expected supports are zero where a coordinate is fixed and NaN where it is free.
 fn assert_definition(definition: &TrussApplicationDefinition, entry: &Value, context: &str) {
+    // The base positions are the start positions with NaN where a coordinate moves.
     let movable = boolean_matrix(&entry["movable"]);
     let mut positions = matrix(&entry["node_positions_at_start"]);
     positions.zip_mut_with(&movable, |value, &moves| {
@@ -91,12 +88,7 @@ fn count(entry: &Value, field: &str) -> usize {
     usize::try_from(entry[field].as_u64().expect("count")).expect("usize count")
 }
 
-/// The ten library topologies, the eight bar-property studies, and the seven movable-node studies
-/// equal the DesignOptPy reference vectors, in catalogue order. Floats, integers, Booleans, and
-/// texts compare exactly; NaN marks the movable coordinates and the free supports.
-///
-/// Regression: a mistyped node, bar, bound, load, or setting, an off-by-one in a chain generator,
-/// a lost scale factor, or catalogue entries that drift from DesignOptPy.
+/// The three truss catalogues equal the DesignOptPy reference vectors exactly, in catalogue order.
 #[test]
 fn catalogues_match_the_reference_vectors() {
     let library = reference_vector("G283-truss-topologies.json");
@@ -263,11 +255,7 @@ fn assert_inside(start: &Array1<f64>, design_space: &DesignBox, context: &str) {
     }
 }
 
-/// Every one of the 25 catalogue entries is rigid at its start: the structural-rejection column is
-/// negative infinity. Movable entries are evaluated at their start with the movable-node evaluator,
-/// and the start lies inside every design space. Fixed-node entries are evaluated with steel tubes.
-///
-/// Regression: a mistyped node or bar that leaves a mechanism, or a start outside its bounds.
+/// Every catalogue entry is rigid at its start, and each movable start lies inside its design spaces.
 #[test]
 fn every_catalogue_topology_is_rigid_at_its_initial_design() {
     for name in TrussTopologyName::ALL {
@@ -318,10 +306,7 @@ fn every_catalogue_topology_is_rigid_at_its_initial_design() {
     }
 }
 
-/// `2-bar-planar` equals the two-bar teaching definition with its 60 kN load: same positions,
-/// supports (NaN at free coordinates), forces, and connectivity.
-///
-/// Regression: the library entry and the existing teaching definition drifting apart.
+/// The `2-bar-planar` library entry equals the two-bar teaching definition with its 60 kN load.
 #[test]
 fn two_bar_library_entry_equals_the_two_bar_definition() {
     let library = truss_topology(TrussTopologyName::TwoBarPlanar).definition;
@@ -339,10 +324,7 @@ fn two_bar_library_entry_equals_the_two_bar_definition() {
     assert_eq!(library.connectivity(), teaching.connectivity());
 }
 
-/// Every catalogue name round-trips through `name` and `from_name`. A reference spelling such as
-/// `18-Bar-2D` is an input error whose message lists the valid names of that catalogue.
-///
-/// Regression: aliases creeping back, or a message that does not tell the caller the valid names.
+/// Catalogue names round-trip, and a reference spelling is an input error that lists the valid names.
 #[test]
 fn names_round_trip_and_reject_reference_spellings() {
     for name in TrussTopologyName::ALL {

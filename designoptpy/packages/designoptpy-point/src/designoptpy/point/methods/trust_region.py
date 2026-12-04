@@ -1,37 +1,36 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize a bounded evaluator scalar through accepted or rejected Newton trust-region trials.
+"""Bounded Newton trust-region minimization of a scalar objective.
 
-The method accepts one continuous starting point, finite or outward infinite bounds, and optional
-analytic gradient and Hessian callbacks. It returns the retained design, evaluator scalar, counts,
-and trial and model-agreement history. It uses the actual-to-predicted reduction to accept a trial
-and adjust its Euclidean trust radius. It keeps rejected trials in history while retaining the
-last accepted design. At the initial design and after each accepted trial, the method reports
-CONVERGED when the infinity norm of the projected gradient, the gradient with blocked components
-zero, is at most ``gradient_tolerance * max(1, ||pg_0||_inf)``. A budget denial returns
-MAX_EVALUATIONS at the last accepted design. Final constraint feasibility must also pass before
-success is reported.
+A trust-region method trusts its quadratic model only inside a ball around the design. The
+model is ``m(p) = f(x) + g.T p + p.T B p / 2`` with the gradient g and the Hessian B. Each
+trial minimizes the model approximately inside the trust radius, a Euclidean bound on the step
+length, and then evaluates the objective there. The reduction ratio, the actual reduction
+divided by the model reduction, decides two things. A ratio above the acceptance threshold
+accepts the trial. A poor ratio shrinks the radius, and a good ratio at the boundary grows it.
+A rejected trial keeps the design, its gradient, and its Hessian, so the next trial costs one
+objective row. Unlike the shifted step of modified Newton, the method uses negative curvature
+of B: a direction of negative curvature leads to the boundary.
 
-The local model is m(p) = f(x) + g.T p + p.T B p / 2. Steihaug conjugate gradient (CG)
-approximately solves B p = -g within the trust region. CG stops on a small residual, negative
-curvature, the trust boundary, or its dimension budget. The method holds a coordinate whose
-negative gradient points out of the box when it lies at its bound or within eight relative
-machine epsilons of it. CG keeps its step zero, and the trial places the coordinate exactly on
-that bound, so the next stationarity test finds it blocked.
+Steihaug conjugate gradient (CG) solves ``B p = -g`` approximately. It stops on a small
+residual, on negative curvature, at the trust boundary, or after one iteration per free
+coordinate (the dimension limit).
 
-The method truncates the proposed displacement at the first box boundary. It compares the
-truncated step with a bounded Cauchy step along projected negative-gradient motion and uses the
-larger predicted decrease. A coordinate that lands within rounding of the bound ahead of it is
-placed on that bound. This safeguard approximates the box-constrained quadratic subproblem; it
-does not solve that model exactly. Dense Hessian storage suits small or moderate problems.
-First-order stationarity can hold at a saddle with zero gradient. All derivatives must describe
-the complete evaluator scalar, including configured constraint terms.
+Bounds:
 
-The infinity norm is the largest absolute component.
-A Cauchy step minimizes the quadratic model along negative-gradient motion.
-A saddle can have zero gradient while decreasing along a curved direction.
-The dimension budget permits at most one conjugate-gradient iteration per free coordinate.
+- A coordinate is held when its negative gradient points out of the box and it lies at its
+  bound, or within eight relative machine epsilons of it. CG keeps its step zero, and the trial
+  places the coordinate exactly on that bound, so the next stationarity test finds it blocked.
+- The CG step is truncated at the first box boundary. The method compares it with the Cauchy
+  step, the model minimizer along the projected negative gradient inside the radius and the
+  box, and keeps the larger model decrease. This approximates the box-constrained subproblem;
+  it does not solve it exactly.
+
+The stationarity test is that of the other gradient methods
+(:mod:`designoptpy.point.methods`). The method tests it at the initial design and
+after each accepted trial; it has no objective-change stop rule. The dense Hessian suits small
+or moderate numbers of variables.
 
 Examples
 --------
@@ -46,8 +45,6 @@ Examples
 True
 >>> result.history[0].predicted_reduction > 0.0
 True
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -97,137 +94,100 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TrustRegionOptions(ImmutableArrayRecord):
-    """Configure bounded Newton trust-region trials and conjugate gradient (CG) subproblems.
+    """Options of :func:`trust_region`.
 
-    The defaults are max_iterations=100 and gradient_tolerance=1e-6.
-    The default initial, maximum, and minimum radii are 1, 100, and 1e-12.
-    acceptance_threshold=0.1 requires positive actual-to-predicted agreement.
-    cg_tolerance=0.1 controls the relative model residual.
-    By default the options retain every trial, including rejected trials, and call
-    stop_callback after each completed trial.
-
-    The trust radius limits Euclidean step length. Conjugate gradient approximately solves the
-    quadratic model through successive search directions. A Cauchy step minimizes that model along
-    projected negative-gradient motion. The projected-gradient infinity norm measures the largest
-    remaining bound-feasible first-order component.
+    The derivative fields have the meaning of the same fields of
+    :class:`designoptpy.point.LocalOptions`, which also states their tradeoffs.
 
     Attributes
     ----------
-    max_iterations : int
-        Maximum number of model trials, including rejected trials. A nonnegative integer.
-    gradient_tolerance : float
-        Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``. The
-        test passes when the infinity norm of the projected gradient, with blocked components
-        zero, is at most
-        ``gradient_tolerance * max(1, ||pg_0||_inf)``, with ``pg_0`` at the initial design. This
-        is the rule of the other local methods; below an initial norm of one it is absolute.
-    hessian_step : float | FloatArray
-        Positive finite step for bound-aware numerical Hessian probes, one scalar or one value per
-        design variable, relative or absolute (``use_relative_step_size``); default ``1e-4``. A
-        second difference has rounding error ``O(eps / h**2)``, which a step near
-        ``eps**(1/4)`` balances against its truncation error ``O(h**2)``. The default does not
-        depend on the stencil: set it to match ``hessian_relative_points``.
-    hessian_from_gradient : bool
-        False (default) estimates a missing Hessian from objective values with the second-order
-        stencil, about ``2 n**2`` objective rows. True differences the supplied
-        ``gradient_function`` instead, with the step ``gradient_step``: two gradient calls per
-        free coordinate and no objective row. The result is symmetrized, and ``counts.gradient``
-        includes these gradient calls. It requires ``gradient_function`` and no
-        ``hessian_function``; otherwise the solver raises ValueError. It raises ValueError with
-        ``hessian_relative_points``. Tradeoff: the Hessian then has other truncation and
-        rounding errors, so iterates, counts, and statuses can change.
-    two_probe_mixed_derivatives : bool
-        False (default) estimates each mixed entry of the trust-region Hessian with four corner
-        probes per pair of central coordinates. True uses the two-probe mixed formula of
-        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior
-        Hessian then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the
-        truncation error gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about
-        three times larger, so iterates, iteration counts, and statuses can change. It raises
-        ValueError with ``hessian_relative_points``.
-    gradient_step : float | FloatArray
-        Positive finite step for bound-aware numerical gradients, one scalar or one value per
-        design variable, relative or absolute (``use_relative_step_size``); default
-        ``cbrt(eps)``, about ``6.1e-6``, which balances the truncation error ``O(h**2)`` of the
-        three-point formulas against their rounding error ``O(eps / h)``.
-    typical_x : float | FloatArray
-        Positive finite typical magnitude of the design coordinates, one scalar or one value per
-        design variable; default ``1.0``. Coordinate i of both stencils
-        uses the step scale ``max(|x_i|, typical_x[i])``. Only relative steps use it.
-    use_relative_step_size : bool
-        True (default) scales each finite-difference step by ``max(|x_i|, typical_x[i])``. False
-        uses the steps as absolute steps at every design, for every finite-difference derivative
-        of the solver. Tradeoff: an absolute step can round away at a large coordinate; the
-        stencil check then raises ValueError.
-    first_derivative_stencil : {"three-point", "two-point"}
-        Stencil of the finite-difference gradient; default ``"three-point"``.
-        ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
-        numerical first derivative costs about half the rows. Tradeoff: the truncation error
-        grows from ``O(h**2)`` to ``O(h)``. Set the step to
-        :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP` (``sqrt(eps)``) for a
-        relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
-        test then uses the less accurate derivative, so iterates, counts, and statuses near a
-        tolerance can change.
-    gradient_relative_points : tuple[int, ...] | None
-        None (default) keeps the nominal stencil of ``first_derivative_stencil``. A tuple of at
-        least two distinct integers selects a general stencil of
-        :func:`designoptpy.core.numdiff.gradient` with ``gradient_step``,
-        ``use_relative_step_size``, ``typical_x``, ``evaluation_batch_size``, the problem bounds,
-        and the current objective value. It raises ValueError with
-        ``first_derivative_stencil="two-point"``. Tradeoff: more rows per gradient; set the step
-        to match the stencil (see :class:`designoptpy.point.LocalOptions`).
-    hessian_relative_points : tuple[int, ...] | None
-        None (default) keeps the nominal three-point Hessian stencil. A tuple of at least three
-        distinct integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian`
-        for the trust-region Hessian, with ``hessian_step``, ``use_relative_step_size``,
-        ``typical_x``, ``evaluation_batch_size``, the problem bounds, and the current objective
-        value. The gradient keeps its own sweep. It raises ValueError with
-        ``two_probe_mixed_derivatives`` or ``hessian_from_gradient``. Tradeoff: about
-        ``(k - 1)**2`` rows per coordinate pair for ``k`` offsets.
-    evaluation_batch_size : int | None
-        Largest number of finite-difference probe rows in one objective call; default ``1``,
-        one design row per call. None sends all probe designs of one sweep (gradient or Hessian)
-        to the objective in one call; an integer ``k >= 2`` cuts each sweep into consecutive
-        calls of at most ``k`` rows. The derivative is the same for an objective that treats its
-        rows independently.
-        :class:`designoptpy.point.LocalOptions` states the tradeoffs: a large call is admitted
-        or denied as a whole by an evaluation budget, the batch counts fall, and an objective
-        that accepts only one design per call needs ``1``.
-    initial_radius, maximum_radius, minimum_radius : float
-        Positive Euclidean radii. A trial that shrinks the radius below the minimum, without an
-        accepted stationary design, terminates without claiming convergence.
-    acceptance_threshold : float
-        Required actual/predicted reduction ratio, strictly between zero and 0.25.
-        Ratios below 0.25 shrink the radius to a quarter; ratios above 0.75 double it when the
-        step reaches at least 0.9 times the radius. These update constants are fixed
-        (Nocedal and Wright, Algorithm 4.1).
-    cg_tolerance : float
-        Relative residual tolerance for the truncated conjugate-gradient solve, in (0, 1).
-    retain_derivatives : bool
-        Whether each trial record keeps the gradient, the trial step, and the Hessian; default
-        True. False stores empty arrays (shapes ``(0,)`` and ``(0, 0)``), so the history no
-        longer grows with ``n_variables**2`` per trial and a rejected trial no longer copies the
-        Hessian again. Results, counts, and statuses do not change.
-    retain_derivative_records : bool
-        False (default) keeps no finite-difference record. True stores in a trial record the
-        :class:`~designoptpy.core.numdiff.DerivativeResult` of the gradient and of the Hessian
-        that the iteration computed by finite differences (``gradient_record``,
-        ``hessian_record``): the evaluated probe designs, their objective values, the stencil
-        offsets, the requested steps, and the row count. A rejected trial reuses the derivatives
-        of its unchanged design, so the next record holds None. The switch is independent of
-        ``retain_derivatives`` and of history thinning. Tradeoff: a gradient record holds about
-        ``2 n`` rows and a Hessian record about ``2 n**2`` rows of ``n`` coordinates; iterates,
+    max_iterations : int, default=100
+        Largest number of trials, rejected trials included, at least 0.
+    gradient_tolerance : float, default=1e-6
+        Relative tolerance of the stationarity test, finite and at least 0 (see
+        :mod:`designoptpy.point.methods`).
+    gradient_step : float | FloatArray, default=cbrt(eps)
+        Finite-difference step of the gradient, positive and finite, one scalar or one value per
+        design variable. The default, about ``6.1e-6``, balances the truncation
+        and rounding errors of the three-point stencil.
+    hessian_step : float | FloatArray, default=1e-4
+        Finite-difference step of the Hessian, positive and finite, one scalar or one value per
+        design variable. The default, near ``eps**(1/4)``, balances the errors of a
+        second difference. Set it to match ``hessian_relative_points``.
+    two_probe_mixed_derivatives : bool, default=False
+        True estimates each mixed Hessian entry with two probes instead of four: ``n**2 + n``
+        objective rows per interior Hessian instead of ``2 n**2``. Tradeoff: larger truncation
+        and rounding errors, so iterates, counts, and statuses can change. It raises ValueError
+        with ``hessian_relative_points``.
+    hessian_from_gradient : bool, default=False
+        True differences ``gradient_function`` for a missing Hessian: two gradient calls per
+        free coordinate and no objective row, and ``counts.gradient`` includes them. False
+        differences the objective, about ``2 n**2`` rows. Tradeoff: other truncation and
+        rounding errors, so iterates, counts, and statuses can change. It requires
+        ``gradient_function`` and no ``hessian_function`` (else :func:`trust_region` raises
+        ValueError), and it raises ValueError with ``hessian_relative_points``.
+    typical_x : float | FloatArray, default=1.0
+        Typical coordinate magnitude of the relative step scale ``max(|x_i|, typical_x[i])``,
+        positive and finite, one scalar or one value per design variable.
+    use_relative_step_size : bool, default=True
+        True scales each step by ``max(|x_i|, typical_x[i])``; False uses the steps as absolute
+        steps.
+    first_derivative_stencil : {"three-point", "two-point"}, default="three-point"
+        Finite-difference stencil of the gradient. ``"two-point"`` costs about half the rows,
+        with truncation error ``O(h)`` instead of ``O(h**2)``.
+    gradient_relative_points : tuple[int, ...] | None, default=None
+        None keeps the nominal gradient stencil. A tuple of at least two distinct integers
+        selects a general stencil of :func:`designoptpy.core.numdiff.gradient`. It raises
+        ValueError with ``first_derivative_stencil="two-point"``.
+    hessian_relative_points : tuple[int, ...] | None, default=None
+        None keeps the nominal three-point Hessian stencil. A tuple of at least three distinct
+        integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian`, about
+        ``(k - 1)**2`` rows per coordinate pair for ``k`` offsets. The gradient keeps its own
+        sweep.
+    evaluation_batch_size : int | None, default=1
+        Largest number of finite-difference probe rows in one objective call: ``1`` (one row
+        per call), an integer ``k >= 2``, or None (the whole gradient or Hessian sweep in one
+        call).
+    initial_radius : float, default=1.0
+        Trust radius of the first trial, positive and finite, with
+        ``minimum_radius <= initial_radius <= maximum_radius``.
+    maximum_radius : float, default=100.0
+        Largest trust radius, positive and finite.
+    minimum_radius : float, default=1e-12
+        Smallest trust radius, positive and finite. A radius below it stops the run with
+        NO_FEASIBLE_STEP.
+    acceptance_threshold : float, default=0.1
+        A trial is accepted when its reduction ratio exceeds this value, in (0, 0.25). The radius
+        update is fixed (Nocedal and Wright, Algorithm 4.1): a ratio below 0.25 shrinks the
+        radius to a quarter; a ratio above 0.75 doubles it, up to ``maximum_radius``, when the
+        step reaches at least 0.9 times the radius.
+    cg_tolerance : float, default=0.1
+        CG stops when the residual norm falls to ``cg_tolerance`` times its initial value, in
+        (0, 1).
+    retain_derivatives : bool, default=True
+        True keeps the gradient, the trial step, and the Hessian in each record. False stores
+        empty arrays, so the history no longer grows with ``n_variables**2`` per trial. Results,
         counts, and statuses do not change.
-    history_stride : int
-        The history retains the first, the latest, and each stride-th iteration. A positive
-        integer.
-    history_limit : int | None
-        Maximum retained iteration records after stride thinning. None keeps every selected
-        record; a positive cap keeps the most recent records. Counts and ``n_iterations`` still
-        include every trial.
-    evaluation : EvaluationOptions
-        Scalarization and optional constraint terms.
-    stop_callback : StopCallback | None
-        Called on every completed trial, including rejected trials.
+    retain_derivative_records : bool, default=False
+        True keeps the finite-difference records of the derivatives that a trial computed
+        (``gradient_record``, ``hessian_record``). Tradeoff: about ``2 n`` rows for a gradient
+        and ``2 n**2`` rows for a Hessian, of ``n`` coordinates each. Iterates, counts, and
+        statuses do not change.
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th record, at least 1.
+    history_limit : int | None, default=None
+        Keep only this many of the most recent records, at least 1. None keeps all. Counts and
+        ``n_iterations`` include every trial.
+    evaluation : EvaluationOptions, default=EvaluationOptions()
+        Scalarization and constraint merit terms.
+    stop_callback : StopCallback | None, default=None
+        Called after each completed trial, a rejected trial included. A True return stops the
+        run with STOPPED.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain.
     """
 
     max_iterations: int = 100
@@ -255,30 +215,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        """Validate radius ordering, derivative steps, and model-agreement controls.
-
-        The method requires positive radii with minimum_radius <= initial_radius <=
-        maximum_radius. The ordered radii bound trial movement.
-        Acceptance and residual controls qualify the local model. The per-coordinate controls
-        hold one scalar or one value per variable; the derivative functions check their length.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`TrustRegionOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this TrustRegionOptions instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError
-            If integer controls, evaluation settings, a boolean switch, or stop_callback have
-            incompatible types.
-        ValueError
-            If counts, radii, derivative steps, or acceptance controls violate their limits.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         validate_integer(self.history_stride, "history_stride", minimum=1)
@@ -340,26 +277,44 @@ class TrustRegionOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class TrustRegionIteration(GradientIteration):
-    """Record one trust-region proposal, its model agreement, and the retained design.
+    """One trust-region trial, its model agreement, and the retained design.
 
-    gradient and hessian belong to starting_point. trial_point describes the proposal; point is the
-    retained endpoint. search_direction is the trial displacement ``trial_point - starting_point``,
-    and step_size is one on acceptance or zero on rejection. After a rejected trial the design and
-    the gradient do not change, so the next trial reuses the same Hessian: consecutive records then
-    hold the same hessian. trust_radius generated the proposal; next_trust_radius follows the
-    agreement test. predicted_reduction and actual_reduction describe the trial even after
-    rejection. reduction_ratio is None when the model predicts no positive decrease. cg_stop_reason
-    identifies conjugate gradient (CG) residual convergence, negative curvature, trust-boundary
-    arrival, or the dimension budget. used_cauchy_step reports whether bounded negative-gradient
-    motion gave the larger model decrease. trial_point holds held and reached coordinates exactly
-    on their bounds, and search_direction is the displacement to that design.
+    ``gradient`` and ``hessian`` belong to ``starting_point``; ``point`` is the retained design.
+    ``search_direction`` is the trial displacement ``trial_point - starting_point``, and
+    ``step_size`` is 1 on acceptance and 0 on rejection. A rejected trial keeps the design, so
+    the next record holds the same Hessian.
 
-    With ``TrustRegionOptions.retain_derivative_records=True``, ``gradient_record`` and
-    ``hessian_record`` keep the finite-difference records of the derivatives that this iteration
-    computed: both in the first iteration and in the first iteration after an accepted step.
-    A rejected trial reuses the derivatives of its unchanged design, so the next record holds
-    None for both. ``hessian_record`` is also None for a ``hessian_function`` or
-    ``hessian_from_gradient`` Hessian. Its ``values[0, 0]`` equals ``hessian``.
+    Attributes
+    ----------
+    hessian : FloatArray
+        Symmetric Hessian at ``starting_point``, shape (n_variables, n_variables). Shape (0, 0)
+        when ``retain_derivatives`` is False.
+    trial_point : FloatArray
+        Evaluated trial design. Held and reached coordinates lie exactly on their bounds.
+    trial_objective_value : float
+        Evaluator scalar at ``trial_point``.
+    trust_radius, next_trust_radius : float
+        Radius of this trial, and the radius after the agreement test.
+    predicted_reduction, actual_reduction : float
+        Model and objective reductions of the trial, also after a rejection.
+    reduction_ratio : float | None
+        ``actual_reduction / predicted_reduction``; None when the model predicts no positive
+        reduction.
+    step_accepted : bool
+        True when the trial became the retained design.
+    cg_iterations : int
+        Conjugate-gradient iterations of the trial.
+    cg_stop_reason : str
+        ``"residual_tolerance"``, ``"negative_curvature"``, ``"trust_boundary"``, or
+        ``"dimension_limit"``.
+    used_cauchy_step : bool
+        True when the Cauchy step gave the larger model decrease and replaced the CG step.
+    hessian_record : DerivativeResult | None
+        Finite-difference record of a Hessian that this trial computed, with
+        ``retain_derivative_records=True``; its ``values[0, 0]`` equals ``hessian``. None
+        otherwise, also for a ``hessian_function`` or ``hessian_from_gradient`` Hessian, and
+        in a trial that follows a rejected one, because it reuses the derivatives of the
+        unchanged design. ``gradient_record`` follows the same rule.
     """
 
     hessian: FloatArray
@@ -387,15 +342,8 @@ class TrustRegionResult(GradientOptimizationResult):
         Radius of the next trial: ``initial_radius`` when no trial completed, else
         ``next_trust_radius`` of the last completed trial, also after STOPPED and after the
         radius fell below ``minimum_radius``. A budget denial inside a trial keeps the radius of
-        that trial, which is the radius of the next one. Independent of history retention.
-        ``solve(..., return_best_feasible=True)`` keeps it, because the radius describes the
-        trust region of the solver run at its own final design, as ``solver_status`` describes
-        its termination.
-
-    Notes
-    -----
-    A separate result type keeps the radius off :class:`GradientOptimizationResult`, where it
-    would be a constant field for the line-search methods.
+        that trial. Independent of history retention. ``solve(..., return_best_feasible=True)``
+        keeps it, because it describes the solver run, as ``solver_status`` does.
     """
 
     final_radius: float
@@ -409,63 +357,41 @@ def trust_region(
     gradient_function: GradientFunction | None = None,
     hessian_function: HessianFunction | None = None,
 ) -> TrustRegionResult:
-    """Minimize a bounded scalar through Newton trust-region model trials.
+    """Minimize a bounded problem with Newton trust-region trials.
 
-    The method uses the supplied options or defaults and differentiates the complete
-    ObjectiveEvaluator scalar. It solves the local model with truncated conjugate gradient (CG)
-    and compares its step with a bounded Cauchy step. It accepts trials using the
-    actual-to-predicted objective reduction. A rejected trial keeps the design and its gradient,
-    so the next trial reuses the same Hessian with a smaller radius; a new Hessian is computed
-    only after an accepted step. The method returns the retained design, counts, and trial and
-    model history; subproblems counts CG solves. At the initial design and after each accepted
-    trial, it reports CONVERGED when the projected-gradient infinity norm is at most
-    ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. This check establishes first-order
-    stationarity rather than a global minimum. A radius below ``minimum_radius``, or remaining
-    motion only within rounding of active bounds, gives NO_FEASIBLE_STEP. A budget denial gives
-    MAX_EVALUATIONS at the last accepted design.
-
-    The trust radius limits Euclidean step length. Conjugate gradient approximately solves the
-    quadratic model through successive search directions. A Cauchy step minimizes that model along
-    projected negative-gradient motion. The projected-gradient infinity norm measures the largest
-    remaining bound-feasible first-order component.
+    The module docstring explains the method and its limits. Status meanings are on
+    :class:`~designoptpy.point.OptimizationStatus`. NO_FEASIBLE_STEP here means that the radius
+    fell below ``minimum_radius``, or that only motion within rounding of active bounds remains.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Continuous problem with one starting point; bounds can be finite or outward infinite.
+        Continuous problem with one initial design. Bounds can be finite or outward infinite.
     options : TrustRegionOptions | None
-        Radius, stationarity, evaluation, retention, and stopping controls.
+        Solver controls; None uses the defaults.
     gradient_function : GradientFunction | None
-        Optional ``(scalar, copied_point) -> gradient`` callback.
-        The callback differentiates the complete evaluator scalar, including configured
-        scalarization and constraint terms. It returns one finite real component per
-        variable; the method flattens the result to shape ``(n_variables,)``.
+        Optional gradient callback (:data:`GradientFunction`). None uses bound-aware finite
+        differences.
     hessian_function : HessianFunction | None
-        Optional ``(scalar, copied_point) -> Hessian`` callback. Numerical derivatives
-        are bound-aware. Analytic derivatives must differentiate the complete
-        evaluator scalar. The callback returns a finite real matrix with shape
-        ``(n_variables, n_variables)``. The solver accepts an asymmetry ``max|H - H.T|`` up to
-        ``1e-8 * max|H|``, the rounding of mixed second derivatives evaluated in floating point.
-        It uses the symmetric part ``0.5 * H + 0.5 * H.T``. A larger asymmetry raises
-        ``ValueError``.
+        Optional Hessian callback (:data:`HessianFunction`). None uses finite differences, or
+        differences of ``gradient_function`` with ``options.hessian_from_gradient``.
 
     Returns
     -------
     TrustRegionResult
-        Accepted point, evaluator value, exact evaluation accounting, and
-        read-only model/acceptance history. ``subproblems`` counts CG solves, one per trial.
-        ``hessian`` counts Hessian evaluations: the first one and one after each accepted step
-        that does not stop the run. When the budget denies the initial evaluation, the result
-        holds the initial design with a NaN objective and MAX_EVALUATIONS.
-        ``final_radius`` is the radius of the next trial, and ``projected_gradient_norm`` the
-        stationarity measure at ``point`` (None after an accepted trial that the stop callback
-        ended before the new gradient).
+        Final design, status, counts, and the retained :class:`TrustRegionIteration` records.
+        ``counts.subproblems`` counts the CG solves, one per trial. ``counts.hessian`` counts
+        the computed Hessians: the first one and one per accepted step that the run continues
+        after. ``projected_gradient_norm`` is None after an accepted trial that the stop
+        callback ended before the new gradient. When the budget denies the initial evaluation,
+        the result holds the initial design with a NaN objective.
 
     Raises
     ------
     ValueError
-        A derivative callback returns an invalid value, or ``options.hessian_from_gradient`` is
-        set without ``gradient_function`` or together with ``hessian_function``.
+        A derivative callback returns an invalid value (see :data:`GradientFunction` and
+        :data:`HessianFunction`), or ``options.hessian_from_gradient`` is set without
+        ``gradient_function`` or together with ``hessian_function``.
     """
     options = TrustRegionOptions() if options is None else options
     if options.hessian_from_gradient and (
@@ -486,8 +412,8 @@ def trust_region(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     gradient: FloatArray | None = None
-    # The record of the gradient that the next iteration record describes; a rejected trial
-    # reuses the gradient of its unchanged design, so its record holds None.
+    # The record of the gradient that the next iteration record describes; a trial after a
+    # rejected one reuses the gradient of the unchanged design, so its record holds None.
     gradient_record: DerivativeResult | None = None
     stationarity_scale = 1.0
     # Projected-gradient norm at the current design; None after a move without a new gradient.
@@ -794,20 +720,7 @@ def trust_region(
 
 
 def _stationarity_message(stationarity: float, threshold: float) -> str:
-    """Describe a passed stationarity test.
-
-    Parameters
-    ----------
-    stationarity : float
-        Infinity norm of the projected gradient.
-    threshold : float
-        ``gradient_tolerance * max(1, ||pg_0||_inf)``.
-
-    Returns
-    -------
-    str
-        Termination message.
-    """
+    """Return the CONVERGED message for a projected-gradient norm and its threshold."""
     return (
         f"Projected gradient norm {stationarity:.3g} is within "
         f"gradient_tolerance * max(1, initial norm) = {threshold:.3g}."

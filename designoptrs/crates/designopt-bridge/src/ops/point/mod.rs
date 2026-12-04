@@ -1,7 +1,4 @@
-//! Native point optimization bindings. Inputs and callback arguments own their data.
-//!
-//! Numerical algorithms remain in `designopt-point`. Result records retain native
-//! termination, unavailable evidence, callback counts, and optional diagnostics.
+//! Point family handlers. Inputs and callback arguments are owned copies.
 
 #[macro_use]
 mod support;
@@ -28,7 +25,7 @@ mod workflow;
 
 use crate::Registry;
 
-/// Register implemented point operations and native objects in the supplied registry.
+/// Register the point operations and native objects in the supplied registry.
 pub(crate) fn register(registry: &mut Registry) {
     point_bounds::register(registry);
     limited_memory_bfgs::register(registry);

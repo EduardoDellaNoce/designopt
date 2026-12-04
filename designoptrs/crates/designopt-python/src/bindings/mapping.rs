@@ -1,4 +1,4 @@
-//! Compose Python response models through native fixed-variable and deficit adapters.
+//! Mapping responses, design evaluators built from Python response models, and fixed-variable expansion.
 
 use super::conversion::policy_from_python;
 use super::{PyDesignEvaluation, RealArray2, callback_failure, native_error};
@@ -12,10 +12,10 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::{cell::RefCell, rc::Rc};
 
-/// Row-aligned physical response measures before requirement conversion.
+/// The response measures of a batch of designs, before conversion to deficits.
 ///
-/// Both matrices exclude NaN and preserve signed infinity. A missing physical
-/// group has zero columns. Properties return new independent float64 arrays.
+/// Both matrices have one row per design. They contain no NaN and can contain signed infinity. A missing
+/// physical feasibility group has zero columns. The properties return new float64 arrays.
 #[pyclass(name = "MappingResponse", frozen, module = "designoptrs")]
 pub(super) struct PyMappingResponse {
     pub(super) inner: MappingResponse,
@@ -23,7 +23,9 @@ pub(super) struct PyMappingResponse {
 
 #[pymethods]
 impl PyMappingResponse {
-    /// Copy performance and optional physical response matrices with matching rows.
+    /// Create a response from a performance measure matrix and an optional physical feasibility measure matrix.
+    ///
+    /// Both matrices have the same rows.
     #[new]
     #[pyo3(signature = (performance_measure, physical_feasibility_measure=None))]
     fn new(
@@ -39,13 +41,13 @@ impl PyMappingResponse {
         })
     }
 
-    /// Return copied sample-by-response performance measures.
+    /// Return a copy of the performance measures, one row per design.
     #[getter]
     fn performance_measure<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.performance_measure().to_owned().into_pyarray(py)
     }
 
-    /// Return copied sample-by-response physical feasibility measures.
+    /// Return a copy of the physical feasibility measures, one row per design.
     #[getter]
     fn physical_feasibility_measure<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner
@@ -54,14 +56,14 @@ impl PyMappingResponse {
             .into_pyarray(py)
     }
 
-    /// Return the shared number of response rows.
+    /// Return the number of designs (rows).
     #[getter]
     fn n_samples(&self) -> usize {
         self.inner.n_samples()
     }
 }
 
-/// Own a Python model and optional native fixed-coordinate expansion.
+/// A Python response model with an optional fixed-variable expansion of its input rows.
 struct PythonMapping {
     callback: Py<PyAny>,
     fixed: Option<FixedVariableMapping<()>>,
@@ -69,7 +71,7 @@ struct PythonMapping {
 }
 
 impl BottomUpMapping for PythonMapping {
-    /// Expand fixed coordinates natively, call Python with owned rows, and copy its response.
+    /// Insert the fixed coordinates, call the Python model with a copy of the rows, and copy its response.
     fn map(&mut self, samples: ArrayView2<'_, f64>) -> Result<MappingResponse> {
         let full = match &self.fixed {
             Some(fixed) => fixed.expand(samples)?,
@@ -87,15 +89,11 @@ impl BottomUpMapping for PythonMapping {
     }
 }
 
-/// Convert a mutable physical response model to a callable design evaluator.
+/// A design evaluator that calls a Python response model and converts its measures to deficits.
 ///
-/// Mapping returns MappingResponse. Policies use measure_to_deficit controls.
-/// Optional fixed_coordinates lists one entry per full coordinate: None consumes
-/// one free input column; a finite value inserts that coordinate. Optional
-/// diagnostics retain successful counts, elapsed time, and the latest response.
-/// Observed-scale normalization is rejected because scales must remain independent
-/// of stochastic batches. Raw positive infinity retains explicit model rejection.
-/// This adapter is thread-affine and must be used on its creating Python thread.
+/// `mapping(designs)` returns a `MappingResponse`. The policies take the options of `measure_to_deficit`.
+/// A measure of +inf stays a deficit of +inf, so the model can reject a design. Use the object only on the
+/// Python thread that created it.
 #[pyclass(name = "MappedDesignEvaluator", unsendable, module = "designoptrs")]
 struct PyMappedDesignEvaluator {
     inner: MappedDesignEvaluator<PythonMapping>,
@@ -104,7 +102,12 @@ struct PyMappedDesignEvaluator {
 
 #[pymethods]
 impl PyMappedDesignEvaluator {
-    /// Construct a native evaluator from a Python mapping and separate group policies.
+    /// Create the evaluator from `mapping` and one deficit policy per measure group.
+    ///
+    /// `fixed_coordinates` lists one entry per full coordinate: None for a free input column, or a finite fixed
+    /// value. `retain_diagnostics` (default False) keeps the counts of successful calls, the elapsed time, and
+    /// the last response. A policy that normalizes with the observed measure raises `ValueError`, because the
+    /// scale would then depend on the batch.
     #[new]
     #[pyo3(signature = (mapping, *, performance_policy=None, physical_policy=None, fixed_coordinates=None, retain_diagnostics=false))]
     fn new(
@@ -136,7 +139,7 @@ impl PyMappedDesignEvaluator {
         Ok(Self { inner, errors })
     }
 
-    /// Return checked signed deficits for finite sample rows through the native adapter.
+    /// Return the `DesignEvaluation` (signed deficits) of finite design rows.
     fn __call__(&mut self, samples: RealArray2) -> PyResult<PyDesignEvaluation> {
         let result = self.inner.evaluate(samples.as_array());
         if let Some(error) = self.errors.borrow_mut().take() {
@@ -147,7 +150,7 @@ impl PyMappedDesignEvaluator {
         })
     }
 
-    /// Enable fresh successful-call diagnostics, or clear diagnostics when disabled.
+    /// Start new diagnostics when `enabled` is True, or clear them when it is False.
     fn set_diagnostics(
         &mut self,
         #[pyo3(from_py_with = super::scalars::checked_extract)] enabled: bool,
@@ -155,7 +158,9 @@ impl PyMappedDesignEvaluator {
         self.inner.set_diagnostics(enabled);
     }
 
-    /// Return copied diagnostics, or None when retention is disabled.
+    /// Return the diagnostics dict, or None when the diagnostics are disabled.
+    ///
+    /// The keys are `evaluations`, `samples`, `elapsed_seconds`, and `last_response`.
     #[getter]
     fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         self.inner
@@ -180,11 +185,11 @@ impl PyMappedDesignEvaluator {
     }
 }
 
-/// Insert finite prescribed coordinates into reduced sample rows using native mapping.
+/// Return full design rows: the reduced `samples` with the fixed coordinates inserted.
 ///
-/// Each None consumes one free input column. Each finite value fixes a full
-/// coordinate. All-fixed configurations accept zero input columns. Return a
-/// new finite full-coordinate matrix or reject mismatched dimensions.
+/// `fixed_coordinates` lists one entry per full coordinate: None takes the next column of `samples`, and a
+/// finite value fixes the coordinate. When every coordinate is fixed, `samples` has zero columns. A column
+/// count that does not match raises `ValueError`.
 #[pyfunction]
 fn expand_fixed_variables<'py>(
     py: Python<'py>,
@@ -198,7 +203,7 @@ fn expand_fixed_variables<'py>(
         .into_pyarray(py))
 }
 
-/// Register native mapping records, callable conversion, and fixed-coordinate expansion.
+/// Register the mapping bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyMappingResponse>()?;
     module.add_class::<PyMappedDesignEvaluator>()?;

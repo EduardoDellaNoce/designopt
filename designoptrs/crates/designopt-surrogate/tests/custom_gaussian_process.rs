@@ -1,4 +1,4 @@
-//! Behavior checks of Gaussian processes with custom covariance and trend callbacks and callback candidates.
+//! Gaussian processes with custom covariance and trend callbacks and callback candidates.
 
 use designopt_surrogate::*;
 use ndarray::{Array2, ArrayView1, ArrayView2, array};
@@ -23,7 +23,7 @@ fn nonstationary(
     ))
 }
 
-/// Custom self-diagonals control latent variance, and original-unit observation noise adds response variance.
+/// Custom self-diagonals set the latent variance, and original-unit observation noise adds response variance.
 #[test]
 fn custom_covariance_uses_its_diagonal_and_retains_response_noise() {
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
@@ -51,10 +51,7 @@ fn custom_covariance_uses_its_diagonal_and_retains_response_noise() {
     assert!(!model.fitted_provenance().unwrap()[0].callbacks_serializable);
 }
 
-/// Prediction with `covariance_callback_rows = 4` sends 10 query rows in three cross calls and three prior calls,
-/// instead of 20 one-row calls, and returns the same means and deviations for a row-independent callback.
-/// A mean-only request makes only the three cross calls. Protects the default one-row protocol, the block
-/// sizes, and the bit equality of the blocked path.
+/// Blocked covariance callbacks make fewer calls and keep the prediction bits of the default one-row protocol.
 #[test]
 fn blocked_covariance_callbacks_keep_predictions_of_a_row_independent_kernel() {
     let fitted = |rows: usize| {
@@ -87,10 +84,12 @@ fn blocked_covariance_callbacks_keep_predictions_of_a_row_independent_kernel() {
     let (single, single_calls) = fitted(1);
     let (blocked, blocked_calls) = fitted(4);
     let expected = single.predict(query.view()).unwrap();
+    // One row per call: 10 cross calls and 10 prior calls. Blocks of 4 rows: 3 cross and 3 prior calls.
     assert_eq!(single_calls.get(), 20);
     assert_eq!(blocked.predict(query.view()).unwrap(), expected);
     assert_eq!(blocked_calls.get(), 6);
     blocked_calls.set(0);
+    // A mean-only request makes only the cross calls.
     assert_eq!(blocked.predict_mean(query.view()).unwrap(), expected.mean);
     assert_eq!(blocked_calls.get(), 3);
 }
@@ -345,10 +344,9 @@ fn scaled_linear(
     ))
 }
 
-/// Return the fixed-hyperparameter options of the callback-candidate fixtures: constant basis, length scale 0.5,
-/// noise deviation 1e-3, five folds, and standardized designs. The options keep their built-in kernel candidates,
-/// which a candidate list of the surrogate must replace.
+/// Return the fixed-hyperparameter options of the callback-candidate fixtures.
 fn fixed_candidate_options() -> GaussianProcessOptions {
+    // The options keep their built-in kernel candidates, which a candidate list of the surrogate must replace.
     GaussianProcessOptions {
         basis: GaussianBasis::Constant,
         basis_candidates: None,
@@ -369,13 +367,7 @@ fn callback_name(provenance: &GaussianComponentProvenance) -> &str {
     }
 }
 
-/// Each output scores two named covariance callbacks and keeps its own winner: the squared-exponential callback for
-/// the sine output and the linear callback for the line. Reference vector `G166-custom-kernel-candidates.json`
-/// (DesignOptPy). Names compare exactly. Scores compare with relative tolerance 1e-6, and the near-zero linear score
-/// with absolute tolerance 1e-10. Training-row predictions compare with relative tolerance 1e-8 and absolute
-/// tolerance 1e-12, because some predictions of output 0 lie near zero.
-///
-/// Regression: several custom kernels must compete per output instead of collapsing to one.
+/// Each output selects its own covariance callback, with the scores and predictions of the DesignOptPy reference.
 #[test]
 fn each_output_selects_its_own_custom_kernel_candidate() {
     let reference = kernel_candidate_reference();
@@ -411,6 +403,7 @@ fn each_output_selects_its_own_custom_kernel_candidate() {
                 wanted["kernel"].as_str().unwrap()
             );
             let loss = wanted["loss"].as_f64().unwrap();
+            // The absolute floor covers the near-zero score of the linear callback.
             assert!(
                 (score.loss - loss).abs() <= 1e-10_f64.max(1e-6 * loss.abs()),
                 "output {output}: {} != {loss}",
@@ -421,6 +414,7 @@ fn each_output_selects_its_own_custom_kernel_candidate() {
     let predictions = model.predict(x.view()).unwrap().mean;
     let expected = json_matrix(&reference["predictions"]);
     for (actual, wanted) in predictions.iter().zip(expected.iter()) {
+        // The absolute term covers the predictions of output 0 that lie near zero.
         assert!(
             (actual - wanted).abs() <= 1e-12 + 1e-8 * wanted.abs(),
             "{actual} != {wanted}"
@@ -428,16 +422,14 @@ fn each_output_selects_its_own_custom_kernel_candidate() {
     }
 }
 
-/// A built-in kernel and a callback with the same formula tie, so the first entry of the list wins, whatever its
-/// kind. The built-in kernel multiplies its correlation by the signal variance, so the signal deviation is 1.
-///
-/// Regression: the tie rule must follow the caller's list order across kinds.
+/// A built-in kernel and a callback with the same formula tie, and the first entry of the list wins, whatever its kind.
 #[test]
 fn kernel_candidates_mix_builtin_and_callback_entries_in_list_order() {
     let reference = kernel_candidate_reference();
     let x = json_matrix(&reference["design_samples"]);
     let y = json_matrix(&reference["measures"]);
     let fit = |candidates: Vec<GaussianKernelCandidate>| {
+        // The built-in kernel multiplies its correlation by the signal variance, so a unit signal matches the callback.
         let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
             signal_standard_deviation: Some(1.0),
             ..fixed_candidate_options()
@@ -464,9 +456,7 @@ fn kernel_candidates_mix_builtin_and_callback_entries_in_list_order() {
     }
 }
 
-/// An empty candidate list, an empty callback name, and a repeated callback name are input errors of the builders.
-///
-/// Regression: the search identifies a callback by its name, so a missing or repeated name must fail before a fit.
+/// An empty candidate list, an empty callback name, and a repeated callback name are input errors before a fit.
 #[test]
 fn kernel_candidate_callback_names_must_be_unique() {
     let model = || GaussianProcessSurrogate::new(fixed_candidate_options());
@@ -495,10 +485,7 @@ fn kernel_candidate_callback_names_must_be_unique() {
     ));
 }
 
-/// With a family search every second update, the first append update keeps each output's selected callback
-/// kernel, fits it again, and predicts with it.
-///
-/// Regression: the refit policy must keep a selected callback.
+/// An append update between family searches refits and predicts with the selected callback kernel of each output.
 #[test]
 fn append_update_reuses_a_selected_callback_kernel() {
     let reference = kernel_candidate_reference();

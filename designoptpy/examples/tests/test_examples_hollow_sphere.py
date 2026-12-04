@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the hollow-sphere studies: component solution spaces, projections, and surrogates.
-
-A design is good when its distance from a center lies between an inner and an outer radius.
-The studies are random, so the tests check invariants with small budgets and fixed seeds.
-Every call opts out of the default outputs explicitly: it records its run in a temporary
-folder or passes ``results_folder=None``, and it passes ``show_figures=False``.
-"""
+"""Check the hollow-sphere studies: component solution spaces, projections, and surrogates."""
 
 from __future__ import annotations
 
@@ -30,30 +24,8 @@ from examples.simple_examples.hollow_sphere_surrogate_comparison import run as s
 def test_hollow_sphere_component_study_starts_in_a_thick_shell_and_saves_its_record(
     tmp_path: Path,
 ) -> None:
-    """Verify the initial-design rule, both default methods, and the saved run folder.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    With radii 4 and 5, the point ``[3, 0, 0]`` lies inside the inner ball, so the rule
-    starts at the middle radius, ``[4.5, 0, 0]``. Each default method returns two regions: the
-    xy plane (two coordinates) and the z axis (one coordinate). The run folder holds the
-    console log with the box line, the 3D summary figure, and ``Results.json`` with the
-    returned box.
-
-    Regression: Prevent a thick shell from leaving the initial design bad, a method from
-    dropping a component, or a lost figure, record, or ``Results.json``, or a results file
-    whose box differs from the returned box.
-    """
+    """A thick shell starts at the middle radius, keeps both components, and saves its box."""
+    # With radii 4 and 5, [3, 0, 0] lies inside the inner ball, so the rule starts at radius 4.5.
     study = component_study(
         inner_radius=4.0,
         maximum_iterations=1,
@@ -65,6 +37,7 @@ def test_hollow_sphere_component_study_starts_in_a_thick_shell_and_saves_its_rec
     np.testing.assert_array_equal(study.initial_design, [4.5, 0.0, 0.0])
     assert study.component_methods == ("planar-trimming", "corner-removal")
     assert set(study.component_results) == {"planar-trimming", "corner-removal"}
+    # Each method returns the xy plane (two coordinates) and the z axis (one coordinate).
     for result in study.component_results.values():
         regions = [cast(CandidateRegion, region) for region in result.candidate_regions]
         assert [region.bounds.dimension for region in regions] == [2, 1]
@@ -80,26 +53,8 @@ def test_hollow_sphere_component_study_starts_in_a_thick_shell_and_saves_its_rec
 
 
 def test_hollow_sphere_component_study_rejects_a_shell_without_thickness(tmp_path: Path) -> None:
-    """Verify that equal radii raise before any search or run folder.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary folder that must stay empty.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A shell with ``inner_radius == outer_radius`` has no thickness, so its good designs form
-    a sphere surface that sampling cannot hit. The input check raises before the run folder.
-
-    Regression: Prevent a shell without thickness from reaching the searches or creating a run
-    folder.
-    """
+    """Equal radii raise before any search and create no run folder."""
+    # Equal radii leave only a sphere surface of good designs, which sampling cannot hit.
     with pytest.raises(ValueError, match="must be smaller than outer_radius"):
         component_study(
             inner_radius=5.0, maximum_iterations=0, results_folder=tmp_path, show_figures=False
@@ -108,23 +63,7 @@ def test_hollow_sphere_component_study_rejects_a_shell_without_thickness(tmp_pat
 
 
 def test_hollow_sphere_convex_hull_method_returns_hull_regions() -> None:
-    """Verify that the convex-hull name selects hull regions and draws no empty product.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Zero iterations evaluate no sample, so the hull regions retain no accepted evidence and
-    the product surface has no definition.
-
-    Regression: Prevent a method name from selecting another region class, or missing evidence
-    from being drawn as a product.
-    """
+    """The convex-hull method returns hull regions and draws no product without evidence."""
     study = component_study(
         component_methods=("convex-hull",),
         maximum_iterations=0,
@@ -137,34 +76,15 @@ def test_hollow_sphere_convex_hull_method_returns_hull_regions() -> None:
         isinstance(region, ConvexHullRegion)
         for region in study.component_results["convex-hull"].candidate_regions
     )
+    # Zero iterations evaluate no sample, so the hull regions hold no accepted evidence.
     assert study.product_meshes["convex-hull"].has_definition is False
 
 
 def test_hollow_sphere_projection_evaluates_each_pair_with_and_without_figures(
     tmp_path: Path,
 ) -> None:
-    """Verify three pair evaluations, equal designs in both branches, and the saved run.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A run with a run folder draws and saves the figure. A run without a run folder, a window,
-    or a kept figure evaluates without graphics. Both use the seed 4, so both draw the same 4
-    designs per pair, 12 in all. The saved ``Results.json`` counts each sampled design of a
-    pair once: good, outside the outer radius, or inside the inner radius.
-
-    Regression: Prevent a lost pair evaluation, a graphics-free path that draws other designs,
-    a lost figure, record, or ``Results.json``, or pair counts that do not add up to the samples.
-    """
+    """The projection draws equal designs with and without figures, and saves its record."""
+    # Both runs use the seed 4, so both draw the same 4 designs per pair, 12 in all.
     saved = projection_study(number_samples=4, results_folder=tmp_path, show_figures=False)
     plain = projection_study(number_samples=4, results_folder=None, show_figures=False)
     assert [projection.samples.shape[0] for projection in saved.projections] == [4, 4, 4]
@@ -190,27 +110,7 @@ def test_hollow_sphere_projection_evaluates_each_pair_with_and_without_figures(
 
 
 def test_hollow_sphere_surrogate_records_follow_the_shell_and_the_predictions() -> None:
-    """Verify the true labels, the error masks and fractions, and the model predictions.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A validation design is good when ``1 <= ||x - [3, 0, 0]|| <= 3``. For every method, a
-    false positive is a predicted-good bad design, a false negative a predicted-bad good
-    design, and the error fraction the share of wrong predictions. The Latin hypercube labels
-    come from its model's predicted distance and the two radii; the SVM labels come from its
-    classifier. The Latin hypercube uses the top-down training count. One top-down iteration
-    and 16 evaluations keep the run short.
-
-    Regression: Prevent true labels other than the shell, error masks or fractions that
-    disagree with the predictions, or predictions that do not come from the trained models.
-    """
+    """True labels follow the shell, and error masks and fractions follow the predictions."""
     study = surrogate_study(
         top_down_iterations=1,
         max_evaluations=16,
@@ -218,6 +118,7 @@ def test_hollow_sphere_surrogate_records_follow_the_shell_and_the_predictions() 
         results_folder=None,
         show_figures=False,
     )
+    # A validation design is good when 1 <= ||x - [3, 0, 0]|| <= 3.
     distance = np.linalg.norm(study.validation_designs - np.array([3.0, 0.0, 0.0]), axis=1)
     truth = (distance >= 1.0) & (distance <= 3.0)
     np.testing.assert_array_equal(study.validation_labels, truth)

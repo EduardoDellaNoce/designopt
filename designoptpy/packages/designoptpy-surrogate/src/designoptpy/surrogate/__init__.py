@@ -6,10 +6,10 @@
 Surrogate models predict expensive response measures from evaluated designs.
 Active learning selects new designs from model uncertainty or requirement boundaries.
 
-Importing this package imports every listed name directly. This is an eager import.
-It does not import Matplotlib. scikit-learn loads when a function first needs one of its models.
-Import plots from ``designoptpy.surrogate.plotting``, ``designoptpy.surrogate.classifier_plotting``,
-and ``designoptpy.surrogate.boundary_plotting``.
+Importing this package imports every listed name eagerly, but not Matplotlib. scikit-learn
+loads when a function first needs one of its models. Import plots from
+``designoptpy.surrogate.plotting``, ``designoptpy.surrogate.classifier_plotting``, and
+``designoptpy.surrogate.boundary_plotting``.
 """
 
 from designoptpy.surrogate.acquisition import AcquisitionOptimizationResult, CandidateSelection

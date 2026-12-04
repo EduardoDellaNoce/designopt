@@ -1,5 +1,4 @@
-//! Greedy box cuts with explicit order, anchor, tie-breaking, and completeness evidence.
-//! Inclusive boundaries can retain a requested exclusion at a coincident viable coordinate.
+//! Trim boxes with greedy cuts, remove unsupported faces, and measure boxes.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,31 +10,56 @@ use ndarray::{Array1, ArrayView1, ArrayView2};
 use rand::{Rng, seq::SliceRandom};
 use std::sync::Mutex;
 
-/// Return the product of interval lengths times a finite useful fraction in `[0, 1]`.
+/// Return the volume of a box times a useful fraction in `[0, 1]`.
 ///
-/// Supply a finite nonempty box. Fixed coordinates give a true zero measure.
-/// Shared-core rescaling avoids intermediate product overflow. Final overflow returns infinity; final underflow returns zero.
-/// High-level workflows require a finite result before using it to rank or adapt geometry.
+/// `bounds` is a finite, nonempty box. A fixed coordinate gives a true zero measure, also next to an
+/// overflowing width, so no `0 * infinity` arises. Rescaled partial products avoid intermediate overflow.
+/// A final overflow returns `+inf`, and a final underflow returns zero. The workflows reject a nonfinite
+/// measure before they rank or adapt geometry.
+///
+/// # Errors
+///
+/// `InvalidInput` when `useful_fraction` is not finite or lies outside `[0, 1]`.
+///
+/// # Notes
+///
+/// A box measure ranks candidate boxes in trimming, leanness, and growth: a larger measure wins. It states
+/// a geometric preference only and certifies nothing at unsampled designs. The volume variants
+/// ([`box_measure_volume_with_weights`], [`box_measure_volume_with_reference`]) use weights as per-axis
+/// exponents, which set how much expansion along each axis counts. The minimum-length variants
+/// ([`box_measure_minimum_length`], [`box_measure_minimum_length_with_weights`]) use weights as per-axis
+/// divisors, which set relative axis scales. A reference box divides the widths by the reference widths
+/// first, which removes the dependence on physical units. A custom measure, such as a closure that
+/// captures weights, goes to [`trim_box_with_measure`], [`trim_box_with_sync_measure`], or
+/// [`BoxSsoCallbacks::measure`](crate::BoxSsoCallbacks::measure). Another measure can change the cuts and
+/// the final solution quality.
 pub fn box_measure_volume(bounds: &DesignBox, useful_fraction: f64) -> Result<f64> {
     box_measure_volume_with_weights(bounds, useful_fraction, ArrayView1::from(&[1.0][..]))
 }
 
-/// Return the smallest interval length and ignore the supplied useful fraction entirely.
+/// Return the smallest side length of a box.
 ///
-/// Supply a finite nonempty box. The fraction can have any value, including NaN or infinity.
-/// Fixed coordinates give zero. An unrepresentable positive minimum returns a numerical error.
+/// `bounds` is a finite, nonempty box. A fixed coordinate gives zero. The function ignores
+/// `useful_fraction`, which can have any value; the parameter exists to match [`BoxMeasure`].
+///
+/// # Errors
+///
+/// `Numerical` when the positive minimum overflows or rounds to zero.
 pub fn box_measure_minimum_length(bounds: &DesignBox, useful_fraction: f64) -> Result<f64> {
     box_measure_minimum_length_with_weights(bounds, useful_fraction, ArrayView1::from(&[1.0][..]))
 }
 
-/// Return `useful_fraction * product(length_i.powf(weight_i))` using shared-core rescaled products.
+/// Return `useful_fraction * product(length_i.powf(weight_i))`.
 ///
-/// Supply a finite nonempty box and a finite useful fraction in `[0, 1]`.
-/// Weights must be finite and positive. One weight broadcasts; otherwise supply one per dimension.
-/// Validate both options before arithmetic. Any fixed coordinate gives a true zero measure.
-/// Avoid raw-width and intermediate-product overflow by combining binary fractions and exponents.
-/// Final overflow returns positive infinity. Final underflow returns zero. An unrepresentable weighted exponent returns an error.
-/// Exponents change each axis contribution before multiplication; they do not multiply the final volume.
+/// `bounds` is a finite, nonempty box, and `useful_fraction` lies in `[0, 1]`. `weights` holds finite
+/// positive exponents: one value that applies to every axis, or one per axis. The exponents change the
+/// contribution of each axis before the product, not the final volume. A fixed coordinate gives a true
+/// zero measure. A final overflow returns `+inf`, and a final underflow returns zero.
+///
+/// # Errors
+///
+/// `InvalidInput` for a useful fraction outside `[0, 1]`, for invalid weights, or when a weighted
+/// side-length exponent exceeds the `f64` range.
 pub fn box_measure_volume_with_weights(
     bounds: &DesignBox,
     useful_fraction: f64,
@@ -45,15 +69,17 @@ pub fn box_measure_volume_with_weights(
     designopt_core::box_measure(bounds, useful_fraction, Some(weights), None)
 }
 
-/// Return `min(length_i / weight_i)` and ignore the useful fraction, including NaN or infinity.
+/// Return `min(length_i / weight_i)`, the smallest weighted side length of a box.
 ///
-/// Supply a finite nonempty box and finite positive weights. One weight broadcasts to every axis.
-/// Otherwise supply one weight per dimension. Validate weights before calculating lengths.
-/// A fixed coordinate gives a true zero minimum, regardless of the other interval magnitudes.
-/// For an overflowing endpoint difference, divide endpoints before subtracting them.
-/// Overflowing positive quotients cannot defeat a smaller finite minimum.
-/// Return `Numerical` when the positive minimum overflows or rounds to zero.
-/// Divisors rescale interval lengths before selecting the smallest weighted interval.
+/// `bounds` is a finite, nonempty box. `weights` holds finite positive divisors: one value that applies
+/// to every axis, or one per axis. A fixed coordinate gives zero. An overflowing side length is divided
+/// before the subtraction, so it cannot hide a smaller finite minimum. The function ignores
+/// `useful_fraction`, which can have any value; the parameter exists to match [`BoxMeasure`].
+///
+/// # Errors
+///
+/// - `InvalidInput` for invalid weights.
+/// - `Numerical` when the positive minimum overflows or rounds to zero.
 pub fn box_measure_minimum_length_with_weights(
     bounds: &DesignBox,
     _useful_fraction: f64,
@@ -134,9 +160,16 @@ fn validate_fraction(value: f64) -> Result<()> {
     }
 }
 
-/// Return independent, stable score orders for the selected exclusions.
-/// Scores are aligned to the Boolean mask and must exclude NaN. Infinite scores sort at their ends.
-/// Empty exclusions return no orders. Random mode consumes only the supplied generator.
+/// Return the removal orders of the rows that `exclude` selects.
+///
+/// `scores` holds one non-NaN score per row of `exclude`; infinite scores sort at their ends. Each order is
+/// a list of row indices. Score sorts are stable. [`TrimmingOrderMode::ScoreAscendingThenDescending`] gives
+/// two orders, and every other mode gives one. Without a selected row, the result is empty. Only
+/// [`TrimmingOrderMode::Random`] draws from `rng`.
+///
+/// # Errors
+///
+/// `InvalidInput` when `exclude` and `scores` differ in length or a score is NaN.
 pub fn trimming_order(
     exclude: ArrayView1<'_, bool>,
     scores: ArrayView1<'_, f64>,
@@ -146,10 +179,16 @@ pub fn trimming_order(
     trimming_order_with(exclude, scores, mode, rng, None)
 }
 
-/// Return built-in orders or checked custom permutations of the selected exclusion rows.
-/// The callback receives selected scores and returns local indices into that selection.
-/// Every returned order must contain each selected row exactly once. Empty selections bypass the callback.
-/// Custom ordering does not consume random numbers unless its own callback does so.
+/// Return the removal orders of [`trimming_order`], or the checked orders of a custom callback.
+///
+/// The callback receives the scores of the selected rows and returns local indices into that selection.
+/// Each returned order must hold each selected row exactly once. Without a selected row, the callback does
+/// not run. With a callback, `mode` and `rng` are unused.
+///
+/// # Errors
+///
+/// - The errors of [`trimming_order`].
+/// - `InvalidInput` when a custom order is not a permutation of the selection. Callback errors propagate.
 pub fn trimming_order_with(
     exclude: ArrayView1<'_, bool>,
     scores: ArrayView1<'_, f64>,
@@ -396,7 +435,7 @@ impl StateKey {
 /// The measure calls therefore remain a subsequence of those of the search without the store, and for a measure
 /// that meets the contract of `trim_box_with_measure` the selected faces and every result are the same.
 ///
-/// The store keeps states until its estimated size reaches `STATE_STORE_BYTES` (32 MiB, as in DesignOptPy).
+/// The store keeps states until its estimated size reaches `STATE_STORE_BYTES` (32 MiB).
 /// It computes a later new state without keeping it. It is used only when anchored passes can run.
 /// Parallel anchored passes share one store behind a lock (`PassStore::Shared`). Which states it keeps then
 /// depends on the thread schedule, so the measure calls can differ, but the results cannot.
@@ -551,33 +590,42 @@ fn validate_inputs(
     Ok(())
 }
 
-/// Return the default start box of trimming: the strict bounding box of all sample rows.
+/// Return the strict bounding box of all sample rows, the usual start box of trimming.
 ///
-/// Input: a finite matrix with at least one row and one column, one design per row.
-/// Output: the box whose faces are the per-coordinate minimum and maximum of all rows, so every row lies inside it.
-/// Errors: an input error for an empty matrix or a nonfinite coordinate.
+/// `samples` is a finite matrix with at least one row and one column, one design per row. The faces are
+/// the per-coordinate minimum and maximum, so every row lies inside. Pass `&trimming_bounding_box(samples)?`
+/// as the `candidate` of [`trim_box`] or its variants to start there.
 ///
-/// DesignOptPy `trim_box` starts from this box when the caller passes no `candidate_box`. A Rust caller passes
-/// `&trimming_bounding_box(samples)?` as the `candidate` of `trim_box` or its variants to get the same start.
-/// Theory: the smallest axis-aligned box that holds every row is the largest box that the rows support. Trimming
-/// only moves faces inward, so a start from this box examines every evaluated row and claims no unsampled space.
+/// # Errors
+///
+/// `InvalidInput` for an empty matrix or a nonfinite coordinate.
+///
+/// # Notes
+///
+/// The smallest axis-aligned box that holds every row is the largest box that the rows support. Trimming
+/// only moves faces inward, so a start from this box examines every row and claims no unsampled space.
 pub fn trimming_bounding_box(samples: ArrayView2<'_, f64>) -> Result<DesignBox> {
     Ok(designopt_core::bounding_boxes(samples, None)?.0)
 }
 
-/// Return the default start box of leanness: the relaxed bounding box of the kept rows.
+/// Return the relaxed bounding box of the kept rows, the usual start box of leanness.
 ///
-/// Inputs: a finite matrix with at least one row and one column, and one keep flag per row with at least one
-/// true flag. Output: the strict box of the kept rows with each face moved outward to the nearest row that is not
-/// kept and whose other coordinates lie inside the strict box projection, or to the extremum of all rows in that
-/// coordinate when no such row exists. Every kept row lies inside it.
-/// Errors: an input error without a kept row, for misaligned inputs, for an empty matrix, or a nonfinite coordinate.
+/// `samples` is a finite matrix with at least one row and one column, and `keep` holds one flag per row,
+/// at least one of them true. The result is the strict box of the kept rows, with each face moved outward
+/// to the nearest row that is not kept and whose other coordinates lie inside the strict box projection.
+/// Without such a row, the face moves to the extremum of all rows in that coordinate. Pass
+/// `&leanness_bounding_box(samples, keep)?` as the `candidate` of [`make_box_lean`] to start there.
 ///
-/// DesignOptPy `make_box_lean` starts from this box when the caller passes no `candidate_box`. A Rust caller passes
-/// `&leanness_bounding_box(samples, keep)?` as the `candidate` of `make_box_lean` to get the same start.
-/// Theory: the strict box of the kept rows would cut at the kept rows themselves. The relaxed faces reach to the
-/// nearest rows that must be removed, so leanness can place each face between a kept row and a removed row with
-/// its slack. A face without such a row extends to the sampled extremum, the limit of the available evidence.
+/// # Errors
+///
+/// `InvalidInput` without a kept row, for misaligned inputs, for an empty matrix, or for a nonfinite
+/// coordinate.
+///
+/// # Notes
+///
+/// The strict box of the kept rows would cut at the kept rows themselves. The relaxed faces reach the
+/// nearest rows that must leave, so leanness can place each face between a kept row and a removed row with
+/// its slack. A face without such a row extends to the sampled extremum, the limit of the evidence.
 pub fn leanness_bounding_box(
     samples: ArrayView2<'_, f64>,
     keep: ArrayView1<'_, bool>,
@@ -595,14 +643,32 @@ pub fn leanness_bounding_box(
     Ok(designopt_core::bounding_boxes(samples, Some(keep))?.1)
 }
 
-/// Greedily trim a finite sample set using usefulness-weighted volume.
-/// Each order lists zero-based row indices to exclude. The viable mask identifies protected evidence.
-/// Return the best complete candidate and truthful pass-cap and residual diagnostics.
-/// Full mode examines every order with no anchor and with each initially contained viable anchor.
-/// It does not enumerate every possible cut sequence or certify unsampled feasibility.
-/// The built-in measure can be shared by threads, so `options.workers` applies (see `trim_box_with_sync_measure`).
-/// To start from the sample bounding box, as DesignOptPy does without `candidate_box`,
-/// pass `&trimming_bounding_box(samples)?`.
+/// Trim a box with greedy face cuts so that it excludes requested rows and keeps the most measure.
+///
+/// `samples` holds finite designs, one per row, and `viable` flags the rows to protect. Each entry of
+/// `orders` lists the zero-based rows to exclude, in removal order ([`trimming_order`]). `candidate` is the
+/// start box ([`trimming_bounding_box`] gives the usual one). The measure is the volume weighted by the
+/// viable fraction inside the box ([`box_measure_volume`]). It can be shared by threads, so
+/// `options.workers` applies as in [`trim_box_with_sync_measure`].
+///
+/// # Errors
+///
+/// - `InvalidInput` for invalid options ([`TrimOptions::validate`]), for misaligned or nonfinite samples,
+///   for a box of another width, or for an order index outside the rows.
+/// - `Numerical` when a measure is not finite and nonnegative.
+///
+/// # Notes
+///
+/// One pass visits the rows of one order. For each requested row still inside, it tests a move of the
+/// lower and of the upper face of each dimension. The moved face lies between the row coordinate and the
+/// nearest viable coordinate beyond it: `slack = 1` puts it at the row, and `slack = 0` at the viable
+/// coordinate. The pass keeps the best face: larger
+/// measure, then fewer requested rows inside, then more viable rows, then the first one found. Inclusive
+/// boundaries can keep a requested row at a coincident viable coordinate; [`TrimResult`] reports it.
+///
+/// [`TrimmingPasses::Full`] runs every order without an anchor, then again with each initially contained
+/// viable row as an anchor: a row that no cut may remove. The best pass wins. This is a greedy search. It
+/// does not enumerate every cut sequence, and it certifies nothing at unsampled designs.
 pub fn trim_box(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -620,20 +686,20 @@ pub fn trim_box(
     )
 }
 
-/// Apply the greedy trimming of `trim_box`, and stop it early when `stop` returns true.
+/// Apply the trimming of [`trim_box`], and stop it early when `stop` returns true.
 ///
-/// Inputs: those of `trim_box`, and `stop`, a predicate that the search calls at the start of
-/// every logical pass, before it counts the pass. Output: `Ok(Some(result))` with the result of
-/// `trim_box` when `stop` returned false at every call, `Ok(None)` when it returned true, and the
-/// first error of the search otherwise. A stopped search returns no box, because the passes that
-/// it skipped could have found a better one. A caller uses `stop` for a cancellation flag or a
-/// deadline, so a long trim ends at its next pass instead of after its last one.
+/// The search calls `stop` at the start of every pass, before it counts the pass. The result is
+/// `Ok(Some(result))`, as [`trim_box`] gives, when `stop` returned false at every call, and `Ok(None)` when
+/// it returned true. A stopped search returns no box, because a skipped pass could have found a better
+/// one. Use `stop` for a cancellation flag or a deadline, so that a long trim ends at its next pass.
 ///
-/// With `options.workers` above one, the anchored passes of Full mode call `stop` on their worker
-/// threads, so `stop` must be `Sync`. They stop at the first pass, in pass order, that fails or
-/// sees `stop`, as the serial search does. A predicate that never returns true changes no result.
-/// To start from the sample bounding box, as DesignOptPy does without `candidate_box`,
-/// pass `&trimming_bounding_box(samples)?`.
+/// With `options.workers` above one, the anchored passes of [`TrimmingPasses::Full`] call `stop` on worker
+/// threads, so `stop` must be `Sync`. They stop at the first pass, in pass order, that fails or sees
+/// `stop`, as the serial search does. A predicate that never returns true changes no result.
+///
+/// # Errors
+///
+/// The errors of [`trim_box`].
 pub fn trim_box_until(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -666,30 +732,29 @@ pub const PARALLEL_BOX_WORK: usize = 1 << 15;
 /// A box measure that threads may share: the `BoxMeasure` contract with a `Sync` bound.
 ///
 /// Plain functions and closures over shared immutable data satisfy it. A measure that must run on the
-/// calling thread, such as a host callback, uses `BoxMeasure` and `trim_box_with_measure` instead.
+/// calling thread uses [`BoxMeasure`] and [`trim_box_with_measure`] instead.
 pub type SyncBoxMeasure<'a> = dyn Fn(&DesignBox, Option<f64>) -> Result<f64> + Sync + 'a;
 
-/// Apply greedy trimming with a custom finite nonnegative measure of box and viable fraction.
-/// Supply finite samples, aligned viable flags, exclusion orders, a matching box, and trim options.
-/// Return the selected box, measure, logical pass count, search completeness, and residual exclusion count.
-/// Equal measures prefer fewer requested rows inside, then more viable rows, then the first found geometry.
+/// Apply the trimming of [`trim_box`] with a custom measure of a box and its viable fraction.
 ///
-/// The measure must return the same value for the same box and viable fraction in `[0, 1]`.
-/// Reuse makes its calls a subsequence of those from passes restarted at the input box.
-/// When anchored passes can run, a repeated state (the same box, inside rows, and target) also reuses the face moves
-/// and the face statistics that an earlier pass computed for it, so a face is measured at most once per state.
-/// Errors from calls that execute propagate unchanged. Call-count-dependent outputs or errors are unsupported.
+/// The measure must return a finite nonnegative value, and the same value for the same box and viable
+/// fraction in `[0, 1]`. The search reuses work, so the measure calls are a subsequence of those of passes
+/// restarted at the input box. A measure whose value or error depends on the call count is not supported.
+/// The measure need not be `Sync`, so every pass runs on the calling thread.
 ///
-/// An anchored pass starts where its unanchored pass first removes the anchor.
-/// Earlier selected cuts retain the anchor. Removing disallowed alternatives cannot change these first-best cuts.
-/// Reconstruct the starting membership from initial membership and each sample's first exit position.
-/// An anchor retained to the end reuses the whole pass. Both reuse paths count as completed logical passes.
-/// Replay storage is kept only when an anchor can run after the unanchored orders under the pass cap.
+/// # Errors
 ///
-/// This measure need not be `Sync`, so every pass runs on the calling thread.
-/// `options.workers` above one is an input error here; `trim_box_with_sync_measure` accepts it.
-/// To start from the sample bounding box, as DesignOptPy does without `candidate_box`,
-/// pass `&trimming_bounding_box(samples)?`.
+/// - The errors of [`trim_box`].
+/// - `InvalidInput` when `options.workers` is above one; [`trim_box_with_sync_measure`] accepts it.
+/// - Measure errors propagate unchanged.
+///
+/// # Notes
+///
+/// An anchored pass starts where its unanchored pass of the same order first removes the anchor. The
+/// earlier cuts kept the anchor, and removing disallowed alternatives cannot change these best cuts. An
+/// anchor kept to the end reuses the whole unanchored pass. Both reuse paths count as completed passes.
+/// A repeated state (the same box, inside rows, and target row) also reuses its face moves and the face
+/// statistics of an earlier pass, so a face is measured at most once per state.
 pub fn trim_box_with_measure(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -711,23 +776,26 @@ pub fn trim_box_with_measure(
     Ok(result.expect("a predicate that never asks to stop cannot stop the search"))
 }
 
-/// Apply the greedy trimming of `trim_box_with_measure` with a measure that threads may share.
+/// Apply the trimming of [`trim_box_with_measure`] with a measure that threads may share.
 ///
-/// Inputs and outputs are those of `trim_box_with_measure`. With `TrimmingPasses::Full` and `options.workers`
-/// above one, the anchored passes run on scoped threads after the unanchored passes, one pass per work item.
-/// The selected box, its measure, `passes_completed`, `search_complete`, and the first error are the same as
-/// those of the serial search for every worker count. Single and Reduced modes always run serially: a single
-/// pass has no anchors, and the anchor skip of Reduced mode depends on the results of earlier anchor groups.
+/// With [`TrimmingPasses::Full`] and `options.workers` above one, the anchored passes run on scoped
+/// threads after the unanchored passes, one pass per work item. The selected box, its measure,
+/// `passes_completed`, `search_complete`, and the first error are those of the serial search for every
+/// worker count. Single and Reduced modes always run serially: a single pass has no anchors, and the
+/// anchor skip of Reduced mode depends on the results of earlier anchor groups.
 ///
-/// Theory: in Full mode an anchored pass reads only the input rows, the initial membership, and the finished
-/// unanchored pass of its order, so the anchored passes are independent. The results are folded in the serial
-/// pass order with the same `better` rule, so an exact tie keeps the first geometry, and a pass cap truncates
-/// the ordered pass list before the threads start. The passes share one state store behind a lock. Which
-/// states it holds when a pass looks one up depends on the thread schedule, so a state can be computed twice
-/// and the measure calls can differ from those of the serial search. For a measure that meets the contract,
-/// this changes the run time only, never a result.
-/// To start from the sample bounding box, as DesignOptPy does without `candidate_box`,
-/// pass `&trimming_bounding_box(samples)?`.
+/// # Errors
+///
+/// The errors of [`trim_box`]. Measure errors propagate unchanged.
+///
+/// # Notes
+///
+/// In Full mode, an anchored pass reads only the input rows, the initial membership, and the finished
+/// unanchored pass of its order, so the anchored passes are independent. The results are folded in the
+/// serial pass order with the same tie rule, and a pass cap truncates the pass list before the threads
+/// start. The passes share one state store behind a lock. The thread schedule decides which states the
+/// store holds, so the measure calls can differ from those of the serial search. For a measure that meets
+/// the contract, this changes the run time only.
 pub fn trim_box_with_sync_measure(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -1187,11 +1255,18 @@ fn greedy_box_pass(
     })
 }
 
-/// Remove unsupported box edges without changing the retained viable sample set.
-/// Inputs are finite row-major samples, aligned keep flags, and zero-based candidate row indices.
-/// Return a contained box whose in-box keep flags exactly match the starting box.
-/// To start from the relaxed bounding box of the kept rows, as DesignOptPy does without `candidate_box`,
-/// pass `&leanness_bounding_box(samples, keep)?`.
+/// Remove box space that no kept row supports, without changing which kept rows lie inside.
+///
+/// `samples` holds finite designs, one per row, `keep` flags the rows to keep, and `order` lists the
+/// zero-based rows to remove, in removal order. `candidate` is the start box
+/// ([`leanness_bounding_box`] gives the usual one). Each removal moves one face to a position between the
+/// removed row and the kept rows, set by `slack` in `[0, 1]`. The result is contained in `candidate`, and
+/// its kept rows inside are exactly those inside `candidate`.
+///
+/// # Errors
+///
+/// `InvalidInput` for `slack` outside `[0, 1]`, for misaligned or nonfinite samples, for a box of another
+/// width, or for an index outside the rows.
 pub fn make_box_lean(
     samples: ArrayView2<'_, f64>,
     keep: ArrayView1<'_, bool>,
@@ -1307,11 +1382,16 @@ pub fn make_box_lean(
     Ok(current)
 }
 
-/// Return a usefulness-weighted volume in reference-box coordinates.
-/// Bounds and reference have equal positive dimensions. Every reference width must be positive.
-/// Weights are positive finite scalars or per-axis powers. The useful fraction lies in `[0, 1]`.
-/// Return a nonnegative measure, including infinity for final overflow and zero for final underflow.
-/// Invalid options and unrepresentable weighted exponents return errors.
+/// Return the weighted volume of [`box_measure_volume_with_weights`] in reference-box coordinates.
+///
+/// Each side length is divided by the side length of `reference` first, so the measure does not depend on
+/// physical units. `bounds` and `reference` have the same positive dimension, and every reference side
+/// length is positive.
+///
+/// # Errors
+///
+/// - The errors of [`box_measure_volume_with_weights`].
+/// - `InvalidInput` for a reference box of another dimension or with a zero side length.
 pub fn box_measure_volume_with_reference(
     bounds: &DesignBox,
     useful_fraction: f64,

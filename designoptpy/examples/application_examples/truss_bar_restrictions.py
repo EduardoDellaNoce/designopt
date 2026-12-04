@@ -28,12 +28,16 @@ Assumptions. Linear elasticity, an ideal pinned-end Euler column of effective le
 the thin-shell local critical stress ``E / sqrt(3*(1 - nu**2)) * t / R`` (the formula of
 :func:`designoptpy.truss.evaluate_truss_bar_properties_movable_nodes`), and no imperfection
 (knock-down) factor. The safety factors are illustrative, not calibrated design factors.
+Near-solid sections do not meet the thin-wall assumption, so the local buckling boundary is
+only a model limit there.
 
 Output. :func:`run` computes the boundaries on a radius grid and the requirement flags of
 uniformly drawn sections. It prints, for each requirement, its accepted side and the
-smallest grid radius with a boundary, then the number of samples that meet each requirement
-and all of them, and the elapsed time. It shows one figure: the five boundaries in
-centimetres and millimetres and the sampled sections that meet every requirement.
+smallest grid radius with a boundary (or ``none``), then the number of samples that meet each
+requirement and all of them, and the elapsed time. It shows one figure: the five boundaries in
+centimetres and millimetres and the sampled sections that meet every requirement. The
+boundaries are deterministic; the sample counts depend on the seed. The samples illustrate the
+band but do not prove its extent: a finite sample can miss a thin part of it.
 
 By default, :func:`run` records a new ``RESULTS/truss_bar_restrictions/<timestamp>`` run
 folder below the current folder. It holds ``Console Output.txt``, the figure
@@ -95,19 +99,7 @@ _ACCEPTED_SIDES: Final[tuple[str, ...]] = ("above", "below", "above", "above", "
 
 
 def _real(value: object, name: str) -> float:
-    """Return a finite real number as a built-in float.
-
-    Parameters
-    ----------
-    value : object
-        Candidate value: a Python or NumPy integer or float. A Boolean is not a number here.
-    name : str
-        Field name used in the error messages.
-
-    Returns
-    -------
-    float
-        ``value`` as a finite float.
+    """Return a finite Python or NumPy integer or float as a float; reject a Boolean.
 
     Raises
     ------
@@ -129,19 +121,7 @@ def _real(value: object, name: str) -> float:
 def _range(value: object, name: str, *, zero_allowed: bool) -> tuple[float, float]:
     """Return a finite increasing pair ``(low, high)`` of floats.
 
-    Parameters
-    ----------
-    value : object
-        Candidate pair of real numbers.
-    name : str
-        Field name used in the error messages.
-    zero_allowed : bool
-        Whether ``low`` may be zero (``0 <= low``) or must be positive (``0 < low``).
-
-    Returns
-    -------
-    tuple[float, float]
-        The pair as floats.
+    ``zero_allowed`` selects ``0 <= low`` (True) or ``0 < low`` (False).
 
     Raises
     ------
@@ -164,8 +144,8 @@ def _range(value: object, name: str, *, zero_allowed: bool) -> tuple[float, floa
 class BarRestrictionProblem:
     """Store the bar, the material, the load, and the requirement factors of the study.
 
-    The defaults are the steel study. The factors are illustrative, not calibrated design
-    factors. Another material is one ``dataclasses.replace`` away, for example aluminium:
+    The defaults are the steel study. Another material is one ``dataclasses.replace`` away,
+    for example aluminium:
     ``replace(BarRestrictionProblem(), young_modulus=70e9, poisson_ratio=0.33,
     density=2700.0, yield_strength=310e6)``.
 
@@ -232,20 +212,7 @@ class BarRestrictionProblem:
     sample_thickness_range: tuple[float, float] = (0.0, 0.014)
 
     def __post_init__(self) -> None:
-        """Validate every field and store the numbers as floats.
-
-        No explicit inputs. The method reads the fields of this record.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        TypeError, ValueError
-            As listed in the class documentation.
-        """
+        """Validate every field and store the numbers as floats (see the class Raises)."""
         for item in fields(self):
             name = item.name
             if name.endswith("range"):
@@ -266,16 +233,6 @@ class BarRestrictionProblem:
 def _problem(problem: BarRestrictionProblem | None) -> BarRestrictionProblem:
     """Return the given problem, or the default problem for ``None``.
 
-    Parameters
-    ----------
-    problem : BarRestrictionProblem or None
-        Candidate problem.
-
-    Returns
-    -------
-    BarRestrictionProblem
-        The problem to use.
-
     Raises
     ------
     TypeError
@@ -289,19 +246,10 @@ def _problem(problem: BarRestrictionProblem | None) -> BarRestrictionProblem:
 
 
 def _reference_responses(problem: BarRestrictionProblem) -> tuple[float, float]:
-    """Return the axial displacement and the mass of the reference section.
+    """Return the axial displacement (m) and the mass (kg) of the reference section.
 
-    Parameters
-    ----------
-    problem : BarRestrictionProblem
-        Bar, material, load, and reference section.
-
-    Returns
-    -------
-    tuple[float, float]
-        Displacement ``F*L/(E*A_ref)`` in metres and mass ``rho*A_ref*L`` in kilograms, with
-        the reference area ``A_ref = pi * t_ref * (2*R_ref - t_ref)`` in square metres. The
-        factored area avoids the cancellation of two nearly equal squared radii.
+    The factored area ``pi * t * (2*R - t)`` avoids the cancellation of two nearly equal
+    squared radii.
     """
     area = (
         math.pi
@@ -315,18 +263,7 @@ def _reference_responses(problem: BarRestrictionProblem) -> tuple[float, float]:
 def _thickness_for_area(radius: FloatArray, area: float) -> FloatArray:
     """Return the wall thickness that gives a tube of outer radius ``radius`` the area ``area``.
 
-    Parameters
-    ----------
-    radius : FloatArray
-        Positive outer radii in metres, shape (n,).
-    area : float
-        Positive section area in square metres.
-
-    Returns
-    -------
-    FloatArray
-        ``R - sqrt(R**2 - area/pi)`` where ``R**2 >= area/pi``, NaN elsewhere (even a solid bar
-        of this radius has less area). The square root is taken only on the admissible entries.
+    The result is NaN where even a solid bar of this radius has less area.
     """
     inner_squared = radius**2 - area / np.pi
     thickness = np.full(radius.shape, np.nan)
@@ -336,28 +273,13 @@ def _thickness_for_area(radius: FloatArray, area: float) -> FloatArray:
 
 
 def _local_buckling_residual(thickness: float, radius: float, k_value: float) -> float:
-    """Return the local-buckling residual ``g(t) = -t**3 + 2*R*t**2 - K*R``.
+    """Return the local buckling residual ``g(t) = -t**3 + 2*R*t**2 - K*R`` in cubic metres.
 
-    Parameters
-    ----------
-    thickness : float
-        Wall thickness ``t`` in metres.
-    radius : float
-        Outer radius ``R`` in metres.
-    k_value : float
-        ``K = SF_l * F / (pi * C)`` in square metres (see :func:`thickness_boundaries`).
-
-    Returns
-    -------
-    float
-        ``g(t)``, in cubic metres. A value at or above zero meets the local buckling
-        requirement.
-
-    Notes
-    -----
-    The requirement is ``C*t/R / SF_l >= F/A`` with the area ``A = pi*t*(2R - t)``.
-    Multiplying both sides by the positive factor ``SF_l * R * t * (2R - t) / C`` (for
-    ``0 < t < 2R``) gives ``t**2 * (2R - t) >= K*R``, which is ``g(t) >= 0``.
+    A value at or above zero meets the local buckling requirement. ``K`` is defined in
+    :func:`thickness_boundaries`. The requirement is ``C*t/R / SF_l >= F/A`` with the area
+    ``A = pi*t*(2R - t)``. Multiplying both sides by the positive factor
+    ``SF_l * R * t * (2R - t) / C`` (for ``0 < t < 2R``) gives ``t**2 * (2R - t) >= K*R``,
+    which is ``g(t) >= 0``.
     """
     return -(thickness**3) + 2.0 * radius * thickness**2 - k_value * radius
 
@@ -389,7 +311,7 @@ def thickness_boundaries(
     ----------
     radius : array_like of shape (n,)
         One-dimensional finite positive outer radii in metres. An empty array is allowed.
-    problem : BarRestrictionProblem, optional
+    problem : BarRestrictionProblem or None, default=None
         Bar, material, load, and factors. ``None`` uses the default steel study.
 
     Returns
@@ -407,9 +329,7 @@ def thickness_boundaries(
 
     Notes
     -----
-    Accepted sides: a section meets the stiffness, yield, global buckling, and local
-    buckling requirements with ``t`` above the boundary, and the mass requirement with ``t``
-    below it. A larger wall gives more area and a larger second moment of area.
+    The module docstring lists the accepted side of each boundary.
 
     A NaN entry has one meaning per row. Stiffness and yield: ``R**2 < A/pi``, so even a
     solid bar of radius ``R`` has too little area, and no thickness meets the requirement.
@@ -421,10 +341,6 @@ def thickness_boundaries(
 
     The local root is unique: ``g'(t) = t*(4R - 3t) > 0`` on ``(0, R]``, so ``g`` increases
     there. With ``g(0) = -K*R < 0`` and ``g(R) >= 0``, exactly one root lies on ``[0, R]``.
-    The local critical stress assumes a thin wall; near-solid sections do not meet this
-    assumption, so the local boundary is a model limit there. The Euler load is the ideal
-    pinned-end load with the effective length ``L``, without an imperfection (knock-down)
-    factor, and the material is linear elastic.
 
     Supported domain: ordinary engineering magnitudes. The root tolerance gives about 1e-12
     relative accuracy for millimetre walls.
@@ -490,7 +406,7 @@ def requirement_flags(
     ----------
     samples : array_like of shape (n, 2)
         Finite real rows ``[R, t]``: outer radius and wall thickness in metres.
-    problem : BarRestrictionProblem, optional
+    problem : BarRestrictionProblem or None, default=None
         Bar, material, load, and factors. ``None`` uses the default steel study.
 
     Returns
@@ -514,11 +430,9 @@ def requirement_flags(
     Notes
     -----
     The area ``A`` and the second moment of area ``I`` come from
-    :func:`designoptpy.truss.tube_section_properties`, the same quantities as
-    ``pi*(R**2 - (R - t)**2)`` and ``pi/4*(R**4 - (R - t)**4)``. Its factored area avoids the
-    cancellation of two nearly equal squared radii for a thin wall. The requirements are
-    evaluated only on rows of valid geometry. The strict and inclusive comparisons follow
-    the accepted sides of :func:`thickness_boundaries`.
+    :func:`designoptpy.truss.tube_section_properties`. Its factored area avoids the
+    cancellation of two nearly equal squared radii for a thin wall. The strict and inclusive
+    comparisons follow the accepted sides in the module docstring.
     """
     problem = _problem(problem)
     sections = as_samples(samples, name="samples")
@@ -601,7 +515,7 @@ def compute_bar_restrictions(
 
     Parameters
     ----------
-    problem : BarRestrictionProblem, optional
+    problem : BarRestrictionProblem or None, default=None
         Bar, material, load, factors, and ranges. ``None`` uses the default steel study.
     number_samples : int, default=1000
         Positive number of sections drawn uniformly in ``sample_radius_range`` times
@@ -656,14 +570,11 @@ def compute_bar_restrictions(
 def plot_bar_restrictions(axes: Axes, result: BarRestrictionResult) -> tuple[Line2D, ...]:
     """Draw the five boundaries and the sections that meet every requirement on caller axes.
 
-    The horizontal axis is the outer radius in centimetres (``radius * 100``) and the
-    vertical axis the wall thickness in millimetres (``thickness * 1000``). The sections with
-    ``satisfies_all`` appear as small dots in ``GOOD_COLOR`` (gid ``valid-sections``, label
-    ``Sections that meet every requirement``); nothing is drawn when no section qualifies.
-    Each boundary is a line of width 1.5 with ``item_color(j)`` and its own line style (gid
-    ``boundary-<name>`` with hyphens, label the capitalized requirement name). The fifth line
-    repeats the first color, because four item colors exist; its dash pattern tells it apart.
-    The legend sits at the upper right, and the limits are automatic.
+    The horizontal axis is the outer radius in centimetres and the vertical axis the wall
+    thickness in millimetres. The sections with ``satisfies_all`` appear as dots with the gid
+    ``valid-sections``; no dots are drawn when no section qualifies. Each boundary line has the
+    gid ``boundary-<name>``, with hyphens for spaces. The fifth line repeats the first color,
+    because only four item colors exist; its own dash pattern tells it apart.
 
     Parameters
     ----------
@@ -721,25 +632,7 @@ def plot_bar_restrictions(axes: Axes, result: BarRestrictionResult) -> tuple[Lin
 
 
 def _check_bool(value: object, name: str) -> bool:
-    """Return a Boolean switch unchanged.
-
-    Parameters
-    ----------
-    value : object
-        Candidate switch.
-    name : str
-        Argument name used in the error message.
-
-    Returns
-    -------
-    bool
-        The value itself.
-
-    Raises
-    ------
-    TypeError
-        If the value is not a Python Boolean.
-    """
+    """Return ``value`` unchanged; raise TypeError if it is not a Python ``bool``."""
     if not isinstance(value, bool):
         raise TypeError(f"{name} must be a bool")
     return value
@@ -757,15 +650,13 @@ def run(
 ) -> BarRestrictionResult:
     """Compute and draw the restriction curves of the hollow bar and count the valid sections.
 
-    The function computes :func:`compute_bar_restrictions` and prints, for each requirement,
-    its accepted side and the smallest grid radius in centimetres where its boundary exists
-    (or ``none``). Then it prints the number of samples that meet each requirement and all
-    of them, out of ``number_samples``, and the elapsed time. It draws one 6.4 x 4.8 inch
-    figure with :func:`plot_bar_restrictions` when the call saves, shows, or keeps figures.
+    The function calls :func:`compute_bar_restrictions` and prints the summary that the module
+    docstring describes. It draws one landscape figure with :func:`plot_bar_restrictions`
+    only when the call saves, shows, or keeps figures.
 
     Parameters
     ----------
-    problem : BarRestrictionProblem, optional
+    problem : BarRestrictionProblem or None, default=None
         Bar, material, load, factors, and ranges. ``None`` uses the default steel study.
     number_samples : int, default=1000
         Positive number of uniformly drawn sections.
@@ -806,10 +697,7 @@ def run(
 
     Notes
     -----
-    The uniform samples are an illustration of the band, not a proof: a finite sample can miss
-    a thin part of it. The boundaries are deterministic; the sample counts depend on ``rng``.
-    With ``results_folder=None`` and both figure options false, no figure is drawn. A figure
-    that fails to draw or save is closed before the error propagates.
+    A figure that fails to draw or save is closed before the error propagates.
     """
     started = time.perf_counter()
     problem = _problem(problem)

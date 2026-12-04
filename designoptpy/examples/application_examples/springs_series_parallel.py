@@ -10,6 +10,10 @@ N/mm). :func:`series_parallel_stiffness` returns the total stiffness of the netw
 
     k_total = 1 / (1/k1 + 1/k2 + 1/k3) + 1 / (1/k4 + 1/k5 + 1/k6)
 
+Springs in series carry the same force, so their compliances (displacements per unit force,
+``1/k``) add, and the branch stiffness is the inverse of the summed compliance. Branches in
+parallel share one displacement, so their stiffnesses add.
+
 A good design meets the one performance requirement ``3 <= k_total <= 5``. The model has no
 physical feasibility requirement, so every good design is also valid.
 
@@ -22,37 +26,51 @@ trimming (regions cut by planes) and once with corner removal (regions that lose
 corners). Both runs start from copies of one random generator and differ only in the region
 type, so the reader can compare how the two geometries fit the curved boundaries.
 
+Planar trimming cuts a region with planes through its samples, so it can follow a curved
+boundary with many cuts; each cut adds work to later iterations. Corner removal removes
+axis-aligned corners, which suits boundaries that bound each stiffness from below: a branch is
+too soft when one of its springs is too soft. Both regions come from finite samples, so a
+region does not prove that every design in it is good.
+
 Settings. Both runs start from the good design ``k = 5`` everywhere (total ``10/3``) and run a
-fixed number of iterations: 300 samples per iteration, 50 exploration and 50 consolidation
-iterations, growth rate 0.1 with adaptation, at least 1000 padding rows, no leanness, advanced
-shape samples, ``reduced`` trimming passes, and the score order ascending then descending
-(:func:`spring_study_options`).
+fixed number of iterations. :func:`spring_study_options` lists the shared settings.
 
 Output. :func:`run` prints, for each run, the region type, the elapsed time, the termination
 reason, the two final component measures, and the number of evaluated designs. Library
-progress records appear through :mod:`logging`; direct execution displays them. It shows one
-3D figure per component with both regions, and the comparison views of the two runs. With
-``evolution_iterations``, it also shows the evolution of the corner-removal regions. It prints
-the elapsed time last.
+progress records appear through :mod:`logging`; direct execution displays them. It prints the
+elapsed time last. The figures, with their names in the run folder:
+
+1. ``component_solution_space_1`` and ``_2``: one 3D figure per component with the planar
+   trimming region (item color 0) and the corner-removal region (item color 1). Shown, and
+   saved in PNG and PDF.
+2. ``planar_trimming`` and ``corner_removal``: the metric figure set of each run, in PNG and
+   PDF. Only with a run folder; saved and closed at once, not shown.
+3. ``comparison``: the comparison views of the two runs. Shown, and saved in PNG and PDF.
+4. ``evolution``, only with ``evolution_iterations``: the evolution of both corner-removal
+   regions in a series layout. Shown, and saved in PNG.
+
+The component and evolution figures draw the region surfaces with the grid step 0.02 of each
+plotted interval. This is coarser than the default 0.01, so the surfaces draw faster and look
+slightly coarser. The PDF files of the component figures hold the region surfaces as images of
+200 dots per inch and the axes, texts, and legend as vectors, because vector surfaces make
+large files that are slow to write.
 
 By default, :func:`run` records a new ``RESULTS/springs_series_parallel/<timestamp>`` run
-folder below the current folder. It holds ``Console Output.txt``; the component figures
-``component_solution_space_1`` and ``component_solution_space_2`` in PNG and PDF; the metric
-figure set of each run in ``planar_trimming`` and ``corner_removal`` (PNG and PDF, saved and
-closed at once, not shown); the comparison views in ``comparison`` (PNG and PDF); the
-evolution views in ``evolution`` (PNG); and ``Results.json``, the settings and the summary of
-each run. Direct execution calls :func:`run` with this default. To write no file, call
-``run(results_folder=None)`` or run the script with ``--no-save``; ``--no-show`` opens no
-figure window.
+folder below the current folder. It holds ``Console Output.txt``, the figures above, and
+``Results.json``: the settings, and for each run its elapsed time, termination reason, final
+component measures, evaluated designs, and iterations. Direct execution calls :func:`run` with
+this default. To write no file, call ``run(results_folder=None)`` or run the script with
+``--no-save``; ``--no-show`` opens no figure window.
 
 Run time. The default 50 + 50 iterations of 300 samples is a long run (many minutes):
-planar trimming dominates, and its iteration time grows with the number of cuts. The default
-evolution figure adds several more minutes for its four iterations. :data:`FAST_FIRST_RUN`
+planar trimming dominates, and its iteration time grows with the number of cuts. The evolution
+figure of the four iterations shown below adds several more minutes. :data:`FAST_FIRST_RUN`
 holds smaller settings for a first run::
 
     from examples.application_examples.springs_series_parallel import FAST_FIRST_RUN, run
 
-    run(**FAST_FIRST_RUN)
+    study = run(**FAST_FIRST_RUN)
+    study.corner_removal.final_component_measure
 
 ``python springs_series_parallel.py --fast-first-run`` runs them from the command line. To see
 the evolution of the corner-removal regions at the end of exploration and at the start of
@@ -188,12 +206,9 @@ def series_parallel_stiffness(
 
     Notes
     -----
-    Springs in series carry the same force, so their compliances (displacements per unit
-    force, ``1/k``) add, and the branch stiffness is the inverse of the summed compliance.
-    Branches in parallel share one displacement, so their stiffnesses add. The model assumes
-    linear springs with positive stiffness: a zero stiffness would divide by zero, and a
-    negative spring is not physical. A spring in no branch, or in two branches, is not a
-    series-parallel network of the given springs.
+    The model assumes linear springs with positive stiffness: a zero stiffness would divide
+    by zero, and a negative spring is not physical. A spring in no branch, or in two
+    branches, is not a series-parallel network of the given springs.
 
     Examples
     --------
@@ -269,14 +284,13 @@ def spring_study_options(
 ) -> ComponentSsoOptions:
     """Return the shared component search settings of both runs, without a region factory.
 
-    Every setting of the study is set explicitly, also where it equals the current default,
-    so the study keeps its settings if a default changes. Every other field keeps its
-    default: the requirement space, the purity thresholds, the growth bounds, the candidate
+    The function sets every study setting explicitly, also where it equals the library
+    default, so the study keeps its settings if a default changes. The other fields keep their
+    defaults: the requirement space, the purity thresholds, the growth bounds, the candidate
     sampler (individually feasible component samples), and uniform padding. :func:`run` adds
-    the factory of each run with ``dataclasses.replace``: ``candidate_factories=PlanarRegion``
-    and ``candidate_factories=CornerRemovalRegion``. Their defaults are the study settings: a
-    normalized growth direction, trimming with normalized variables, and, for corner removal,
-    the trimming slack 0.5.
+    ``candidate_factories=PlanarRegion`` or ``candidate_factories=CornerRemovalRegion``. The
+    region defaults are the study settings: a normalized growth direction, trimming with
+    normalized variables, and, for corner removal, the trimming slack 0.5.
 
     Parameters
     ----------
@@ -375,43 +389,14 @@ def _evolution_iterations(value: Sequence[int] | None, total: int) -> tuple[int,
 
 
 def _check_bool(value: object, name: str) -> bool:
-    """Return a Boolean switch unchanged.
-
-    Parameters
-    ----------
-    value : object
-        Candidate switch.
-    name : str
-        Argument name used in the error message.
-
-    Returns
-    -------
-    bool
-        The value itself.
-
-    Raises
-    ------
-    TypeError
-        If the value is not a Python Boolean.
-    """
+    """Return a Python Boolean switch unchanged, or raise a TypeError that names it."""
     if not isinstance(value, bool):
         raise TypeError(f"{name} must be a bool")
     return value
 
 
 def _measure_list(result: ComponentOptimizationResult) -> list[float] | None:
-    """Return the final component measures as floats, or ``None`` when unavailable.
-
-    Parameters
-    ----------
-    result : ComponentOptimizationResult
-        Search result.
-
-    Returns
-    -------
-    list[float] or None
-        One measure per component in layout order, or ``None`` when the result holds none.
-    """
+    """Return the final component measures in layout order, or ``None`` when unavailable."""
     measures = result.final_component_measure
     return None if measures is None else [float(value) for value in measures]
 
@@ -433,25 +418,8 @@ def run(
     space ``[1, 30]**6``, and the layout of :data:`SPRING_BRANCHES`. It runs
     :func:`~designoptpy.sso.optimize_components` from ``k = 5`` everywhere, first with
     planar trimming and then with corner removal, each with a full copy of the same generator.
-    For each run it prints the region type, the elapsed time, the termination reason, the two
-    final component measures, and the number of evaluated designs. Then it draws the figures
-    (when the call saves, shows, or keeps them) and prints the elapsed time.
-
-    Figures:
-
-    1. One 3D figure per component (``component_solution_space_1`` and ``_2``) with the
-       planar trimming region (item color 0) and the corner-removal region (item color 1),
-       drawn with the grid step 0.02 of each plotted interval. Tradeoff: about 1.3e5 grid
-       nodes per region instead of about 1.0e6 at the default step 0.01, so a slightly
-       coarser surface. The PDF file holds the region surfaces as an image of 200 dots per
-       inch and the axes, texts, and legend as vectors, because about 1e5 vector triangles
-       per surface make a file of about 2 MB that takes several times longer to write.
-       Shown.
-    2. The metric figure set of each run (``planar_trimming`` and ``corner_removal``), only
-       with a run folder: saved and closed at once, not shown.
-    3. The comparison views of the two runs (``comparison``): shown with the summary figures.
-    4. With ``evolution_iterations``: the evolution of both corner-removal regions in a series
-       layout (``evolution``), with the grid step 0.02 and the same tradeoff. Shown.
+    Then it draws the figures (when the call saves, shows, or keeps them). The module
+    docstring lists the printed lines and the figures.
 
     Parameters
     ----------
@@ -475,11 +443,7 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped run folder,
         ``<results_folder>/springs_series_parallel/<timestamp>``. A relative path starts at the
-        current folder. The run folder holds ``Console Output.txt``, the figures listed above
-        (the component, metric, and comparison figures in PNG and PDF, the evolution figures
-        in PNG), and ``Results.json``: the settings, and for each run its elapsed time,
-        termination reason, final component measures, evaluated designs, and iterations. None
-        writes no file.
+        current folder. The module docstring lists the files. None writes no file.
     show_figures : bool, default=True
         Show the component, comparison, and evolution figures in windows after the run folder
         closes. Without ``keep_figures``, the call waits until the user closes the windows,
@@ -507,24 +471,7 @@ def run(
 
     Notes
     -----
-    Planar trimming cuts a region with planes through its samples, so it can follow a curved
-    boundary with many cuts; each cut adds work to later iterations. Corner removal removes
-    axis-aligned corners, which suits boundaries that bound each stiffness from below: a
-    branch is too soft when one of its springs is too soft. Both regions come from finite
-    samples, so a region does not prove that every design in it is good.
-
-    The settings differ from a run without figures only in the retention of the evolution
-    data, which draws no random number. A figure that fails to draw or save is closed before
-    the error propagates.
-
-    Examples
-    --------
-    A fast first run::
-
-        from examples.application_examples.springs_series_parallel import FAST_FIRST_RUN, run
-
-        study = run(**FAST_FIRST_RUN)
-        study.corner_removal.final_component_measure
+    A figure that fails to draw or save is closed before the error propagates.
     """
     started = time.perf_counter()
     number_samples = validate_integer(number_samples, "number_samples", minimum=1)

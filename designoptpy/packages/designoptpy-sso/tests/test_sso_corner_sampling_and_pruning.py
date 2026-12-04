@@ -17,17 +17,14 @@ from designoptpy.sso.regions.geometry import geometry_is_subset
 
 
 def test_corner_sampling_box_preserves_membership_and_growth_envelope() -> None:
-    """Keep corner membership and growth on the envelope when sampling bounds tighten.
-
-    No inputs. No return value. Regression: tightening proposal bounds must not redefine growth.
-    A pair of opposite cuts leaves [0.3, 0.7], but the envelope remains the unit interval.
-    """
+    """Tightened corner sampling bounds keep membership and growth on the envelope."""
     bounds = Box([0.0], [1.0])
     region = CornerRemovalRegion(bounds, growth_direction_type="diagonal").generated(
         [[0.0], [0.5], [1.0]],
         (CornerCut([0.3], [False]), CornerCut([0.7], [True])),
         envelope=bounds,
     )
+    # Opposite cuts leave [0.3, 0.7], but the envelope stays the unit interval.
     np.testing.assert_array_equal(region.sampling_box.as_array(), [[0.3], [0.7]])
     np.testing.assert_array_equal(region.membership_box.as_array(), bounds.as_array())
     np.testing.assert_array_equal(region.classify([[0.3], [0.5], [0.7]]).is_inside, True)
@@ -38,10 +35,7 @@ def test_corner_sampling_box_preserves_membership_and_growth_envelope() -> None:
 
 
 def test_corner_sampling_box_keeps_singletons_and_empty_regions() -> None:
-    """Keep isolated retained faces and use the envelope for an empty region.
-
-    No inputs. No return value. Regression: strict corner boundaries remain included.
-    """
+    """Corner sampling bounds keep an isolated retained face and fall back for an empty region."""
     bounds = Box([0.0], [1.0])
     point = CornerRemovalRegion(bounds).generated(
         [[0.5]], (CornerCut([0.5], [False]), CornerCut([0.5], [True])), envelope=bounds
@@ -55,10 +49,7 @@ def test_corner_sampling_box_keeps_singletons_and_empty_regions() -> None:
 
 
 def test_corner_sampling_cap_keeps_a_conservative_box() -> None:
-    """A stopped slice search keeps every actual member in the proposal box.
-
-    No inputs. No return value. Regression: work limits must not discard retained geometry.
-    """
+    """A capped slice search keeps every member of the corner region in the proposal box."""
     bounds = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
     cuts = (
         CornerCut([0.4, 0.6, 0.6], [False, False, False]),
@@ -73,10 +64,7 @@ def test_corner_sampling_cap_keeps_a_conservative_box() -> None:
 
 
 def test_corner_neighbor_proof_removes_only_covered_cuts() -> None:
-    """A local proof can remove a covered cut when the full partition exceeds its cap.
-
-    No inputs. No return value. Regression: capped redundancy work keeps exact open boundaries.
-    """
+    """A capped neighbor proof removes only a covered cut and keeps the exact membership."""
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     covered = CornerCut([0.5, 0.5], [True, True])
     covering = (CornerCut([0.5, 0.8], [True, False]), CornerCut([0.4, 0.7], [True, True]))
@@ -104,10 +92,7 @@ def test_corner_neighbor_proof_removes_only_covered_cuts() -> None:
 
 
 def test_corner_cadence_counts_only_updates_that_add_cuts() -> None:
-    """Evidence refreshes and growth preserve the pending detailed-proof count.
-
-    No inputs. No return value. Regression: only updates with new cuts consume proof slots.
-    """
+    """Only corner updates that add cuts consume redundancy-check cadence slots."""
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     region = CornerRemovalRegion(
         bounds, check_redundancy_cadence=2, check_redundant_trimming_growth=True
@@ -125,10 +110,7 @@ def test_corner_cadence_counts_only_updates_that_add_cuts() -> None:
 
 
 def test_corner_pruning_keeps_removal_on_a_flat_envelope() -> None:
-    """A cut can remove points on a flat envelope when its anchor lies outside that face.
-
-    No inputs. No return value. Regression: zero-volume intersections must not prove redundancy.
-    """
+    """A cut that removes points on a flat envelope is not pruned as redundant."""
     bounds = Box([-2.0, 0.0], [2.0, 1.0])
     envelope = Box([0.0, 0.0], [0.0, 1.0])
     cut = CornerCut([-1.0, 0.5], [True, True])
@@ -148,33 +130,20 @@ def test_corner_pruning_keeps_removal_on_a_flat_envelope() -> None:
 
 @pytest.mark.parametrize("tolerance", [None, 0.0, 1e-6])
 def test_hull_trial_shortcuts_match_the_full_merge(tolerance: float | None) -> None:
-    """Hull trial memberships equal the membership of the full trial on every path.
-
-    The shortcuts are off by default. With ``fast_trial_membership=True``, an automatic or zero
-    tolerance lets the guarded shortcut return the labels. The positive tolerance excludes the
-    guard, and overridden prior evidence then permits the single fit. Missing prior inside
-    coordinates leave that tolerance without a shortcut.
-
-    Parameters
-    ----------
-    tolerance : float or None
-        Explicit or inferred facet acceptance tolerance.
-
-    Returns
-    -------
-    None
-        Regression: each shortcut must match the full numerical fit, including the boundary
-        row (0.5, 0.5), and ``trial_membership`` must return the full trial's membership.
-    """
+    """Hull trial shortcuts give the membership of the full trial for each tolerance."""
     bounds = Box([0.0, 0.0], [1.0, 1.0])
+    # The last row (0.5, 0.5) lies on the boundary of the full fit.
     points = np.asarray([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.5, 0.5]])
     labels = np.array([True, True, True, False, True])
     region = ConvexHullRegion.fit(
         bounds, points, np.ones(5, dtype=bool), classification_tolerance=tolerance
     )
+    # The shortcuts are off by default.
     assert region.shortcut_trial_membership(points, labels) is None
     region = replace(region, fast_trial_membership=True)
     assert region.shortcut_trial_membership(points, labels) is not None
+    # An automatic or zero tolerance takes the guarded shortcut. A positive tolerance takes
+    # the single fit only when the prior inside rows are present.
     for rows, row_labels in ((points, labels), (points[:-1], labels[:-1])):
         expected = region.apply_trimming(rows, row_labels, ()).classify(rows).is_inside
         np.testing.assert_array_equal(region.trial_membership(rows, row_labels), expected)
@@ -184,27 +153,12 @@ def test_hull_trial_shortcuts_match_the_full_merge(tolerance: float | None) -> N
 
 
 def test_hull_trial_without_prior_evidence_takes_no_shortcut() -> None:
-    """An uninitialized hull has no prior evidence, so no shortcut decides its trial.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The region on ``[0, 1]**4`` is uninitialized. Four coordinates exclude the guarded
-    shortcut. Without prior evidence, the full trial is one fit already, so the single-fit
-    shortcut has no preliminary fit to skip. The full trial gives the membership instead.
-
-    Regression: The single-fit shortcut applied without prior evidence, so component trimming
-    counted an ordinary one-fit trial as a shortcut trial.
-    """
+    """An uninitialized hull takes no trial shortcut and gives the full-trial membership."""
     bounds = Box(np.zeros(4), np.ones(4))
     rows = np.vstack((np.zeros(4), np.eye(4), np.ones(4)))
     labels = np.array([True, True, True, True, True, False])
+    # Four coordinates exclude the guarded shortcut. Without prior evidence, the full trial
+    # is one fit, so the single-fit shortcut has nothing to skip.
     region = ConvexHullRegion(bounds, fast_trial_membership=True)
     assert region.shortcut_trial_membership(rows, labels) is None
     np.testing.assert_array_equal(region.trial_membership(rows, labels), labels)

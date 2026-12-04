@@ -1,4 +1,4 @@
-//! Bind native covariance adaptation, direct sampling, and vector-objective Pareto search.
+//! Bind covariance matrix adaptation, direct sampling, Pareto search, and the nondominated mask.
 
 use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
 use designopt_core::Result;
@@ -11,7 +11,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
-/// Read one shared policy through the existing strict population options boundary.
+/// Read one shared population key (such as `history`) through the population option reader.
 fn shared_option<'py>(
     py: Python<'py>,
     name: &str,
@@ -23,7 +23,8 @@ fn shared_option<'py>(
     super::population::population_options(&dictionary, options)
 }
 
-/// Read all native covariance-adaptation controls without changing their defaults.
+/// Read the `options` mapping of `covariance_matrix_adaptation`; omitted keys keep the native
+/// defaults.
 pub(super) fn covariance_options(
     py: Python<'_>,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -89,7 +90,7 @@ pub(super) fn covariance_options(
     Ok(options)
 }
 
-/// Read direct-sampling controls with threshold-independent square-root batch defaults.
+/// Read the `options` mapping of `brute_force_sampling`; omitted keys keep the native defaults.
 pub(super) fn brute_options(
     py: Python<'_>,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -110,7 +111,8 @@ pub(super) fn brute_options(
                     options.max_evaluations = super::scalars::checked_extract(&value)?
                 }
                 "batch_size" => options.batch_size = super::scalars::checked_extract(&value)?,
-                // Draw each sampling batch only when it is evaluated (default False draws all rows first).
+                // Draw each sampling batch only when it is evaluated (default False draws all rows
+                // first).
                 "lazy_sampling" => options.lazy_sampling = super::scalars::checked_extract(&value)?,
                 "objective_threshold" => {
                     options.objective_threshold = super::scalars::checked_extract(&value)?
@@ -140,8 +142,7 @@ pub(super) fn brute_options(
     Ok(options)
 }
 
-/// Read `None` or a dictionary with exactly `reference_point` (one finite value per objective) and a
-/// positive finite `target`. The native search validates both values before its first evaluation.
+/// Read `hypervolume_target`: None, or a mapping with exactly `reference_point` and `target`.
 fn hypervolume_target(value: &Bound<'_, PyAny>) -> PyResult<Option<HypervolumeTarget>> {
     if value.is_none() {
         return Ok(None);
@@ -163,11 +164,10 @@ fn hypervolume_target(value: &Bound<'_, PyAny>) -> PyResult<Option<HypervolumeTa
     }))
 }
 
-/// Read the optional hypervolume controls of a Pareto search from a dictionary.
+/// Read the `hypervolume_options` mapping of `pareto_search`; omitted keys keep exact slicing on
+/// one thread.
 ///
-/// Keys: `remove_dominated_rows`, `remove_contained_section_rows`, and `dimension_sweep` (Booleans,
-/// default false), and `workers` (an integer, at least one, default one). Omitted keys keep the
-/// exact slicing on one thread. Threads run only native slicing work and hold no Python object.
+/// Threads run only native slicing work and hold no Python object.
 fn hypervolume_options(dictionary: &Bound<'_, PyDict>) -> PyResult<HypervolumeOptions> {
     let mut options = HypervolumeOptions::default();
     for (key, value) in dictionary {
@@ -212,7 +212,7 @@ pub(super) fn hypervolume_target_to_python<'py>(
         .transpose()
 }
 
-/// Read native Pareto selection, variation, archive, budget, sampling, and retention controls.
+/// Read the `options` mapping of `pareto_search`; omitted keys keep the native defaults.
 pub(super) fn pareto_options(
     py: Python<'_>,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -279,17 +279,35 @@ pub(super) fn pareto_options(
     Ok(options)
 }
 
-/// Minimize a finite scalar with native full-covariance matrix adaptation evolution strategy.
+/// Minimize a scalar objective with the covariance matrix adaptation evolution strategy (CMA-ES).
 ///
-/// Initial_mean is a finite box-feasible vector. Objective receives owned vectors
-/// and returns real scalars. Options configure positive-weight recombination,
-/// mirrored or clipped repair, native budgets, convergence tests, and diagnostics.
-/// Progress receives copied generation records and returns a Boolean stop request.
-/// Return the best verified observation, exact counts, native status, seed, and
-/// optional distribution history. Small sampling scale and spread do not certify
-/// stationarity. Native random seeds do not reproduce NumPy random draws.
-/// With vectorized=True the objective receives one 2-D array of design rows per call and
-/// returns a 1-D array with one value per row; complete batches then form one call.
+/// The method adapts a full covariance matrix. A small step size and spread do not certify
+/// stationarity.
+///
+/// Parameters:
+/// - `objective` (callable): takes a copied 1D point and returns a float. With `vectorized=True`,
+///   it takes a 2D array with one design per row and returns a 1D array with one value per row;
+///   each complete batch then forms one call.
+/// - `initial_mean` (1D array of float): a finite start inside `bounds`.
+/// - `bounds` (`DesignBox`): the domain.
+/// - `seed` (int): the seed of an independent ChaCha8 stream. The draws do not reproduce NumPy.
+///   Default 0.
+/// - `options` (dict or None): the fields of the native `CovarianceMatrixAdaptationOptions`
+///   (designopt-point), which documents their meanings and defaults: `max_iterations`,
+///   `max_evaluations`, `population_size`, `initial_step_size`, `point_tolerance`,
+///   `objective_tolerance`, and `boundary_repair` ("mirrored" or "clipped"). The shared keys
+///   `history`, `invalid_objective`, `retain_populations`, and `evaluation_budget` are as in the
+///   `population` mapping of `optimize_population`.
+/// - `progress` (callable or None): receives a copied generation record; True stops the run.
+/// - `vectorized` (bool): see `objective`. Default False.
+///
+/// Returns: a dictionary with the best observation, the exact counts, the status, the seed, and the
+/// optional distribution history.
+///
+/// Raises:
+/// - `ValueError`: invalid inputs or an unknown option key.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyfunction(name = "covariance_matrix_adaptation", signature = (objective, initial_mean, bounds, *, seed=0, options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -354,17 +372,31 @@ fn py_covariance_matrix_adaptation<'py>(
     )
 }
 
-/// Compare explicit or natively sampled finite box rows without a population-update model.
+/// Evaluate explicit or sampled designs in a box and keep the best; no population model guides the
+/// draws.
 ///
-/// Objective receives owned vectors. Optional points are finite feasible rows.
-/// Omitted points select native sampling. Options set a hard evaluation budget,
-/// batch size, optional non-NaN threshold, rejection policy, and diagnostics.
-/// Progress receives copied batch records and returns a Boolean stop request.
-/// Return the best finite observation, native status, exact counts, seed, and
-/// optional samples. Explicit rows cannot bypass the hard budget. A threshold
-/// hit is successful sampling completion; it does not establish optimality.
-/// With vectorized=True the objective receives one 2-D array of design rows per call and
-/// returns a 1-D array with one value per row; complete batches then form one call.
+/// Reaching the threshold completes the sampling successfully; it does not establish optimality.
+///
+/// Parameters:
+/// - `objective` (callable): as for `covariance_matrix_adaptation`.
+/// - `bounds` (`DesignBox`): the domain.
+/// - `points` (2D array of float or None): finite feasible rows to evaluate; None samples rows.
+///   Explicit rows count against `max_evaluations`.
+/// - `seed` (int): as for `covariance_matrix_adaptation`.
+/// - `options` (dict or None): the fields of the native `BruteForceOptions` (designopt-point),
+///   which documents their meanings and defaults: `max_evaluations` (a hard budget), `batch_size`,
+///   `lazy_sampling` (draw each batch only when it is evaluated; default False draws all rows
+///   first), `objective_threshold` (not NaN), and `initial_designs`. The shared keys `history`,
+///   `sampling`, `invalid_objective`, `retain_populations`, and `evaluation_budget` are as in the
+///   `population` mapping of `optimize_population`.
+/// - `progress` (callable or None): receives a copied batch record; True stops the run.
+/// - `vectorized` (bool): as for `covariance_matrix_adaptation`.
+///
+/// Returns: a dictionary with the best finite observation, the status, the exact counts, the seed,
+/// and the optional samples.
+///
+/// Raises:
+/// - `ValueError`: invalid inputs or an unknown option key.
 #[pyfunction(name = "brute_force_sampling", signature = (objective, bounds, *, points=None, seed=0, options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -424,7 +456,7 @@ fn py_brute_force_sampling<'py>(
     super::population::result_to_python(py, &result.map_err(native_error)?, "sampling", seed)
 }
 
-/// Copy evaluated multiobjective rows, retaining None for invoked rejected vector observations.
+/// Copy evaluated multiobjective rows; a rejected observation stays None.
 fn multi_population_to_python<'py>(
     py: Python<'py>,
     population: &MultiobjectivePopulation,
@@ -443,7 +475,8 @@ fn multi_population_to_python<'py>(
     Ok(item)
 }
 
-/// Copy archive changes, optional survivor observations, and rank/crowding selection evidence.
+/// Copy the archive changes, the optional survivors, and the rank and crowding record of a
+/// generation.
 fn pareto_iteration_to_python<'py>(
     py: Python<'py>,
     record: &ParetoIteration,
@@ -491,17 +524,42 @@ fn pareto_iteration_to_python<'py>(
     Ok(item)
 }
 
-/// Approximate a finite-box Pareto front with native dominance ranks and crowding selection.
+/// Approximate the Pareto front in a box with dominance ranks and crowding selection.
 ///
-/// Objective receives an owned point and returns a fixed vector of at least two
-/// minimized real objectives. Options configure variation, archive tolerance/cap,
-/// sampling, hard budget, and diagnostics. Optional initial rows are feasible.
-/// Progress receives copied generation records and returns a Boolean stop request.
-/// Return finite nondominated archive rows, optional populations, exact counts,
-/// status, seed, and elapsed seconds. Archive stall does not prove front completeness.
-/// Dominance tolerance and archive change use raw objective units.
-/// With vectorized=True the objective receives one 2-D array of design rows per call and
-/// returns a 2-D array with one objective row per design; complete batches then form one call.
+/// Every objective is minimized. The dominance tolerance and the archive change use raw objective
+/// units. An archive stall does not prove that the front is complete; it reports `status`
+/// "converged" and keeps `solver_status` "archive_stall".
+///
+/// Parameters:
+/// - `objective` (callable): takes a copied 1D point and returns a fixed-length vector of at least
+///   two floats. With `vectorized=True`, it takes a 2D array with one design per row and returns a
+///   2D array with one objective row per design; each complete batch then forms one call.
+/// - `bounds` (`DesignBox`): the domain.
+/// - `initial` (2D array of float or None): feasible starting rows.
+/// - `seed` (int): as for `covariance_matrix_adaptation`.
+/// - `options` (dict or None): the fields of the native `ParetoSearchOptions` (designopt-point),
+///   which documents their meanings and defaults: `population_size`, `offspring_size`,
+///   `max_iterations`, `max_evaluations`, `crossover_rate`, `mutation_rate`, `mutation_scale`,
+///   `max_stall_iterations`, `front_tolerance`, `archive_size_limit`, `hypervolume_target`, and
+///   `hypervolume_options`, plus the shared keys `history`, `sampling`, `invalid_objective`,
+///   `retain_populations`, and `evaluation_budget` of the `population` mapping of
+///   `optimize_population`.
+///   - `hypervolume_target`: None, or `{"reference_point": one finite value per objective,
+///     "target": a positive finite float}`.
+///   - `hypervolume_options`: `remove_dominated_rows`, `remove_contained_section_rows`, and
+///     `dimension_sweep` (bool; default False), and `workers` (int, at least 1; default 1).
+/// - `progress` (callable or None): receives a copied generation record; True stops the run.
+/// - `vectorized` (bool): see `objective`. Default False.
+///
+/// Returns: a dictionary with `pareto_designs` and `pareto_objectives` (the finite nondominated
+/// archive), `objective_count`, `status`, `solver_status`, `final_hypervolume`,
+/// `hypervolume_target`, `success`, `qualification_available`, `feasible`, `counts`, the optional
+/// populations, the seed, and `elapsed_seconds`.
+///
+/// Raises:
+/// - `ValueError`: invalid inputs or an unknown option key.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyfunction(name = "pareto_search", signature = (objective, bounds, *, initial=None, seed=0, options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -624,11 +682,12 @@ fn py_pareto_search<'py>(
     Ok(item)
 }
 
-/// Mark finite objective rows not significantly dominated by another row, minimizing every column.
+/// Return a mask of the rows that no other row dominates by more than `tolerance`; every column is
+/// minimized.
 ///
-/// Objectives is a finite sample-major matrix. Tolerance is finite and
-/// nonnegative in raw objective units. Return one Boolean label per row.
-/// Duplicate rows can both remain nondominated. This checks only supplied rows.
+/// `objectives` is a finite 2D array with one row per design; `tolerance` (float, finite, at least
+/// 0; default 0) is in raw objective units. Returns one bool per row. Duplicate rows can both stay
+/// nondominated. The test covers only the supplied rows.
 #[pyfunction(name = "nondominated_mask", signature = (objectives, tolerance=0.0))]
 fn py_nondominated_mask<'py>(
     py: Python<'py>,
@@ -640,7 +699,7 @@ fn py_nondominated_mask<'py>(
         .into_pyarray(py))
 }
 
-/// Register complete native scalar and vector population workflows.
+/// Register the covariance adaptation, direct sampling, and Pareto functions.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_covariance_matrix_adaptation, module)?)?;
     module.add_function(wrap_pyfunction!(py_brute_force_sampling, module)?)?;

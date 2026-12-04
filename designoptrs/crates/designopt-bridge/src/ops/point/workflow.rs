@@ -1,25 +1,4 @@
-//! The native `solve` workflow and the mapped quantity workflows of the point family.
-//!
-//! Behavior: `solve` selects one native scalar solver by its name (choice-name rule of
-//! `designopt_core::choice_names`), reads its options record,
-//! adds the workflow policies (logs, best-feasible selection, refinement, feasible-start recovery,
-//! the returned-design tolerance, and the constraint back-off), and returns the native
-//! `SolveResult` envelope. The mapped workflows optimize quantities of a host bottom-up mapping or
-//! the deficit score of an evaluator with the same solver selection.
-//!
-//! Options record of a solver (one rule for every name): the record mirrors the payload of the
-//! native `PointSolver` variant. `sqp`, `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, and
-//! `nelder-mead` take their native options record directly. A `common` record of the first four
-//! starts from the common defaults of that method, as in `optimize_constrained`. The seeded and
-//! policy-carrying variants take a record of the wrapper fields: `{options, feasibility, seed}` for
-//! `differential-evolution`, `particle-swarm`, `genetic-algorithm`, and
-//! `covariance-matrix-adaptation`; `{options, direct, feasibility, points, seed}` for `sampling`;
-//! `{options, seed}` for `bayesian`; and `{options, evaluation}` for the six gradient-method names.
-//! Each inner `options` record is the record of the matching standalone operation.
-//!
-//! Theory: the native workflow keeps the result records and the feasibility verdicts of each solver
-//! and copies their shared fields into one envelope. The bridge copies that envelope and keeps the
-//! native record in `details`, so no evidence is lost and no verdict is recomputed.
+//! The `solve` workflow and the mapped quantity workflows of the point family.
 
 use super::constrained::method_common;
 use super::support::*;
@@ -224,12 +203,23 @@ const SOLVER_NAMES: &[&str] = &[
     "trust-region",
 ];
 
-/// Read the native solver of one exact `solve` name with its options record.
+/// Read the native solver of one `solve` name with its options record.
 ///
-/// Inputs: the solver name (the names of `PointSolver::as_str`), the optional options record (see the
-/// module documentation for its layout), and the callback owner of the call (merit policies hold host
-/// callbacks). Output: the `PointSolver` variant. Errors: an unknown name (`solver must be one of ...; got '<name>'`),
-/// an unknown key, and a wrong kind. Native validation runs in `solve`, before any callback.
+/// Inputs: the solver name (the names of `PointSolver::as_str`, under the choice-name rule), the
+/// optional options record, and the callback owner of the call (merit policies hold host
+/// callbacks). Output: the `PointSolver` variant. Errors: an unknown name (`solver must be one of
+/// ...; got '<name>'`), an unknown key, and a wrong kind. Native validation runs in `solve`, before
+/// any callback.
+///
+/// The options record mirrors the payload of the `PointSolver` variant, with one rule for every
+/// name. `sqp`, `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, and `nelder-mead` take their
+/// native options record directly. A `common` record of the first four starts from the common
+/// defaults of that method, as in `optimize_constrained`. The seeded and policy-carrying variants
+/// take a record of wrapper fields: `{options, feasibility, seed}` for `differential-evolution`,
+/// `particle-swarm`, `genetic-algorithm`, and `covariance-matrix-adaptation`; `{options, direct,
+/// feasibility, points, seed}` for `sampling`; `{options, seed}` for `bayesian`; and
+/// `{options, evaluation}` for the six gradient-method names. Each inner `options` record is the
+/// record of the matching standalone operation.
 pub(super) fn point_solver(
     name: &str,
     options: Option<&Value>,
@@ -404,7 +394,7 @@ fn budget(args: &Args) -> BridgeResult<EvaluationBudget> {
     })
 }
 
-/// Read the workflow policies of `solve` with the DesignOptPy defaults.
+/// Read the workflow policies of `solve`. An omitted key keeps its default.
 fn workflow_options(args: &Args, callbacks: &Rc<Callbacks>) -> BridgeResult<WorkflowOptions> {
     let refinement = args
         .optional("refinement")
@@ -438,6 +428,12 @@ fn workflow_options(args: &Args, callbacks: &Rc<Callbacks>) -> BridgeResult<Work
 }
 
 /// Run `solve` on a host objective, bounds, start rows, and optional host constraints.
+///
+/// The selected solver runs with the workflow policies: logs, best-feasible selection, refinement,
+/// feasible-start recovery, the returned-design tolerance, and the constraint back-off. The native
+/// workflow keeps the result record and the feasibility verdict of each solver and copies their
+/// shared fields into one `SolveResult` envelope. The bridge copies that envelope and keeps the
+/// native record in `details`, so no evidence is lost and no verdict is recomputed.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let callbacks = Rc::new(Callbacks::new(context));
     let solver = selected_solver(args, &callbacks)?;

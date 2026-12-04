@@ -1,4 +1,4 @@
-//! Complete physical learning channels retain missingness and typed metadata independently of selected numerical responses.
+//! Complete physical learning channels keep missingness and typed metadata apart from the selected responses.
 
 use designopt_core::{DesignBox, MappingResponse, Result};
 use designopt_surrogate::*;

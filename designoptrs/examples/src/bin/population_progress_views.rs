@@ -29,13 +29,12 @@
 //! builds its next population. The views replay the saved records, converted by
 //! `designopt_examples::population_stages` and `designopt_examples::progress_views`; only the contour
 //! backgrounds evaluate the objective again, outside the solver counts. The Himmelblau function has
-//! four minima, so the searches can end in different minima. Native seeds do not reproduce the NumPy
-//! draws of DesignOptPy, so the populations differ from the DesignOptPy lesson.
+//! four minima, so the searches can end in different minima. Change `--seed` to see other populations.
 //!
 //! Options (checked before the run folder opens): `--max-iterations N` (a positive integer, default 12)
 //! and `--seed N` (a nonnegative integer, default 5). `--help` lists the options. The lesson returns an
-//! error when a search does not record exactly `max_iterations` iterations. "Feasible" in this lesson refers to the bounds of
-//! the optimization problems only.
+//! error when a search does not record exactly `max_iterations` iterations. "Feasible" in this lesson
+//! refers to the bounds of the optimization problems only.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -88,8 +87,8 @@ fn sphere(x: ArrayView1<'_, f64>) -> Result<f64> {
         .sum())
 }
 
-/// Print the status, iterations, best design, objective, and nearest reference of one search, the line
-/// of the DesignOptPy lesson (four significant digits; the distance with three).
+/// Print the status, iterations, best design, objective, and nearest reference of one search (four
+/// significant digits; the distance with three).
 ///
 /// Inputs: the run output, the display name, the result, and the known minima, one per entry.
 /// Errors: `InvalidInput` when the result holds no design.

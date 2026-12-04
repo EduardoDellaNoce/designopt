@@ -1,5 +1,4 @@
-//! Behavior tests of the Pareto lesson: the archive lies on the constrained front, the hypervolume targets stop or
-//! do not stop the search as documented, and the front check matches the DesignOptPy reference vectors.
+//! Behavior tests of the Pareto lesson: the archive front, the hypervolume targets, and the front check.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -40,12 +39,6 @@ fn assert_close(actual: Option<f64>, expected: Option<f64>, what: &str) {
 }
 
 /// A short seeded search returns a nonempty feasible archive near the analytical front.
-///
-/// Fixture: seed 1, 20 generations, the default population of 40. Expected: a nonempty archive and a useful
-/// completion; every archive design has `x1 >= 0.25 - 1e-6`; the archive hypervolume is at most the exact value
-/// `1251/1536` (plus `1e-12`); the largest front residual is below `0.05`.
-///
-/// Regression: infeasible rows in the archive, or a hypervolume above the analytical maximum.
 #[test]
 fn pareto_demo_archive_lies_on_the_constrained_front() {
     let demo = pareto_search_demo(
@@ -64,6 +57,7 @@ fn pareto_demo_archive_lies_on_the_constrained_front() {
             .iter()
             .all(|&x1| x1 >= 0.25 - 1e-6)
     );
+    // The archive hypervolume cannot exceed the exact value `1251/1536` of the analytical front.
     let hypervolume = demo.front.archive_hypervolume.unwrap();
     assert!(
         hypervolume <= EXACT_FRONT_HYPERVOLUME + 1e-12,
@@ -74,12 +68,6 @@ fn pareto_demo_archive_lies_on_the_constrained_front() {
 }
 
 /// A reachable hypervolume target stops the search as a success; an unreachable one does not.
-///
-/// Fixture: seed 1; target 0.8 with 30 generations, and target 0.82 with 5 generations. Expected: the first run
-/// ends with `objective_threshold`, success, and a final hypervolume of at least 0.8; the second ends with
-/// `max_iterations` and no success.
-///
-/// Regression: an unreachable target reported as reached, or a reached target that does not stop the search.
 #[test]
 fn pareto_demo_hypervolume_targets() {
     let reachable = pareto_search_demo(
@@ -111,14 +99,7 @@ fn pareto_demo_hypervolume_targets() {
     assert!(!unreachable.solver_success);
 }
 
-/// The front check reproduces the DesignOptPy values for three archives.
-///
-/// Fixture: `G105-front-checks.json`: one design off the front, four designs on the front, and an empty archive
-/// (`[]`, read as a `(0, 2)` array), with the constants of the lesson. Tolerance: relative `1e-12`; unavailable
-/// values exactly.
-///
-/// Regression: a front residual or hypervolume of another formula, or a value instead of `None` for an empty
-/// archive.
+/// The front check reproduces the DesignOptPy values, with `None` for an empty archive.
 #[test]
 fn front_checks_match_reference_vectors() {
     let vectors = reference_vector("G105-front-checks.json");

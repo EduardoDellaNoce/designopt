@@ -50,8 +50,7 @@ fn assert_relative(actual: ArrayView1<'_, f64>, expected: &Array1<f64>, relative
     }
 }
 
-/// The nearest-neighbor model of the fixture: the prediction at `x` is the training value of the nearest
-/// training design (the first on a tie), and the latent and response deviation is the distance to it.
+/// The nearest-neighbor model: the value of the nearest training design, with the distance to it as deviation.
 struct NearestNeighbor {
     points: Array2<f64>,
     values: Array1<f64>,
@@ -100,8 +99,7 @@ fn return_start(problem: &mut AcquisitionProblem<'_>) -> Result<AcquisitionOptim
     ))
 }
 
-/// Return a sampler that gives the fixture trial starts: `[0.1, 0.3, 0.95]`, then `[0.2, 0.7, 0.85]`,
-/// then `[0.4, 0.6, 0.05]` for any later call.
+/// Return a sampler that gives the fixed trial starts of the fixture, one row set per call.
 fn fixture_sampler()
 -> impl FnMut(&DesignBox, usize, &mut dyn RngCore, SamplingPhase) -> Result<Array2<f64>> {
     let calls = Cell::new(0);
@@ -119,8 +117,7 @@ fn objective_value(x: ArrayView1<'_, f64>) -> f64 {
     (x[0] - 0.5).powi(2)
 }
 
-/// Options of the deterministic fixture: two supplied initial rows, three trial starts, one evaluated
-/// candidate per iteration.
+/// Options of the deterministic fixture: two initial rows, three trial starts, and one candidate per iteration.
 fn fixture_options() -> BayesianOptions {
     BayesianOptions {
         initial_evaluations: 2,
@@ -131,21 +128,7 @@ fn fixture_options() -> BayesianOptions {
     }
 }
 
-/// Modeled feasibility first seeks feasibility, then weights the expected improvement by the probability of
-/// feasibility, and reproduces the DesignOptPy reference loop.
-///
-/// Fixture (`G346-feasibility-weighted-loop.json`): minimize `(x - 0.5)^2` on `[0, 1]` subject to
-/// `0.04 - (x - 0.5)^2 <= 0` with tolerance 0, the initial designs `[0.45]` and `[0.55]` (both infeasible),
-/// the nearest-neighbor model, the trial starts of the vector, and an acquisition optimizer that returns its
-/// start. Iteration 1 has kind `Feasibility` with `predicted_feasibility == predicted_improvement` and
-/// evaluates `[0.95]`; iteration 2 has kind `FeasibilityWeighted` with exploration `0.1` and evaluates `[0.2]`.
-/// Tolerances: scores, probabilities, and objectives relative `1e-12`; kinds, points, counts, and the status
-/// exact. The acquisition search makes no constraint query, so the constraint rows are the two initial rows
-/// plus one per evaluated design. Each record keeps the feasibility model of its search, and its probability
-/// at the candidates equals the stored `predicted_feasibility` bitwise.
-///
-/// Regression: the probability is missing, multiplies an expected improvement without a feasible incumbent,
-/// the search queries the constraints, or the record keeps another feasibility model than the search used.
+/// Modeled feasibility first seeks feasibility, then weights expected improvement by it, as in the DesignOptPy reference loop.
 #[test]
 fn modeled_feasibility_seeks_feasibility_then_weights_the_acquisition() {
     let vectors = reference_vector("G346-feasibility-weighted-loop.json");
@@ -177,6 +160,7 @@ fn modeled_feasibility_seeks_feasibility_then_weights_the_acquisition() {
         model_trainer: Some(&mut trainer),
         ..BayesianCallbacks::default()
     };
+    // Both initial designs `[0.45]` and `[0.55]` are infeasible, so iteration 1 seeks feasibility only.
     let initial = rows(&case["initial_design"]);
     let result = bayesian_optimization_with_callbacks(
         &mut problem,
@@ -254,8 +238,7 @@ fn modeled_feasibility_seeks_feasibility_then_weights_the_acquisition() {
     assert_eq!(result.counts.constraints, 4);
 }
 
-/// Run the objective-only fixture with the nearest-neighbor trainer, three iterations, and the given
-/// budgets and stop callback.
+/// Run the objective-only fixture with the nearest-neighbor trainer, three iterations, and the given budgets.
 fn budget_run(
     max_model_fits: Option<usize>,
     max_acquisition_rows: Option<usize>,
@@ -292,22 +275,10 @@ fn budget_run(
     .unwrap()
 }
 
-/// The model-fit and acquisition-row budgets stop the run with their own statuses and report a denied refit
-/// truthfully.
-///
-/// Fixture: the objective of the reference loop without constraints, the nearest-neighbor trainer (each call
-/// is one model fit), the fixture starts, the start-returning optimizer, `retain_surrogates` true, and three
-/// iterations. (a) `max_model_fits = 2`: the initial fit and the refit after batch 1 use the budget, iteration
-/// 2 runs with the current model, and its refit is denied: status `MaxModelFits`, two iterations, the second
-/// record and the result without a model, the first record with its model, and `model_fits == 2`. (a') The
-/// same run with a stop callback that stops at iteration 2: status `Stopped`, and the same models. (b)
-/// `max_acquisition_rows = 4` (each candidate costs one scoring row): iteration 1 uses 3 rows, and iteration 2
-/// scores its first candidate and is denied at the second: status `MaxAcquisitionRows`, one iteration, one
-/// record, and `acquisition_rows == 4`. No run is a useful completion.
-///
-/// Regression: a budget is ignored, a status is misattributed, or a stale model is reported as current.
+/// The model-fit and acquisition-row budgets stop the run with their own statuses and report a denied refit truthfully.
 #[test]
 fn model_fit_and_acquisition_row_budgets_stop_with_their_statuses() {
+    // The initial fit and the refit after iteration 1 use the budget, so the refit after iteration 2 is denied.
     let fits = budget_run(Some(2), None, None);
     assert_eq!(fits.status, OptimizationStatus::MaxModelFits);
     assert_eq!(fits.status.as_str(), "max_model_fits");
@@ -327,6 +298,7 @@ fn model_fit_and_acquisition_row_budgets_stop_with_their_statuses() {
     assert!(stopped.history[1].surrogate.is_none());
     assert!(stopped.history[0].surrogate.is_some());
 
+    // Each candidate costs one row: iteration 1 uses 3 rows, and iteration 2 is denied at its second candidate.
     let rows = budget_run(None, Some(4), None);
     assert_eq!(rows.status, OptimizationStatus::MaxAcquisitionRows);
     assert_eq!(rows.status.as_str(), "max_acquisition_rows");
@@ -352,16 +324,7 @@ fn prediction_bits(model: &dyn SurrogateModel) -> Vec<u64> {
         .collect()
 }
 
-/// A warm-started refit starts at the fitted values of the previous fit of the same response.
-///
-/// Fixture: the objective of the reference loop without constraints, the fixture starts, the start-returning
-/// optimizer, one iteration, `retain_surrogates` true, and the built-in fit. The initial model is
-/// `GaussianProcess::fit` of the two initial rows with `BayesianOptions::fit_options`. With
-/// `warm_start_hyperparameters`, the result model predicts bitwise as `GaussianProcess::fit` of the three
-/// observations with the fitted `length_scale`, `signal_variance`, and `noise` of the initial model as start
-/// values; without it, as the default fit of the same data. The grid is `0, 0.1, ..., 1`.
-///
-/// Regression: the warm start is ignored, or it starts from another fit.
+/// A warm-started refit starts at the fitted hyperparameters of the previous fit of the same response.
 #[test]
 fn warm_started_fit_starts_at_the_previous_fitted_values() {
     let run = |warm_start_hyperparameters: bool| {
@@ -440,17 +403,7 @@ fn warm_started_fit_starts_at_the_previous_fitted_values() {
     }
 }
 
-/// Inputs that modeled feasibility, the budgets, or the warm start cannot use are input errors before any
-/// callback; an equality column that only the first evaluation reveals is an error before any model fit.
-///
-/// Fixture: the objective and inequality of the reference loop, with counting callbacks. Each case expects
-/// `InvalidInput` and no callback call: a zero `max_model_fits` or `max_acquisition_rows`; a warm start
-/// without fitted hyperparameters; modeled feasibility together with surrogate constraints; modeled
-/// feasibility without a constraint source, with a bound-only source, or with sized equality tolerances.
-/// With omitted tolerances and a callback that also returns an equality residual, the error comes after the
-/// initial evaluation (two objective calls) and before any trainer call.
-///
-/// Regression: an unused or conflicting input reaches the solver, or an equality column is fitted.
+/// Inputs that modeled feasibility, the budgets, or the warm start cannot use are input errors before any model fit.
 #[test]
 fn bayesian_feasibility_options_reject_unused_or_conflicting_inputs() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();

@@ -654,7 +654,6 @@ fn whole_trimmer_geometry_is_revalidated_and_missing_work_stays_unknown() {
 }
 
 /// A whole trimmer can delegate to the built-in search, and its output still receives the native validation.
-/// Protects the shared controls of `run_builtin` after the removal of the work ledger.
 #[test]
 fn delegation_returns_the_builtin_search_result() {
     let fixture = two_components();

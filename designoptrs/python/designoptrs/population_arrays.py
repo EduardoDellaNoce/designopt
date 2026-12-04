@@ -1,18 +1,18 @@
-"""Convert lists of population candidate dictionaries into stacked NumPy arrays.
+"""Stack lists of population candidate dictionaries into NumPy arrays.
 
-Behavior: population results, history records, and convergence callbacks describe each
-candidate with one dictionary (`FeasiblePopulationCandidate` or `FeasibleParetoCandidate`).
-`stack_population_candidates` copies such a list into one record of arrays: one row or one
-entry per candidate, in list order. It changes no native record and calls no native code.
+Population results, history records, and convergence callbacks describe each candidate with
+one dictionary (`FeasiblePopulationCandidate` or `FeasibleParetoCandidate`). This form keeps the
+evidence of one design together. Work over a whole population, such as a mask of feasible rows
+or the mean violation, needs the same field of every candidate side by side. That layout is the
+stacked form (a structure of arrays), where NumPy works on each field in one call.
 
-Theory: the dictionary form keeps the evidence of one candidate together, so a reader can
-inspect one design at a time. Work over a whole population, such as a mask of feasible rows
-or the mean violation, needs the same field of every candidate side by side. This layout is
-called the stacked form, or structure of arrays. NumPy then works on each field in one call.
-An unavailable objective has no number. The stacked form stores NaN in its place and keeps
-the Boolean mask `objective_available`, which is the reliable signal. The Boolean mask
-`objective_skipped` tells why a value is missing: True when the search did not call the
-objective, False when the objective was called and its value was rejected.
+An unavailable objective has no number. The stacked form stores NaN in its place and keeps the
+Boolean mask `objective_available`, which is the reliable signal.
+
+Examples
+--------
+>>> stacked = stack_population_candidates(result["final_population"])  # doctest: +SKIP
+>>> stacked["points"][stacked["physically_feasible"]]  # doctest: +SKIP
 """
 
 from __future__ import annotations
@@ -49,13 +49,13 @@ def _stack_rows(rows: Sequence[ArrayLike], name: str) -> FloatArray:
 
 @overload
 def stack_population_candidates(candidates: Sequence[FeasiblePopulationCandidate]) -> StackedPopulationCandidates:
-    """Stack scalar-objective candidates; see the implementation for the complete contract."""
+    """Stack scalar-objective candidates."""
     ...
 
 
 @overload
 def stack_population_candidates(candidates: Sequence[FeasibleParetoCandidate]) -> StackedParetoCandidates:
-    """Stack vector-objective candidates; see the implementation for the complete contract."""
+    """Stack vector-objective candidates."""
     ...
 
 
@@ -64,26 +64,28 @@ def stack_population_candidates(
 ) -> StackedPopulationCandidates | StackedParetoCandidates:
     """Copy a list of population candidate dictionaries into stacked arrays.
 
-    Input: a nonempty list of candidate dictionaries of one kind. Scalar candidates carry
-    `objective_value` (`FeasiblePopulationCandidate`); vector candidates carry `objectives`
-    (`FeasibleParetoCandidate`). Typical sources are `population` and `population_previous`
-    of a convergence state, and the `population`, `archive`, `initial_population`, and
-    `final_population` lists of population and Pareto results.
+    Parameters
+    ----------
+    candidates : Sequence[FeasiblePopulationCandidate] | Sequence[FeasibleParetoCandidate]
+        Nonempty list of candidates of one kind. Scalar candidates carry `objective_value`;
+        vector candidates carry `objectives`. Typical sources are `population` and
+        `population_previous` of a convergence state, and the `population`, `archive`,
+        `initial_population`, and `final_population` lists of population and Pareto results.
 
-    Output: a record with n = len(candidates) rows or entries, in list order:
-    `points` (n, d); `inequality` (n, p) and `equality` (n, q) from the residuals;
-    the Boolean vectors `domain_feasible`, `physically_feasible`, `objective_available`,
-    and `objective_skipped`; and the real vectors `raw_violation` and `violation`.
-    `objective_skipped` copies the flag of each candidate: True when the search did not call
-    the objective (`infeasible_objective="skip"`), so an unavailable objective with False
-    was evaluated and rejected.
-    Scalar candidates add `objective_values` (n,) with NaN where no objective is available.
-    Vector candidates add `objectives` (n, m) with a NaN row where no vector is available.
-    The width m is the length of the first available vector, or zero when no vector is available.
+    Returns
+    -------
+    StackedPopulationCandidates | StackedParetoCandidates
+        New arrays with n = len(candidates) rows or entries, in list order. Scalar candidates
+        give `objective_values` (n,) with NaN where no objective is available. Vector candidates
+        give `objectives` (n, m) with a NaN row where no vector is available; m is the length
+        of the first available vector, or zero when none is available. Infinite values stay
+        unchanged, so an explicit rejecting residual keeps its infinite violation.
 
-    The arrays are new copies. Infinite values stay unchanged, so an explicit rejecting residual
-    keeps its infinite violation. An empty list, mixed kinds, or candidates whose points, residual
-    families, or objective vectors differ in length raise ValueError, because no matrix can hold them.
+    Raises
+    ------
+    ValueError
+        The list is empty, mixes the two kinds, or holds points, residual groups, or objective
+        vectors of different lengths, so that no matrix can hold them.
     """
     if len(candidates) == 0:
         raise ValueError("stack_population_candidates needs at least one candidate dictionary")

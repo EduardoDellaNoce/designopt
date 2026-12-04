@@ -33,11 +33,14 @@ whole space.
 Shared data and errors. For each benchmark and run, all methods start from the same uniform
 initial designs and are measured on the same independent holdout set: uniform designs that no
 method trains on. A GP predicts outputs; the limits turn the predicted outputs into labels. An
-SVM predicts labels directly. A false positive is a bad design that a model accepts; a false
-negative is a good design that a model rejects. The error rate is the share of wrong labels on
-the holdout set. The false-positive rate divides the false positives by the bad holdout designs,
-and the false-negative rate divides the false negatives by the good ones; a rate is NaN when its
-class is absent. The standard error of an error rate ``p`` from ``N`` holdout designs is
+SVM predicts labels directly. A false positive is a bad design that a model accepts: inside a
+solution space built from the model, it would be a bad design. A false negative is a good design
+that a model rejects: it removes good designs from that space. Most errors lie near the
+requirement boundary, where a small prediction error changes the label. The error rate is the
+share of wrong labels on the holdout set. The false-positive rate divides the false positives by
+the bad holdout designs, and the false-negative rate divides the false negatives by the good
+ones. A rate is NaN when its class is absent, because an absent class is no evidence of zero
+error. The standard error of an error rate ``p`` from ``N`` independent holdout designs is
 ``sqrt(p * (1 - p) / N)``: at ``p = 0.02`` it is 0.00044 for ``N = 100000`` and 0.00014 for
 ``N = 1000000``.
 
@@ -55,17 +58,16 @@ method name) has its own random stream, derived from ``random_seed`` (see
 ``benchmark_streams.py``). Holdout draws therefore never repeat training draws, and the choice
 and order of the other benchmarks never change a benchmark's results.
 
-Fitting policies. By default, each GP fit selects, for each output, one of five kernels and four
-mean bases by deterministic five-fold cross-validation, and then fits the selected pair. Each
-two-class SVM fit searches the box constraint ``C`` and the kernel scale with 50 random trials.
+Fitting policies. By default, each GP fit selects, for each output, a kernel and a mean basis
+by deterministic cross-validation (the default candidates of
+:class:`~designoptpy.surrogate.GaussianProcessSurrogate`), and then fits the selected pair. Each
+two-class SVM fit searches the box constraint ``C`` and the kernel scale with random trials.
 ``fast_model_fitting=True`` fits one squared-exponential kernel with a constant basis (still
-fitting its length scales, signal deviation, and noise), and the SVM with ``C = 1`` and the
-kernel scale ``sqrt(d)`` without a search. The three GP methods share the GP policy, so the
-comparison shows the effect of the sampling, not of the model family. The SVM search is
-repeatable at every worker count. With one class in the initial observations, a one-class SVM
-(``nu = 0.05``, kernel scale ``sqrt(d)``) starts the training; its boundary encloses about 95
-percent of the observed class. Tradeoff: the fast policies are much faster but can be less
-accurate, and they change the designs that active learning selects.
+fitting its length scales, signal deviation, and noise), and the SVM once without a search
+(``hyperparameter_trials=None`` of :func:`~designoptpy.surrogate.train_svm_classifier`). The
+three GP methods share the GP policy, so the comparison shows the effect of the sampling, not of
+the model family. With one class in the initial observations, a one-class SVM starts the
+training (see :func:`~designoptpy.surrogate.train_svm_classifier`).
 
 The default benchmark. ``MicroActuator3D`` returns the pull-in displacement (micrometers, lower
 limit 1) and the pull-in voltage (volts, upper limit 100 V) of a micro-actuator.
@@ -73,11 +75,12 @@ limit 1) and the pull-in voltage (volts, upper limit 100 V) of a micro-actuator.
 ``log10(100) = 2``. ``log10`` is strictly increasing, so both benchmarks have the same good and
 bad designs and the same boundary; the change of scale (a monotonic output transformation)
 changes only what the GP fits. The SVM trains on labels only, so the scale does not change it.
-A check with 1,000,000 uniform designs from ``numpy.random.default_rng(13)`` gave voltages
-from 0.068 V to 2660 V (median 40.05 V; above 100 V in 17.4 percent and above 1000 V in 0.09
-percent), ``log10`` values from -1.17 to 3.42, 56.4 percent good designs, and identical labels
-for both benchmarks. A benchmark with the regime ``all-good-shape-only`` has no bad design, so
-the study trains no method on it and records the status ``shape-only``.
+The voltage spans several decades: 1,000,000 uniform designs from
+``numpy.random.default_rng(13)`` gave voltages from 0.068 V to 2660 V (median 40.05 V; above
+100 V in 17.4 percent and above 1000 V in 0.09 percent), ``log10`` values from -1.17 to 3.42,
+56.4 percent good designs, and identical labels for both benchmarks. A benchmark with the regime
+``all-good-shape-only`` has no bad design, so the study trains no method on it and records the
+status ``shape-only``.
 
 Limits. One run measures one training path; a ranking of the methods needs several runs
 (``number_runs``). The budget is the same for every selected benchmark, and a benchmark with
@@ -100,11 +103,10 @@ The trainers write progress records through their module loggers (``designoptpy.
 Direct execution shows them with ``logging.basicConfig(level=logging.INFO)``;
 ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` silences them.
 
-The defaults are the full study configuration: ``MicroActuator3D-Log10Voltage``, 10 shared
-initial designs, at most 42 new designs per method, 100,000 holdout designs, and the thorough
-fitting policies. The default run is long (see ``examples/README.md``, "Relative run times").
-:data:`FAST_FIRST_RUN` holds a reduced configuration (Booth, 6 initial designs, at most 12 new
-designs, 10,000 holdout designs, the fast fitting policies, no snapshot figures).
+The defaults of :class:`SurrogateStudyOptions` are the full study configuration on
+``MicroActuator3D-Log10Voltage`` with the thorough fitting policies. The default run is long
+(see ``examples/README.md``, "Relative run times"). :data:`FAST_FIRST_RUN` holds a reduced
+configuration on Booth with the fast fitting policies.
 ``python benchmarking_surrogate.py --fast-first-run`` runs it. The interactive path::
 
     import matplotlib.pyplot as plt
@@ -252,24 +254,13 @@ _METHOD_ARRAYS: Final[tuple[str, ...]] = (
 
 
 def _check_cadence(name: str, value: int | float | None) -> None:
-    """Check one top-down cadence with the rule of the top-down trainers.
-
-    Parameters
-    ----------
-    name : str
-        Option name for the message.
-    value : int, float, or None
-        A positive whole number, ``math.inf``, or None.
-
-    Returns
-    -------
-    None
-        No return value.
+    """Check that a top-down cadence is a positive whole number, ``math.inf``, or None.
 
     Raises
     ------
     ValueError
-        If ``value`` is a Boolean, NaN, not positive, or a finite number that is not whole.
+        If ``value`` is a Boolean, not a number, NaN, not positive, or a finite number that is
+        not whole. The message names the option ``name``.
     """
     if value is not None and (
         isinstance(value, bool)
@@ -282,26 +273,17 @@ def _check_cadence(name: str, value: int | float | None) -> None:
 
 
 def _keys_of(benchmark_keys: tuple[str, ...] | None) -> tuple[str, ...]:
-    """Return the benchmark keys that a selection names.
-
-    Parameters
-    ----------
-    benchmark_keys : tuple of str or None
-        Selected keys, or None for every registry key.
-
-    Returns
-    -------
-    tuple of str
-        The given keys in their order, or every registry key in sorted order.
-    """
+    """Return the selected keys in their order, or every registry key, sorted, for None."""
     return tuple(sorted(BENCHMARK_REGISTRY)) if benchmark_keys is None else benchmark_keys
 
 
 @dataclass(frozen=True, slots=True)
 class SurrogateStudyOptions:
-    """Store the settings of the surrogate study.
+    """Settings of :func:`run_surrogate_sweep`.
 
     The defaults are the full study configuration. :data:`FAST_FIRST_RUN` holds a reduced one.
+    The record checks every field when it is created, so an invalid request fails before any
+    work.
 
     Attributes
     ----------
@@ -315,9 +297,9 @@ class SurrogateStudyOptions:
     number_initial_samples : int, default=10
         Positive number of uniform initial observations that every method shares.
     additional_sample_budget : int, default=42
-        Positive bound of the new reference evaluations of each method. 42 is the count of the
-        original top-down schedule on the micro-actuator: 15 iterations with 2 limit designs
-        and 3 exploration rounds with 4 more designs.
+        Positive bound of the new reference evaluations of each method. The default is the
+        count of the reference top-down schedule on the micro-actuator: 15 rounds with 2 limit
+        designs and 3 exploration rounds with 4 more designs.
     checkpoint_stride : int, default=1
         Positive number of new observations between two checkpoints.
     max_iterations : int or None, default=None
@@ -327,8 +309,8 @@ class SurrogateStudyOptions:
     number_holdout_samples : int, default=100000
         Positive number of uniform holdout designs.
     fast_model_fitting : bool, default=False
-        Use the fast fitting policies (module docstring). Tradeoff: faster, can be less
-        accurate, and changes the selected designs.
+        Use the fast fitting policies (see "Fitting policies" in the module docstring).
+        Tradeoff: faster, can be less accurate, and changes the selected designs.
     svm_search_workers : int, default=1
         Positive number of threads of the thorough SVM search. Every worker count gives the same
         SVM. Threads help from about 200 training rows and gave no gain for 40 rows; the default
@@ -364,6 +346,20 @@ class SurrogateStudyOptions:
         ``jpeg``, ``tif``, or ``tiff`` (choice-name rule of :mod:`designoptpy.core.choices`).
     keep_trainer_results : bool, default=False
         Keep each trainer's full result in the method record (a diagnostic; large).
+
+    Raises
+    ------
+    TypeError
+        If ``benchmark_keys`` is not None or a sequence of str, a count is not an integer, or a
+        Boolean field is not a Boolean.
+    KeyError
+        If a selected key is not a registry key. The message names the key.
+    ValueError
+        If ``benchmark_keys`` or ``methods`` is empty or repeats an entry, a method is unknown,
+        a count is below its minimum, a cadence is not a positive whole number, ``math.inf``,
+        or None, ``random_seed`` is at least ``2**32``, ``output_index`` is not an output of
+        every selected benchmark (the message names the benchmark), or a figure format is
+        unsupported.
     """
 
     benchmark_keys: tuple[str, ...] | None = DEFAULT_BENCHMARK_KEYS
@@ -389,29 +385,7 @@ class SurrogateStudyOptions:
     keep_trainer_results: bool = False
 
     def __post_init__(self) -> None:
-        """Check every field before any work and store the sequences as tuples.
-
-        No explicit inputs. The method reads the fields of the new record.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        TypeError
-            If ``benchmark_keys`` is not None or a sequence of str, a count is not an integer,
-            or a Boolean field is not a Boolean.
-        KeyError
-            If a selected key is not a registry key. The message names the key.
-        ValueError
-            If ``benchmark_keys`` or ``methods`` is empty or repeats an entry, a method is
-            unknown, a count is below its minimum, a cadence breaks the top-down rule,
-            ``random_seed`` is at least ``2**32``, ``output_index`` is not an output of every
-            selected benchmark (the message names the benchmark), or a figure format is
-            unsupported.
-        """
+        """Check every field and store the sequences as tuples; the class lists the errors."""
         # The annotations do not bind a caller, so check the kinds at run time.
         candidate: object = self.benchmark_keys
         if candidate is not None:
@@ -507,7 +481,7 @@ FAST_FIRST_RUN: Final[SurrogateStudyOptions] = SurrogateStudyOptions(
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class HoldoutErrors(ImmutableArrayRecord):
-    """Holdout errors of one model: the error rate, both error masks, and the conditional rates.
+    """Holdout errors of one model (terms defined in the module docstring).
 
     Attributes
     ----------
@@ -544,8 +518,7 @@ def holdout_classification_errors(
 
     A Gaussian process (``"gaussian-process"``) predicts the outputs, and the limits turn the
     predicted means into labels: a design is accepted when every predicted output lies within
-    its inclusive limits. An SVM (``"svm"``) predicts the labels directly. The function compares
-    the predicted labels with the holdout labels.
+    its inclusive limits. An SVM (``"svm"``) predicts the labels directly.
 
     Parameters
     ----------
@@ -570,20 +543,9 @@ def holdout_classification_errors(
     Raises
     ------
     ValueError
-        If ``model_type`` is unknown (before any prediction), ``holdout_labels`` is not one
-        Boolean per holdout row, or the prediction has another row count. A non-finite GP mean
-        raises from ``Prediction``.
-
-    Notes
-    -----
-    A false positive is an unacceptable design that the model accepts: inside a solution space
-    built from the model, it would be a bad design. A false negative is an acceptable design
-    that the model rejects: it removes good designs from that space. Most errors lie near the
-    requirement boundary, where a small prediction error changes the label. The rates are
-    conditional on the true class: the false-positive rate divides by the bad holdout designs,
-    the false-negative rate by the good ones. A rate is NaN when its class is absent, because an
-    absent class is no evidence of zero error. The error rate ``p`` of ``n`` independent holdout
-    designs has the standard error ``sqrt(p * (1 - p) / n)``.
+        If ``model_type`` is unknown (before any prediction), ``holdout_samples`` is not a
+        matrix, ``holdout_labels`` is not one Boolean per holdout row, or the prediction has
+        another row count. A non-finite GP mean raises from ``Prediction``.
     """
     model_type = parse_choice(model_type, ("gaussian-process", "svm"), name="model_type")
     samples = as_float_array(holdout_samples, name="holdout_samples")
@@ -655,8 +617,15 @@ class SurrogateMethodRecord(ImmutableArrayRecord):
         Conditional rates; NaN without a bad (false-positive) or good (false-negative) holdout
         design.
     training_policies : mapping
-        Effective training settings that the options can change (see
-        :func:`run_surrogate_sweep`, Notes).
+        Effective training settings that the options can change. The three GP methods hold
+        ``"gaussian_process"`` (``"cross-validated-selection"`` or
+        ``"fixed-squared-exponential"``) and, except ``random``, ``"iterations"`` (the
+        resolved trainer rounds). ``bayesian`` adds ``"batch_size"`` and
+        ``"acquisition_max_iterations"``. ``top-down`` adds ``"batch_trial_size"``,
+        ``"acquisition_max_iterations"``, ``"individual_limit_cadence"``, and
+        ``"pure_exploration_cadence"``. ``svm`` holds ``"hyperparameter_trials"`` (50, or None
+        with fast fitting), ``"search_workers"`` (the workers that ran: 1 with fast fitting),
+        ``"candidate_count"``, and ``"iterations"``.
     trainer_result : trainer result or None, default=None
         Full trainer result when ``keep_trainer_results`` is True (opaque); None otherwise and
         for ``random``.
@@ -688,13 +657,6 @@ class SurrogateMethodRecord(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Check that the per-model arrays agree and store read-only copies.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
 
         Raises
         ------
@@ -766,7 +728,7 @@ class SurrogateBenchmarkRecord(ImmutableArrayRecord):
     run : int
         One-based run number.
     status : {"complete", "partial", "shape-only"}
-        Record status.
+        Record status; :data:`BenchmarkRecordStatus` defines each value.
     initialization_stream, holdout_stream : RngStreamIdentity
         Random streams of the initial designs and of the holdout designs.
     initialization_evaluations : int
@@ -781,13 +743,6 @@ class SurrogateBenchmarkRecord(ImmutableArrayRecord):
         Holdout labels from every output requirement.
     methods : tuple of SurrogateMethodRecord
         One record per trained method, in option order; empty for ``shape-only``.
-
-    Notes
-    -----
-    The properties :attr:`holdout_good_count`, :attr:`holdout_bad_count`,
-    :attr:`false_positive_rate_available`, and :attr:`false_negative_rate_available` describe
-    the class support of the holdout set. Rate availability is the same for every method of a
-    record, so the record derives it once.
     """
 
     benchmark: BenchmarkDefinition = field(metadata={"immutable": "opaque"})
@@ -805,13 +760,6 @@ class SurrogateBenchmarkRecord(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Check the holdout shapes and the method masks, and store read-only copies.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
 
         Raises
         ------
@@ -844,50 +792,29 @@ class SurrogateBenchmarkRecord(ImmutableArrayRecord):
 
     @property
     def holdout_good_count(self) -> int | None:
-        """Return the good holdout designs, or None for a ``shape-only`` record.
-
-        Returns
-        -------
-        int or None
-            Count of True holdout labels; None when the record has no classification.
-        """
+        """Count of good holdout designs, or None for a ``shape-only`` record."""
         if self.status == "shape-only":
             return None
         return int(np.count_nonzero(self.holdout_labels))
 
     @property
     def holdout_bad_count(self) -> int | None:
-        """Return the bad holdout designs, or None for a ``shape-only`` record.
-
-        Returns
-        -------
-        int or None
-            Count of False holdout labels; None when the record has no classification.
-        """
+        """Count of bad holdout designs, or None for a ``shape-only`` record."""
         if self.status == "shape-only":
             return None
         return int(self.holdout_labels.size - np.count_nonzero(self.holdout_labels))
 
     @property
     def false_positive_rate_available(self) -> bool:
-        """Return whether the false-positive rates are numbers.
+        """Whether the false-positive rates are numbers: True when a bad holdout design exists.
 
-        Returns
-        -------
-        bool
-            True when the holdout set has a bad design; False otherwise and for ``shape-only``.
+        The holdout set is shared, so the answer is the same for every method of the record.
         """
         return bool(self.holdout_bad_count)
 
     @property
     def false_negative_rate_available(self) -> bool:
-        """Return whether the false-negative rates are numbers.
-
-        Returns
-        -------
-        bool
-            True when the holdout set has a good design; False otherwise and for ``shape-only``.
-        """
+        """Whether the false-negative rates are numbers: True when a good holdout design exists."""
         return bool(self.holdout_good_count)
 
 
@@ -920,26 +847,10 @@ class SurrogateStudyResult(ImmutableArrayRecord):
 
 
 def _study_gaussian_process(fast_model_fitting: bool) -> GaussianProcessSurrogate:
-    """Return a new unfitted GP of this study under the selected fitting policy.
+    """Return a new unfitted GP under the selected fitting policy (see the module docstring).
 
-    Parameters
-    ----------
-    fast_model_fitting : bool
-        False returns a default ``GaussianProcessSurrogate``, which selects its kernel and
-        basis by cross-validation. True returns one fixed family without selection.
-
-    Returns
-    -------
-    GaussianProcessSurrogate
-        Unfitted model. With ``fast_model_fitting=True`` it has a squared-exponential kernel
-        and a constant basis. Both policies fit the continuous settings by marginal
-        likelihood.
-
-    Notes
-    -----
-    The module docstring describes the cost and quality tradeoff of the two policies. Both
-    fits are deterministic for the same rows: the selection uses modulo folds, and the
-    likelihood starts use a fixed seed.
+    Both policies are deterministic for the same rows: the selection uses modulo folds, and
+    the likelihood starts use a fixed seed.
     """
     if not fast_model_fitting:
         return GaussianProcessSurrogate()
@@ -960,30 +871,11 @@ def _train_study_svm(
     hyperparameter_trials: int | None,
     search_workers: int,
 ) -> ClassificationModel:
-    """Fit one SVM of the study; the classifier trainer of ``train_svm_active``.
+    """Fit one SVM with ``train_svm_classifier``; the classifier trainer of ``train_svm_active``.
 
-    Parameters
-    ----------
-    design_samples : ndarray of shape (n, d)
-        Finite training designs.
-    labels : ndarray of bool, shape (n,)
-        Training labels; one class gives a one-class SVM.
-    two_class_options, one_class_options : mapping or None
-        Estimator options that ``train_svm_active`` passes on.
-    hyperparameter_trials : int or None
-        Random trials of the search (50), or None for ``C = 1`` and kernel scale ``sqrt(d)``.
-    search_workers : int
-        Positive number of search threads.
-
-    Returns
-    -------
-    ClassificationModel
-        The fitted ``SklearnSvmClassifier``.
-
-    Notes
-    -----
-    A module-level function bound with ``functools.partial`` pickles, so the trainer and the
-    models it makes can travel to another process.
+    ``hyperparameter_trials=None`` fits once without a search. A module-level function bound
+    with ``functools.partial`` pickles, so the trainer and the models it makes can travel to
+    another process.
     """
     return train_svm_classifier(
         design_samples,
@@ -996,19 +888,7 @@ def _train_study_svm(
 
 
 def _evaluate(entry: BenchmarkDefinition, designs: FloatArray) -> FloatArray:
-    """Evaluate a benchmark and return its outputs as a float matrix.
-
-    Parameters
-    ----------
-    entry : BenchmarkDefinition
-        Benchmark to evaluate.
-    designs : ndarray of shape (n, d)
-        Designs, one per row.
-
-    Returns
-    -------
-    ndarray of shape (n, m)
-        One column per output.
+    """Evaluate a benchmark and return its outputs as an ``(n, m)`` float matrix.
 
     Raises
     ------
@@ -1031,11 +911,6 @@ class _RecordingReference:
     The trainers call it as their bottom-up mapping: it receives a design matrix and returns
     the bare performance matrix, which the trainers accept.
 
-    Parameters
-    ----------
-    entry : BenchmarkDefinition
-        Benchmark to evaluate.
-
     Attributes
     ----------
     designs, measures : list of ndarray
@@ -1043,35 +918,13 @@ class _RecordingReference:
     """
 
     def __init__(self, entry: BenchmarkDefinition) -> None:
-        """Start with empty training lists.
-
-        Parameters
-        ----------
-        entry : BenchmarkDefinition
-            Benchmark to evaluate.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Start with empty lists for the benchmark ``entry``."""
         self._entry = entry
         self.designs: list[FloatArray] = []
         self.measures: list[FloatArray] = []
 
     def __call__(self, designs: FloatArray, /) -> FloatArray:
-        """Evaluate designs, keep them and their outputs, and return the outputs.
-
-        Parameters
-        ----------
-        designs : ndarray of shape (n, d)
-            New designs.
-
-        Returns
-        -------
-        ndarray of shape (n, m)
-            Reference outputs.
-        """
+        """Evaluate new designs, keep copies of them and their outputs, and return the outputs."""
         rows = as_float_array(designs, name="designs").reshape(
             -1, self._entry.design_space_lower_bound.size
         )
@@ -1088,33 +941,16 @@ def _update_snapshots(
 ) -> tuple[list[SurrogateModel | ClassificationModel], IntArray]:
     """Return the initial model and the model after each update, with their training counts.
 
-    Parameters
-    ----------
-    rounds : sequence of (int, model or None)
-        For each trainer round, the number of evaluated designs and the model before the update.
-    final_model : model or None
-        Final model of the trainer.
-    number_initial : int
-        Initial training designs.
-
-    Returns
-    -------
-    snapshots : list of models
-        The models before each update (rounds with evaluated designs) and the final model.
-    counts : ndarray of int64
-        ``number_initial + [0, cumsum(rows of each update)]``, one per snapshot.
+    ``rounds`` holds, for each trainer round, the number of evaluated designs and the model
+    before the update. The model before update ``k`` is the model after update ``k - 1``, so
+    the pre-update models plus ``final_model`` give every snapshot. A round without a novel
+    design evaluates nothing and holds no model; it is skipped.
 
     Raises
     ------
     RuntimeError
         If an update round holds no model copy or the trainer returned no final model. The
         full-model snapshot policy guarantees both, so a missing copy is a defect, not data.
-
-    Notes
-    -----
-    The model before update ``k`` is the model after update ``k - 1``. The pre-update models of
-    every update plus the final model therefore give the initial model and the model after each
-    update. A round without a novel design evaluates nothing and holds no model; it is skipped.
     """
     updates = [(rows, model) for rows, model in rounds if rows > 0]
     if any(model is None for _, model in updates) or final_model is None:
@@ -1126,20 +962,9 @@ def _update_snapshots(
 
 
 def _retained_snapshots(counts: IntArray, checkpoints: IntArray) -> IntArray:
-    """Return the snapshot indices that the checkpoints retain.
+    """Return the unique snapshot indices, in count order, that the checkpoints retain.
 
-    Parameters
-    ----------
-    counts : ndarray of int64
-        Strictly increasing training counts of the snapshots.
-    checkpoints : ndarray of int64
-        Requested checkpoint counts.
-
-    Returns
-    -------
-    ndarray of int64
-        For each checkpoint, the first index with ``counts >= checkpoint``, or the last index
-        when no count reaches it; unique and in count order.
+    Each checkpoint retains the first snapshot whose count reaches it, or the last snapshot.
     """
     indices = np.minimum(np.searchsorted(counts, checkpoints, side="left"), counts.size - 1)
     return np.unique(indices).astype(np.int64)
@@ -1147,24 +972,9 @@ def _retained_snapshots(counts: IntArray, checkpoints: IntArray) -> IntArray:
 
 @dataclass(frozen=True, slots=True)
 class _TrainedMethod:
-    """Hold the outcome of one training call before the holdout measurement.
+    """Outcome of one training call before the holdout measurement.
 
-    Attributes
-    ----------
-    models : tuple of models
-        Retained models in count order.
-    sample_counts : ndarray of int64
-        Training counts of the retained models.
-    stop_reason : LearningStopReason
-        Rule that stopped the training.
-    design_samples, measures : ndarray
-        Every training row in observation order.
-    training_seconds : float
-        Training time, including the initial fit.
-    training_policies : mapping
-        Effective training settings.
-    trainer_result : trainer result or None
-        Full trainer result when kept.
+    The fields have the meaning of the same fields of :class:`SurrogateMethodRecord`.
     """
 
     models: tuple[SurrogateModel | ClassificationModel, ...]
@@ -1190,25 +1000,8 @@ def _train_method(
 ) -> _TrainedMethod:
     """Train one method from the shared initial observations and keep its checkpoint models.
 
-    Parameters
-    ----------
-    method : SurrogateMethodName
-        Method to train.
-    entry : BenchmarkDefinition
-        Benchmark of the unit.
-    initial, initial_measures : ndarray
-        Shared initial designs ``(n0, d)`` and their outputs ``(n0, m)``.
-    settings : SurrogateStudyOptions
-        Study settings.
-    checkpoints : ndarray of int64
-        Requested checkpoint counts, starting at ``n0``.
-    generator : numpy.random.Generator
-        Random stream of the method.
-
-    Returns
-    -------
-    _TrainedMethod
-        Retained models, counts, stop reason, training rows, time, and policies.
+    ``initial`` and ``initial_measures`` are the shared ``(n0, d)`` designs and ``(n0, m)``
+    outputs. ``checkpoints`` starts at ``n0``. ``generator`` is the random stream of the method.
 
     Notes
     -----
@@ -1381,18 +1174,9 @@ def _train_method(
 
 
 def _stem(key: str) -> str:
-    """Return the file stem of a benchmark key.
+    """Return the key with every character outside ``[A-Za-z0-9_-]`` replaced by ``-``.
 
-    Parameters
-    ----------
-    key : str
-        Benchmark key.
-
-    Returns
-    -------
-    str
-        The key with every character outside ``[A-Za-z0-9_-]`` replaced by ``-``. Registry keys
-        hold only letters, digits, and ``-``, so their stem equals the key.
+    Registry keys hold only letters, digits, and ``-``, so their stem equals the key.
     """
     return re.sub(r"[^A-Za-z0-9_-]", "-", key)
 
@@ -1400,16 +1184,8 @@ def _stem(key: str) -> str:
 def _json_value(value: object) -> object:
     """Return a value as strict JSON data: an infinite float becomes ``"inf"`` or ``"-inf"``.
 
-    Parameters
-    ----------
-    value : object
-        A float, int, str, bool, None, tuple, list, or mapping of these.
-
-    Returns
-    -------
-    object
-        The same data with tuples as lists and infinite floats as strings. ``float()`` reads
-        both strings back.
+    Tuples become lists, recursively through tuples, lists, and mappings. ``float()`` reads
+    both strings back.
     """
     if isinstance(value, float) and math.isinf(value):
         return "inf" if value > 0 else "-inf"
@@ -1421,36 +1197,14 @@ def _json_value(value: object) -> object:
 
 
 def _from_json_value(value: object) -> PolicyValue:
-    """Return a policy value read from JSON: ``"inf"`` and ``"-inf"`` become floats.
-
-    Parameters
-    ----------
-    value : object
-        A JSON scalar.
-
-    Returns
-    -------
-    str, int, float, bool, or None
-        The value, with the two infinity strings converted back.
-    """
+    """Return a policy value read from JSON: ``"inf"`` and ``"-inf"`` become floats."""
     if value in ("inf", "-inf"):
         return float(value)
     return cast(PolicyValue, value)
 
 
 def _stream_document(stream: RngStreamIdentity) -> dict[str, object]:
-    """Return the JSON object of a stream identity.
-
-    Parameters
-    ----------
-    stream : RngStreamIdentity
-        Stream identity.
-
-    Returns
-    -------
-    dict
-        ``benchmark_key``, ``run``, ``purpose``, and ``seed``.
-    """
+    """Return the JSON object of a stream identity."""
     return {
         "benchmark_key": stream.benchmark_key,
         "run": stream.run,
@@ -1460,22 +1214,8 @@ def _stream_document(stream: RngStreamIdentity) -> dict[str, object]:
 
 
 def _write_record_files(folder: Path, record: SurrogateBenchmarkRecord) -> Path:
-    """Write the NPZ file and then the JSON file of one benchmark record.
+    """Write the NPZ file and then the JSON file of one record; return the JSON path.
 
-    Parameters
-    ----------
-    folder : pathlib.Path
-        Existing run folder.
-    record : SurrogateBenchmarkRecord
-        Record to save.
-
-    Returns
-    -------
-    pathlib.Path
-        Path of ``<stem>-run-<run>.json``.
-
-    Notes
-    -----
     The NPZ file comes first, so the JSON file always names a complete NPZ file. Models are not
     saved: a pickle file would bind the record to the module path of the run and load arbitrary
     code, and the figures need no model.
@@ -1519,18 +1259,7 @@ def _write_record_files(folder: Path, record: SurrogateBenchmarkRecord) -> Path:
 
 
 def _stream_of(document: Mapping[str, object]) -> RngStreamIdentity:
-    """Return the stream identity of a JSON object.
-
-    Parameters
-    ----------
-    document : mapping
-        ``benchmark_key``, ``run``, ``purpose``, and ``seed``.
-
-    Returns
-    -------
-    RngStreamIdentity
-        The identity record.
-    """
+    """Return the stream identity of a JSON object of :func:`_stream_document`."""
     return RngStreamIdentity(
         benchmark_key=str(document["benchmark_key"]),
         run=int(cast(int, document["run"])),
@@ -1560,10 +1289,11 @@ def load_surrogate_record(path: str | Path) -> SurrogateBenchmarkRecord:
     OSError
         If a file cannot be read.
 
-    Notes
-    -----
-    The loaded record serves later inspection and replotting without training, for example
-    ``plot_benchmarking_surrogate(load_surrogate_record(path))``.
+    Examples
+    --------
+    Replot a saved record without training::
+
+        plot_benchmarking_surrogate(load_surrogate_record(path))
     """
     json_path = Path(path)
     document = json.loads(json_path.read_text(encoding="utf-8"))
@@ -1613,27 +1343,8 @@ def _run_benchmark_unit(
 ) -> SurrogateBenchmarkRecord:
     """Run every method on one benchmark and run, and return its record (one unit of the study).
 
-    Parameters
-    ----------
-    entry : BenchmarkDefinition
-        Benchmark of the unit.
-    key : str
-        Its key.
-    run : int
-        One-based run number.
-    settings : SurrogateStudyOptions
-        Study settings.
-    checkpoints : ndarray of int64
-        Requested checkpoint counts.
-    run_folder : pathlib.Path or None
-        Folder of the record files, or None to write none.
-    report : callable
-        Receives each progress line.
-
-    Returns
-    -------
-    SurrogateBenchmarkRecord
-        The ``complete`` or ``shape-only`` record.
+    The record is ``complete`` or ``shape-only``. ``run`` is one-based. ``run_folder=None``
+    writes no file. ``report`` receives each progress line.
 
     Notes
     -----
@@ -1689,18 +1400,7 @@ def _run_benchmark_unit(
     methods: list[SurrogateMethodRecord] = []
 
     def record_of(status: BenchmarkRecordStatus) -> SurrogateBenchmarkRecord:
-        """Return the record of this unit with the trained methods so far.
-
-        Parameters
-        ----------
-        status : BenchmarkRecordStatus
-            Record status.
-
-        Returns
-        -------
-        SurrogateBenchmarkRecord
-            The record.
-        """
+        """Return the record of this unit with the trained methods so far."""
         return SurrogateBenchmarkRecord(
             benchmark=entry,
             benchmark_key=key,
@@ -1777,18 +1477,7 @@ def _run_recorded_unit(
     checkpoints: IntArray,
     run_folder: Path | None,
 ) -> tuple[SurrogateBenchmarkRecord, tuple[str, ...]]:
-    """Run one unit in an executor task and keep its progress lines.
-
-    Parameters
-    ----------
-    key, run, settings, checkpoints, run_folder
-        As in :func:`_run_benchmark_unit`.
-
-    Returns
-    -------
-    tuple
-        The record and its progress lines in order.
-    """
+    """Run one unit of :func:`_run_benchmark_unit` in an executor task; return its lines too."""
     lines: list[str] = []
     record = _run_benchmark_unit(
         BENCHMARK_REGISTRY[key], key, run, settings, checkpoints, run_folder, lines.append
@@ -1797,18 +1486,7 @@ def _run_recorded_unit(
 
 
 def _rate_text(rate: float) -> str:
-    """Return a rate with four decimals, or ``"n/a"`` for NaN.
-
-    Parameters
-    ----------
-    rate : float
-        A rate in ``[0, 1]`` or NaN.
-
-    Returns
-    -------
-    str
-        The formatted rate.
-    """
+    """Return a rate with four decimals, or ``"n/a"`` for NaN."""
     return "n/a" if math.isnan(rate) else f"{rate:.4f}"
 
 
@@ -1819,11 +1497,6 @@ def print_surrogate_summary(records: Sequence[SurrogateBenchmarkRecord]) -> None
     ----------
     records : sequence of SurrogateBenchmarkRecord
         Records of :func:`run_surrogate_sweep` or of :func:`load_surrogate_record`.
-
-    Returns
-    -------
-    None
-        No return value.
 
     Notes
     -----
@@ -1877,17 +1550,16 @@ def run_surrogate_sweep(
 
     Parameters
     ----------
-    options : SurrogateStudyOptions, optional
+    options : SurrogateStudyOptions or None, default=None
         Study settings. None uses ``SurrogateStudyOptions()``, the full study configuration;
         :data:`FAST_FIRST_RUN` is a reduced one.
-    executor : concurrent.futures.Executor, optional
-        Runs the units as independent tasks. None (default) runs them one after another in this
-        process, and their progress lines appear as the work occurs. With an executor, each task
-        records its lines, and this process prints them when the result of the unit arrives, in
-        unit order. Each task builds its generators from ``random_seed`` and the stream
-        identities, so the records do not depend on the executor. The records travel by
-        pickling. The fits are many small Python-level calls that hold the interpreter lock, so
-        a :class:`~concurrent.futures.ProcessPoolExecutor` is the useful choice. A recorded run
+    executor : concurrent.futures.Executor or None, default=None
+        Runs the units as independent tasks. None runs them one after another in this process,
+        and their progress lines appear as the work occurs. With an executor, this process
+        prints the lines of each unit when its result arrives, in unit order. The records do
+        not depend on the executor, and they travel by pickling. The fits are many small
+        Python-level calls that hold the interpreter lock, so a
+        :class:`~concurrent.futures.ProcessPoolExecutor` is the useful choice. A recorded run
         keeps only the console of this process; each task writes its own record files.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/benchmarking_surrogate_run_surrogate_sweep/
@@ -1918,17 +1590,8 @@ def run_surrogate_sweep(
 
     Notes
     -----
-    The options record checks every key and the output index when it is created, so an invalid
-    request fails before this function runs and creates no run folder.
-
-    The method records hold these ``training_policies`` entries: the three GP methods
-    ``"gaussian_process"`` (``"cross-validated-selection"`` or ``"fixed-squared-exponential"``)
-    and, except ``random``, ``"iterations"`` (the resolved trainer rounds); ``bayesian``
-    ``"batch_size"`` and ``"acquisition_max_iterations"``; ``top-down`` ``"batch_trial_size"``,
-    ``"acquisition_max_iterations"``, ``"individual_limit_cadence"``, and
-    ``"pure_exploration_cadence"``; ``svm`` ``"hyperparameter_trials"`` (50 or None),
-    ``"search_workers"`` (the workers that ran: 1 with fast fitting), ``"candidate_count"``, and
-    ``"iterations"``.
+    :class:`SurrogateStudyOptions` checks its fields when it is created, so an invalid request
+    fails before this function runs and creates no run folder.
 
     Each shown or kept benchmark run keeps two summary figures open, so a large selection (for
     example ``benchmark_keys=None``) passes Matplotlib's open-figure warning limit of 20. The
@@ -2047,24 +1710,7 @@ def _draw_record(
     run_folder: Path | None,
     keep: bool,
 ) -> tuple[Figure, ...]:
-    """Draw the figures of one record with the study settings.
-
-    Parameters
-    ----------
-    record : SurrogateBenchmarkRecord
-        Record of one unit.
-    settings : SurrogateStudyOptions
-        Study settings (output index, formats, case figures).
-    run_folder : pathlib.Path or None
-        Folder of the saved figures, or None.
-    keep : bool
-        Keep the summary figures open (shown or kept by the caller).
-
-    Returns
-    -------
-    tuple of matplotlib.figure.Figure
-        The kept summary figures.
-    """
+    """Draw and save the figures of one record; return the summary figures that ``keep`` keeps."""
     # Matplotlib loads only when the run draws figures.
     import matplotlib.pyplot as plt
 

@@ -1,4 +1,4 @@
-//! Review-r2 publication and conservative-panic behavior. Root executes these fixtures.
+//! Protect error-evidence sanitization, stale scope tokens, and conservative panic poisoning.
 use super::*;
 use designopt_bridge::{
     Args, BridgeError, CallContext, Class, ERROR_DETAILS_SCHEMA, ErrorKind, Method, ObjectRef,
@@ -115,7 +115,7 @@ fn malformed_scope_evidence_keeps_the_callback_failure_status() {
     assert_validation_evidence(&details);
 }
 
-/// Check the public Q1 Option A record, not sanitizer implementation steps.
+/// Check the public replacement evidence: valid, schema-tagged, with a reason, and without the bad sample.
 fn assert_validation_evidence(value: &Value) {
     value
         .validate()

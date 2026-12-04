@@ -1,4 +1,5 @@
-//! Expose native linear and convex quadratic programs with independent endpoint evidence.
+//! Bind `LinearProgram`, `QuadraticProgram`, their solvers, and the Ackley and Branin test
+//! functions.
 
 use super::{RealArray1, RealArray2, native_error};
 use designopt_point::programming::{
@@ -10,7 +11,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-/// Read finite affine rows, preserving zero-row matrices for omitted constraint families.
+/// Read the `constraints` mapping of a program; an omitted family becomes a zero-row matrix.
 fn constraints_from_python(
     dimension: usize,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -38,7 +39,7 @@ fn constraints_from_python(
     Ok(constraints)
 }
 
-/// Copy original affine coefficient rows and right sides for independent custom model solvers.
+/// Copy the affine matrices and right sides into a new dictionary.
 fn constraints_to_python<'py>(
     py: Python<'py>,
     constraints: &LinearConstraints,
@@ -63,11 +64,18 @@ fn constraints_to_python<'py>(
     Ok(item)
 }
 
-/// A finite linear coefficient objective over affine constraints and possibly unbounded intervals.
+/// A linear program: minimize `linear @ x + constant` subject to affine rows and bounds.
 ///
-/// Minimize linear dot x + constant. Inequality rows use A*x <= b; equality rows
-/// use E*x = d. Bounds permit outward infinities. Coefficients and right sides
-/// must be finite. Numerical methods target small and moderate dense models.
+/// Inequality rows are `A @ x <= b`, and equality rows are `E @ x = d`. The solvers target small
+/// and moderate dense models.
+///
+/// Parameters:
+/// - `linear` (1D array of float): finite objective coefficients, one per variable.
+/// - `lower`, `upper` (1D arrays of float): ordered bounds; `-inf` and `+inf` mean no bound.
+/// - `constraints` (dict or None): `inequality_matrix` (`A`), `inequality_rhs` (`b`),
+///   `equality_matrix` (`E`), and `equality_rhs` (`d`), all finite. An omitted family has no rows.
+///   An unknown key raises `ValueError`.
+/// - `constant` (float): finite additive constant. Default 0.
 #[pyclass(name = "LinearProgram", frozen, module = "designoptrs")]
 pub(super) struct PyLinearProgram {
     pub(super) inner: LinearProgram,
@@ -75,7 +83,7 @@ pub(super) struct PyLinearProgram {
 
 #[pymethods]
 impl PyLinearProgram {
-    /// Copy coefficients, outward-infinite ordered bounds, and optional finite affine rows.
+    /// Copy and check the coefficients, the bounds, and the optional affine rows.
     #[new]
     #[pyo3(signature = (linear, lower, upper, *, constraints=None, constant=0.0))]
     fn new(
@@ -96,38 +104,42 @@ impl PyLinearProgram {
         inner.validate().map_err(native_error)?;
         Ok(Self { inner })
     }
-    /// Return copied linear coefficients.
+    /// The linear coefficients, as a new array.
     #[getter]
     fn linear<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.linear.to_owned().into_pyarray(py)
     }
-    /// Return copied lower endpoints; negative infinity means no lower bound.
+    /// The lower bounds, as a new array; `-inf` means no lower bound.
     #[getter]
     fn lower<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.bounds.lower.to_owned().into_pyarray(py)
     }
-    /// Return copied upper endpoints; positive infinity means no upper bound.
+    /// The upper bounds, as a new array; `+inf` means no upper bound.
     #[getter]
     fn upper<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.bounds.upper.to_owned().into_pyarray(py)
     }
-    /// Return the finite additive scalar constant.
+    /// The finite additive constant.
     #[getter]
     fn constant(&self) -> f64 {
         self.inner.constant
     }
-    /// Return owned original affine matrices and right sides, including empty constraint families.
+    /// The affine matrices and right sides, as a new dictionary; an absent family has zero rows.
     #[getter]
     fn constraints<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         constraints_to_python(py, &self.inner.constraints)
     }
 }
 
-/// A numerically convex quadratic objective x.T*Q*x + linear dot x + constant.
+/// A convex quadratic program: minimize `x @ Q @ x + linear @ x + constant` subject to affine rows
+/// and bounds.
 ///
-/// The Hessian is Q + Q.T. Only the symmetric part affects the scalar. Affine
-/// rows and outward-infinite bounds follow LinearProgram. Negative curvature
-/// beyond the native numerical tolerance is rejected before optimization.
+/// The Hessian is `Q + Q.T`, so only the symmetric part of `Q` affects the objective. Negative
+/// curvature beyond the numerical tolerance raises `ValueError` before any optimization.
+///
+/// Parameters:
+/// - `quadratic` (2D array of float): the finite square matrix `Q`.
+/// - `linear`, `lower`, `upper`, `constraints`, `constant`: as for `LinearProgram`.
 #[pyclass(name = "QuadraticProgram", frozen, module = "designoptrs")]
 pub(super) struct PyQuadraticProgram {
     pub(super) inner: QuadraticProgram,
@@ -135,7 +147,7 @@ pub(super) struct PyQuadraticProgram {
 
 #[pymethods]
 impl PyQuadraticProgram {
-    /// Copy finite square quadratic coefficients, linear coefficients, bounds, and optional affine rows.
+    /// Copy and check the coefficients, the bounds, and the optional affine rows.
     #[new]
     #[pyo3(signature = (quadratic, linear, lower, upper, *, constraints=None, constant=0.0))]
     fn new(
@@ -158,39 +170,40 @@ impl PyQuadraticProgram {
         inner.validate().map_err(native_error)?;
         Ok(Self { inner })
     }
-    /// Return copied quadratic coefficients; their symmetric part defines the objective.
+    /// The quadratic coefficients `Q`, as a new array; their symmetric part defines the objective.
     #[getter]
     fn quadratic<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.quadratic.to_owned().into_pyarray(py)
     }
-    /// Return copied linear coefficients.
+    /// The linear coefficients, as a new array.
     #[getter]
     fn linear<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.linear.to_owned().into_pyarray(py)
     }
-    /// Return copied lower variable endpoints.
+    /// The lower bounds, as a new array; `-inf` means no lower bound.
     #[getter]
     fn lower<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.bounds.lower.to_owned().into_pyarray(py)
     }
-    /// Return copied upper variable endpoints.
+    /// The upper bounds, as a new array; `+inf` means no upper bound.
     #[getter]
     fn upper<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.bounds.upper.to_owned().into_pyarray(py)
     }
-    /// Return the finite additive scalar constant.
+    /// The finite additive constant.
     #[getter]
     fn constant(&self) -> f64 {
         self.inner.constant
     }
-    /// Return owned original affine matrices and right sides, including empty constraint families.
+    /// The affine matrices and right sides, as a new dictionary; an absent family has zero rows.
     #[getter]
     fn constraints<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         constraints_to_python(py, &self.inner.constraints)
     }
 }
 
-/// Copy numerical certificates, candidate feasibility, and selected native program history.
+/// Copy a program result: the candidate, the certificates, the feasibility, and the optional
+/// history.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: ProgramResult,
@@ -308,13 +321,28 @@ pub(super) fn result_to_python<'py>(
     Ok(dictionary)
 }
 
-/// Solve a finite linear coefficient model with native two-phase simplex.
+/// Solve a linear program with the two-phase simplex method.
 ///
-/// Options control pivot budget, feasibility and optimality tolerances, and
-/// history. Return a candidate, explicit status, multipliers, independent
-/// residuals, optional infeasibility certificate or unbounded ray, time, and
-/// history. Success requires numerical primal and dual qualification. Limits,
-/// infeasibility, unboundedness, and arithmetic uncertainty remain distinct.
+/// Success needs numerical primal and dual qualification. A limit, infeasibility, unboundedness,
+/// and uncertain arithmetic each give their own status.
+///
+/// Parameters:
+/// - `program` (`LinearProgram`): the model.
+/// - `options` (dict or None): the fields of the native `SimplexOptions` (designopt-point), which
+///   documents their meanings and defaults: `pivot_rule` ("dantzig" or "bland"), `max_iterations`,
+///   `feasibility_tolerance`, `optimality_tolerance`, `retain_history`, `retain_tableau` (copy the
+///   tableau into each retained record; costs memory per pivot), and `history_limit`.
+///
+/// Returns: a dictionary with the fields of the native `ProgramResult`, which documents the status
+/// meanings: the candidate `point`, `objective_value`, `status`, `success`, `feasible`, `message`,
+/// the iteration counts, the multipliers of each constraint family, `evidence` (a mapping with the
+/// independent residuals `primal_residual`, `stationarity_residual`, `dual_residual`, and
+/// `complementarity_residual`, and `dual_lower_bound` and `duality_gap`), `unbounded_ray` and
+/// `infeasibility_certificate` (each None when the solve produced none), `elapsed_seconds`, and
+/// `history`.
+///
+/// Raises:
+/// - `ValueError`: an unknown option key or an invalid pivot rule.
 #[pyfunction(name = "solve_linear_program", signature = (program, *, options=None))]
 fn py_linear<'py>(
     py: Python<'py>,
@@ -328,12 +356,24 @@ fn py_linear<'py>(
     )
 }
 
-/// Solve a convex quadratic coefficient model through native active-set steps.
+/// Solve a convex quadratic program with an active-set method.
 ///
-/// Supply a matching finite starting point. The native solver can repair its
-/// feasibility with simplex. Options control working-set and repair budgets,
-/// numerical tolerances, and history. Return original-model KKT residuals and
-/// optional dual lower-bound evidence. A feasible point alone is not success.
+/// The solver can repair the feasibility of the start with the simplex method. A feasible point
+/// alone is not a success.
+///
+/// Parameters:
+/// - `program` (`QuadraticProgram`): the model.
+/// - `initial_point` (1D array of float): a finite start, one value per variable.
+/// - `options` (dict or None): the fields of the native `ActiveSetOptions` (designopt-point), which
+///   documents their meanings and defaults: `max_iterations`, `feasibility_max_iterations`,
+///   `feasibility_tolerance`, `optimality_tolerance`, `rank_tolerance`, `lagrange_tolerance`,
+///   `tangent_basis` ("gram-schmidt" or "householder"), and `retain_history`.
+///
+/// Returns: a dictionary as for `solve_linear_program`, with the Karush-Kuhn-Tucker (KKT) residuals
+/// of the original model and the optional dual lower bound.
+///
+/// Raises:
+/// - `ValueError`: invalid input or an unknown option key.
 #[pyfunction(name = "solve_quadratic_program", signature = (program, initial_point, *, options=None))]
 fn py_quadratic<'py>(
     py: Python<'py>,
@@ -349,12 +389,11 @@ fn py_quadratic<'py>(
     )
 }
 
-/// Read strict native SimplexOptions controls over `base` without changing omitted defaults.
+/// Read a simplex options mapping over `base`; `solve_linear_program` documents the keys.
 ///
-/// Inputs: the optional host dictionary and `base`, the native default of the record that holds the
-/// simplex controls: `SimplexOptions::default()` for a standalone solve, or the simplex field of a
-/// method default, for example the 1e-6 tolerances of `SequentialOptions::default()`. Output: `base`
-/// with the supplied keys. Unknown keys and invalid pivot rules raise ValueError.
+/// `base` is the default of the record that holds the simplex options: `SimplexOptions::default()`
+/// for a standalone solve, or the simplex field of a method default, such as the 1e-6 tolerances of
+/// `SequentialOptions::default()`. Unknown keys and invalid pivot rules raise `ValueError`.
 pub(super) fn simplex_options(
     options: Option<&Bound<'_, PyDict>>,
     base: SimplexOptions,
@@ -407,7 +446,7 @@ pub(super) fn simplex_options(
     Ok(settings)
 }
 
-/// Read strict native ActiveSetOptions controls without changing omitted defaults.
+/// Read the `options` mapping of `solve_quadratic_program`; omitted keys keep the native defaults.
 pub(super) fn active_set_options(
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<ActiveSetOptions> {
@@ -463,8 +502,11 @@ pub(super) fn active_set_options(
     Ok(settings)
 }
 
-/// Evaluate parameterized Ackley values for finite sample-major points with one or more coordinates.
-/// Return one finite scalar per row. Reject nonfinite coefficients and unrepresentable formula values.
+/// Return the Ackley function value of each row of `points`.
+///
+/// `points` is a finite 2D array with one design per row and at least one column; `a`, `b`, and `c`
+/// are finite coefficients. Returns one finite value per row. Raises `ValueError` for a nonfinite
+/// coefficient or a value that float64 cannot represent.
 #[pyfunction(name = "ackley", signature = (points, *, a=20.0, b=0.2, c=std::f64::consts::TAU), text_signature = "(points, *, a=20.0, b=0.2, c=6.283185307179586)")]
 fn py_ackley<'py>(
     py: Python<'py>,
@@ -481,8 +523,11 @@ fn py_ackley<'py>(
     )
 }
 
-/// Evaluate parameterized Branin values for finite two-coordinate sample rows.
-/// Return one finite scalar per row. Registry minima apply only to these published default coefficients.
+/// Return the Branin function value of each row of `points`, which has two columns.
+///
+/// The coefficients default to the published values. The known minima of the test-function registry
+/// hold only for these defaults. Returns one finite value per row. Raises `ValueError` for invalid
+/// input.
 #[pyfunction(name = "branin", signature = (points, *, a=1.0, b=5.1/(4.0*std::f64::consts::PI*std::f64::consts::PI), c=5.0/std::f64::consts::PI, r=6.0, s=10.0, t=1.0/(8.0*std::f64::consts::PI)), text_signature = "(points, *, a=1.0, b=0.12918450914398066, c=1.5915494309189535, r=6.0, s=10.0, t=0.039788735772973836)")]
 #[allow(
     clippy::too_many_arguments,
@@ -506,7 +551,7 @@ fn py_branin<'py>(
     )
 }
 
-/// Register owned program models, native solvers, and configurable Ackley/Branin functions.
+/// Register the program models, their solvers, and the Ackley and Branin functions.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLinearProgram>()?;
     module.add_class::<PyQuadraticProgram>()?;

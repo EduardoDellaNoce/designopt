@@ -1,11 +1,8 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check animation frames, slider state, exported media, and plot option records.
-
-The controller draws the selected frame and keeps the slider and artists in agreement.
-Saved Graphics Interchange Format (GIF) metadata gives the encoded frame duration.
-Export writes a temporary file first, so a failed export cannot replace a completed file.
+"""Check animation frames, slider state, exported Graphics Interchange Format (GIF)
+media, and plot option records.
 """
 
 from __future__ import annotations
@@ -33,58 +30,19 @@ from designoptpy.point.plotting import (
 )
 
 
+# Each encoded frame lasts 1000 / fps milliseconds.
 @pytest.mark.parametrize(("fps", "duration_ms"), [(5.0, 200), (2.5, 400)])
 def test_requested_fps_controls_gif_frame_duration(
     tmp_path: Path, fps: float, duration_ms: int
 ) -> None:
-    """Read the saved media metadata rather than the controller configuration.
-
-    Regression: GIF export must encode the requested frame rate and restore the selected frame.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's media files; pytest owns its cleanup.
-    fps : float
-        Positive requested animation frame rate in frames per second. Cases: ``5.0``,
-        ``2.5``.
-    duration_ms : int
-        Expected encoded frame duration in milliseconds, equal to 1000 divided by fps.
-        Cases: ``200``, ``400``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The encoded frame duration is the reciprocal of the requested frame rate, expressed in
-    milliseconds.
-    """
+    """GIF export encodes the requested frame rate and restores the selected frame."""
     figure, axes = plt.subplots()
     (line,) = axes.plot([0.0, 1.0], [0.0, 1.0])
     axes.set_ylim(-2.0, 2.0)
     try:
 
         def update(frame: int) -> tuple[Artist, ...]:
-            """Draw visibly different controlled frames.
-
-            Parameters
-            ----------
-            frame : int
-                Zero-based frame index selected from the three controlled frames.
-
-            Returns
-            -------
-            tuple[Artist, ...]
-                Updated line artist tuple consumed by the animation controller.
-
-            Notes
-            -----
-            Indices zero through two set the first ordinate to -1, zero, and one, producing distinct
-            encoded images.
-            """
+            """Set the first ordinate to frame - 1, so each frame encodes a distinct image."""
             line.set_ydata([float(frame - 1), 0.0])
             return (line,)
 
@@ -109,49 +67,14 @@ def test_requested_fps_controls_gif_frame_duration(
 
 
 def test_failed_animation_preserves_existing_destination(tmp_path: Path) -> None:
-    """A real update failure cannot publish a partial animation.
-
-    Regression: Failed animation export must not overwrite a completed destination or change the
-    selected frame.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's media files; pytest owns its cleanup.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Export first writes a temporary file. It replaces the destination only after every frame
-    completes.
-    """
+    """A failed animation export keeps the completed destination file and the selected frame."""
     figure, axes = plt.subplots()
     (line,) = axes.plot([0.0, 1.0], [0.0, 1.0])
     should_fail = False
     try:
 
         def update(frame: int) -> tuple[Artist, ...]:
-            """Raise a drawing error after the first saved frame.
-
-            Parameters
-            ----------
-            frame : int
-                Zero-based frame index selected from the three controlled frames.
-
-            Returns
-            -------
-            tuple[Artist, ...]
-                Updated line artist tuple consumed by the animation controller.
-
-            Notes
-            -----
-            The captured failure switch raises at frame one during export, after an earlier frame
-            was already drawn.
-            """
+            """Raise at frame 1 once the failure switch is on, after frame 0 was drawn."""
             if should_fail and frame == 1:
                 raise RuntimeError("fixture_frame_failure")
             line.set_ydata([float(frame), 0.0])
@@ -176,49 +99,14 @@ def test_failed_animation_preserves_existing_destination(tmp_path: Path) -> None
 
 
 def test_animation_drawing_and_saving_preserve_selected_frame(tmp_path: Path) -> None:
-    """Draw and Graphics Interchange Format (GIF) export keep the public controller, slider and
-    artist in sync.
-
-    Regression: Drawing and export must not desynchronize the controller, slider, and plotted frame.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's media files; pytest owns its cleanup.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The public frame number, slider value, and artist coordinates represent one selected
-    animation state.
-    """
+    """Drawing and GIF export keep the controller frame, slider value, and artist in sync."""
     figure, axis = plt.subplots()
     line = axis.plot([], [])[0]
     axis.set_xlim(0.0, 2.0)
     axis.set_ylim(0.0, 2.0)
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Draw the requested frame as an observable coordinate.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based frame index selected from the three controlled frames.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Updated line artist tuple consumed by the animation controller.
-
-        Notes
-        -----
-        Each index zero through two becomes both plotted coordinates; artist data directly
-        identifies the current controller state.
-        """
+        """Plot the point (frame, frame), so the artist data shows the drawn frame."""
         line.set_data([frame], [frame])
         return (line,)
 
@@ -237,45 +125,13 @@ def test_animation_drawing_and_saving_preserve_selected_frame(tmp_path: Path) ->
 
 
 def test_animation_controller_scrubs_and_exports_individual_frames() -> None:
-    """The animation controller synchronizes frames and writes frame snapshots.
-
-    Regression: Scrubbing must draw the requested data and export distinct valid still frames.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Each snapshot is a Portable Network Graphics (PNG) file.
-
-    Frame k contains coordinates zero through k; different selected data must produce
-    different saved image pixels.
-    """
+    """Scrubbing draws the requested frame, and still export writes distinct image files."""
 
     figure, axis = plt.subplots()
     (line,) = axis.plot([], [])
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Draw coordinates zero through the requested frame index.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based frame index selected from the three controlled frames.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Updated line artist tuple consumed by the animation controller.
-
-        Notes
-        -----
-        Different frame indices change the retained line data and therefore the exported image.
-        """
+        """Plot the points 0 through frame, so each frame gives a distinct image."""
         line.set_data(np.arange(frame + 1), np.arange(frame + 1))
         return (line,)
 
@@ -299,50 +155,20 @@ def test_animation_controller_scrubs_and_exports_individual_frames() -> None:
                 assert image.width > 1
                 assert image.height > 1
                 pixels.append(np.array(image))
+        # Frame k plots points 0 through k, so the first and last stills differ.
         assert not np.array_equal(pixels[0], pixels[-1])
         controller.figure.canvas.draw()
 
 
 def test_common_animator_controls_frames_slider_geometry_and_exports() -> None:
-    """Selected frames export and the slider initializes at the final frame.
-
-    Regression: Common animation controls must retain slider geometry, selected filenames, and
-    export frames.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Selected frame indices determine which stills are saved; the slider starts at the final
-    frame by default.
-    """
+    """Animation options set the slider geometry, the start frame, and the exported stills."""
 
     figure = Figure()
     axis = figure.subplots()
     (line,) = axis.plot([], [])
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Draw the integer coordinates through the requested frame and their squares.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based frame index selected from the three controlled frames.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Updated line artist tuple consumed by the animation controller.
-
-        Notes
-        -----
-        The controlled parabola gives distinct frame images for selected still-frame export.
-        """
+        """Plot the parabola through frame, so each frame gives a distinct image."""
         line.set_data(np.arange(frame + 1), np.arange(frame + 1) ** 2)
         return (line,)
 
@@ -361,6 +187,7 @@ def test_common_animator_controls_frames_slider_geometry_and_exports() -> None:
             ),
             figure_size_inches=(6.0, 4.0),
         )
+        # The slider starts at the final frame by default.
         assert controller.current_frame == 2
         assert controller.export_frames == (0, 2)
         assert controller.slider is not None
@@ -379,50 +206,15 @@ def test_common_animator_controls_frames_slider_geometry_and_exports() -> None:
 def test_pause_between_frames_paces_only_interactive_steps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The frame pause applies to slider changes and explicit steps, not to playback or exports.
-
-    Regression: Timer playback, still-image export, and animation export must not wait
-    ``1 / frames_per_second`` seconds per frame when ``pause_between_frames`` is true, and
-    interactive steps must keep that wait.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's media files; pytest owns its cleanup.
-    monkeypatch : pytest.MonkeyPatch
-        Pytest fixture that replaces the wait function of the animation module and restores it
-        after the test.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A recorder replaces the wait, so the test counts the requested waits and does not measure
-    elapsed time. At 4 frames per second, each interactive pause requests 0.25 s.
-    The noninteractive Agg canvas has a timer that never fires by itself. The test calls the
-    timer callbacks of the animation, which is what a running timer does at each tick.
-    """
+    """The frame pause applies to slider changes and explicit steps, not to playback or export."""
     waits: list[float] = []
+    # A recorder replaces the wait, so the test counts requested waits instead of timing.
     monkeypatch.setattr(animation_module, "sleep", waits.append)
     figure, axis = plt.subplots()
     (line,) = axis.plot([], [])
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Draw the requested frame as an observable coordinate.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based frame index selected from the three controlled frames.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Updated line artist tuple consumed by the animation controller.
-        """
+        """Plot the point (frame, frame) for the requested frame."""
         line.set_data([frame], [frame])
         return (line,)
 
@@ -440,6 +232,8 @@ def test_pause_between_frames_paces_only_interactive_steps(
     assert len(list(frames_folder.glob("frame_*.png"))) == 3
     assert waits == []
     assert controller.animation.event_source is not None
+    # The Agg canvas timer never fires by itself. Calling its callbacks is one timer
+    # tick, as a running timer does.
     for expected_frame in range(3):
         for callback, arguments, keywords in controller.animation.event_source.callbacks:
             callback(*arguments, **keywords)
@@ -448,6 +242,7 @@ def test_pause_between_frames_paces_only_interactive_steps(
     controller.save(tmp_path / "frames.gif")
     assert waits == []
     controller.set_frame(1)
+    # At 4 frames per second, each interactive pause requests 0.25 s.
     assert waits == [pytest.approx(0.25)]
     assert controller.slider is not None
     controller.slider.set_val(0)
@@ -456,26 +251,7 @@ def test_pause_between_frames_paces_only_interactive_steps(
 
 
 def test_native_frame_dpi_override_has_one_effective_value(tmp_path: Path) -> None:
-    """Matplotlib still-frame dots per inch (DPI) overrides the typed default without duplicate
-    keywords.
-
-    Regression: Native still-frame DPI overrides must not create duplicate keywords or wrong image
-    dimensions.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's media files; pytest owns its cleanup.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A two-by-one-inch figure at 72 dots per inch produces a 144-by-72-pixel image.
-    """
+    """A native still-frame dots per inch (DPI) save option overrides the typed DPI once."""
     figure, axis = plt.subplots(figsize=(2, 1))
     (line,) = axis.plot([0, 1], [0, 1])
     plot_create_gif_video_slider(
@@ -487,27 +263,13 @@ def test_native_frame_dpi_override_has_one_effective_value(tmp_path: Path) -> No
         ),
     )
     with Image.open(tmp_path / "frame_0000.png") as saved:
+        # A 2-by-1-inch figure at 72 DPI gives a 144-by-72-pixel image.
         assert saved.size == (144, 72)
         np.testing.assert_allclose(saved.info["dpi"], [72.0, 72.0], atol=0.05)
 
 
 def test_plot_options_own_nested_configuration_and_survive_pickle() -> None:
-    """External mapping mutations cannot modify frozen render configuration.
-
-    Regression: Plot option snapshots must not share mutable nested configuration with callers.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Frozen nested containers preserve rendering settings through caller mutation and pickle
-    restoration.
-    """
+    """Plot options keep frozen nested settings through caller mutation and pickle."""
     mapping = {"dashes": [1, 2], "array": np.array([3.0])}
     options = PlotOptions(line_options=mapping)
     mapping["dashes"][0] = 5
@@ -521,6 +283,7 @@ def test_plot_options_own_nested_configuration_and_survive_pickle() -> None:
 @pytest.mark.parametrize(
     ("factory", "keywords", "error", "token"),
     [
+        # A slider from 0.8 to 1.2 ends outside the figure.
         (SliderOptions, {"left": 0.8, "width": 0.4}, ValueError, "fit"),
         (SliderOptions, {"initial_frame": "middle"}, TypeError, "initial_frame"),
         (AnimationOptions, {"frame_filename": "frame.png"}, ValueError, "replacement"),
@@ -533,31 +296,6 @@ def test_plot_option_records_reject_invalid_policies(
     error: type[Exception],
     token: str,
 ) -> None:
-    """Slider geometry, frame selection, frame names, and grid policies have explicit domains.
-
-    Regression: Invalid slider geometry, filename templates, and grid policies must fail validation.
-
-    Parameters
-    ----------
-    factory : Callable[..., SliderOptions | AnimationOptions | PlotOptions]
-        Options-record constructor exercised by this case.
-    keywords : dict[str, str | float]
-        Intentionally invalid constructor keyword values supplied by the parametrization.
-    error : type[Exception]
-        Expected exception class for the invalid options record.
-    token : str
-        Expected diagnostic substring or regular expression identifying the invalid control.
-        Cases: ``'fit'``, ``'initial_frame'``, ``'replacement'``, ``'show_grid'``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A slider rectangle must fit its figure; frame filenames need a frame replacement field;
-    grid policies use a finite supported set.
-    """
+    """Invalid slider geometry, initial frame, frame filename, and grid policy raise errors."""
     with pytest.raises(error, match=token):
         factory(**keywords)

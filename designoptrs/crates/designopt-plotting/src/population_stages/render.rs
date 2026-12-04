@@ -1,8 +1,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! SVG drawing of the population stage views: panel frames, markers, connectors, highlight,
-//! notes, legends, and the figure layout that every frame of one history shares.
+//! SVG drawing of the population stage views.
 
 use super::{
     Fill, LayerStyle, LegendSymbol, ObjectiveGrid, PopulationStage, PopulationStageHistory,
@@ -60,10 +59,9 @@ impl StageText {
         }
     }
 }
-/// Ring area as a multiple of the base marker area (DesignOptPy `3.2 * size`).
+/// Ring area as a multiple of the base marker area.
 const RING_AREA: f64 = 3.2;
-/// Opacity of a legend entry that has no marker in the shown frame (DesignOptPy
-/// `ABSENT_ENTRY_ALPHA`).
+/// Opacity of a legend entry that has no marker in the shown frame.
 const ABSENT_ENTRY_ALPHA: f64 = 0.3;
 /// Note of an animation frame with faded legend entries.
 const FADED_NOTE: &str = "faded legend entries: not drawn in this frame";
@@ -74,15 +72,17 @@ const RING_DOTTED: &str = "1.7 2.3";
 
 /// Draw a population stage view as one SVG figure.
 ///
+/// [`population_stage_data`](super::population_stage_data) gives the drawn geometry and explains
+/// the stages, the traced decision, the projections, and the static zoom.
+///
 /// Inputs: `history`, `frame`, `contour`, and `options` as for
-/// [`population_stage_data`](super::population_stage_data), which gives the drawn geometry, and
-/// `plot`:
-/// - `plot.width` and `plot.height` are the size of each panel in pixels (about 330 by 300
-///   reproduce the proportions of the DesignOptPy figure). A panel with one screen scale on both
-///   axes keeps this size; its data area is centered in the panel.
+/// [`population_stage_data`](super::population_stage_data), and `plot`:
+/// - `plot.width` and `plot.height` are the size of each panel in pixels; about 330 by 300 gives
+///   balanced panels. A panel with one screen scale on both axes keeps this size; its data area
+///   is centered in the panel.
 /// - `plot.max_points` bounds the total design markers of the figure.
 /// - `plot.title`, when not empty, replaces the first title line (method, pair note, iteration,
-///   and population size); the connector, highlight, and zoom lines stay, because they explain
+///   and population size). The connector, highlight, and zoom lines stay, because they explain
 ///   marks in the panels.
 /// - `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
 ///   `plot.equal_aspect` are not used: the view names, limits, and scales its own panels.
@@ -103,7 +103,7 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// marker layers (kept designs and the global best on top), the dark links and the step arrow of
 /// the highlighted decision, the rings with their names, the stack note, and the grey edge
 /// triangles of a zoom. Green filled markers are kept designs and red open markers discarded
-/// designs; unlike the red crosses of the other figures, the stage views keep the role shape
+/// designs. Unlike the red crosses of the other figures, the stage views keep the role shape
 /// (circle for a member, triangle for a candidate) as the second cue, because the shape tells
 /// which design of a decision it is. Ring names sit 9 pixels from the ring toward the panel
 /// center; stack notes point toward the panel corner with the fewest markers. Each data group
@@ -118,16 +118,14 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// `|k| population_stage_svg(&history, Some(k), contour, &options, &plot)` to
 /// [`write_frame_sequence`](crate::animation::write_frame_sequence) to write an animation.
 ///
-/// Limits (not ported from DesignOptPy): plain text instead of math text (`x1`, `×`); no filled
-/// contour field and no automatic Matplotlib contour levels; ring names and stack notes use the
-/// placement rules above instead of the DesignOptPy search for free space; markers outside the
-/// axis limits are clipped. The one-column print layout of DesignOptPy (`column="single"`: a
-/// four-panel cap, a two-column grid, wrapped texts, and scaled marks) is not ported; set the
-/// panel size through `plot.width` and `plot.height` instead.
+/// Limits: texts are plain text, not math text (`x1`, `×`). The contour background has lines
+/// only, no filled field. Ring names and stack notes follow the fixed placement rules above; they
+/// do not search for free space. Markers outside the axis limits are clipped.
 ///
-/// Errors: the errors of [`population_stage_data`](super::population_stage_data), invalid `plot`
-/// options, a `plot.x_scale` or `plot.y_scale` that is not linear ("this plot draws linear axes
-/// only: set x_scale and y_scale to linear", because the panels draw linear axes), more design
+/// # Errors
+///
+/// `InvalidInput` for the errors of [`population_stage_data`](super::population_stage_data),
+/// invalid `plot` options, a `plot.x_scale` or `plot.y_scale` that is not linear, more design
 /// markers than `plot.max_points`, and a figure wider or taller than 32768 pixels.
 pub fn population_stage_svg(
     history: &PopulationStageHistory<'_>,
@@ -440,7 +438,7 @@ fn class_name(role: &str) -> String {
 }
 
 /// Return the contour polylines of an objective grid in the coordinates of design variables 0
-/// and 1: the quantile levels of DesignOptPy, or six evenly spaced levels, or none.
+/// and 1: up to six quantile levels, or six evenly spaced levels, or none.
 fn contour_polylines(grid: &ObjectiveGrid) -> Result<Vec<[[f64; 2]; 2]>> {
     let mut values: Vec<f64> = grid.values.iter().copied().collect();
     values.sort_by(f64::total_cmp);

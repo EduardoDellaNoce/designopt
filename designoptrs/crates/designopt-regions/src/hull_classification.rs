@@ -17,26 +17,25 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 use std::sync::OnceLock;
 
-/// Hull fit, membership, growth, and proposal choices. Fitting retains the native incremental hull algorithm.
-/// The derived `Default` gives physical fit coordinates, automatic tolerances, no scoring, no shortcuts,
-/// full evidence, and `sampling_box_slack = 0`.
+/// Fit, membership, growth, and proposal options of a [`ConvexHullRegion`].
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct HullRegionOptions {
-    /// Use domain-normalized fit coordinates when true. Default false uses physical coordinates.
+    /// Use domain-normalized fit coordinates. Default: `false` (physical coordinates).
     /// This selects the coordinates of the rank test, the facet projections, and an explicit tolerance.
     /// The rank test can reject strongly anisotropic physical evidence that normalized coordinates accept.
     pub normalize_variables: bool,
-    /// Normalize radial growth directions by domain widths. Default false uses physical directions.
+    /// Normalize radial growth directions by domain widths. Default: `false` (physical directions).
     pub normalize_growth_direction: bool,
-    /// Nonnegative absolute facet tolerance. None infers local floating-point allowances.
+    /// Nonnegative absolute facet tolerance, in fit-coordinate projection units.
+    /// Default: `None`, which infers local floating-point allowances.
     pub classification_tolerance: Option<f64>,
-    /// Optional native deficit ranking policy and positive facet weights.
+    /// Deficit ranking policy and facet weights. Default: maximum-deficit scores. Ranking only.
     pub scoring: RegionScoringOptions,
-    /// Let component trimming take the membership of a hull trial from a shortcut. Default false.
+    /// Let component trimming take the membership of a hull trial from a shortcut. Default: `false`.
     ///
-    /// False: every trial runs the exact full update. One fit of the kept rows restricts the earlier inside rows,
-    /// and one fit of the merged rows gives the membership. Its availability is that of a real update.
-    /// True: [`Region::trimming_trial_membership`](crate::Region::trimming_trial_membership) tries two shortcuts,
+    /// With `false`, every trial runs the exact full update: one fit of the kept rows restricts the
+    /// earlier inside rows, and one fit of the merged rows gives the membership. Its availability is that
+    /// of a real update. With `true`, [`Region::trimming_trial_membership`](crate::Region::trimming_trial_membership) tries two shortcuts,
     /// and then the full trial:
     /// 1. The guarded shortcut needs no trial fit. It fits the facets of the rows labeled inside once.
     ///    It returns the labels when every other row lies beyond one facet plane by more than a rounding band.
@@ -48,44 +47,47 @@ pub struct HullRegionOptions {
     /// No shortcut gives a membership to a rank-deficient trial, whose inside rows cannot span a full-dimensional
     /// hull. Component trimming rejects such a trial in both modes and counts it in `rank_deficient_trials`.
     ///
-    /// Limits. The guard assumes that a hull fit moves each facet outward by at most `1024 * eps * E`,
+    /// The guard assumes that a hull fit moves each facet outward by at most `1024 * eps * E`,
     /// where `E` bounds the distance between two domain points. Hull fitting gives no certified bound.
     /// Both shortcuts skip fits of the full update, so other failures of those fits are not recorded:
     /// a construction tolerance or a consistency check on full-rank rows, for example.
     /// A search can therefore report complete where the exact rule reports incomplete.
     /// The trimming results count these trials in `shortcut_trials`. A selected proposal still receives the full update.
     ///
-    /// The option is a reasonable choice for well-scaled hulls in few coordinates and many trimming passes.
-    /// On the `component_hull_4d` benchmark (two 2D hulls), it made the five-seed run about 2.8 times faster with the same regions.
+    /// Tradeoff (speed versus truthful signals): the option suits well-scaled hulls in few coordinates and many
+    /// trimming passes. On the `component_hull_4d` benchmark (two 2D hulls), it made the five-seed run about
+    /// 2.8 times faster with the same regions.
     pub fast_trial_membership: bool,
-    /// Keep only the evidence rows that define the hull record after a full update (`refit`). Default false keeps every row.
+    /// Keep only the evidence rows that define the hull after a full update ([`refit`](ConvexHullRegion::refit)).
+    /// Default: `false` (keep every row).
     ///
-    /// Behavior. False: each refit keeps every merged row, so the evidence grows by the new rows of each update.
+    /// With `false`, each refit keeps every merged row, so the evidence grows by the new rows of each update.
     /// Growth already resets the evidence to the grown vertex rows, so this growth matters in consolidation, where
-    /// regions do not grow. True: after the hull of a refit is fitted, its evidence keeps only the rows that
+    /// regions do not grow. With `true`, after the hull of a refit is fitted, its evidence keeps only the rows that
     /// define the hull record, in their stored order and with their labels and shape flags:
     /// the hull vertices (the shape rows), the first inside row at the smallest and the largest value of each
     /// coordinate (they give the envelope), and for each facet the first inside row with the largest positive
-    /// projection (it places the classification plane, see `rebuild_classification`). The facets, the planes,
-    /// the envelope, the measure, and the membership of that refit stay the same. Fits, trials that a shortcut
-    /// decides, `with_evidence`, and growth are not changed.
+    /// projection (it places the classification plane). The facets, the planes, the envelope, the measure,
+    /// and the membership of that refit stay the same. Fits, trials that a shortcut decides, `with_evidence`,
+    /// and growth are not changed.
     ///
-    /// Theory. A later mixed-label refit restricts the earlier inside rows by a fresh hull of its new inside rows,
-    /// and then fits the merged inside rows. An earlier inside row that the fresh hull accepts lies in that hull
-    /// (up to the fit allowances), so in exact arithmetic it cannot move the merged hull. An all-inside refit
-    /// fits the earlier rows and the new rows, and the earlier vertices span the same hull as all earlier rows.
+    /// The dropped rows rarely matter. A later mixed-label refit restricts the earlier inside rows by a fresh
+    /// hull of its new inside rows, and then fits the merged inside rows. An earlier inside row that the fresh
+    /// hull accepts lies in that hull (up to the fit allowances), so in exact arithmetic it cannot move the
+    /// merged hull. An all-inside refit fits the earlier rows and the new rows, and the earlier vertices span
+    /// the same hull as all earlier rows.
     ///
-    /// Tradeoff (solution quality). The cost of a refit no longer grows with the iteration count: the restriction,
-    /// the merge, and the fit see the defining earlier rows instead of all earlier rows. Later hulls can still
+    /// Tradeoff (solution quality): with `true`, the cost of a refit does not grow with the iteration count,
+    /// because the restriction, the merge, and the fit see only the defining earlier rows. Later hulls can still
     /// differ: the fit allowances, the removal of flat-face points, and the plane placement see other rows, and a
     /// new outside row that repeats a kept row can remove a row that the full evidence would replace by another.
     /// Later labels, measures, and statuses can therefore change. The stored diagnostics change: `definition`,
     /// `active_design`, and the evidence rows that seed hit-and-run sampling hold fewer rows.
     pub keep_defining_rows_only: bool,
     /// Fraction in `[0, 1]` that widens the proposal box (`sampling_box`) of a fitted hull toward the relaxed
-    /// evidence box. Default 0.
+    /// evidence box. Default: `0` (the evidence box of the fit).
     ///
-    /// Behavior. Zero gives the evidence box of the fit, as before. A positive slack `s` gives the endpoints
+    /// A positive slack `s` gives the endpoints
     /// `strict * (1 - s) + relaxed * s` for each coordinate. With definition evidence, `strict` is the box of the
     /// inside rows and `relaxed` is the relaxed evidence box (each face reaches the nearest outside row whose other
     /// coordinates lie inside `strict`, or the data extremum without such a row), both clipped to the domain.
@@ -100,9 +102,12 @@ pub struct HullRegionOptions {
 }
 
 impl HullRegionOptions {
-    /// Require a finite nonnegative explicit tolerance when supplied, and `sampling_box_slack` in `[0, 1]`.
+    /// Check the options.
     ///
-    /// Output: `Ok`, or `InvalidInput` that names the field. A NaN slack is rejected.
+    /// # Errors
+    ///
+    /// `InvalidInput`, naming the field, for a negative or nonfinite `classification_tolerance` or a
+    /// `sampling_box_slack` outside `[0, 1]` (NaN included).
     pub fn validate(&self) -> RegionResult<()> {
         if self
             .classification_tolerance
@@ -155,8 +160,12 @@ impl ConvexHullRegion {
     pub fn options(&self) -> &HullRegionOptions {
         &self.options
     }
-    /// Replace validated choices and rebuild local planes from existing geometry, without classifying a query.
+    /// Replace the options and rebuild the classification planes from the existing geometry.
     /// A positive `sampling_box_slack` recomputes the proposal box of a fitted hull.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`HullRegionOptions::validate`], and arithmetic errors of the plane placement.
     pub fn with_options(mut self, options: HullRegionOptions) -> RegionResult<Self> {
         options.validate()?;
         self.options = options;
@@ -165,7 +174,11 @@ impl ConvexHullRegion {
         }
         self.with_proposal_box()
     }
-    /// Fit inside evidence and apply explicit classification/growth choices to the resulting hull.
+    /// Fit the hull of the rows labeled inside with explicit options.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ConvexHullRegion::fit`] and of [`HullRegionOptions::validate`].
     pub fn fit_with_options(
         bounds: DesignBox,
         samples: ArrayView2<'_, f64>,
@@ -260,10 +273,15 @@ impl ConvexHullRegion {
         }
         Ok(projection)
     }
-    /// Return tolerance-adjusted facet deficits for finite matching-width query rows.
-    /// Explicit tolerance bypasses all automatic allowance construction. None uses the stored tolerance or local allowances.
-    /// Positive deficits reject a point. Pending box geometry has no facet matrix and returns an error.
-    /// The output has one row per query row and one column per facet. Each entry is `facet_deficit`.
+    /// Return the tolerance-adjusted facet deficits of finite query rows: one row per query row, one column per facet.
+    ///
+    /// A positive deficit rejects a point. An explicit `tolerance` replaces the automatic allowance;
+    /// `None` uses the stored tolerance, then the automatic allowance.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for invalid rows or tolerance. `CapabilityUnavailable` for a pending box, which has
+    /// no facets. `ArithmeticUnavailable` for a deficit that is not finite.
     pub fn facet_deficits(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -285,7 +303,7 @@ impl ConvexHullRegion {
     /// None selects the stored tolerance, and then the automatic allowance. Errors: invalid rows or
     /// tolerance return `InvalidInput`, and a pending hull returns `CapabilityUnavailable`.
     /// For the automatic allowance, the output holds the coordinate extent of the hull vertices and,
-    /// per facet, the span `sum(extent_j * |normal_j|)`, summed in coordinate order as before.
+    /// per facet, the span `sum(extent_j * |normal_j|)`, summed in coordinate order.
     fn deficit_terms(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -1156,7 +1174,7 @@ impl PreparedHullTrials<'_> {
 /// support plane, and every removed row lies beyond one support plane by more than a rounding band.
 /// It returns false in every other case, also when the fit of the kept rows fails or is inconsistent.
 ///
-/// This guarded trial membership uses the thresholds below. DesignOptPy uses the same rule.
+/// This guarded trial membership uses the thresholds below.
 /// One coordinate uses the extreme rows. Two and three coordinates use the native incremental facets
 /// (`build_facets`) in the box of the kept rows. The closed-boundary check
 /// (`validate_hull`) then rejects an inconsistent boundary. Each normal comes from the facet vertices

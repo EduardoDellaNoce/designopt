@@ -1,21 +1,20 @@
 //! Bead-slide study: the numerical minimum-time curve, the cycloid reference, and box, planar-trimming,
-//! and corner-removal solution spaces of the curve heights. The port of the DesignOptPy study
-//! `bead_slide_solution_spaces`.
+//! and corner-removal solution spaces of the curve heights.
 //!
-//! Behavior: a bead slides without friction along a curve from the start point `(0, V)` to the end
+//! A bead slides without friction along a curve from the start point `(0, V)` to the end
 //! point `(H, 0)`. It starts at rest, and gravity alone accelerates it. The design variables are the
 //! heights of the curve at `N` equally spaced interior positions `x_i = i*H/(N + 1)`. Piecewise cubic
 //! Hermite interpolation (PCHIP) joins the two fixed end points and the free heights into one curve
 //! ([`crate::bead::bead_slide_mapping`]). A design is good when its travel time is at most the
 //! travel-time limit. The model has no physical feasibility requirement, so every good design is also
 //! a valid design. [`run_bead_slide_study_with_progress`] runs the study in seven steps and reports one
-//! line for each result, in the order of the DesignOptPy study:
+//! line for each result:
 //!
 //! 1. It builds the mapping and evaluates the straight line from the start to the end point.
 //! 2. A gradient-based solver minimizes the travel time over the heights, from the straight line. The
 //!    result is the numerical minimum-time curve.
 //! 3. It solves the analytical reference, the cycloid, with its solve evidence.
-//! 4. It sets the travel-time limit, by default the straight-line time.
+//! 4. It sets the travel-time limit.
 //! 5. It searches a box solution space of the heights, from the numerical minimum-time curve.
 //! 6. It groups neighboring heights into components and searches component solution spaces with planar
 //!    trimming and with corner removal, from the same curve and the same random state.
@@ -24,20 +23,20 @@
 //! The library function draws no figure and writes no file; the binary
 //! `application_bead_slide_solution_spaces` draws and saves the figures.
 //!
-//! Theory:
+//! # Theory
 //!
 //! 1. Curve as design variables. The heights at the interior nodes, with the fixed start and end
 //!    heights, define one PCHIP curve. PCHIP adds no extremum between two nodes, so a curve whose
 //!    heights stay at most `V` never rises above its start. Each height lies in `[-V, V]`; the bounds
 //!    apply to the nodes, not to the interpolant.
 //! 2. Numerical minimum-time curve. Its heights are the start design of every solution space. With the
-//!    default limit it is a good design, because it is at least as fast as the straight line, where
-//!    the solver starts.
+//!    straight-line limit it is a good design, because it is at least as fast as the straight line,
+//!    where the solver starts.
 //! 3. Analytical reference. The cycloid is the brachistochrone: no curve is faster. So the numerical
 //!    minimum time is at least the cycloid time and at most the straight-line time.
-//! 4. Requirement. A design is good when its travel time is at most `travel_time_limit`. The default
-//!    limit, the straight-line time, makes a good design at least as fast as the straight line.
-//! 5. Box solution space. Solution space optimization (SSO) samples designs in a candidate box, grows
+//! 4. Requirement. A design is good when its travel time is at most `travel_time_limit`. The
+//!    straight-line limit makes a good design at least as fast as the straight line.
+//! 5. Box solution space. Stochastic solution space optimization (SSO) samples designs in a candidate box, grows
 //!    and trims it in the exploration phase, and only trims it in the consolidation phase. Each height
 //!    then has an interval, and every combination of values is expected to be good.
 //! 6. Component solution spaces. Neighboring heights form groups of at most `component_group_size`
@@ -52,18 +51,17 @@
 //!    drew, and the comparison of planar trimming and corner removal, which use the same sampler, has
 //!    less random noise.
 //!
-//! Limits. The regions come from finite samples and certify nothing. The iteration counts are fixed,
+//! # Limits
+//!
+//! The regions come from finite samples and certify nothing. The iteration counts are fixed,
 //! so each run does all consolidation iterations. The termination reason describes only the last
 //! batch: `consolidation-complete` when every design of the last batch was good, `iteration-limit`
-//! otherwise. A region of purity `p` gives an all-good batch of 100 independent designs with
-//! probability `p^100`, so the termination reason of one run depends on the seed. A short run can give
+//! otherwise. A region of purity `p` gives an all-good batch of `n` independent designs with
+//! probability `p^n`, so the termination reason of one run depends on the seed. A short run can give
 //! a corner-removal product below the box product; the theory states that a component region *can* be
 //! larger, not that it is. A given `travel_time_limit` below the numerical minimum time makes the start
 //! design bad; the searches then run as the library defines. The polyline time model approximates
-//! each smooth curve; its error falls as `interpolation_points` grows. Native seeds do not reproduce
-//! the NumPy random numbers of DesignOptPy, so the regions and the printed measures differ between the
-//! languages; the minimum-time solver (SQP here, SLSQP in DesignOptPy) also stops at slightly
-//! different heights.
+//! each smooth curve; its error falls as `interpolation_points` grows.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -101,54 +99,53 @@ use crate::bead::{
 /// The method labels of every printed line and figure: box, planar trimming, corner removal.
 pub const METHOD_LABELS: [&str; 3] = ["Box", "Planar trimming", "Corner removal"];
 
-/// Settings of the bead study. The field names equal the keywords of the DesignOptPy study `run`.
+/// Settings of the bead study.
 ///
 /// `Default::default()` is the full study: 200 iterations in each phase and 100 samples per
 /// iteration, a long run. [`BeadSlideStudyOptions::fast_first_run`] gives the small budgets of a first
-/// look. Tests pass their own small budgets.
+/// look.
 #[derive(Debug, Clone)]
 pub struct BeadSlideStudyOptions {
     /// Seed of the generator of every search. Each search starts `ChaCha8Rng::seed_from_u64(seed)`.
-    /// Default 4, the seed of DesignOptPy `rng=4`; the two generators give different numbers.
+    /// Default: 4.
     pub seed: u64,
-    /// Horizontal distance `H` from the start to the end point, in metres. Positive and finite. Default 4.
+    /// Horizontal distance `H` from the start to the end point, in metres. Positive and finite. Default: 4.
     pub horizontal_distance: f64,
-    /// Drop `V` from the start to the end point, in metres. Positive and finite. Default 2.
+    /// Drop `V` from the start to the end point, in metres. Positive and finite. Default: 2.
     pub vertical_distance: f64,
-    /// Number `N` of free heights, at least one. Default 15.
+    /// Number `N` of free heights, at least one. Default: 15.
     pub number_heights: usize,
-    /// Points of the quadratic time grid, at least two. Default 5000.
+    /// Points of the quadratic time grid, at least two. Default: 5000.
     pub interpolation_points: usize,
-    /// Travel-time limit of a good design, in seconds. Positive and finite. `None` (default) uses the
+    /// Travel-time limit of a good design, in seconds. Positive and finite. `None` uses the
     /// straight-line time. A limit below the numerical minimum time makes the start design bad.
+    /// Default: `None`.
     pub travel_time_limit: Option<f64>,
-    /// Fixed iterations of each phase, exploration and consolidation, of each search. Default 200.
+    /// Fixed iterations of each phase, exploration and consolidation, of each search. Default: 200.
     pub iterations_per_phase: usize,
-    /// Samples per iteration in both phases, at least one. Default 100.
+    /// Samples per iteration in both phases, at least one. Default: 100.
     pub number_samples: usize,
     /// Initial growth rate of the candidate regions; adaptive growth then adapts it in `[0, 0.2]`.
     /// Finite and nonnegative; positive when `iterations_per_phase` is positive, because the searches
-    /// start from a point and a zero rate keeps it flat. Default 0.005.
+    /// start from a point and a zero rate keeps it flat. Default: 0.005.
     pub growth_rate: f64,
     /// Largest number of neighboring heights in one component: 1, 2, or 3 (the figures show at most
-    /// three variables). Default 3.
+    /// three variables). Default: 3.
     pub component_group_size: usize,
-    /// Fewest padding rows of each component iteration. Default 1000.
+    /// Fewest padding rows of each component iteration. Default: 1000.
     pub minimum_padding: usize,
-    /// Most padding rows of each component iteration, at least `minimum_padding`. Default 10000.
+    /// Most padding rows of each component iteration, at least `minimum_padding`. Default: 10000.
     pub maximum_padding: usize,
-    /// Cap on the model rows of the minimum-time solve, at least one, or `None` (default) for no cap.
-    /// A denied batch gives the status `max_evaluations` and the last iterate.
+    /// Cap on the model rows of the minimum-time solve, at least one, or `None` for no cap.
+    /// A denied batch gives the status `max_evaluations` and the last iterate. Default: `None`.
     pub minimum_time_evaluation_budget: Option<usize>,
     /// Relative endpoint tolerance of the cycloid reference
-    /// ([`CycloidSolveOptions::endpoint_tolerance`]). Positive and finite. Default `1e-8`.
+    /// ([`CycloidSolveOptions::endpoint_tolerance`]). Positive and finite. Default: `1e-8`.
     pub reference_endpoint_tolerance: f64,
 }
 
 impl Default for BeadSlideStudyOptions {
-    /// Return the full study of DesignOptPy: `H = 4`, `V = 2`, 15 heights, 5000 grid points, the
-    /// straight-line limit, 200 iterations per phase, 100 samples, growth rate 0.005, groups of three,
-    /// 1000 to 10000 padding rows, no minimum-time budget, endpoint tolerance `1e-8`, and seed 4.
+    /// Return the full study, with the defaults that each field states.
     fn default() -> Self {
         Self {
             seed: 4,
@@ -170,9 +167,11 @@ impl Default for BeadSlideStudyOptions {
 }
 
 impl BeadSlideStudyOptions {
-    /// Return the small budgets of a fast first run, DesignOptPy `FAST_FIRST_RUN`: 20 iterations per
-    /// phase and 50 samples per iteration. The other settings keep their defaults. The smaller budgets
-    /// reduce the work and can give smaller or less pure regions than the default study.
+    /// Return the small budgets of a fast first run: 20 iterations per phase and 50 samples per
+    /// iteration. The other settings keep their defaults.
+    ///
+    /// Tradeoff: the smaller budgets reduce the work, but they can give smaller or less pure regions
+    /// than the default study.
     pub fn fast_first_run() -> Self {
         Self {
             iterations_per_phase: 20,
@@ -181,8 +180,11 @@ impl BeadSlideStudyOptions {
         }
     }
 
-    /// Check every setting against its documented domain, with the rules of the DesignOptPy study.
-    /// Return an input error for the first violation; the messages name the field and its domain.
+    /// Check every setting against its documented domain.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for the first violation; the message names the field and its domain.
     pub fn validate(&self) -> Result<()> {
         let invalid = |message: String| Err(DesignOptError::InvalidInput(message));
         for (name, value) in [
@@ -212,7 +214,7 @@ impl BeadSlideStudyOptions {
             return invalid("growth_rate must be finite and nonnegative".into());
         }
         // The searches start from one design, a box of zero width. Zero growth keeps it flat, so no
-        // search could grow; the check rejects that work before it starts, as DesignOptPy does.
+        // search could grow; the check rejects that work before it starts.
         if self.growth_rate == 0.0 && self.iterations_per_phase > 0 {
             return invalid(
                 "growth_rate must be positive when iterations_per_phase is positive".into(),
@@ -236,9 +238,7 @@ impl BeadSlideStudyOptions {
     }
 }
 
-/// The bead study: the curves, the times, and the three solution spaces. The field names equal the
-/// fields of the DesignOptPy record `BeadSlideStudy`, plus `cycloid_evidence` (DesignOptPy keeps the
-/// evidence in `cycloid.evidence`).
+/// The bead study: the curves, the times, and the three solution spaces.
 #[derive(Debug, Clone)]
 pub struct BeadSlideStudy {
     /// The checked settings of the study.
@@ -264,9 +264,9 @@ pub struct BeadSlideStudy {
     pub minimum_time: f64,
     /// The qualified analytical reference.
     pub cycloid: CycloidReference,
-    /// The solve evidence of the cycloid.
+    /// The solve diagnostics of the cycloid.
     pub cycloid_evidence: CycloidSolveEvidence,
-    /// Travel time of the cycloid, `theta*sqrt(r/9.80)`, in seconds.
+    /// Travel time of the cycloid, `theta*sqrt(r/g)` with [`BEAD_GRAVITY`], in seconds.
     pub cycloid_time: f64,
     /// Box search, with its box in `candidate_box` and its iteration history.
     pub box_result: BoxOptimizationResult,
@@ -293,42 +293,44 @@ pub struct BeadSlideStudy {
     pub elapsed_seconds: f64,
 }
 
-/// Run the bead study without progress output. Inputs, outputs, and errors follow
-/// [`run_bead_slide_study_with_progress`].
+/// Run the bead study without progress output.
+///
+/// # Errors
+///
+/// The errors of [`run_bead_slide_study_with_progress`].
 pub fn run_bead_slide_study(options: &BeadSlideStudyOptions) -> Result<BeadSlideStudy> {
     run_bead_slide_study_with_progress(options, &mut |_| Ok(()))
 }
 
 /// Run the bead study and report each result line and each SSO iteration line to `progress`.
 ///
-/// Behavior: the seven steps of the module documentation, with the selected policies of the
-/// DesignOptPy study (not calibrated optima). Every search uses `number_samples` samples per
-/// iteration, adaptive growth from `growth_rate` with the target accepted fraction 0.7, the minimum
-/// purity reset 0.0, fixed iteration counts with `iterations_per_phase` iterations in each phase,
-/// reduced trimming passes, and the trimming order score-ascending-then-descending. The box search
-/// keeps its box before and after each trim for the `IntervalBounds` metric view. The component
-/// searches add the padding limits, the advanced shape construction in both phases, and one region type
-/// (planar trimming or corner removal) for every component. Every other option keeps the library
-/// default. Every search starts from the numerical minimum-time curve, with a new
-/// `ChaCha8Rng::seed_from_u64(seed)` (common random numbers), and records its `random_provenance`.
+/// The function runs the seven steps of the module documentation with selected policies (not calibrated
+/// optima). Every search uses `number_samples` samples per iteration, adaptive growth from `growth_rate`
+/// with the target accepted fraction 0.7, the minimum purity reset 0.0, fixed iteration counts with
+/// `iterations_per_phase` iterations in each phase, reduced trimming passes, and the trimming order
+/// score-ascending-then-descending. The box search keeps its box before and after each trim for the
+/// `IntervalBounds` metric view. The component searches add the padding limits, the advanced shape
+/// construction in both phases, and one region type (planar trimming or corner removal) for every
+/// component. Every other option keeps the library default. Every search starts from the numerical
+/// minimum-time curve, with a new `ChaCha8Rng::seed_from_u64(seed)` (common random numbers), and
+/// records its `random_provenance`.
 ///
 /// The minimum-time solve calls `optimize_quantities_of_interest` with the travel time itself as the
-/// objective, the design space as bounds, the straight line as the start, and the default native
-/// solver (SQP with numerical derivatives, the closest native analog of SLSQP).
+/// objective, the design space as bounds, the straight line as the start, and the default solver
+/// (sequential quadratic programming (SQP) with numerical derivatives).
 ///
 /// `progress` receives, in order: the straight-line time, the minimum-time line with the solver status
-/// and the model rows, the cycloid line, the cycloid evidence line, the travel-time limit, then one
+/// and the model rows, the cycloid line, the `Cycloid solve evidence` line, the travel-time limit, then one
 /// line per SSO iteration and one summary line per search (box, planar trimming, corner removal), one
 /// line per component, and the five total lines. An iteration line is
 /// `"{label} {phase} {iteration}: purity {p:.4}, measure {m:.6e}, growth rate {g:.4}"`; an unavailable
 /// measure prints as `unavailable`, and a phase without a growth rate (consolidation) leaves out the
-/// growth-rate part. An error from `progress` stops the study (a search stops after that iteration) and
-/// is returned.
+/// growth-rate part. An error from `progress` stops the study (a search stops after that iteration).
+/// The function draws no figure and writes no file.
 ///
-/// Inputs: the study options. Output: the [`BeadSlideStudy`] record. The function draws no figure and
-/// writes no file.
+/// # Errors
 ///
-/// Errors: the input errors of [`BeadSlideStudyOptions::validate`] before any work;
+/// The errors of [`BeadSlideStudyOptions::validate`] before any work;
 /// `Numerical("the minimum-time solve evaluated no design; increase minimum_time_evaluation_budget")`
 /// when the budget denies the first batch; the `Numerical` error of an unqualified cycloid reference
 /// (`"cycloid reference is unqualified: ..."`) and the other errors of the cycloid solve; the errors of
@@ -402,7 +404,7 @@ pub fn run_bead_slide_study_with_progress(
         minimum_time_result.number_of_evaluations
     ))?;
 
-    // Step 3: the analytical reference, the cycloid, with its solve evidence.
+    // Step 3: the analytical reference, the cycloid, with its solve diagnostics.
     let cycloid_options = CycloidSolveOptions {
         endpoint_tolerance: options.reference_endpoint_tolerance,
         ..Default::default()
@@ -782,7 +784,7 @@ fn measure_text(measures: Option<&[f64]>, index: usize) -> String {
     })
 }
 
-/// Format a number with six significant digits (the `%g` of DesignOptPy), or `unavailable` for `None`.
+/// Format a number with six significant digits (like C `%g`), or `unavailable` for `None`.
 fn number_text(value: Option<f64>) -> String {
     value.map_or("unavailable".to_string(), |value| format_general(value, 6))
 }

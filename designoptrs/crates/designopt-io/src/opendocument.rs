@@ -1,89 +1,4 @@
-//! Bounded OpenDocument spreadsheet (`.ods`) input for the format-neutral readers of `crate::workbook`.
-//!
-//! An OpenDocument spreadsheet is a ZIP archive. Its member `mimetype` names the media type,
-//! `META-INF/manifest.xml` lists the members and any encryption, `content.xml` holds the sheets and the
-//! automatic styles, and the optional `styles.xml` holds the common (named) styles. The parser, calamine 0.37,
-//! builds every sheet when it opens the file. The reader therefore checks the whole file first. This check is the
-//! preflight.
-//!
-//! Behavior, in check order:
-//!
-//! 1. One read. The caller reads the file once into memory, bounded by `zip.max_file_bytes`. The preflight and
-//!    the parser use the same bytes, so a file that changes during the read cannot pass the preflight with one
-//!    content and parse another.
-//! 2. Archive. `checked_zip` applies the ZIP limits, and every entry is expanded within `zip.max_entry_bytes` and
-//!    `zip.max_total_bytes`, as the XLSX preflight does. Bytes that are not a readable ZIP archive give
-//!    `the .ods workbook is not a readable ZIP archive`; a limit keeps its own message. The member `mimetype`
-//!    must hold exactly `application/vnd.oasis.opendocument.spreadsheet`, so a template fails. The members
-//!    `META-INF/manifest.xml` and `content.xml` must exist, and the manifest must hold no
-//!    `manifest:encryption-data` element (a password-protected package). Every parsed XML part must be UTF-8
-//!    text without a document type declaration (`declares a document type`), and it must be well-formed XML 1.0
-//!    (`is not well-formed XML`): one root element with only white space, comments, and processing instructions
-//!    outside it, the XML declaration only at the start, matching end tags, and every piece of markup, also one
-//!    that the scan does not read, within the syntax rules of `crate::xml_syntax`: characters, names, attributes,
-//!    references, character data, comments, processing instructions, and the XML declaration, whose encoding
-//!    is UTF-8, or, for a part of ASCII bytes only, another ASCII-compatible encoding that DesignOptPy knows.
-//! 3. Sheets. Each `table:table` element of `content.xml` is one sheet, in document order, named by
-//!    `table:name`. A sheet without a name or with an empty name, two sheets with one name, a table inside a
-//!    table, more than `max_sheets` sheets, and a file without a sheet are errors.
-//! 4. Positions. Every `table:table-row` element of a sheet, also inside row groups and header rows, advances the
-//!    row position by `table:number-rows-repeated` (default 1). Every `table:table-cell` and
-//!    `table:covered-table-cell` element of a row advances the column position by
-//!    `table:number-columns-repeated` (default 1). A repeat count is a text of 1 to 4,300 ASCII digits with a
-//!    value of at least 1, so `+2`, ` 2`, and `0` are invalid. A long valid count saturates, and the grid rule
-//!    then rejects an occupied cell at a saturated position.
-//! 5. Occupied cells. A cell element is occupied when it has `office:value-type`, `office:value`,
-//!    `office:string-value`, `office:date-value`, `office:time-value`, `office:boolean-value`, or
-//!    `table:formula`. Other cells, also styled ones, are blank.
-//! 6. Extent. The extent of a sheet is `1 +` the last row and `1 +` the last column of an occupied position,
-//!    repeats included, counted from cell A1; both are 0 without an occupied cell.
-//! 7. Grid and limits. At each occupied cell, a position at zero-based row 1,048,576 or column 16,384 or later
-//!    fails first, whatever the limits are, because the parser would drop it with a log warning only. Then the
-//!    sheet extent must meet `max_rows` and `max_columns` (`worksheet dimensions exceed workbook limits`), and
-//!    the sum of the sheet rectangles must meet `max_cells` (`workbook sheets exceed max_cells together`).
-//! 8. Text. The text of an occupied cell is the unescaped `office:string-value` when present. For
-//!    `office:value-type="string"` without it, the text is the decoded character data outside
-//!    `office:annotation` elements, plus `text:c` (default 1) spaces for each `text:s`, plus one line feed for
-//!    each `text:p` after the first. Each cell text must meet `max_text_bytes` UTF-8 bytes
-//!    (`workbook text exceeds its byte limit`). The total over all sheets, each cell counted once per repeated
-//!    position, must meet `zip.max_total_bytes` (`workbook text exceeds zip.max_total_bytes`). The total also
-//!    counts each `table:formula` text once per position, because the parser keeps a copy for every position.
-//! 9. Error cells. An occupied cell with `calcext:value-type="error"` is an error cell at each repeated position.
-//!    OpenDocument has no error value type. A program that saves an error result writes it as text with this
-//!    extension attribute.
-//! 10. Values. After the preflight, calamine parses the same bytes. Its sheet names must equal the preflight
-//!     names in order. A float, percentage, or currency cell gives `Number`, a Boolean `Bool`, a date or time
-//!     `DateTime` (the ISO text), nonempty text `Text` (with the marker rule of XLSX), and a blank cell, an empty
-//!     text, or a formula without a saved result `Empty`. An error cell gives `Error` with the text that
-//!     DesignOptPy writes for its parser value: a text as it is, also empty text; a number in the Python form,
-//!     such as `1.0` or `1e+16`; a Boolean as `True` or `False`; a date or time value in the Python form of the
-//!     converted date or time, such as `2024-01-02 03:04:05` for `2024-01-02T03:04:05` and `03:04:05` for
-//!     `PT03H04M05S` (see `python_date_time_text`). An error cell of a decoded row beyond the parser grid gives
-//!     `Error("")`, so it never reads as blank. A parser failure gives `Io("parse ODS workbook: ...")`.
-//! 11. Fills (only when a reader asks for the fills of one sheet). The `style:style` elements with
-//!     `style:family="table-cell"` of `office:automatic-styles` in `content.xml` come first, then those of
-//!     `office:styles` and `office:automatic-styles` in the optional `styles.xml`; the first definition of a name
-//!     wins. A cell with `table:style-name` follows the `style:parent-style-name` chain until a style holds
-//!     `fo:background-color` on its `style:table-cell-properties` child. `#` with six hexadecimal digits in any
-//!     letter case is the fill; `transparent` or another value is no fill. A missing name, a cycle, or more than
-//!     16 styles in the chain give no fill. A position gets a fill only inside the sheet extent. Column default
-//!     styles, row styles, conditional formats, and default styles are not resolved, as the XLSX fill reader does
-//!     not resolve their counterparts.
-//!
-//! The scan compares qualified names, such as `table:table-row` and `table:name`, because calamine compares the
-//! raw names too. DesignOptPy applies the same rules with the same messages to the same files. It counts text in
-//! characters, where this reader counts UTF-8 bytes. Its XML parser (Expat) can also decode a part in another
-//! encoding, such as UTF-16, or a part with bytes above 127 that declares ISO-8859-1; this reader reads every part
-//! as UTF-8 and rejects such a part as not well-formed. A part of ASCII bytes reads as the same text in every
-//! ASCII-compatible encoding, so such a part may declare one of them, such as `UTF8`, `US-ASCII`, or `ISO-8859-1`.
-//!
-//! Theory: the repeat attributes compress a grid, so a short file can describe a very large one, and a `text:s`
-//! element can describe a very long text. Only a scan of the XML can bound what the parser builds. The set of
-//! occupied cells holds every cell that calamine stores, so the bounds of the scan hold for the parser result.
-//! The scan counts positions without the parser caps, so no reader returns a silently truncated sheet. A
-//! namespace-resolving scan would let a prefix bound to another URI hide a sheet that the parser still builds,
-//! which is why the scan compares the qualified names. Limit: formulas are not recalculated; a formula cell gives
-//! the result that the program saved.
+//! OpenDocument spreadsheet (`.ods`) preflight and decoding; the rules are in the `crate::workbook` docs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -126,7 +41,7 @@ const OCCUPYING_ATTRIBUTES: [&[u8]; 7] = [
 ];
 /// The longest parent chain of one cell style that the fill resolution follows.
 const MAXIMUM_STYLE_CHAIN: usize = 16;
-/// The longest repeat or space count text, in digits. DesignOptPy cannot convert a longer decimal text.
+/// The longest repeat or space count text, in digits: the default limit of Python `int` text conversion.
 const MAXIMUM_COUNT_DIGITS: usize = 4_300;
 
 /// The preflight record of one sheet.
@@ -155,7 +70,8 @@ impl Scan {
     /// Return the fills of the sheet named `sheet`, the sheet that the preflight resolved.
     ///
     /// Input: the name passed to `preflight`. Output: the fill map, keyed by zero-based `(row, column)`.
-    /// Errors: `InvalidInput("missing worksheet: <sheet>")` when the workbook has no such sheet, as for XLSX.
+    /// Errors: `InvalidInput("missing worksheet: <sheet>")` when the workbook has no such sheet, the same error as
+    /// for XLSX.
     pub(crate) fn into_fills(self, sheet: &str) -> Result<CellFills> {
         self.fills
             .ok_or_else(|| invalid(format!("missing worksheet: {sheet}")))
@@ -188,7 +104,7 @@ fn malformed(member: &str) -> DesignOptError {
 /// Inputs: the `.ods` path, the limits, and the sheet whose fills the caller needs, if any.
 /// Output: the file bytes for `decode_sheets` and the preflight result.
 /// Errors: invalid limits; `Io("open ODS workbook: ...")` when the file cannot be opened or read; the file-size
-/// limit; and every preflight error of the module documentation.
+/// limit; and every preflight error of the `crate::workbook` documentation.
 pub(crate) fn read_checked(
     path: &Path,
     limits: &WorkbookLimits,
@@ -253,8 +169,8 @@ fn archive_members(bytes: &[u8], limits: &WorkbookLimits) -> Result<Members> {
 ///
 /// Inputs: the complete file bytes, the limits, and the name of the sheet whose fills to resolve, if any.
 /// Output: one record per sheet in document order, and the fills of `fill_sheet` when that sheet exists.
-/// Errors: every check of the module documentation, in that order, as `InvalidInput` with the messages
-/// shared with DesignOptPy. `styles.xml` is parsed only when the requested sheet exists, as in DesignOptPy.
+/// Errors: every preflight check of the `crate::workbook` documentation, in that order, as `InvalidInput`.
+/// `styles.xml` is parsed only when the requested sheet exists.
 pub(crate) fn preflight(
     bytes: &[u8],
     limits: &WorkbookLimits,
@@ -307,8 +223,8 @@ const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 /// quick-xml splits the part into pieces of markup and matches the end tags. This reader checks the raw text of
 /// each piece with the rules of `crate::xml_syntax` before it returns the piece, and checks their order: one root
 /// element with only white space, comments, and processing instructions outside it, and the XML declaration only
-/// at the start. The checks run piece by piece in document order, as the parser of DesignOptPy runs, so a scan
-/// error before a syntax error is reported first in both readers.
+/// at the start. The checks run piece by piece in document order, so the first error in the part is reported,
+/// whether it is a scan error or a syntax error.
 struct Part<'a> {
     /// The quick-xml reader over `bytes`.
     reader: quick_xml::Reader<&'a [u8]>,
@@ -347,9 +263,8 @@ impl<'a> Part<'a> {
 
     /// Return the error for a piece at byte `start` that quick-xml rejects or that declares a document type.
     ///
-    /// Output: the document-type message when a document type declaration with a valid head starts there before
-    /// the root element, because DesignOptPy rejects the declaration as soon as it reads its `[` or `>`; the
-    /// not-well-formed message otherwise.
+    /// Output: the document-type message when a document type declaration with a valid head, up to its `[` or
+    /// `>`, starts there before the root element; the not-well-formed message otherwise.
     fn failure(&self, start: usize) -> DesignOptError {
         let rest = &self.bytes[start.min(self.bytes.len())..];
         let rest = match std::str::from_utf8(rest) {
@@ -809,7 +724,7 @@ impl<'l> ContentScan<'l> {
 
     /// Scan the whole `content.xml` part.
     ///
-    /// Errors: the first violation of the module rules, before the scan reads further.
+    /// Errors: the first violation of the preflight rules, before the scan reads further.
     fn run(&mut self, content: &[u8]) -> Result<()> {
         let mut part = Part::new(content, CONTENT);
         loop {
@@ -1163,7 +1078,7 @@ pub(crate) fn decode_sheets(
 /// Convert one parser value into a cell value.
 ///
 /// Output: `Number`, `Bool`, `DateTime` (the ISO text), `Text` with the marker rule, or `Empty` for a blank cell
-/// and an empty text, because DesignOptPy cannot tell the two apart and both languages must read the same table.
+/// and for an empty text.
 /// Errors: the text and marker errors of `decode_text`.
 fn cell_value(cell: &Data, limits: &WorkbookLimits) -> Result<CellValue> {
     Ok(match cell {
@@ -1179,7 +1094,7 @@ fn cell_value(cell: &Data, limits: &WorkbookLimits) -> Result<CellValue> {
     })
 }
 
-/// Return the text of an error cell, as DesignOptPy writes the parser value with Python `str`.
+/// Return the text of an error cell: the parser value in the text form of Python `str`.
 ///
 /// Input: the parser value at an error position. Output: a text as it is, also empty text; a number as
 /// `python_float_text` writes it, such as `1.0`; a Boolean as `True` or `False`; a date or time value as
@@ -1385,7 +1300,7 @@ impl<'t> Fields<'t> {
     }
 }
 
-/// Return the text that DesignOptPy writes with Python `str` for the parser value of a date or time cell.
+/// Return the error text of a date or time cell: the converted value in the text form of Python `str`.
 ///
 /// Inputs: the ISO text of the cell, and whether it comes from `office:time-value` (a duration) instead of
 /// `office:date-value`. Output:
@@ -1400,10 +1315,10 @@ impl<'t> Fields<'t> {
 ///   sign and more. A text that does not parse, a day that its month does not have, and a date outside the years
 ///   1 to 9999 stay as they are.
 ///
-/// Theory: python-calamine 0.9.1 converts these values to Python `date`, `datetime`, and `time` objects with the
-/// chrono 0.4 parser (`NaiveDateTime`, `NaiveTime`, and `NaiveDate` from text, and the duration format
-/// `PT%HH%MM%S%.fS`). It keeps the text when a conversion fails or the year is outside the Python range.
-/// DesignOptPy then writes the error text with `str`. These rules repeat that path without the chrono dependency.
+/// Theory: the rules repeat the conversion of python-calamine 0.9.1 to Python `date`, `datetime`, and `time`
+/// objects, followed by `str`, without the chrono dependency. That conversion uses the chrono 0.4 parser
+/// (`NaiveDateTime`, `NaiveTime`, and `NaiveDate` from text, and the duration format `PT%HH%MM%S%.fS`), and it
+/// keeps the text when a conversion fails or the year is outside the Python range.
 fn python_date_time_text(text: &str, duration: bool) -> String {
     let mut fields = Fields { rest: text };
     let converted = if duration {

@@ -1,4 +1,4 @@
-//! Safely drive caller-owned covariance optimizers while native Gaussian likelihood callbacks remain borrowed on the Rust stack.
+//! Gaussian-process surrogate options, custom covariance optimizers, and custom selection losses.
 
 use super::scalars::checked_extract;
 use super::surrogate::{NativeSurrogate, PySurrogate};
@@ -13,7 +13,7 @@ use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-/// Copy the native parameter meaning and zero-based length-scale coordinate; noise has no coordinate index.
+/// Copy the meaning of one log-parameter and its zero-based length-scale coordinate; noise has no coordinate.
 fn coordinate_result<'py>(
     py: Python<'py>,
     value: GaussianLogParameter,
@@ -40,7 +40,7 @@ fn coordinate_result<'py>(
     Ok(result)
 }
 
-/// Copy one unconstrained optimization start and its controls. No borrowed objective escapes into Python.
+/// Copy one optimization start and its controls for the Python optimizer; the objective stays native.
 fn problem_controls<'py>(
     py: Python<'py>,
     problem: &GaussianCovarianceProblem<'_>,
@@ -64,7 +64,9 @@ fn problem_controls<'py>(
     Ok(result)
 }
 
-/// Parse a strict status report and its optional evidence without inventing objective, work, or convergence values.
+/// Parse the report of a covariance optimizer: `status` and the optional `log_parameters`,
+/// `reported_objective`, `reported_objective_calls`, `iterations`, and `message`. A missing value stays None,
+/// not zero.
 fn solution_from_python(dictionary: &Bound<'_, PyDict>) -> PyResult<GaussianCovarianceSolution> {
     let status = dictionary
         .get_item("status")?
@@ -117,7 +119,11 @@ fn solution_from_python(dictionary: &Bound<'_, PyDict>) -> PyResult<GaussianCova
     Ok(result)
 }
 
-/// Drive one synchronous Python report or generator; each yielded logarithmic vector requests the borrowed native scalar likelihood.
+/// Run one Python covariance optimizer: a direct report, or a generator that requests likelihood values.
+///
+/// The generator yields a log-parameter vector and receives the negative log-likelihood, or yields
+/// `{"parameters": vector, "gradient": True}` and receives `{"value", "gradient"}`. The likelihood is a
+/// native borrow, so it never reaches Python.
 fn optimize(
     py: Python<'_>,
     callback: &Py<PyAny>,
@@ -184,9 +190,17 @@ fn optimize(
     }
 }
 
-/// Return a separately configured Gaussian surrogate with a safe custom optimizer for its next fit; retain its previous successful fit.
-/// The callback receives copied logarithmic controls and returns a report or a generator yielding real parameter vectors.
-/// Native fitting owns likelihood evaluation, bounds, multistart validation, numerical rejection, and explicit fallback policy.
+/// Return a copy of a Gaussian-process `Surrogate` whose next fits use a custom covariance optimizer.
+///
+/// `optimizer(problem)` receives a dict with `initial` (the start, in log-parameters),
+/// `noise_standard_deviation_lower_bound`, `analytic_gradient`, `coordinates`, `start_index`, `start_count`,
+/// `maximum_iterations`, and `step_tolerance`. It returns a report dict `{status, log_parameters, ...}` with
+/// `status` "converged", "line-search-stopped", or "nonconverged", or a generator that yields log-parameter
+/// vectors (or `{"parameters", "gradient"}` dicts) and receives the negative log-likelihood. None restores
+/// the built-in optimizer. The native fit keeps the likelihood, the bounds, the multistart checks, the
+/// numerical rejection, and the fallback policy. The copy keeps the last successful fit of `model`. Raises
+/// `TypeError` when `optimizer` is not callable, and `ValueError` for a surrogate that is not a Gaussian
+/// process.
 #[pyfunction]
 #[pyo3(signature=(model, optimizer=None, *, name="python_covariance_optimizer"))]
 fn with_gaussian_covariance_optimizer(
@@ -230,7 +244,7 @@ fn with_gaussian_covariance_optimizer(
     ))
 }
 
-/// Copy provider-reported status and optional numerical evidence separately from actual native objective counts.
+/// Copy the reported status and values of a custom optimizer, separate from the native objective counts.
 fn solution_result<'py>(
     py: Python<'py>,
     record: &GaussianCovarianceSolution,
@@ -258,7 +272,9 @@ fn solution_result<'py>(
     Ok(result)
 }
 
-/// Copy complete native custom-optimizer evidence without deriving work from reports or replacing absent values with zero.
+/// Copy the custom optimizer diagnostics.
+///
+/// Reported counts are not taken as measured work, and absent values stay None.
 pub(super) fn diagnostics_result<'py>(
     py: Python<'py>,
     record: &GaussianCovarianceOptimizerDiagnostics,
@@ -295,7 +311,7 @@ pub(super) fn diagnostics_result<'py>(
     Ok(result)
 }
 
-/// Register the complete safe custom Gaussian covariance optimizer configuration interface.
+/// Register the Gaussian-process customization bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(
         with_gaussian_covariance_optimizer,
@@ -305,7 +321,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Canonical names of the native covariance families.
+/// The covariance (kernel) family names.
 const KERNEL_NAMES: &[&str] = &[
     "squared_exponential",
     "exponential",
@@ -313,11 +329,11 @@ const KERNEL_NAMES: &[&str] = &[
     "matern52",
     "rational_quadratic",
 ];
-/// Canonical names of the native trend families.
+/// The trend (basis) family names.
 const BASIS_NAMES: &[&str] = &["zero", "constant", "linear", "quadratic"];
-/// Canonical text values of `optimize_hyperparameters`: the whole selections (`all`, `auto`, `none`,
-/// `off`) and the continuous settings. The names match under the choice-name rule of
-/// `designopt_core::choice_names`, so `LENGTH-SCALE` selects `length_scale`.
+/// The text values of `optimize_hyperparameters`: the whole selections (`all`, `auto`, `none`, `off`) and the
+/// continuous settings. The names match under the rule of `designopt_core::choice_names`, so `LENGTH-SCALE`
+/// selects `length_scale`.
 const OPTIMIZATION_NAMES: &[&str] = &[
     "all",
     "auto",
@@ -329,7 +345,7 @@ const OPTIMIZATION_NAMES: &[&str] = &[
     "shape",
 ];
 
-/// Parse a maintained native covariance family name. Unknown names are errors.
+/// Parse a kernel family name; an unknown name raises `ValueError`.
 pub(super) fn kernel(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianKernel> {
     use designopt_surrogate::GaussianKernel as K;
     let text = value.extract::<String>()?;
@@ -347,7 +363,7 @@ pub(super) fn kernel(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::
     }
 }
 
-/// Parse a maintained native trend family. Quadratic contains pure squares and no cross products.
+/// Parse a basis family name. "quadratic" holds pure squares and no cross products.
 pub(super) fn basis(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianBasis> {
     use designopt_surrogate::GaussianBasis as B;
     let text = value.extract::<String>()?;
@@ -364,7 +380,8 @@ pub(super) fn basis(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::G
     }
 }
 
-/// Parse optional scalar or aligned vector lengths. None and an empty vector request data-based initialization.
+/// Parse a length scale: a scalar or one value per coordinate. None and an empty vector select a start from
+/// the data.
 fn lengths(value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     if value.is_none() {
         return Ok(Vec::new());
@@ -377,7 +394,9 @@ fn lengths(value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     .to_vec())
 }
 
-/// Parse a master bool or target continuous-setting names. Discrete choices require candidate controls.
+/// Parse `optimize_hyperparameters`: a Boolean, a whole selection name, or continuous setting names.
+///
+/// Discrete choices (kernel and basis families) need the candidate options instead.
 fn optimization(
     value: &Bound<'_, PyAny>,
     options: &mut designopt_surrogate::GaussianProcessOptions,
@@ -420,7 +439,9 @@ fn optimization(
     Ok(())
 }
 
-/// Parse typed nonrecursive recovery settings. Shared standardization and recovery policy cannot be overridden.
+/// Parse the fallback fit options.
+///
+/// A fallback cannot override the standardization or the recovery policy, and cannot nest.
 fn fallback(
     dictionary: &Bound<'_, PyDict>,
 ) -> PyResult<designopt_surrogate::GaussianFallbackOptions> {
@@ -467,7 +488,7 @@ fn fallback(
     Ok(result)
 }
 
-/// Construct a Gaussian process with exact native option parsing. Removed variance and bound controls are rejected.
+/// Create a Gaussian-process surrogate from an options dictionary; an unknown key raises `ValueError`.
 pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<NativeSurrogate> {
     let mut options = designopt_surrogate::GaussianProcessOptions::default();
     if let Some(dictionary) = dictionary {
@@ -586,7 +607,7 @@ pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 "covariance_callback_rows" => {
                     options.covariance_callback_rows = checked_extract(&value)?
                 }
-                // The native loops run on worker threads only without Python callbacks, so no worker holds a Python object.
+                // The native loops use worker threads only without Python callbacks, so no worker holds a Python object.
                 "workers" => {
                     options.workers =
                         designopt_core::parallel::WorkerCount::new(checked_extract(&value)?)
@@ -607,7 +628,11 @@ pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
     )))
 }
 
-/// Configure a synchronous finite single-output selection loss, preserving exact Python callback exceptions.
+/// Return a copy of a Gaussian-process `Surrogate` whose model selection uses a custom loss.
+///
+/// `loss(truth, prediction)` receives two single-output arrays and returns a finite real loss; its exception
+/// propagates unchanged. `name` labels the loss in the diagnostics. Raises `TypeError` when `loss` is not
+/// callable, and `ValueError` for a surrogate that is not a Gaussian process.
 #[pyfunction]
 #[pyo3(signature=(model, loss, *, name="python_gaussian_selection_loss"))]
 fn with_gaussian_selection_loss(
@@ -657,7 +682,7 @@ fn with_gaussian_selection_loss(
     ))
 }
 
-/// Copy complete per-output GP diagnostics with actual work counts and selected/recovered family evidence.
+/// Copy the fit diagnostics of each output: work counts and the selected or recovered families.
 pub(super) fn fit_diagnostics<'py>(
     py: Python<'py>,
     record: &designopt_surrogate::GaussianProcessFitDiagnostics,
@@ -755,7 +780,7 @@ pub(super) fn fit_diagnostics<'py>(
     Ok(result)
 }
 
-/// Give every typed GP termination a stable Python spelling.
+/// Return the Python name of a hyperparameter termination.
 fn termination(value: designopt_surrogate::HyperparameterTermination) -> &'static str {
     use designopt_surrogate::HyperparameterTermination as T;
     match value {

@@ -1,4 +1,4 @@
-//! Built-in score policies change rankings while preserving deficit-based labels.
+//! Built-in and caller-supplied score policies for deficit rows.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DesignOptError, Result, score_deficits};
 
-/// Score policy for rows whose active deficits are all nonpositive.
+/// Score policy for good rows: rows whose deficits are all nonpositive.
+///
+/// Default: [`GeometricMean`](Self::GeometricMean).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GoodScorePolicy {
@@ -19,7 +21,9 @@ pub enum GoodScorePolicy {
     WorstCase,
 }
 
-/// Score policy for rows containing at least one positive deficit.
+/// Score policy for bad rows: rows with at least one positive deficit.
+///
+/// Default: [`EuclideanNorm`](Self::EuclideanNorm).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BadScorePolicy {
@@ -37,8 +41,7 @@ impl GoodScorePolicy {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 2] = [Self::GeometricMean, Self::WorstCase];
 
-    /// Return the hyphenated name that DesignOptPy also uses.
-    /// Archive serialization keeps its independent serde representation.
+    /// Return the canonical name: `geometric-mean` or `worst-case`. Serialization writes the same name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::GeometricMean => "geometric-mean",
@@ -46,8 +49,8 @@ impl GoodScorePolicy {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
-    /// Accept `geometric-mean` and `worst-case`.
+    /// Parse `geometric-mean` or `worst-case` under the rule of [`choice_names`](crate::choice_names), or return
+    /// `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         match crate::choice!(name, ["geometric-mean", "worst-case"]) {
             Some("geometric-mean") => Some(Self::GeometricMean),
@@ -64,8 +67,7 @@ impl BadScorePolicy {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 2] = [Self::EuclideanNorm, Self::WorstCase];
 
-    /// Return the hyphenated name that DesignOptPy also uses.
-    /// Archive serialization keeps its independent serde representation.
+    /// Return the canonical name: `euclidean-norm` or `worst-case`. Serialization writes the same name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::EuclideanNorm => "euclidean-norm",
@@ -73,8 +75,8 @@ impl BadScorePolicy {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
-    /// Accept `euclidean-norm` and `worst-case`.
+    /// Parse `euclidean-norm` or `worst-case` under the rule of [`choice_names`](crate::choice_names), or return
+    /// `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         match crate::choice!(name, ["euclidean-norm", "worst-case"]) {
             Some("euclidean-norm") => Some(Self::EuclideanNorm),
@@ -84,23 +86,29 @@ impl BadScorePolicy {
     }
 }
 
-/// Independent good-design and bad-design score policies.
+/// The score policies of good rows and of bad rows. The default selects the scores of
+/// [`score_deficits`](crate::score_deficits).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeficitScoringPolicy {
-    /// Policy applied to satisfying rows.
+    /// Policy of good rows. Default: [`GoodScorePolicy::GeometricMean`].
     pub good: GoodScorePolicy,
-    /// Policy applied to violating rows.
+    /// Policy of bad rows. Default: [`BadScorePolicy::EuclideanNorm`].
     pub bad: BadScorePolicy,
 }
 
-/// Label deficit rows and calculate scores with explicit built-in policies.
+/// Label deficit rows and score them with the built-in policies of `policy`.
 ///
-/// Inputs and outputs follow `score_deficits`. Labels depend only on deficit signs.
-/// Weights must be finite and positive, with scalar or requirement width.
-/// Worst-case scores multiply positive deficits by their weights and divide nonpositive margins by them.
-/// A heavier requirement then moves both its violation and its satisfying margin toward larger, more restrictive scores.
-/// Empty or all-inactive rows score -1. Positive infinity explicitly rejects a row.
-/// Worst-case policies optimize the tightest requirement rather than an aggregate margin or violation norm.
+/// Inputs, labels, and the infinity rules are those of [`score_deficits`](crate::score_deficits); the policy
+/// changes only the scores. A worst-case score is the largest weighted deficit of the row: positive deficits are
+/// multiplied by their weight and nonpositive margins are divided by it. A heavier requirement therefore gives a
+/// larger, more restrictive score in both cases. Worst-case scores rank by the tightest requirement instead of an
+/// aggregate margin or violation norm. Empty or all-inactive rows score -1.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for NaN deficits, or weights that are not positive and finite with scalar or
+///   requirement width.
+/// - [`DesignOptError::Numerical`] when a weighted deficit or score is not representable.
 pub fn score_deficits_with_policy(
     deficits: ArrayView2<'_, f64>,
     weights: Option<ArrayView1<'_, f64>>,
@@ -178,11 +186,14 @@ pub fn score_deficits_with_policy(
     Ok((labels, scores))
 }
 
-/// A mutable score function that ranks selected requirement rows without changing their labels.
+/// A caller-supplied score function for good rows or bad rows. Scores rank rows; they never change labels.
+///
+/// Every closure `FnMut(ArrayView2<f64>, ArrayView1<f64>) -> Result<Array1<f64>>` implements it.
 pub trait DeficitScore {
-    /// Return one finite score per selected row, using the expanded positive finite weight vector.
-    /// Good rows mark inactive requirements with NaN. Bad rows contain only nonnegative finite violations.
-    /// Explicit model rejection never reaches a custom scorer.
+    /// Return one finite score per row of `deficits`, with any sign.
+    ///
+    /// `weights` holds one positive finite weight per requirement. Good rows mark inactive requirements with NaN.
+    /// Bad rows hold only nonnegative finite violations. Rows with a positive-infinity deficit never reach a scorer.
     fn score(
         &mut self,
         deficits: ArrayView2<'_, f64>,
@@ -209,15 +220,19 @@ where
 // The generic forms in RBT-10 select concrete implementations during compilation.
 // This reference borrows the callback; ownership remains with its caller.
 
-/// Label deficit rows and rank them with optional mutable good-design and bad-design callbacks.
+/// Label deficit rows and score them with optional caller-supplied scorers.
 ///
-/// Input validation, signed infinity signals, and labels follow `score_deficits`.
-/// An absent callback uses the corresponding built-in `policy` selection.
-/// Custom good callbacks receive satisfying rows, with inactive requirements represented by NaN.
-/// Custom bad callbacks receive finite violating rows with negative and inactive entries replaced by zero.
-/// Both callbacks receive the expanded positive finite weight vector and return one finite score per selected row.
-/// Returned scores may have either sign. Labels still depend only on the original deficit signs.
-/// Positive-infinity rejection rows bypass both callbacks and keep their positive-infinity scores.
+/// Inputs, labels, and the infinity rules are those of [`score_deficits`](crate::score_deficits). A missing
+/// scorer uses the matching built-in policy of `policy`. The `good` scorer receives the good rows, with inactive
+/// requirements as NaN. The `bad` scorer receives the bad rows, with negative and inactive entries replaced by
+/// zero. Both receive one weight per requirement. A row with a positive-infinity deficit reaches no scorer and
+/// keeps the score positive infinity.
+///
+/// # Errors
+///
+/// - The errors of [`score_deficits_with_policy`].
+/// - [`DesignOptError::Evaluation`] when a scorer returns another length or a nonfinite score. Scorer errors
+///   propagate.
 pub fn score_deficits_with_callbacks(
     deficits: ArrayView2<'_, f64>,
     weights: Option<ArrayView1<'_, f64>>,
@@ -289,8 +304,7 @@ pub fn score_deficits_with_callbacks(
     Ok((labels, scores))
 }
 
-/// Score selected good or bad rows and place one validated score at each original row index.
-/// Custom callbacks receive prepared inactive or violation entries and positive expanded weights.
+/// Score the selected good or bad rows and write each score at its original row index.
 fn score_selected_rows(
     deficits: ArrayView2<'_, f64>,
     weights: ArrayView1<'_, f64>,

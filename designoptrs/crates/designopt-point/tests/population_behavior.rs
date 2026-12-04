@@ -1,7 +1,4 @@
-//! Verify bounded population behavior, deterministic replay, and truthful budget/invalid signals.
-//!
-//! These tests use small finite quadratic or two-objective problems. They do not certify global
-//! convergence of stochastic methods. All randomness belongs to a local seeded generator.
+//! Verify bounded population behavior, deterministic replay, and truthful budget and invalid-input signals.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -430,9 +427,6 @@ fn sampling_threshold_and_explicit_budget_remain_distinct() {
 
 #[test]
 /// Each direct-sampling batch record keeps only its own rows, in the scalar and the domain form.
-///
-/// This protects against batch records that copy every earlier row again, which made history
-/// memory grow like `count^1.5`, and against records that lose an evaluated sample.
 fn sampling_batch_records_hold_every_sample_once() {
     let bounds = square_bounds();
     let points = array![
@@ -758,10 +752,7 @@ fn nondominance_uses_exact_weak_comparisons_and_significant_improvement() {
 }
 
 #[test]
-/// A stable archive stops after its requested stall window and reports the convergence status of the
-/// search, with success for its feasible archive. It protects against a stall status for the archive
-/// stall, which is the convergence test of Pareto search, and against callbacks that change their
-/// vector length.
+/// A stable Pareto archive stops with the convergence status after its stall window, and callbacks keep their width.
 fn pareto_stall_and_dimension_validation_provide_truthful_signals() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let initial = array![[0.0], [1.0]];
@@ -808,7 +799,7 @@ fn pareto_stall_and_dimension_validation_provide_truthful_signals() {
     ));
 }
 
-/// Protect the uncapped default: differential evolution runs past 100000 callback rows, as in DesignOptPy.
+/// Differential evolution has no default evaluation cap and runs past 100000 callback rows, as in DesignOptPy.
 #[test]
 fn differential_evolution_default_has_no_evaluation_cap() {
     let bounds = square_bounds();
@@ -830,7 +821,7 @@ fn differential_evolution_default_has_no_evaluation_cap() {
     assert!(result.evaluations > 100_000, "{}", result.evaluations);
 }
 
-/// Protects against a regression where the genetic default admits a raw positive infinity.
+/// The default genetic algorithm returns an error for a raw positive-infinite objective.
 #[test]
 fn genetic_default_returns_an_error_for_a_nonfinite_objective() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -846,8 +837,7 @@ fn genetic_default_returns_an_error_for_a_nonfinite_objective() {
     assert!(matches!(result, Err(DesignOptError::Evaluation(_))));
 }
 
-/// Protects against a regression where scalar sampling ignores a supplied design.
-/// A supplied design runs first and costs one row of the same budget.
+/// Scalar sampling evaluates a supplied design first, inside the same budget.
 #[test]
 fn scalar_sampling_evaluates_initial_designs_first_inside_its_budget() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -888,8 +878,7 @@ fn scalar_sampling_evaluates_initial_designs_first_inside_its_budget() {
     assert!(matches!(rejected, Err(DesignOptError::InvalidInput(_))));
 }
 
-/// Protects against a regression where a contracted CMA-ES distribution with flat values is a numerical error.
-/// Such a distribution meets the stated test, so convergence is checked before the numerical range.
+/// A contracted CMA-ES distribution with flat values converges instead of reporting a numerical error.
 #[test]
 fn covariance_adaptation_tests_convergence_before_numerical_range() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -912,9 +901,6 @@ fn covariance_adaptation_tests_convergence_before_numerical_range() {
 }
 
 /// A row-batch objective receives each generation in one call and gives the scalar search result.
-///
-/// Protects the optional row-batch path of the population methods: the same designs, values, and
-/// random stream as the scalar callback, with one counted objective batch per generation.
 #[test]
 fn row_batch_objective_receives_each_generation_in_one_call() {
     let bounds = square_bounds();

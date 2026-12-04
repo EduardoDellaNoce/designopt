@@ -1,12 +1,9 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the kernel and basis families of the point Gaussian process.
+"""Check the kernel and basis families of the point Gaussian process (GP) surrogate.
 
-A Gaussian process (GP) has a kernel family, which sets the prior correlation of two designs,
-and a mean basis family, which sets the trend that predictions follow far from the data.
-The point GP offers five kernels and four bases with one shared length scale. The defaults
-(squared exponential, constant basis) keep the earlier results.
+The kernel sets the prior correlation of two designs; the basis sets the far trend.
 """
 
 from collections.abc import Callable
@@ -38,30 +35,9 @@ _CORRELATIONS: dict[str, Callable[[float], float]] = {
 @pytest.mark.parametrize("distance", [0.25, 1.0])
 @pytest.mark.parametrize("kernel", list(_CORRELATIONS))
 def test_kernel_family_sets_the_prior_correlation(kernel: str, distance: float) -> None:
-    """The latent deviation next to one training design follows the kernel's correlation.
-
-    Parameters
-    ----------
-    kernel : str
-        Kernel family. Cases: the five kernel names.
-    distance : float
-        Query distance from the training design. Cases: ``0.25``, ``1.0``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    With one training row the input and response scales are one, so the standardized and the
-    design units agree. The latent variance at the query is ``s2 - k**2 / (s2 + noise)`` with
-    ``k = rho(d / l)``, ``s2 = 1``, and ``l = 0.5``, so the deviation is
-    ``sqrt(1 - rho(d / 0.5)**2 / (1 + 1e-12))``.
-
-    Regression: a family name selects another correlation, or a Matern or rational-quadratic
-    formula is wrong.
-    """
+    """The latent deviation next to one training design follows the kernel's correlation."""
+    # One training row makes the input and response scales one, so the latent variance
+    # at the query is 1 - rho(d / 0.5)**2 / (1 + noise).
     model = GaussianProcess(
         [[0.0]],
         [2.0],
@@ -89,36 +65,10 @@ def test_kernel_family_sets_the_prior_correlation(kernel: str, distance: float) 
 def test_rational_quadratic_keeps_its_limits_for_extreme_shapes(
     alpha: float, distance: float, correlation: float
 ) -> None:
-    """The rational quadratic gives its true correlation for every finite positive shape.
-
-    Parameters
-    ----------
-    alpha : float
-        Fixed rational-quadratic shape. Cases: ``1e308``, ``1e308``, ``1e-6``.
-    distance : float
-        Query distance from the training design 0. Cases: ``0.25``, ``1e200``, ``5e151``.
-    correlation : float
-        Expected correlation ``(1 + q)**(-alpha)`` with ``q = (distance / 0.5)**2 / (2 alpha)``,
-        to float64 precision.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The setup is that of :func:`test_kernel_family_sets_the_prior_correlation`. For the huge
-    shape, ``2 alpha`` is above the float64 range, and the correlation is the squared
-    exponential limit ``exp(-r**2 / 2) = exp(-0.125)``. The distance ``1e200`` overflows the
-    squared distance to infinity, whose correlation is zero, so the deviation is one. For the
-    shape ``1e-6`` at ``r = 1e152``, ``q = 5e309`` is above the float64 range but the
-    correlation ``q**(-alpha) = (5e303)**(-alpha) * alpha**alpha`` is about 0.9993. The mean
-    stays the training response 2 in each case.
-
-    Regression: an overflow of ``2 alpha`` or of ``q`` gives a wrong deviation, or an infinite
-    squared distance gives NaN instead of zero correlation.
-    """
+    """The rational quadratic keeps its true correlation for huge and tiny finite shapes."""
+    # A huge shape overflows 2 * alpha; the limit is the squared exponential exp(-0.125).
+    # Distance 1e200 overflows r**2 to infinity, so the correlation is zero. Shape 1e-6 at
+    # r = 1e152 overflows q, but q**(-alpha) = (5e303)**(-alpha) * alpha**alpha is finite.
     model = GaussianProcess(
         [[0.0]],
         [2.0],
@@ -149,35 +99,10 @@ _TREND_DESIGNS = np.array([[0.0], [0.5], [1.0], [1.5], [2.0]])
 def test_basis_family_extrapolates_its_trend(
     basis: str, values: FloatArray, expected: float | None, coefficient_count: int
 ) -> None:
-    """Far from the data, the prediction follows the trend of the mean basis.
-
-    Parameters
-    ----------
-    basis : str
-        Basis family. Cases: ``"linear"``, ``"quadratic"``, ``"zero"``, ``"constant"``.
-    values : FloatArray
-        Responses at the designs 0, 0.5, 1, 1.5, 2: ``1 + 2x``, or ``1 + x**2`` for the
-        quadratic basis.
-    expected : float | None
-        Expected mean at ``x = 6``; None means the model's own ``constant_mean``.
-    coefficient_count : int
-        Expected number of basis coefficients.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The query lies about 25 length scales (standardized units) from the nearest training
-    design, so the kernel term is below ``1e-130`` and the prediction is the basis trend. A
-    linear basis reproduces the line ``1 + 2 * 6 = 13`` exactly, and a quadratic basis the
-    parabola ``1 + 36 = 37``. The zero basis has no trend and does not center the responses,
-    so its prior mean is 0 in response units. The constant basis tends to its GLS constant.
-
-    Regression: the basis is ignored, or the zero basis centers the responses.
-    """
+    """Far from the data, the prediction follows the trend of the mean basis."""
+    # The query x = 6 is about 25 length scales from the data, so the kernel term is below
+    # 1e-130 and the mean is the basis trend: 1 + 2 * 6 = 13, 1 + 6**2 = 37, or zero for
+    # the zero basis, which does not center the responses.
     model = GaussianProcess(
         _TREND_DESIGNS,
         values,
@@ -197,27 +122,7 @@ def test_basis_family_extrapolates_its_trend(
     ("kernel", "basis"), [("matern52", "linear"), ("rational_quadratic", "zero")]
 )
 def test_bayesian_options_fit_the_selected_family(kernel: str, basis: str) -> None:
-    """The Bayesian options select the family of the fitted surrogate.
-
-    Parameters
-    ----------
-    kernel : str
-        Kernel family of the options. Cases: ``"matern52"``, ``"rational_quadratic"``.
-    basis : str
-        Basis family of the options. Cases: ``"linear"``, ``"zero"``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The built-in fit receives the family of the options, so the retained surrogate reports it.
-    The rational-quadratic fit also chooses a positive shape.
-
-    Regression: the options do not reach the fitted models.
-    """
+    """The Bayesian options set the kernel and basis families of the fitted surrogate."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 1.0) ** 2,
         initial_design=[0.0],
@@ -275,34 +180,10 @@ def test_bayesian_options_fit_the_selected_family(kernel: str, basis: str) -> No
 def test_family_options_reject_inconsistent_choices(
     fields: dict[str, object], message: str
 ) -> None:
-    """An unknown or inconsistent family choice raises before any model work.
-
-    Parameters
-    ----------
-    fields : dict[str, object]
-        Family settings. Cases: an unknown kernel, an unknown basis, a shape with the default
-        kernel, a zero shape, the analytic likelihood gradient with a Matern kernel, and the
-        analytic acquisition gradient with a linear basis.
-    message : str
-        Expected part of the error message.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    ``BayesianOptions`` checks every setting. ``GaussianProcess.fit`` has every field except
-    ``acquisition_gradient``, so it checks the other cases, with and without the likelihood
-    search. The analytic gradients use the formulas of the default family, so another family
-    would use a wrong gradient.
-
-    Regression: an inconsistent family choice is silently ignored or uses a wrong gradient, or
-    ``optimize_hyperparameters=False`` skips the check.
-    """
+    """An unknown or inconsistent family choice raises before any model work."""
     with pytest.raises(ValueError, match=message):
         BayesianOptions(**fields)
+    # GaussianProcess.fit has every field except acquisition_gradient.
     if "acquisition_gradient" not in fields:
         for optimize_hyperparameters in (True, False):
             with pytest.raises(ValueError, match=message):

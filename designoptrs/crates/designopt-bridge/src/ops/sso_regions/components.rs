@@ -424,7 +424,7 @@ pub(super) fn layout_value(layout: &ComponentLayout) -> Value {
 pub(super) fn layout(value: &Value) -> BridgeResult<ComponentLayout> {
     cloned(value)
 }
-/// Preserve all native trimming evidence, including timings and applied_box_components from Wave 1.
+/// Preserve all native trimming evidence, including timings and `applied_box_components`.
 /// Each replaced field is serialized once: as a typed conversion, not first through serde.
 /// The record also has `all_requested_exclusions_removed`: true when `residual_exclusion_indices` is
 /// empty. Serde does not write the native method, so the bridge adds the key.

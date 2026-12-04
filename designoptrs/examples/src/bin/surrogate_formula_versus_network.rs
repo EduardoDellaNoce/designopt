@@ -9,22 +9,24 @@
 //!
 //! - `NonlinearSurrogate` with its default formula `y = b_0 + b_1 x_1 + b_2 x_2 + b_3 x_1^2 + b_4 x_2^2`: an intercept,
 //!   the linear terms, and the squared terms, but no mixed product `x_1 x_2`. A nonlinear regression fits the
-//!   parameters of a chosen formula by least squares. Its error is small only when the formula can represent the response.
-//! - `NeuralNetworkSurrogate` with `NeuralNetworkOptions::cascade_forward()` and one hidden layer of 8 neurons. A neural
-//!   network is a flexible family of functions whose weights are fitted iteratively. In a cascade-forward network, the
-//!   output layer receives the hidden activations and also the inputs directly; these direct input-to-output
-//!   connections are the cascade-forward connections. The network can represent the cross term. It trains on all 40
-//!   rows, without a validation split, with limited-memory BFGS (Broyden-Fletcher-Goldfarb-Shanno) and at most 500
-//!   iterations.
+//!   parameters of a chosen formula by least squares. Its error is small only when the formula can represent the
+//!   response.
+//! - `NeuralNetworkSurrogate` with `NeuralNetworkOptions::cascade_forward()` and one hidden layer of 8 neurons. A
+//!   neural network is a flexible family of functions whose weights are fitted iteratively. In a cascade-forward
+//!   network, the output layer receives the hidden activations and also the inputs directly; these direct
+//!   input-to-output connections are the cascade-forward connections. The network can represent the cross term. It
+//!   trains on all 40 rows, without a validation split, with limited-memory BFGS (Broyden-Fletcher-Goldfarb-Shanno) and
+//!   at most 500 iterations.
 //!
 //! The smallest error of a formula without interaction: write `x_1 x_2 = (x_1 - 1/2)(x_2 - 1/2) + x_1/2 + x_2/2 - 1/4`.
 //! Under the uniform distribution on the unit square, `x_1` and `x_2` are independent, so the product
-//! `r = (x_1 - 1/2)(x_2 - 1/2)` is orthogonal to every function `g(x_1)`: `E[r g(x_1)] = E[(x_1 - 1/2) g(x_1)] E[x_2 - 1/2] = 0`,
-//! and likewise to every function of `x_2` alone. The rest of `y`, `x_1^2 + 0.5 x_2 + x_1/2 + x_2/2 - 1/4`, lies in the
-//! span of the default formula, with `b = [-0.25, 0.5, 1, 1, 0]`. So the best default formula leaves the residual `r`,
-//! with mean square `E[r^2] = (1/12)(1/12) = 1/144`: its smallest possible RMSE over the unit square is exactly `1/12`,
-//! about 0.0833. The same bound holds for every additive function `g(x_1) + h(x_2)`. The formula fitted to 40 rows and
-//! tested on 200 rows scatters around this value. The network can go far below it.
+//! `r = (x_1 - 1/2)(x_2 - 1/2)` is orthogonal to every function `g(x_1)`:
+//! `E[r g(x_1)] = E[(x_1 - 1/2) g(x_1)] E[x_2 - 1/2] = 0`, and likewise to every function of `x_2` alone. The rest of
+//! `y`, `x_1^2 + 0.5 x_2 + x_1/2 + x_2/2 - 1/4`, lies in the span of the default formula, with
+//! `b = [-0.25, 0.5, 1, 1, 0]`. So the best default formula leaves the residual `r`, with mean square
+//! `E[r^2] = (1/12)(1/12) = 1/144`: its smallest possible RMSE over the unit square is exactly `1/12`, about 0.0833.
+//! The same bound holds for every additive function `g(x_1) + h(x_2)`. The formula fitted to 40 rows and tested on 200
+//! rows scatters around this value. The network can go far below it.
 //!
 //! The formula is nonlinear in the design variables but linear in its five parameters, so its least-squares problem has
 //! one minimum, which the solver finds from any start. A formula that is nonlinear in its parameters can have several
@@ -33,10 +35,8 @@
 //! square do not establish accuracy outside it.
 //!
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
-//! `--help` lists the options.
-//! The lesson draws no figure. It uses seed 5 of a `ChaCha8Rng` for the designs and seed 5 for the initial network
-//! weights, the seed of the DesignOptPy lesson. Native seeds do not reproduce NumPy samples, so the printed values differ
-//! from the DesignOptPy run.
+//! `--help` lists the options. The lesson draws no figure. It uses seed 5 of a `ChaCha8Rng` for the designs and seed 5
+//! for the initial network weights. Change the network seed and compare the test errors.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -104,7 +104,7 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so library records at INFO appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let mut rng = ChaCha8Rng::seed_from_u64(5);

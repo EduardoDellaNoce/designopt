@@ -14,6 +14,11 @@ Assumptions: the allowed patterns are drawn at random from all nonempty product 
 exhaustive filter examines every set partition of the products: ``B(n)`` partitions for ``n``
 products, the Bell number. This is feasible only for a few products.
 
+Theory: the pruned search extends a partial assignment only while each of its groups can still
+grow into an allowed pattern. It visits far fewer states than the ``B(n)`` partitions of the
+exhaustive filter when few patterns are allowed. The exhaustive filter is the definition of an
+allowed assignment and needs no pruning argument, so it is an independent reference.
+
 Steps for ``n = 2 .. maximum_variants`` and ``trials`` random trials of each ``n``:
 
 1. Take all ``2**n - 1`` nonempty patterns of ``n`` products, in the library order.
@@ -24,7 +29,13 @@ Steps for ``n = 2 .. maximum_variants`` and ``trials`` random trials of each ``n
 4. Filter every partition of the products by the allowed patterns.
 5. Compare the two sets of assignments. A difference is an error of the lesson.
 
-Then one enumeration call handles two independent component types together.
+Then one enumeration call handles two independent component types together: allowed rows
+``110`` and ``011`` for three products, and ``10``, ``01``, and ``11`` for two products. The
+first type has no assignment, because its two allowed groups overlap in product 2 and no
+partition uses only them. The second type has ``(0, 0)`` and ``(0, 1)``.
+
+Limits: small random cases do not prove correctness for every family; they test the pruning
+rule on cases that a reader can check.
 
 A call of :func:`run`, and also direct execution, prints one line per trial, the two-component
 result, and the limits of the check. It records the console output in a new
@@ -119,8 +130,9 @@ def exhaustive_allowed_assignments(
     """Return every partition of the products whose groups all equal allowed rows exactly.
 
     The function enumerates all ``B(n_variants)`` partitions with
-    :func:`~designoptpy.sso.family.all_assignment_schemes` (``"by-groups"`` order) and keeps a
-    partition when the membership mask of each of its groups is a row of ``allowed``.
+    :func:`~designoptpy.sso.family.all_assignment_schemes` and keeps a partition when the
+    membership mask of each of its groups is a row of ``allowed``. This is the definition of an
+    allowed assignment, so it is an independent reference for the pruned search.
 
     Parameters
     ----------
@@ -138,11 +150,6 @@ def exhaustive_allowed_assignments(
     ------
     ValueError
         If ``allowed`` is not a two-dimensional matrix with ``n_variants`` columns.
-
-    Notes
-    -----
-    This filter is the definition of an allowed assignment. It needs no pruning argument, so it
-    is an independent reference for the pruned search.
     """
     rows = np.asarray(allowed, dtype=np.bool_)
     if rows.ndim != 2 or rows.shape[1] != n_variants:
@@ -160,34 +167,12 @@ def exhaustive_allowed_assignments(
 
 
 def _mask(pattern: BoolArray) -> str:
-    """Return a pattern row as a text mask such as ``"110"``.
-
-    Parameters
-    ----------
-    pattern : BoolArray
-        One pattern row; entry ``i`` selects product ``i + 1``.
-
-    Returns
-    -------
-    str
-        One digit per product, ``"1"`` for a selected product.
-    """
+    """Return a pattern row as a text mask such as ``"110"``; ``"1"`` marks a selected product."""
     return "".join("1" if selected else "0" for selected in pattern)
 
 
 def _labels(schemes: tuple[AssignmentScheme, ...]) -> str:
-    """Return the group labels of several assignments as text.
-
-    Parameters
-    ----------
-    schemes : tuple[AssignmentScheme, ...]
-        Assignments to list.
-
-    Returns
-    -------
-    str
-        The label tuples separated by commas, or ``"none"`` for no assignment.
-    """
+    """Return the group-label tuples of several assignments as text, or ``"none"``."""
     return ", ".join(str(scheme.groups) for scheme in schemes) if schemes else "none"
 
 
@@ -200,9 +185,7 @@ def run(
 ) -> RestrictedAssignmentCheck:
     """Compare the restricted assignment search with an exhaustive filter on random allowed sets.
 
-    The call runs ``trials`` random trials for each product count from 2 through
-    ``maximum_variants``, prints one line per trial, and then enumerates two independent
-    component types with one call.
+    The call runs the steps of the module docstring.
 
     Parameters
     ----------
@@ -236,18 +219,6 @@ def run(
     RuntimeError
         If the restricted and the exhaustive assignments differ in a trial. A correct library
         never raises it.
-
-    Notes
-    -----
-    The pruned search extends a partial assignment only while each of its groups can still grow
-    into an allowed pattern. It visits far fewer states than the ``B(n)`` partitions of the
-    exhaustive filter when few patterns are allowed. Small random cases do not prove
-    correctness for every family; they test the pruning rule on cases that a reader can check.
-
-    The joint enumeration has two component types: allowed rows ``110`` and ``011`` for three
-    products, and ``10``, ``01``, and ``11`` for two products. The first type has no
-    assignment, because its two allowed groups overlap in product 2 and no partition uses only
-    them. The second type has ``(0, 0)`` and ``(0, 1)``.
     """
     maximum = validate_integer(maximum_variants, "maximum_variants")
     if not 2 <= maximum <= 6:

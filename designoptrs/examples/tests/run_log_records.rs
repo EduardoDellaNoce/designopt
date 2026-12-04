@@ -1,7 +1,5 @@
 //! Protect the run logger: library records reach the console and `Console Output.txt` at the run threshold.
-//!
-//! The run logger is the one `log` backend of the test process, and its threshold is process-wide,
-//! so this file holds exactly one test.
+//! The logger threshold is process-wide, so this file holds exactly one test.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,10 +40,7 @@ impl Drop for ScratchFolder {
     }
 }
 
-/// A started run with `log_level` `Info` records an `Info` record of a library as `LEVEL target: message`,
-/// in console order before a later `say!` line, and drops a `Debug` record below the threshold.
-///
-/// Regression: library progress missing from the transcript, or a threshold that is ignored.
+/// An `Info` run records library `Info` records in console order and drops `Debug` records.
 #[test]
 fn run_logger_shows_and_records_library_records_at_the_run_level() {
     let scratch = ScratchFolder::new("records");

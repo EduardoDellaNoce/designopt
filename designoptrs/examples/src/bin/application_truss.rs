@@ -1,4 +1,11 @@
 //! Solve a supported two-bar truss and compare axial forces with hand statics.
+//!
+//! Two steel bars join two fixed nodes on the left to one free node at `(1, 0.5)` m, which carries a
+//! 1000 N downward force. The finite element solve assumes pin joints, linear elasticity, axial action
+//! only, and small displacements. The equilibrium of the free node gives the axial forces by hand, so the
+//! lesson checks the solver against them and fails when they disagree. A positive axial force means
+//! tension. The figure shows the deformed truss.
+//!
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_truss -- --diagnostics`.
 //!
 //! A plain run saves `Console Output.txt` and the deformed truss (SVG) into a new run folder
@@ -19,11 +26,8 @@ use designopt_truss::{
 /// Usage line of `--help`: the first sentence of the file header.
 const USAGE: &str = "Solve a supported two-bar truss and compare axial forces with hand statics.";
 
-/// Analyze metre-scale steel bars under a 1000-newton downward force at `(1, 0.5)`.
-/// Each bar has area `1e-4 m^2` and Young's modulus `210e9 Pa`. Displacements use metres and stress uses pascals.
-/// Positive axial force means tension. Supports fix both coordinates of the two left nodes.
-/// Pin joints, linear elasticity, axial action, and small displacements define the model's domain.
-/// Return an error when the axial forces disagree with hand statics. Save the deformed truss as an SVG figure.
+/// Analyze the truss with bar area `1e-4 m^2` and Young's modulus `210e9 Pa`, print displacements in metres
+/// and stresses in pascals, and return an error when the axial forces disagree with hand statics.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),

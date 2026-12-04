@@ -109,11 +109,6 @@ fn farthest_selection_keeps_reference_geometry_and_rejects_singular_mahalanobis(
 }
 
 /// Farthest-first selection equals the greedy rule on scalar distances for every metric, bit for bit.
-///
-/// The reference computes each nearest distance with `PreparedDistanceMetric::distance` and then applies the greedy
-/// rule: select the largest nearest distance, with the lower index on ties, and update with the selected row.
-/// Protects the one-time range check and the per-metric column kernels of `select_max_distance` against a change of
-/// any selected index, any selection distance bit, or the pair count, for the exact and the guarded kernels.
 #[test]
 fn farthest_selection_matches_the_scalar_greedy_rule_for_every_metric() {
     let reference = array![[0.3, -0.2, 0.9], [1.4, 0.5, -0.6], [-0.8, 1.1, 0.2]];
@@ -145,6 +140,7 @@ fn farthest_selection_matches_the_scalar_greedy_rule_for_every_metric() {
                     .fold(f64::INFINITY, f64::min)
             })
             .collect();
+        // Greedy rule: select the largest nearest distance, the lower index on ties, then update with that row.
         let mut available = [true; 9];
         let mut expected = Vec::new();
         for _ in 0..9 {

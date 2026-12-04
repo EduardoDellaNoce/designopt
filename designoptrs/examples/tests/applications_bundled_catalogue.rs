@@ -5,15 +5,10 @@
 
 use designopt_examples::applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 
-/// The bundled catalogue holds the five component facet tables with their facet counts, widths, and
-/// exact first motor facet.
-///
-/// Fixture: the bundled files of `data/quadrotor_catalogues`, which are the DesignOptPy catalogue files.
-/// Expected: facet counts 40, 6, 10, 26, 32 and widths 3, 2, 2, 3, 3 in component order; the first motor
-/// facet point and inward normal equal the stored decimal values exactly (no tolerance).
-/// Regression: a missing, reordered, or rounded table, or a rescaled normal.
+/// The bundled catalogue holds five facet tables in component order with exact stored values.
 #[test]
 fn bundled_catalogue_holds_the_five_component_facet_tables() {
+    // The bundled files of `data/quadrotor_catalogues` are the DesignOptPy catalogue files.
     let catalogues = bundled_quadrotor_catalogues().unwrap();
     let counts: Vec<(usize, usize)> = QuadrotorComponent::all()
         .iter()
@@ -23,6 +18,7 @@ fn bundled_catalogue_holds_the_five_component_facet_tables() {
         })
         .collect();
     assert_eq!(counts, [(40, 3), (6, 2), (10, 2), (26, 3), (32, 3)]);
+    // The first motor facet compares exactly, so a rounded table or a rescaled normal fails.
     let motor = catalogues.hull(QuadrotorComponent::Motor);
     assert_eq!(
         motor.facet_points().row(0).to_vec(),

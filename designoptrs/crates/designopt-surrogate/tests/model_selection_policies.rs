@@ -73,7 +73,7 @@ fn candidate(
     })
 }
 
-/// The deliberately restricted training sets omit other available nonvalidation observations.
+/// Return a fold plan whose training sets deliberately omit other available nonvalidation rows.
 fn restricted_plan() -> ValidationPlan {
     ValidationPlan::new(
         4,
@@ -91,7 +91,7 @@ fn restricted_plan() -> ValidationPlan {
     .unwrap()
 }
 
-/// Default selection options with one explicit fold plan.
+/// Return default selection options with one explicit fold plan.
 fn planned(plan: &ValidationPlan) -> ModelSelectionOptions {
     ModelSelectionOptions {
         plan: Some(plan.clone()),
@@ -315,10 +315,7 @@ fn candidate_failure_evidence_and_callback_error_boundaries_remain_truthful() {
     assert_eq!(weighted.model_fits, 3);
 }
 
-/// Without the all-rows fit, cross-validation returns no model and one fit less, with the same held-out evidence.
-/// Every fold of a linear model reports the same predictor count, so the adjusted R-squared stays available.
-/// Model selection always needs the all-rows model, so it rejects the option instead of ignoring it.
-/// Protects against a skipped fit that changes predictions or metrics, or an option that selection ignores.
+/// Cross-validation without the all-rows fit keeps the held-out evidence, and model selection rejects that option.
 #[test]
 fn cross_validation_without_the_all_rows_fit_keeps_the_held_out_evidence() {
     let x = Array2::from_shape_fn((10, 2), |(i, j)| ((3 * i + 5 * j) % 10) as f64 / 9.0);
@@ -341,6 +338,7 @@ fn cross_validation_without_the_all_rows_fit_keeps_the_held_out_evidence() {
     assert_eq!(skipped.model_fits, refit.model_fits - 1);
     assert_eq!(skipped.predictions, refit.predictions);
     assert_eq!(skipped.metrics.mse, refit.metrics.mse);
+    // Every fold of a linear model reports the same predictor count, so the adjusted R-squared stays available.
     assert_eq!(
         skipped.metrics.adjusted_r_squared,
         refit.metrics.adjusted_r_squared
@@ -348,6 +346,7 @@ fn cross_validation_without_the_all_rows_fit_keeps_the_held_out_evidence() {
     let mut candidates = vec![ModelCandidate::new("linear", || {
         Box::new(LinearSurrogate::default())
     })];
+    // Model selection always needs the all-rows model, so it rejects the option instead of ignoring it.
     let selection = ModelSelectionOptions {
         validation: options,
         ..ModelSelectionOptions::default()

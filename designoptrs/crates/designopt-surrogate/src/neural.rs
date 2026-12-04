@@ -1,18 +1,4 @@
-//! Native feed-forward and cascade-forward neural response models.
-//!
-//! Cascade layers receive original inputs and every preceding hidden activation.
-//! The analytic gradient follows these same connections in reverse using the chain rule.
-//! A limited-memory quasi-Newton search minimizes weighted squared error plus squared-weight regularization.
-//!
-//! Behavior: by default every accepted row trains the network. A positive `validation_fraction` holds out a sorted
-//! random subset of the accepted rows. The search then records the validation loss of the start and of each
-//! accepted step, stops after `validation_patience` recorded iterates without a new lowest validation loss, and
-//! returns the parameters of the lowest validation loss. The fit reports the division and the losses in
-//! `NeuralFitDiagnostics`.
-//!
-//! Theory: the training loss keeps decreasing while the network starts to fit noise, but the loss on held-out rows
-//! then rises. Stopping at the lowest held-out loss is validation early stopping, a form of regularization. It costs
-//! the held-out rows, which do not train the weights, and the result depends on the random division.
+//! Feed-forward and cascade-forward neural network regression: [`NeuralNetworkSurrogate`].
 
 use crate::gaussian_process::{location_scale, transform};
 use crate::linalg::{dense, least_squares};
@@ -27,12 +13,16 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::Instant;
 
-/// Hidden-unit response functions. Output units remain linear for regression.
+/// Activation function of the hidden units. The output units are always linear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NeuralActivation {
+    /// Hyperbolic tangent `tanh(z)`, in `(-1, 1)`.
     Tanh,
+    /// Logistic sigmoid `1 / (1 + exp(-z))`, in `(0, 1)`.
     Logistic,
+    /// Rectified linear unit `max(z, 0)`. Its derivative at zero is taken as zero.
     Relu,
+    /// Identity `z`: the network is then linear in its inputs.
     Identity,
 }
 
@@ -45,21 +35,41 @@ pub enum NeuralConnections {
     CascadeForward,
 }
 
-/// Native neural training controls. Larger networks and budgets increase work and can change fit quality.
+/// Options of [`NeuralNetworkSurrogate`].
+///
+/// Larger networks and larger budgets cost more work and can change the fit quality. In an untuned comparison on
+/// four smooth responses (1 to 8 variables, 20 to 200 rows), the defaults (10 hyperbolic-tangent units on
+/// standardized inputs and outputs) gave a lower holdout error than rectified linear units on raw outputs in 10
+/// of 12 cases, often by a factor of 3 to 10.
 #[derive(Debug, Clone)]
 pub struct NeuralNetworkOptions {
+    /// Width of each hidden layer, in input-to-output order, each at least 1. Default: `[10]`.
+    /// An empty list gives a linear model.
     pub hidden_layer_sizes: Vec<usize>,
+    /// Activation of the hidden units. Default: [`NeuralActivation::Tanh`].
     pub activation: NeuralActivation,
+    /// Connections between the inputs and the layers. Default: [`NeuralConnections::FeedForward`].
     pub connections: NeuralConnections,
+    /// Scale each design column to zero mean and unit population standard deviation. Default: `true`.
+    /// A constant column keeps unit scale.
     pub standardize_inputs: bool,
+    /// Scale each response column like `standardize_inputs`, so the losses and `l2_regularization` are in
+    /// standardized response units. Default: `true`.
     pub standardize_outputs: bool,
+    /// Coefficient `lambda` of the penalty `0.5 lambda sum(W^2)` on the weights, finite and nonnegative. Biases are
+    /// not penalized. Default: `0.0`, the unpenalized mean squared error.
     pub l2_regularization: f64,
+    /// Largest number of accepted optimizer steps, at least 1. Default: `1000`.
+    /// More iterations can lower the training loss, at a proportional cost.
     pub maximum_iterations: usize,
+    /// Training stops when the largest absolute derivative of the training loss is at or below this finite
+    /// positive value. Default: `1e-8`.
     pub gradient_tolerance: f64,
+    /// Training stops when an accepted step lowers the training loss by at most
+    /// `loss_tolerance * max(|old loss|, |new loss|, 1)`, finite and positive. Default: `1e-10`.
     pub loss_tolerance: f64,
-    /// Positive multiplier of the Glorot (Xavier) uniform bound `sqrt(6 / (fan_in + fan_out))`.
-    /// Every weight and bias of a layer starts uniform on `[-bound, bound]`. The default 1 is the
-    /// rule of scikit-learn `MLPRegressor`.
+    /// Positive multiplier of the Glorot (Xavier) uniform bound `sqrt(6 / (fan_in + fan_out))`. Default: `1.0`.
+    /// Every weight and bias of a layer starts uniform on `[-bound, bound]`.
     ///
     /// Theory: for hyperbolic-tangent units, this bound keeps the variance of activations and
     /// back-propagated derivatives about equal between layers. Units then start in their nonlinear
@@ -67,13 +77,20 @@ pub struct NeuralNetworkOptions {
     /// unit an almost linear, odd function of the standardized inputs. The units are then almost
     /// interchangeable, and L-BFGS needs many iterations to separate them.
     pub initial_weight_scale: f64,
+    /// Seed of the random stream of the validation division and the Glorot start. Default: `0`.
     pub seed: u64,
+    /// Number of curvature pairs that the limited-memory BFGS directions keep, at least 1. Default: `10`.
     pub memory: usize,
+    /// After a seeded start, solve the output weights by ridge-regularized weighted least squares, with the hidden
+    /// weights fixed. Default: `true`. A warm start skips this solve.
     pub initialize_output_least_squares: bool,
+    /// Accept a fit that stops at `maximum_iterations`; it reports `converged: false`. `false` makes such a fit a
+    /// [`DesignOptError::Numerical`] error and keeps the previous fit. Default: `true`.
     pub allow_nonconvergence: bool,
+    /// Keep one [`NeuralTrainingStep`] per accepted step in [`NeuralFitDiagnostics::history`]. Default: `false`.
     pub retain_history: bool,
-    /// Start `SurrogateModel::update` from the previous fitted parameters instead of the seeded Glorot start.
-    /// Default false. The warm start applies when a fit exists and the layer sizes, connections, activation,
+    /// Start [`SurrogateModel::update`] from the previous fitted parameters instead of the seeded Glorot start.
+    /// Default: `false`. The warm start applies when a fit exists and the layer sizes, connections, activation,
     /// and input and output widths are unchanged; otherwise the update starts from the seed.
     /// The previous parameters are first mapped exactly (in exact arithmetic) to the new standardization of all
     /// rows, so the start keeps the previous response in original units. The output layer is not solved again.
@@ -84,8 +101,8 @@ pub struct NeuralNetworkOptions {
     /// depends on its update history, not only on its data and seed. Seeded parameters, `iterations`, and
     /// `objective_evaluations` differ from a cold start. [`NeuralNetworkSurrogate::warm_started`] reports the start.
     pub warm_start_updates: bool,
-    /// Share of the accepted rows held out for validation early stopping, finite in `[0, 1)`. Default 0: every
-    /// accepted row trains, nothing is drawn, and seeded results do not change.
+    /// Share of the accepted rows held out for validation early stopping, finite in `[0, 1)`. Default: `0.0`:
+    /// every accepted row trains, and nothing is drawn before the Glorot start.
     ///
     /// With `n` accepted rows and a positive fraction `f`, each fit and each update hold out
     /// `n_validation = max(1, floor(f n + 0.5))` rows, drawn uniformly without replacement from the generator of
@@ -97,13 +114,10 @@ pub struct NeuralNetworkOptions {
     /// decides when training stops. Zero observation-weight mass in the training or validation rows is an input
     /// error. Both connection modes use the division.
     ///
-    /// Theory: held-out validation estimates the prediction error on unseen designs. The training loss keeps
-    /// decreasing while the network starts to fit noise, but the validation loss then rises. Stopping at the lowest
-    /// validation loss is early stopping, a form of regularization. Tradeoff: the held-out rows do not train the
-    /// weights, and the result depends on the random division.
+    /// Tradeoff: the held-out rows do not train the weights, and the result depends on the random division.
     pub validation_fraction: f64,
     /// Count of recorded iterates in a row without a new lowest validation loss that ends training, a positive
-    /// integer. Default 6. Only a finite loss strictly lower than the best counts as a new best, so an equal loss (a
+    /// integer. Default: `6`. Only a finite loss strictly lower than the best counts as a new best, so an equal loss (a
     /// plateau) and a nonfinite loss each count as one failure; a new best resets the count. The start entry can
     /// count as a failure, but the rule is tested only after accepted steps. Used only when `validation_fraction` is
     /// positive, but always validated.
@@ -111,15 +125,7 @@ pub struct NeuralNetworkOptions {
 }
 
 impl Default for NeuralNetworkOptions {
-    /// Return the network base: 10 hidden hyperbolic-tangent units, zero L2, L-BFGS, and 1000 iterations.
-    ///
-    /// Inputs and outputs are standardized, so L2 acts in standardized output units.
-    /// An untuned comparison on four smooth responses (1 to 8 variables, 20 to 200 rows) favored this
-    /// base in 10 of 12 cases, often by a factor of 3 to 10 in holdout error against ReLU units on
-    /// raw outputs. Tradeoff: 1000 iterations cost more than a smaller limit.
-    /// The start is the Glorot uniform rule with random biases (`initial_weight_scale = 1`), followed by a
-    /// least-squares solve of the output layer. Every accepted row trains (`validation_fraction = 0`); the
-    /// validation patience is 6.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             hidden_layer_sizes: vec![10],
@@ -145,11 +151,7 @@ impl Default for NeuralNetworkOptions {
 }
 
 impl NeuralNetworkOptions {
-    /// Return cascade-forward defaults with unpenalized mean squared error.
-    /// By default every accepted row trains; a positive `validation_fraction` holds out rows for validation
-    /// early stopping. The L2 default of zero gives the unpenalized mean squared error, as in DesignOptPy.
-    /// An explicit positive coefficient remains available.
-    /// The cascade network keeps its own limit of 500 iterations.
+    /// Return the defaults with [`NeuralConnections::CascadeForward`] and `maximum_iterations = 500`.
     pub fn cascade_forward() -> Self {
         Self {
             connections: NeuralConnections::CascadeForward,
@@ -170,22 +172,25 @@ pub enum NeuralTrainingTermination {
     LossTolerance,
     /// Training reached `maximum_iterations` accepted steps.
     IterationLimit,
-    /// `validation_patience` recorded iterates in a row brought no new lowest validation loss
-    /// (serde and binding text `"validation-patience"`). This is a regular stop, not a nonconvergence, but it does
-    /// not claim a stationary point of the training loss.
+    /// `validation_patience` recorded iterates in a row brought no new lowest validation loss.
+    /// This is a regular stop, not a nonconvergence, but it does not claim a stationary point of the training loss.
     ValidationPatience,
 }
 
-/// One accepted training step. The gradient norm is the largest absolute parameter derivative.
+/// One accepted training step.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct NeuralTrainingStep {
+    /// One-based step number.
     pub iteration: usize,
+    /// Training loss after the step.
     pub loss: f64,
+    /// Largest absolute derivative of the training loss after the step.
     pub gradient_norm: f64,
+    /// Accepted line-search factor of the search direction, in `(0, 1]`.
     pub step_length: f64,
 }
 
-/// Training evidence retained independently of full optimization history.
+/// Diagnostics of a [`NeuralNetworkSurrogate`] fit.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct NeuralFitDiagnostics {
     /// Training ended by a tolerance or by the validation patience rule, not by the iteration limit.
@@ -203,9 +208,9 @@ pub struct NeuralFitDiagnostics {
     pub gradient_norm: f64,
     /// Count of network weights and biases.
     pub parameter_count: usize,
-    /// One record per accepted step when `retain_history` is true, otherwise `None`.
+    /// One record per accepted step. `None` unless [`NeuralNetworkOptions::retain_history`] is set.
     pub history: Option<Vec<NeuralTrainingStep>>,
-    /// Wall time of the fit in seconds.
+    /// Wall-clock time of the fit, in seconds.
     pub elapsed_seconds: f64,
     /// Ascending zero-based indices of the held-out rows into the accepted rows (`TrainingData` order).
     /// `None` without validation.
@@ -252,22 +257,36 @@ struct NetworkFit {
     y_scale: Array1<f64>,
 }
 
-/// Native multi-output neural response model with selectable feed-forward or cascade-forward connections.
-/// Training uses limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates.
-/// They approximate inverse curvature from recent parameter and gradient changes.
-/// This is a deterministic native optimizer for a supplied seed, not an exact SciPy or scikit-learn reproduction.
+/// Neural network regression surrogate with one linear output unit per response column.
+///
+/// A neural network composes affine maps and nonlinear activations, so it can follow nonlinear responses with
+/// many rows. A cascade-forward layer receives the original inputs and every earlier hidden output; a feed-forward
+/// layer receives only the layer before it. The fit minimizes half the weighted mean squared residual plus the
+/// weight penalty. The back-propagated (chain-rule) gradient is exact, and limited-memory
+/// Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) directions with an Armijo backtracking line search follow it. L-BFGS
+/// approximates the inverse curvature from recent parameter and gradient changes. The loss is not convex, so the
+/// result is a local minimum that depends on the seeded start. The model predicts a mean only.
+///
+/// Validation early stopping is optional. The training loss keeps decreasing while the network starts to fit
+/// noise, but the loss on held-out rows then rises. A positive
+/// [`validation_fraction`](NeuralNetworkOptions::validation_fraction) holds out a random subset of the accepted
+/// rows, records their loss at the start and after each accepted step, stops after
+/// [`validation_patience`](NeuralNetworkOptions::validation_patience) iterates without a new lowest loss, and
+/// returns the parameters of the lowest validation loss. This is a form of regularization.
 #[derive(Debug, Clone, Default)]
 pub struct NeuralNetworkSurrogate {
+    /// Options of the next fit.
     pub options: NeuralNetworkOptions,
     data: Option<TrainingData>,
     fitted: Option<NetworkFit>,
+    /// Diagnostics of the last successful fit. `None` before the first fit.
     pub diagnostics: Option<NeuralFitDiagnostics>,
     /// True when the last fit started from the previous fitted parameters.
     warm_started: bool,
 }
 
 impl NeuralNetworkSurrogate {
-    /// Construct an unfitted network. Empty hidden-layer sizes select a linear output layer.
+    /// Create an unfitted network. The fit validates the options.
     pub fn new(options: NeuralNetworkOptions) -> Self {
         Self {
             options,
@@ -275,21 +294,31 @@ impl NeuralNetworkSurrogate {
         }
     }
 
-    /// Construct an unfitted cascade-forward network while preserving the supplied numerical training controls.
+    /// Create an unfitted cascade-forward network.
+    ///
+    /// `None` uses [`NeuralNetworkOptions::cascade_forward`]. Supplied options keep their values, except that
+    /// `connections` becomes [`NeuralConnections::CascadeForward`].
     pub fn cascade_forward(options: Option<NeuralNetworkOptions>) -> Self {
         let mut options = options.unwrap_or_else(NeuralNetworkOptions::cascade_forward);
         options.connections = NeuralConnections::CascadeForward;
         Self::new(options)
     }
 
-    /// Return fitted flattened weights and biases, or `None` before fitting.
+    /// Return the fitted weights and biases as one flat vector, or `None` before the first fit.
+    ///
+    /// Each layer stores its weights input-major (`W_jk` at `j * width + k`), then its biases.
     pub fn parameters(&self) -> Option<&Array1<f64>> {
         self.fitted.as_ref().map(|fit| &fit.parameters)
     }
 }
 
 impl PredictionModel for NeuralNetworkSurrogate {
-    /// Evaluate fitted hidden activations and linear outputs. Response uncertainty is unavailable.
+    /// Predict the mean at finite query rows. The standard deviation is `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit or for an invalid query.
+    /// [`DesignOptError::Numerical`] if a prediction is not finite.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, fit.x_mean.len())?;
@@ -317,14 +346,21 @@ impl PredictionModel for NeuralNetworkSurrogate {
 }
 
 impl TrainableModel for NeuralNetworkSurrogate {
-    /// Fit native squared-error neural regression to finite paired observations.
+    /// Fit without weights. See [`TrainableModel::fit_weighted`].
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Minimize half the weighted mean squared residual sum plus half the L2 weight penalty.
-    /// Normalize observation weights to sum one. Biases are not penalized.
-    /// Report iteration-limit candidates as nonconverged and commit them only under the configured policy.
+    /// Fit from the seeded start, with observation weights normalized to sum 1.
+    ///
+    /// Rows with a nonfinite value are dropped. A failed fit leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for invalid options or data, or for a validation division without a
+    /// training row or with zero weight on one side. [`DesignOptError::Numerical`] if the training loss is not
+    /// finite at the start, the line search finds no finite improving step, no validation loss is finite, or the
+    /// fit stops at the iteration limit with `allow_nonconvergence = false`.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,

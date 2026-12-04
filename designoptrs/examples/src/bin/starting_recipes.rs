@@ -1,7 +1,21 @@
 //! Solve a bounded constrained point problem with explicit physical checks and work budgets.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin starting_recipes -- --diagnostics`.
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
-//! `--help` lists the options.
+//! `--diagnostics` also retains the iteration histories. `--help` lists the options.
+//!
+//! Problem: minimize the squared distance `(x - 1)^2 + (y - 1)^2` over `[0, 2]^2` subject to `x + y - 1 <= 0`,
+//! from `[0.25, 0.25]`. The problem is convex and dimensionless. Its exact solution is `[0.5, 0.5]` with the
+//! objective 0.5.
+//!
+//! Method: sequential quadratic programming (SQP). Each iteration solves a quadratic model of the objective with
+//! the linearized constraint. A merit-function line search evaluates the actual responses before it accepts a
+//! step. The work budgets are 40 iterations and 300 evaluations.
+//!
+//! Output: the analytic optimum, the returned point and objective, the status, and the separate result flags
+//! (feasible, final checked, converged, success). Then the stationarity and complementarity measures and the
+//! objective and constraint call counts. A stop at a work limit does not establish an optimum, so read the flags,
+//! not only the point. The run returns an error when the search does not reach `[0.5, 0.5]` within `1e-5` with a
+//! checked feasible point. Continue with `tutorial_02_box_solution_space` for a region of acceptable designs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,9 +33,7 @@ use ndarray::{Array1, ArrayView1, array};
 const USAGE: &str =
     "Solve a bounded constrained point problem with explicit physical checks and work budgets.";
 
-/// Minimize squared distance to `[1, 1]` over `[0, 2]^2`, subject to `x+y-1 <= 0`.
-/// The dimensionless convex problem has exact solution `[0.5, 0.5]` and objective 0.5.
-/// Print actual termination and independently checked feasibility. A work limit does not establish an optimum.
+/// Solve the problem of the file header with SQP, print the result flags, and check the analytic solution.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -56,8 +68,6 @@ fn main() -> Result<()> {
         },
         ..Default::default()
     };
-    // Each quadratic model approximates the local objective and linearized constraint.
-    // A merit-function line search checks actual model responses before accepting a step.
     let result = sequential_quadratic_programming(
         &mut objective,
         array![0.25, 0.25].view(),

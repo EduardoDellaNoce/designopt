@@ -1,36 +1,17 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize a bounded scalar objective with steepest descent.
+"""Bounded steepest descent for a scalar objective.
 
-The solver starts from one continuous design and returns the final design, status, counts, and
-retained transitions. It removes outward direction components at active bounds before the line
-search. Direction normalization is optional and disabled by default. Bounds can be infinite.
+Steepest descent follows the negative gradient, the direction of greatest local decrease in the
+Euclidean norm. At the design x_k with gradient g_k, the direction is the negative projected
+gradient ``d_k = -pg_k``, and a bounded line search selects the step ``alpha_k``. The new design
+is ``x_(k+1) = clip(x_k + alpha_k * d_k)``. The method needs only first derivatives and makes
+progress from a poor start. Its convergence is linear and slow when the curvature differs much
+between directions, because the direction ignores curvature.
 
-At x_k, the solver evaluates g_k = grad(phi)(x_k), sets d_k = -pg_k, the negative projected
-gradient, and chooses alpha_k by a bounded golden-section line search. The accepted point is
-x_(k+1) = clip(x_k + alpha_k*d_k); a coordinate that lands within rounding of the bound ahead of
-it is placed on that bound, so the next pass finds it blocked. The negative gradient gives the
-direction of greatest local decrease in the Euclidean norm. Here phi is the ObjectiveEvaluator
-scalar, including the configured scalarization and constraint terms. Finite differences use
-probes inside the bounds. Caller-supplied gradients must differentiate the same scalar.
-
-Stationarity requires no first-order decrease along directions permitted by the bounds. After
-every gradient evaluation, before the line search, the solver measures the infinity norm of the
-projected gradient pg, the gradient with blocked components set to zero. It reports CONVERGED
-when the norm is at most gradient_tolerance * max(1, ||pg_0||_inf), with pg_0 at the initial
-design. The default stopping test measures absolute objective change and does not establish
-stationarity. When it fires, the next pass computes the gradient at the accepted design: the
-stationarity test then gives CONVERGED, otherwise STALLED, which is not a success. This pass runs
-also after the last permitted iteration.
-
-If the line search rejects its step, the solver keeps the current design and reports
-NO_FEASIBLE_STEP. If an accepted step cannot change the stored coordinates, the solver reports
-NO_REPRESENTABLE_PROGRESS instead of convergence. When the evaluation budget denies a callback
-batch, the solver returns the last accepted design with MAX_EVALUATIONS. Each retained record
-stores the starting gradient and direction, followed by the accepted point and scalar value. The
-value of an accepted point is the line-search trial at exactly that point when one exists.
-LocalOptions and GradientIteration define the shared controls and record fields.
+The bound handling, the stationarity test, the stop rule, and the descent fallback are shared
+with the other gradient methods; :mod:`designoptpy.point.methods` explains them.
 
 Examples
 --------
@@ -49,8 +30,6 @@ True
 True
 >>> np.allclose(first.gradient, [-2.0], atol=1e-5)
 True
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -100,66 +79,35 @@ def steepest_descent(
     gradient_function: GradientFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded problem using steepest descent.
+    """Minimize a bounded problem with steepest descent.
 
-    The method uses one initial continuous design; bounds can be finite or outward infinite.
-    After each gradient evaluation the solver tests stationarity first: CONVERGED when the projected
-    gradient norm is at most ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. Otherwise
-    the line search uses the projected negative gradient. The default stop rule compares
-    successive evaluator scalar values, which include configured objective and constraint terms.
-    When that rule fires, the next pass computes the gradient at the accepted design and the
-    stationarity test decides: CONVERGED, otherwise STALLED. A rejected line search keeps the
-    current design and gives NO_FEASIBLE_STEP. A budget denial gives MAX_EVALUATIONS at the last
-    accepted design.
-
-    Projection removes direction components pointing outside an active bound.
-    An active bound is a coordinate limit reached by the current design.
-    The negative gradient gives greatest local decrease under Euclidean distance.
-    The projected gradient, the gradient with blocked components zero, measures the
-    first-order descent that the bounds still permit; its infinity norm is zero at a
-    first-order stationary point. Testing it before every search is the textbook first-order
-    stopping test (Nocedal and Wright) and costs no extra gradient.
+    The module docstring explains the method and its limits. Status meanings are on
+    :class:`~designoptpy.point.OptimizationStatus`.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Continuous problem with one initial design. Bounds can be finite or outward infinite.
     options : LocalOptions | None
-        Evaluation, line-search, stop-rule, stationarity, finite-difference, and iteration
-        controls; :class:`LocalOptions` defaults are used when omitted.
+        Solver controls; None uses the :class:`LocalOptions` defaults.
     line_search : LineSearch | None
-        Optional ``(scalar, point, direction, maximum_step, *, starting_value,
-        directional_derivative) -> LineSearchResult`` callback (:class:`LineSearch`). The solver
-        passes the current scalar as ``starting_value`` and ``gradient @ direction`` as
-        ``directional_derivative``, so an Armijo search such as
-        ``functools.partial(backtracking_search, bounds=problem.bounds)`` evaluates only its
-        trials. The callback must treat point and direction as read-only design vectors.
-        It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
-        on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
-        the solver keeps the current design and stops with NO_FEASIBLE_STEP.
+        Optional search callback (:class:`LineSearch`). None uses golden-section search with
+        ``options.line_search``.
     gradient_function : GradientFunction | None
-        Optional ``(scalar, copied_point) -> gradient`` callback.
-        The callback differentiates the complete evaluator scalar, including configured
-        scalarization and constraint terms. It returns one finite real component
-        per design variable; the method flattens the result to shape ``(n_variables,)``.
-        If omitted, the method uses bound-aware finite differences.
+        Optional gradient callback (:data:`GradientFunction`). None uses bound-aware finite
+        differences.
     convergence_function : ConvergenceFunction | None
-        Optional ``(state) -> bool`` stop rule that replaces the objective-change rule.
-        ``state`` is a :class:`~designoptpy.point.ConvergenceState` with the iteration (from
-        one), the accepted design ``point`` and the design ``starting_point`` before the
-        iteration, their evaluator scalars, ``tolerance=options.objective_tolerance``, and
-        ``constraints=None``. The rule runs only after a changed endpoint. A true return value
-        requests a stop. The stationarity test of the next pass then decides between CONVERGED
-        and STALLED. The final feasibility check can override that decision.
+        Optional ``(state) -> bool`` rule that replaces the objective-change stop rule. It
+        receives a :class:`~designoptpy.point.ConvergenceState` with
+        ``tolerance=options.objective_tolerance`` and ``constraints=None``, only after a step
+        that moved the design. A True return requests the stationarity pass.
 
     Returns
     -------
     GradientOptimizationResult
-        Final design and objective, termination status, evaluation counts, and
-        retained gradient-descent transitions. ``counts.gradient`` includes the
-        stationarity gradient of the pass after the stop rule fires. ``success`` is true only
-        for CONVERGED at a feasible design. When the budget denies the initial evaluation, the
-        result holds the initial design with a NaN objective and MAX_EVALUATIONS.
+        Final design, status, counts, and the retained transitions. ``counts.gradient``
+        includes the gradient of the stationarity pass. When the budget denies the initial
+        evaluation, the result holds the initial design with a NaN objective.
     """
 
     options = LocalOptions() if options is None else options

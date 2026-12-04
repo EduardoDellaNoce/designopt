@@ -14,11 +14,7 @@ class PopulationCandidateStacking(unittest.TestCase):
     """Check that stacked arrays hold the same evidence as the candidate dictionaries, in list order."""
 
     def test_convergence_population_stacks_into_rows_with_unavailable_objectives_as_nan(self) -> None:
-        """Protect against a stacked form that drops, reorders, or invents objective and residual evidence.
-
-        A rejected nonfinite objective must become NaN with a False availability flag and keep the
-        skip flag of its dictionary, and every residual family must keep one row per candidate.
-        """
+        """A stacked population keeps every objective and residual row, with a rejected objective as NaN."""
         populations: list[list[FeasiblePopulationCandidate]] = []
 
         def objective(point: FloatArray) -> float:
@@ -63,11 +59,7 @@ class PopulationCandidateStacking(unittest.TestCase):
         self.assertFalse(bool(np.all(stacked["objective_available"])))
 
     def test_vector_candidates_stack_with_nan_rows_and_reject_mixed_lengths(self) -> None:
-        """Protect against silent padding or truncation of vector objectives and residual families.
-
-        Also protects against a stacked form that loses `objective_skipped`, so that a skipped
-        objective and an evaluated but rejected objective can no longer be told apart.
-        """
+        """Vector candidates stack with NaN rows, keep `objective_skipped`, and reject mixed lengths."""
         first: FeasibleParetoCandidate = {
             "point": np.array([0.0, 1.0]), "objectives": np.array([1.0, 2.0]), "objective_skipped": False,
             "residuals": ConstraintResiduals([0.5], []), "domain_feasible": True,

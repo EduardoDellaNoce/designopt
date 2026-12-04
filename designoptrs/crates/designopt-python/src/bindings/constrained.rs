@@ -1,4 +1,4 @@
-//! Keep original constrained-model evidence separate from transformed inner objectives.
+//! Constrained optimization, feasible-start recovery, and constrained stationarity checks.
 
 use super::{
     RealArray1, RealArray2, callback_failure, counts_to_python, extract_point_bounds, native_error,
@@ -20,10 +20,12 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::{cell::RefCell, rc::Rc};
 
-/// Physical residual vectors: inequalities satisfy c<=tolerance, equalities satisfy abs(h)<=tolerance.
+/// Constraint residuals of one design.
 ///
-/// NaN is invalid. Positive infinity rejects an inequality; negative infinity
-/// marks it inactive. Either equality infinity rejects the design.
+/// An inequality residual c holds when c <= tolerance, and an equality residual h when |h| <= tolerance.
+///
+/// NaN is invalid. A positive-infinity inequality residual rejects the design; negative infinity marks the
+/// inequality inactive. An infinite equality residual of either sign rejects the design.
 #[pyclass(name = "ConstraintResiduals", frozen, module = "designoptrs")]
 pub(super) struct PyConstraintResiduals {
     pub(super) inner: ConstraintResiduals,
@@ -31,7 +33,7 @@ pub(super) struct PyConstraintResiduals {
 
 #[pymethods]
 impl PyConstraintResiduals {
-    /// Copy optional one-dimensional residual families; absent families are empty.
+    /// Copy the optional one-dimensional residual groups; an absent group is empty. NaN raises `RuntimeError`.
     #[new]
     #[pyo3(signature = (inequality=None, equality=None))]
     fn new(inequality: Option<RealArray1>, equality: Option<RealArray1>) -> PyResult<Self> {
@@ -47,12 +49,12 @@ impl PyConstraintResiduals {
             .map_err(native_error)?,
         })
     }
-    /// Return copied physical inequality residuals.
+    /// Return a copy of the inequality residuals.
     #[getter]
     fn inequality<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.inequality.to_owned().into_pyarray(py)
     }
-    /// Return copied physical equality residuals.
+    /// Return a copy of the equality residuals.
     #[getter]
     fn equality<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.equality.to_owned().into_pyarray(py)
@@ -64,7 +66,9 @@ impl PyConstraintResiduals {
     }
 }
 
-/// Copy one inner differential-evolution result. A subproblem draws from a stream of the base seed, and the result holds no seed.
+/// Copy one inner differential-evolution result.
+///
+/// A subproblem draws from a stream of the base seed, so the result holds no seed.
 fn inner_population_to_python<'py>(
     py: Python<'py>,
     result: &designopt_point::population::PopulationResult,
@@ -121,9 +125,10 @@ fn differential_evolution_inner(
     Ok(settings)
 }
 
-/// Read inner solver selection before its overrides, regardless of dictionary order.
-/// `current` is the method default. `None` lets the native method select its own solver.
-/// Differential evolution reads `seed` from `inner_options`. Other options need a named solver.
+/// Read the inner solver selection before its overrides, whatever the dictionary order.
+///
+/// `current` is the method default; None lets the native method select its own solver. Differential
+/// evolution reads `seed` from `inner_options`. Other inner options need a named solver.
 fn inner_solver(
     dictionary: &Bound<'_, PyDict>,
     mut solver: Option<ConstrainedInnerSolver>,
@@ -188,8 +193,7 @@ fn inner_solver(
     Ok(solver)
 }
 
-/// Read common controls while preserving the native default of each constrained method.
-/// Apply the host name of the nonfinite policy: `error` by default, and `reject` for explicit rejection.
+/// Apply the `nonfinite_policy` name: "error" (default) or "reject"; another name raises `ValueError`.
 pub(super) fn apply_nonfinite_policy<'a>(
     constraints: NonlinearConstraints<'a>,
     policy: &str,
@@ -203,6 +207,7 @@ pub(super) fn apply_nonfinite_policy<'a>(
     }
 }
 
+/// Read the `common` options over the defaults of the selected constrained method.
 pub(super) fn common_options(
     dictionary: Option<&Bound<'_, PyDict>>,
     mut options: ConstrainedOptions,
@@ -272,7 +277,7 @@ pub(super) fn common_options(
     Ok(options)
 }
 
-/// Parse the final feasible-direction LP controls without accepting removed backend aliases.
+/// Parse the options of the final stationarity check, a feasible-direction linear program (LP).
 fn stationarity_options(dictionary: &Bound<'_, PyDict>) -> PyResult<StationarityOptions> {
     let mut options = StationarityOptions::default();
     for (key, value) in dictionary {
@@ -301,7 +306,7 @@ fn stationarity_options(dictionary: &Bound<'_, PyDict>) -> PyResult<Stationarity
     Ok(options)
 }
 
-/// Read target SLP/SQP controls while preserving independent native coefficient solvers.
+/// Read one option of sequential linear programming (SLP) or sequential quadratic programming (SQP).
 fn sequential_option(
     options: &mut SequentialOptions,
     name: &str,
@@ -386,7 +391,8 @@ fn sequential_option(
     Ok(())
 }
 
-/// Read reciprocal curvature, artificial-variable, and asymptote controls.
+/// Read one option of the method of moving asymptotes (MMA): curvature, artificial-variable, and asymptote
+/// controls.
 fn moving_option(
     options: &mut MovingAsymptotesOptions,
     name: &str,
@@ -428,7 +434,7 @@ fn moving_option(
     Ok(())
 }
 
-/// Read the multiplier-method penalty and reuse controls.
+/// Read one option of the augmented Lagrangian method: penalty and reuse controls.
 fn augmented_option(
     options: &mut AugmentedLagrangianOptions,
     name: &str,
@@ -459,11 +465,11 @@ fn common_dictionary<'py>(dictionary: &Bound<'py, PyDict>) -> PyResult<Option<Bo
         .transpose()?)
 }
 
-/// Read the options record of `sqp` or `slp` for `solve`, in the layout of `optimize_constrained`.
+/// Read the options of `sqp` or `slp` for `solve`, in the layout of `optimize_constrained`.
 ///
-/// Input: None, or a dictionary with an optional `common` dictionary (the shared constrained controls)
-/// and the sequential keys. Output: `SequentialOptions` with the native defaults for omitted keys.
-/// Unknown keys raise ValueError; the native method validates the values before any model call.
+/// The dictionary has an optional `common` dictionary and the sequential keys; an omitted key keeps the
+/// native default. An unknown key raises `ValueError`; the native method checks the values before any model
+/// call.
 pub(super) fn sequential_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<SequentialOptions> {
@@ -481,11 +487,10 @@ pub(super) fn sequential_options(
     Ok(options)
 }
 
-/// Read the options record of `augmented-lagrangian` for `solve`, in the layout of `optimize_constrained`.
+/// Read the options of `augmented-lagrangian` for `solve`, in the layout of `optimize_constrained`.
 ///
-/// Input: None, or a dictionary with an optional `common` dictionary and the multiplier-method keys
-/// `reuse_observations`, `initial_penalty`, `maximum_penalty`, `penalty_growth`, and `required_progress`.
-/// Output: `AugmentedLagrangianOptions` with the native defaults for omitted keys. Unknown keys raise ValueError.
+/// The dictionary has an optional `common` dictionary and the keys `reuse_observations`, `initial_penalty`,
+/// `maximum_penalty`, `penalty_growth`, and `required_progress`. An unknown key raises `ValueError`.
 pub(super) fn augmented_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<AugmentedLagrangianOptions> {
@@ -503,10 +508,10 @@ pub(super) fn augmented_options(
     Ok(options)
 }
 
-/// Read the options record of `mma` for `solve`, in the layout of `optimize_constrained`.
+/// Read the options of `mma` for `solve`, in the layout of `optimize_constrained`.
 ///
-/// Input: None, or a dictionary with an optional `common` dictionary and the moving-asymptotes keys.
-/// Output: `MovingAsymptotesOptions` with the native defaults for omitted keys. Unknown keys raise ValueError.
+/// The dictionary has an optional `common` dictionary and the moving-asymptotes keys. An unknown key raises
+/// `ValueError`.
 pub(super) fn moving_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<MovingAsymptotesOptions> {
@@ -524,7 +529,7 @@ pub(super) fn moving_options(
     Ok(options)
 }
 
-/// Own a Python elementwise transform. Each physical design passes one residual row.
+/// Adapt a Python elementwise transform; each design passes one residual row.
 fn penalty_function(
     value: &Bound<'_, PyAny>,
     errors: Rc<RefCell<Option<PyErr>>>,
@@ -562,10 +567,9 @@ fn penalty_function(
     }))
 }
 
-/// Read an optional penalty or barrier transform: None keeps the native formula of that option.
+/// Read an optional penalty or barrier transform; None keeps the native formula of that option.
 ///
-/// Input: None or a callable of the `penalty_function` form. Output: None, or the native transform.
-/// Error: ValueError for a value that is neither None nor callable.
+/// A value that is neither None nor callable raises `ValueError`.
 fn optional_penalty_function(
     value: &Bound<'_, PyAny>,
     errors: &Rc<RefCell<Option<PyErr>>>,
@@ -577,15 +581,13 @@ fn optional_penalty_function(
     }
 }
 
-/// Read the `evaluation` options key: the constraint-merit policy of a gradient method with constraints.
+/// Read the `evaluation` option: the constraint-merit policy of a gradient method with constraints.
 ///
-/// Input: a dictionary with the optional keys `penalty_constant` (finite nonnegative `r`, default 0),
-/// `inequality_penalty`, `equality_penalty`, and `inequality_barrier` (callables that receive one residual
-/// row of shape `(1, m)` and return the same shape; None keeps the native squared penalty and no barrier),
-/// and `inequality_lagrange`, `equality_lagrange`, `inequality_merit_weight`, and `equality_merit_weight`
-/// (one real value for every residual of the group, or one value per residual; default 0).
-/// Output: the native `EvaluationOptions`. Unknown keys raise ValueError; the native entry point validates
-/// the values before any model call. A transform failure keeps its Python exception in `errors`.
+/// Keys, all optional: `penalty_constant` (finite nonnegative r, default 0); `inequality_penalty`,
+/// `equality_penalty`, and `inequality_barrier` (callables that map one residual row of shape (1, m) to the
+/// same shape; None keeps the squared penalty and no barrier); `inequality_lagrange`, `equality_lagrange`,
+/// `inequality_merit_weight`, and `equality_merit_weight` (one real value for the group, or one per residual;
+/// default 0). An unknown key raises `ValueError`. A transform failure keeps its Python exception in `errors`.
 pub(super) fn evaluation_options(
     value: &Bound<'_, PyAny>,
     errors: Rc<RefCell<Option<PyErr>>>,
@@ -626,13 +628,14 @@ pub(super) fn evaluation_options(
     Ok(options)
 }
 
-/// The method options without the `evaluation` key, and the `evaluation` value, of a method that accepts constraints.
+/// The method options without the `evaluation` key, and the `evaluation` value, of a method that accepts
+/// constraints.
 type SplitEvaluation<'py> = (Option<Bound<'py, PyDict>>, Option<Bound<'py, PyAny>>);
 
 /// Split the `evaluation` key from the options dictionary of a method that accepts constraints.
 ///
-/// Output: a copy of the dictionary without `evaluation` (None when no dictionary was given) and the
-/// `evaluation` value (None when absent or None). The copy then goes to the reader of the method options.
+/// Returns a copy of the dictionary without `evaluation` (None without a dictionary) and the `evaluation`
+/// value (None when absent or None).
 pub(super) fn split_evaluation<'py>(
     options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<SplitEvaluation<'py>> {
@@ -649,12 +652,11 @@ pub(super) fn split_evaluation<'py>(
     Ok((Some(copy), evaluation))
 }
 
-/// Build the optional constraint source of a gradient method and its merit policy.
+/// Build the optional constraints of a gradient method and its merit policy.
 ///
-/// Inputs: the residual adapter (None without a constraints callback), the optional tolerance vectors, the
-/// nonfinite policy name (`error` or `reject`), and the optional `evaluation` options value. Output: the native
-/// constraints (None without a callback) and the merit policy (the native default without `evaluation`).
-/// Tolerances or `evaluation` without a constraints callback raise ValueError, because no residual would read them.
+/// Returns the native constraints (None without a constraints callback) and the merit policy (the native
+/// default without `evaluation`). Tolerances or `evaluation` without a constraints callback raise
+/// `ValueError`, because no residual would use them.
 pub(super) fn gradient_constraints<'a>(
     residuals: Option<&'a mut dyn designopt_point::constrained::ConstraintCallback>,
     inequality_tolerances: Option<RealArray1>,
@@ -692,7 +694,7 @@ pub(super) fn gradient_constraints<'a>(
     Ok((Some(constraints), evaluation))
 }
 
-/// Copy selected scalar-search evidence and every retained trial.
+/// Copy a line search record with every retained trial.
 fn line_search_to_python<'py>(
     py: Python<'py>,
     search: &designopt_point::LineSearchResult,
@@ -716,7 +718,7 @@ fn line_search_to_python<'py>(
     Ok(data)
 }
 
-/// Copy one constrained outer record, retaining nested native method evidence when available.
+/// Copy one outer iteration record, with the nested method record when it is available.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &ConstrainedIteration,
@@ -936,7 +938,9 @@ fn iteration_to_python<'py>(
     Ok(item)
 }
 
-/// Copy fresh physical endpoint evidence without substituting transformed inner success.
+/// Copy a constrained result.
+///
+/// The status comes from the original objective and residuals, not from the inner solver.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &ConstrainedOptimizationResult,
@@ -1029,8 +1033,7 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
-/// Canonical names of the constrained methods, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The constrained method names, matched under the rule of `designopt_core::choice_names`.
 const CONSTRAINED_METHOD_NAMES: &[&str] = &[
     "slp",
     "sqp",
@@ -1040,23 +1043,30 @@ const CONSTRAINED_METHOD_NAMES: &[&str] = &[
     "barrier",
 ];
 
-/// Minimize a scalar with native penalty, barrier, multiplier, sequential, or reciprocal models.
+/// Minimize a scalar objective subject to nonlinear constraints and bounds.
 ///
-/// Constraint callback returns ConstraintResiduals. Tolerance vectors define the
-/// exact inequality/equality dimensions. Omitting both gives 1e-6 on every row that
-/// the first counted residual evaluation returns. No uncounted callback runs.
-/// Callbacks receive owned points. Positive-infinity objective/residual rejection
-/// remains physical rejection after finite solver views. Options contain common
-/// controls plus method-specific penalty parameters. Progress observes copied
-/// outer records and True stops. Return fresh original objective and residuals,
-/// independent stationarity/complementarity, counts, and optional nested history.
-/// Inner success alone never establishes constrained success or global optimality.
-/// Optional callbacks select original derivative providers and native policy hooks.
-/// Derivative and inner generators use counted owned-point request protocols.
-/// Native code independently verifies custom endpoints and physical first-order evidence.
-/// With vectorized=True the objective and constraints receive one 2-D array of design rows per
-/// call; the objective returns one value per row and the constraints return a sequence with one
-/// ConstraintResiduals per row. Complete batches then form one call per channel.
+/// Parameters:
+/// - `method`: "slp", "sqp", "mma", "augmented-lagrangian", "penalty", or "barrier".
+/// - `objective(x)` returns a scalar; `constraints(x)` returns `ConstraintResiduals`. Each receives a copy of
+///   the point. With `vectorized=True`, both receive a 2-D array of design rows: the objective returns one
+///   value per row, and the constraints return one `ConstraintResiduals` per row.
+/// - `initial_point` and `bounds`: the start and the finite box.
+/// - `inequality_tolerances` and `equality_tolerances` fix the residual counts. Without both, every residual
+///   of the first counted evaluation gets the tolerance 1e-6.
+/// - `nonfinite_policy`: "error" (default) or "reject". A positive-infinity objective or residual always
+///   rejects the design.
+/// - `options`: a `common` dictionary of shared controls, plus the keys of the method. An omitted key keeps
+///   the default of the method.
+/// - `progress(record)` receives each outer iteration; True stops the run.
+/// - `callbacks`: optional `gradient`, `jacobian`, `hessian`, `hessian_model` ("lagrangian" or "objective"),
+///   `linear_solver`, `quadratic_solver`, `line_search`, `move_limits`, `convergence`,
+///   `convergence_tolerance`, `inner_optimizer`, `penalty_update`, and `mma_solver`. A derivative provider
+///   returns its array, or is a generator that yields points and receives their counted values. A hook that
+///   the method does not use raises `ValueError`. The native code checks every custom result.
+///
+/// Returns the original objective and residuals at the end point, the stationarity and complementarity
+/// checks, the counts, and the optional history. Success of the inner solver alone never makes the
+/// constrained run a success, and no result proves global optimality.
 #[pyfunction(signature = (method, objective, constraints, initial_point, bounds, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None, callbacks=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -1291,16 +1301,17 @@ fn optimize_constrained<'py>(
     result_to_python(py, &result.map_err(native_error)?)
 }
 
-/// Find a physically feasible bounded start using only native residual evaluations.
+/// Find a start point inside the bounds that satisfies the constraints, with residual evaluations only.
 ///
-/// Constraints returns ConstraintResiduals from each owned finite point. Tolerance
-/// vectors define residual lengths. Options select a native inner solver, seeded
-/// restarts, an independent residual budget, strict inequality margin, and history.
-/// Return the best recovery point, fresh optional residuals, physical flags, native
-/// status, exact counts, optional inner results, and elapsed seconds. Success
-/// certifies the requested start criterion only. Failed local recovery does not
-/// prove infeasibility. A positive strict_margin seeks an interior barrier start.
-/// Optional callbacks can replace its inner optimizer through counted point requests.
+/// `constraints(x)` returns `ConstraintResiduals` for a copy of a finite point. The tolerances and
+/// `nonfinite_policy` are those of `optimize_constrained`. `options` keys: `inner_solver`, `inner_options`,
+/// `random_restarts`, `random_seed`, `max_evaluations`, `strict_margin` (a positive margin seeks an interior
+/// start for a barrier method), `equality_residual_weight`, and `retain_history`. `callbacks` can replace the
+/// inner optimizer through counted point requests.
+///
+/// Returns the best point, its residuals, the feasibility flags, the status, the counts, the optional inner
+/// results, and the elapsed seconds. Success certifies only the requested start criterion. A failed local
+/// recovery does not prove that the constraints are infeasible.
 #[pyfunction(signature = (constraints, initial_point, bounds, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, callbacks=None))]
 #[expect(
     clippy::too_many_arguments,
@@ -1363,12 +1374,10 @@ fn find_feasible_start<'py>(
     feasible_start_result_to_python(py, result.map_err(native_error)?)
 }
 
-/// Read feasible-start recovery controls, keeping the native default of each omitted key.
+/// Read the options of `find_feasible_start`; an omitted key keeps the native default.
 ///
-/// Input: None or a dictionary with `inner_solver`, `inner_options`, `random_restarts`, `random_seed`,
-/// `max_evaluations`, `strict_margin`, `equality_residual_weight` (positive finite weight of the squared
-/// equality excess in the recovery objective; default 1), and `retain_history`. Output: the native
-/// `FeasibleStartOptions`. Unknown keys raise ValueError; the native recovery validates the values.
+/// `equality_residual_weight` is the positive finite weight of the squared equality excess in the recovery
+/// objective (default 1). An unknown key raises `ValueError`; the native recovery checks the values.
 pub(super) fn feasible_start_options(
     py: Python<'_>,
     options: Option<&Bound<'_, PyDict>>,
@@ -1414,10 +1423,7 @@ pub(super) fn feasible_start_options(
     Ok(settings)
 }
 
-/// Copy one feasible-start recovery record: the recovered point, its fresh residuals, the flags, and inner results.
-///
-/// Input: the native record. Output: the `FeasibleStartResult` dictionary. `success` certifies only the
-/// requested start criterion; a failed local recovery does not prove infeasibility.
+/// Copy a feasible-start record to the `FeasibleStartResult` dictionary.
 pub(super) fn feasible_start_result_to_python(
     py: Python<'_>,
     result: FeasibleStartResult,
@@ -1475,13 +1481,12 @@ pub(super) fn feasible_start_result_to_python(
     Ok(item)
 }
 
-/// Return the positive inequality violation plus the weighted squared equality violation of one residual record.
+/// Return the violation sum(max(c, 0)) + w * sum(h^2) of one `ConstraintResiduals` record.
 ///
-/// Input: one ConstraintResiduals record (inequalities c feasible when c <= 0, equalities h feasible when h = 0)
-/// and a finite nonnegative equality_residual_weight w (default 1). Output: sum(max(c, 0)) + w * sum(h^2).
-/// An inactive -inf inequality and an empty group add zero; a +inf inequality or an infinite equality gives
-/// +inf, an overflow saturates to +inf, and a NaN residual gives NaN. For w > 0 the value is zero exactly when
-/// every residual holds with zero tolerance; w = 0 ignores the equalities. No model call is made.
+/// c are the inequality residuals and h the equality residuals. `equality_residual_weight` w is finite and
+/// nonnegative (default 1). An inactive -inf inequality and an empty group add zero; a +inf inequality or an
+/// infinite equality gives +inf, and an overflow saturates to +inf. For w > 0 the
+/// value is zero exactly when every residual holds with zero tolerance; w = 0 ignores the equalities.
 #[pyfunction(name = "nonlinear_constraint_violation", signature = (residuals, *, equality_residual_weight=1.0))]
 fn py_nonlinear_constraint_violation(
     residuals: PyRef<'_, PyConstraintResiduals>,
@@ -1494,19 +1499,18 @@ fn py_nonlinear_constraint_violation(
     .map_err(native_error)
 }
 
-/// Test first-order stationarity of one constrained design and return the evidence.
+/// Test first-order stationarity of one constrained design and return the `StationarityEvidence` record.
 ///
-/// The objective receives owned points and returns a finite scalar; optional constraints return
-/// ConstraintResiduals with the optional tolerances and nonfinite_policy of optimize_constrained.
-/// Without constraints the check is the projected-gradient test of the bounds. The check computes the
-/// gradient and Jacobians (analytic gradient and jacobian providers, or central differences with
-/// gradient_step, jacobian_step, use_relative_step_size, typical_x, and the row cap evaluation_batch_size),
-/// finds the active inequalities and bounds, and solves a linear program for the steepest first-order
-/// descent direction in the linearized feasible cone. It is stationary when that program ends optimal and
-/// the measure max(0, -g'd)/radius is at most tolerance*scale. Known objective_value and constraint_values
-/// serve as stencil base values; inequality_multipliers also activate rows with a large multiplier.
-/// Return the StationarityEvidence record. No budget applies. The check is tolerance-limited first-order
-/// evidence at one design; it does not prove a local minimum.
+/// `objective(x)` returns a finite scalar; the optional `constraints`, the tolerances, and
+/// `nonfinite_policy` are those of `optimize_constrained`. Without constraints the check is the
+/// projected-gradient test of the bounds. The check computes the gradient and Jacobians (analytic `gradient`
+/// and `jacobian` providers, or central differences with `gradient_step`, `jacobian_step`,
+/// `use_relative_step_size`, `typical_x`, and the row cap `evaluation_batch_size`), finds the active
+/// inequalities and bounds, and solves a linear program for the steepest first-order descent direction d in
+/// the linearized feasible cone. The design is stationary when that program ends optimal and
+/// max(0, -g'd) / radius is at most tolerance * scale. A known `objective_value` and `constraint_values` are
+/// reused as stencil base values; `inequality_multipliers` also activate rows with a large multiplier. No
+/// budget applies. The result is first-order evidence within a tolerance; it does not prove a local minimum.
 #[pyfunction(name = "verify_constrained_stationarity", signature = (objective, point, bounds, *, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, scale=1.0, objective_value=None, constraint_values=None, inequality_multipliers=None, gradient_step=designopt_point::differentiation::DEFAULT_GRADIENT_STEP, jacobian_step=designopt_point::differentiation::DEFAULT_GRADIENT_STEP, use_relative_step_size=true, typical_x=None, evaluation_batch_size=None, gradient=None, jacobian=None), text_signature = "(objective, point, bounds, *, constraints=None, nonfinite_policy='error', inequality_tolerances=None, equality_tolerances=None, options=None, scale=1.0, objective_value=None, constraint_values=None, inequality_multipliers=None, gradient_step=6.055454452393339e-06, jacobian_step=6.055454452393339e-06, use_relative_step_size=True, typical_x=1.0, evaluation_batch_size=None, gradient=None, jacobian=None)")]
 #[allow(
     clippy::too_many_arguments,
@@ -1628,7 +1632,7 @@ fn py_verify_constrained_stationarity<'py>(
     super::point_records::stationarity_evidence(py, &result.map_err(native_error)?)
 }
 
-/// Register native physical residual records, constrained optimization, and residual-only recovery.
+/// Register the constrained optimization bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyConstraintResiduals>()?;
     module.add_function(wrap_pyfunction!(optimize_constrained, module)?)?;

@@ -62,7 +62,7 @@ fn maximum_step(object: &ObjectRef, args: &Args, _: &mut CallContext) -> BridgeR
     })
 }
 
-/// Register the real domain constructor, methods, getters, and qualified unbounded factory.
+/// Register the domain constructor, methods, getters, and qualified unbounded factory.
 pub(super) fn register(registry: &mut Registry) {
     registry.register_class(Class {
         name: "PointBounds", doc: "Closed ordered endpoints without NaN or inward infinity. Solver designs remain finite.",

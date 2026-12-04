@@ -1,6 +1,4 @@
 //! Opt-in worker counts of surrogate fitting keep every result, count, and selection of the serial fit.
-//!
-//! Each test fits one small fixture with one worker and with three workers and compares all outputs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,7 +7,7 @@ use designopt_core::parallel::WorkerCount;
 use designopt_surrogate::*;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-/// Return a worker count for the fixtures. Input: a positive count.
+/// Return the worker count of a positive `count`.
 fn workers(count: usize) -> WorkerCount {
     WorkerCount::new(count).expect("the fixtures use positive worker counts")
 }
@@ -27,9 +25,7 @@ fn regression_fixture() -> (Array2<f64>, Array2<f64>) {
     (x, y)
 }
 
-/// A search on three workers selects the same pair as the serial search and reports the same counts and margins.
-/// The overlapping classes keep every trial below the largest score, so later trials skip folds at the bound.
-/// Protects against a parallel search that changes the selection, the skipped folds, or the trial count.
+/// An SVM search on three workers gives the pair, counts, skipped folds, and margins of the serial search.
 #[test]
 fn svm_search_on_three_workers_matches_the_serial_search() {
     let x = Array2::from_shape_fn((40, 2), |(i, j)| {
@@ -37,6 +33,7 @@ fn svm_search_on_three_workers_matches_the_serial_search() {
         if j == 0 { t } else { (7.0 * t).sin() }
     });
     // Labels follow a band of the first coordinate, with three flipped rows that no smooth boundary separates.
+    // Every trial stays below the largest score, so later trials skip folds at the bound.
     let labels = Array1::from_shape_fn(40, |i| (10..30).contains(&i) != [4, 17, 33].contains(&i));
     let fit = |count: usize| {
         let mut model = SvmClassifier::new(SvmClassifierOptions {
@@ -59,7 +56,6 @@ fn svm_search_on_three_workers_matches_the_serial_search() {
 }
 
 /// Factory candidates on three workers give the serial losses, selections, counts, and predictions.
-/// Protects against a parallel candidate loop that reorders the losses or breaks the first-lowest tie rule.
 #[test]
 fn regression_factory_candidates_on_three_workers_match_the_serial_search() {
     let (x, y) = regression_fixture();
@@ -82,9 +78,7 @@ fn regression_factory_candidates_on_three_workers_match_the_serial_search() {
     assert_eq!(fit(3), fit(1));
 }
 
-/// Forest trees on three workers give the serial forest for the shared stream and for per-tree streams.
-/// The shared stream with feature subsampling cannot keep its order on several workers, so it is an input error.
-/// Protects against a parallel forest that changes the bootstrap draws or silently runs serially.
+/// Forest trees on three workers give the serial forest, and an order-dependent shared stream is an input error.
 #[test]
 fn forest_trees_on_three_workers_match_the_serial_forest() {
     let (x, y) = regression_fixture();
@@ -111,14 +105,14 @@ fn forest_trees_on_three_workers_match_the_serial_forest() {
         predict(ForestStreams::PerTree, Some(2), 3).unwrap(),
         per_tree
     );
+    // The shared stream with feature subsampling cannot keep its order on several workers.
     assert!(matches!(
         predict(ForestStreams::Shared, Some(2), 3),
         Err(DesignOptError::InvalidInput(_))
     ));
 }
 
-/// Stepwise trial fits on three workers select the serial terms with the same evidence and coefficients.
-/// Protects against a parallel step that picks another term at a tie or miscounts the least-squares fits.
+/// Stepwise trial fits on three workers select the serial terms with the same evidence, counts, and coefficients.
 #[test]
 fn stepwise_trial_fits_on_three_workers_match_the_serial_selection() {
     let (x, y) = regression_fixture();
@@ -144,7 +138,6 @@ fn stepwise_trial_fits_on_three_workers_match_the_serial_selection() {
 }
 
 /// Projection screening on three workers selects the one-worker terms with the same evidence and counts.
-/// Protects against a parallel projection step that changes a score, a tie, or the screening counts.
 #[test]
 fn stepwise_projection_screening_on_three_workers_matches_one_worker() {
     let (x, y) = regression_fixture();
@@ -212,10 +205,7 @@ impl SurrogateModel for FailsWithOrigin {
     }
 }
 
-/// Parallel cross-validation and model selection give the serial evidence on three workers.
-/// A candidate that fails at its second fold counts the serial fits, although its third fold also runs.
-/// The serial forms reject several workers instead of running serially.
-/// Protects against parallel fits that change the held-out rows, the failure counts, or the selection.
+/// Parallel cross-validation and model selection give the serial evidence, and the serial forms reject several workers.
 #[test]
 fn validation_fits_on_three_workers_match_the_serial_validation() {
     let x = Array2::from_shape_fn((12, 1), |(i, _)| i as f64 / 11.0);
@@ -303,6 +293,7 @@ fn validation_fits_on_three_workers_match_the_serial_validation() {
         None,
     )
     .unwrap();
+    // The failed candidate counts the serial fits, although its third fold also runs in parallel.
     assert_eq!(serial.model_fits, 2 + 3 + 3 + 1);
     let serial = outcome(serial);
     let parallel = select_model_parallel(

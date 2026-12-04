@@ -3,9 +3,17 @@
 
 """Parse configuration values, read bounded workbooks, archive run files, and save run results.
 
-Literal parsing treats input text as data and never executes it. Readers of untrusted input
-take one explicit ``designoptpy.core.InputLimits`` object. File operations own the creation and
-closing of each file to control allocation, output replacement, and cleanup.
+Each module documents its own principle:
+
+- :mod:`~designoptpy.core.io.literals`: the spreadsheet literal grammar, parsed as data and
+  never executed.
+- :mod:`~designoptpy.core.io.fields`: selection of configuration fields without evaluation.
+- :mod:`~designoptpy.core.io.workbooks`: bounded readers of ``.xlsx`` and ``.ods`` workbooks.
+- :mod:`~designoptpy.core.io.outputs`: output files that are replaced only by complete files.
+- :mod:`~designoptpy.core.io.run_archive`: run folders, archived inputs, and console records.
+- :mod:`~designoptpy.core.io.run_results`: the structured results file of a run folder.
+
+Every reader of untrusted input takes one :class:`~designoptpy.core.InputLimits` object.
 """
 
 from designoptpy.core.io.fields import extract_fields

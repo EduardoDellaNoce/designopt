@@ -3,11 +3,11 @@
 
 """Tutorial 03: learn a surrogate of a hollow sphere in two active-learning stages.
 
-The problem. Three design variables lie in ``[-6, 6]``. The system function is the distance
-``d = |x|`` of a design from the origin, the system function idea of tutorial 01. A design
-is good when ``2 <= d <= 5`` (both limits included), so the good designs fill a hollow
-sphere. A surrogate, an approximate model learned from evaluated designs, predicts the
-distance. The lesson asks how well the surrogate labels designs as good or bad.
+The problem. Three design variables lie in ``[-6, 6]``. The system function, the model that
+maps a design to its measures (tutorial 01), is the distance ``d = |x|`` of a design from the
+origin. A design is good when ``2 <= d <= 5`` (both limits included), so the good designs
+fill a hollow sphere. A surrogate, an approximate model learned from evaluated designs,
+predicts the distance. The lesson asks how well the surrogate labels designs as good or bad.
 
 The two stages:
 
@@ -18,16 +18,6 @@ The two stages:
 
 Independent random validation designs then check the first-stage model and the final model
 on the same designs.
-
-A call of :func:`run`, and also direct execution, prints one line per stage, the refit
-selection, and the validation error rates of both models. It records the console output in a
-new ``RESULTS/tutorial_03_surrogate_model/<timestamp>`` folder below the current folder,
-saves the figures ``training_data.png`` (the final training designs and the two limit
-spheres) and ``incorrect_predictions.png`` (the wrong labels of both models in a 3-D view
-and in the slice ``|x3| <= 0.5``), writes ``Results.json`` (the settings, the stage counts,
-the refit selection, and the validation rates and error counts in one strict JSON file), and
-then shows the figures. ``results_folder=None``, or the script option ``--no-save``, writes no
-file.
 
 Theory, in six parts:
 
@@ -78,12 +68,24 @@ Limits: a completed training run does not certify accuracy. A larger validation 
 error estimate more precise; it does not make the model better. The same seed repeats every
 result.
 
+The output. The run prints one line per stage, the refit selection, and the validation error
+rates of both models. The figure ``training_data.png`` shows the final training designs and
+the two limit spheres. The figure ``incorrect_predictions.png`` shows the wrong labels of both
+models in a 3-D view and in the slice ``|x3| <= 0.5``.
+
 Measured with the default call (seed 4) on one development computer: stage 1 evaluated 36
 designs, and 19 of them lie in the band 0.1, so the refit uses the 20 designs nearest to a
 limit (largest absolute deficit 0.115). Stage 2 added 26 designs, so the final model fits
 46 designs. The validation error rate fell from 0.0796 (first stage) to 0.0053 (final
-model). Without figures, the run took between 3 s and 14 s on one development computer,
-depending on its load.
+model). Without figures, the run took between 3 s and 14 s, depending on the load of the
+computer.
+
+Run ``uv run python examples/tutorials/tutorial_03_surrogate_model.py`` from
+``designoptpy``. The script prints the progress records of each active-learning round,
+records the run in a new ``RESULTS/tutorial_03_surrogate_model/<timestamp>`` folder below the
+current folder, writes ``Results.json`` (the settings, the stage counts, the refit selection,
+and the validation rates and error counts), and shows the figures. ``--no-save`` writes no
+file, and ``--no-show`` opens no window.
 
 Interactive path (from a Python session started in ``designoptpy``)::
 
@@ -271,6 +273,9 @@ def validate_labels(
 ) -> LabelValidation:
     """Predict the label of each validation design and compare it with its true label.
 
+    The true and the predicted distances pass through the same deficit conversion with the
+    limits 2 and 5, so both labels follow one rule. The good label is the positive class.
+
     Parameters
     ----------
     model : SurrogateModel
@@ -289,13 +294,6 @@ def validate_labels(
     ------
     ValueError
         If a predicted mean is NaN (``measure_to_deficit`` rejects it).
-
-    Notes
-    -----
-    Both measures pass through the same deficit conversion with the limits 2 and 5, and a
-    deficit at or below zero is a good label. The masks come from ``confusion_matrix`` with
-    the good label as the positive class, and the two rates from ``classification_metrics``.
-    The error rate is the exact count ratio.
     """
     predicted_measure = model.predict(designs).mean[:, 0]
     true_deficit, _ = measure_to_deficit(true_measure[:, None], LOWER_LIMIT, UPPER_LIMIT)
@@ -322,23 +320,15 @@ def validate_labels(
 
 
 def _draw_limit_spheres(axes: Axes3D) -> None:
-    """Draw the two limit spheres as translucent neutral surfaces on 3-D axes.
+    """Draw the two limit spheres as translucent neutral surfaces, and set the axes limits.
+
+    The spheres are requirement limits without a good or bad meaning, so they are neutral grey.
+    Call it inside ``figure_style()``.
 
     Parameters
     ----------
     axes : Axes3D
-        Three-dimensional axes, changed in place.
-
-    Returns
-    -------
-    None
-        The function adds two surfaces, sets the limits ``[-6, 6]`` and an equal aspect on
-        all three axes, and labels the axes.
-
-    Notes
-    -----
-    The spheres are requirement limits, references without a good or bad meaning, so they are
-    neutral grey with opacity 0.1 and no edges. Call it inside ``figure_style()``.
+        Three-dimensional axes, changed in place: limits ``[-6, 6]``, equal aspect, and labels.
     """
     from designoptpy.core.plotting.geometry import plot_sphere_3d
     from designoptpy.core.plotting.style import NEUTRAL_COLOR
@@ -371,6 +361,9 @@ def _draw_training_data(
 ) -> Figure:
     """Draw the training designs of the final model and the designs that the refit left out.
 
+    Good training designs are green dots and bad ones red crosses, so they stay apart also
+    without color. Call it inside ``figure_style()``.
+
     Parameters
     ----------
     final_stage : TopDownActiveLearningResult
@@ -387,12 +380,6 @@ def _draw_training_data(
     Figure
         A pyplot figure with one 3-D axes. The caller saves, shows, and closes it. The
         figure is closed when drawing fails.
-
-    Notes
-    -----
-    A training design is good when its measured distance meets ``2 <= d <= 5``: a green dot.
-    A bad design is a red cross, so it stays apart also without color. Call it inside
-    ``figure_style()``.
     """
     import matplotlib.pyplot as plt
 
@@ -453,6 +440,11 @@ def _draw_training_data(
 def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Figure:
     """Draw the wrong labels of each validated model in a 3-D view and in a slice.
 
+    The top row shows every false positive and false negative with the limit spheres. The 3-D
+    view hides depth, so the bottom row shows the errors in the slice ``|x3| <= 0.5`` with the
+    circles ``r = 2`` and ``r = 5``: there the distance of an error from its circle is visible.
+    The error colors carry no good or bad meaning. Call it inside ``figure_style()``.
+
     Parameters
     ----------
     panels : list of (LabelValidation, str)
@@ -464,14 +456,6 @@ def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Fi
     Figure
         A pyplot figure with two rows and one column per record. The caller saves, shows,
         and closes it. The figure is closed when drawing fails.
-
-    Notes
-    -----
-    The top row shows every false positive (cyan dots) and false negative (purple triangles)
-    with the limit spheres. The 3-D view hides depth, so the bottom row shows the validation
-    designs with ``|x3| <= 0.5`` with the circles ``r = 2`` and ``r = 5``: there the distance
-    of an error from its circle is visible. The error colors carry no good or bad meaning.
-    Call it inside ``figure_style()``.
     """
     import matplotlib.pyplot as plt
 
@@ -558,17 +542,7 @@ def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Fi
 
 
 def _check_band(boundary_band: float | None) -> float | None:
-    """Return the checked boundary band, or None for a run without a refit.
-
-    Parameters
-    ----------
-    boundary_band : float or None
-        Candidate band; None skips the refit and the second stage.
-
-    Returns
-    -------
-    float or None
-        The band as a float, or None.
+    """Return the boundary band as a float, or None for a run without a refit.
 
     Raises
     ------
@@ -610,7 +584,9 @@ def run(
     is fitted to the first-stage designs selected by ``select_boundary_band``, and stage 2
     resumes active learning from it for ``iterations + iterations // 3`` more designs. Each
     second-stage update fits the selected and the new designs together. The validation
-    designs are drawn after training and checked against both models.
+    designs are drawn after training and checked against both models. The module docstring
+    explains the theory and the output. A figure that fails to draw or save is
+    closed before the error propagates.
 
     Parameters
     ----------
@@ -623,8 +599,8 @@ def run(
         Model class of both stages. ``"quadratic"`` is ``PolynomialSurrogate(degree=2)``, the
         total-degree-2 polynomial with 10 coefficients. ``"feedforward-network"`` is
         ``neural_network_surrogate()``, a multilayer perceptron whose settings are searched
-        at every fit (50 random settings, 5-fold cross-validation); it is much slower.
-        Names follow the choice-name rule of :mod:`designoptpy.core.choices`.
+        at every fit; it is much slower. Names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`.
     iterations : int, default=20
         Positive iteration limit of each active-learning stage.
     candidate_count : int, default=100000
@@ -636,21 +612,15 @@ def run(
     validation_sample_count : int, default=100000
         Positive number of uniform validation designs in ``[-6, 6]**3``.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/tutorial_03_surrogate_model/<timestamp>``. A relative path starts
-        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        console output, the figures ``training_data.png`` and
-        ``incorrect_predictions.png``, Portable Network Graphics (PNG) files, and
-        ``Results.json``, the settings, the stage counts, the refit selection, and both
-        validation summaries. None writes no file. Source files are never copied.
+        Parent of a new run folder ``<results_folder>/tutorial_03_surrogate_model/<timestamp>``,
+        which holds ``Console Output.txt``, the two figures, and ``Results.json``. A relative
+        path starts at the current folder. None writes no file.
     show_figures : bool, default=True
-        Show the figures in windows after the run folder closes. Without ``keep_figures``,
-        the call waits until the user closes the windows, and then closes the figures.
+        Show the figures in windows after the run folder closes. Without ``keep_figures``, the
+        call waits until the windows close, and then closes the figures.
     keep_figures : bool, default=False
-        Leave the figures open in pyplot after the call returns, for further interaction.
-        With ``show_figures``, the windows open and the call returns without waiting.
-        Without ``show_figures``, nothing is displayed until the caller calls
-        ``matplotlib.pyplot.show()``.
+        Leave the figures open after the call returns. With ``show_figures``, the call does not
+        wait; without it, call ``matplotlib.pyplot.show()`` to display the figures.
 
     Returns
     -------
@@ -665,14 +635,6 @@ def run(
         ``boundary_band`` is not positive and finite.
     TypeError
         If a count is not an integer, or ``boundary_band`` is a Boolean or not a number.
-
-    Notes
-    -----
-    Every input is checked before the run folder is created, so an invalid input writes no
-    file. With ``results_folder=None`` and both figure options false, no figure is drawn
-    and Matplotlib is not imported. A figure that fails to draw or save is closed before the
-    error propagates. The module docstring explains the theory and quotes the numbers of the
-    default run.
     """
     surrogate_model = parse_choice(
         surrogate_model, ("quadratic", "feedforward-network"), name="surrogate_model"

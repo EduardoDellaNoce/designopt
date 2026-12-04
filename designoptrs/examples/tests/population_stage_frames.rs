@@ -1,6 +1,5 @@
-//! Protect the conversion of retained population runs into stage-view frames and their frame
-//! sequences. The GIF part of `selected_pair_frames_form_a_frame_sequence` runs with
-//! `cargo test -p designopt-examples --features gif-export --test population_stage_frames`.
+//! Protect the conversion of retained population runs into stage-view frames and frame sequences.
+//! The GIF part runs with `cargo test -p designopt-examples --features gif-export`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,8 +24,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A unique folder below the system temporary folder, created on construction and removed with
-/// everything in it on drop, also when a test fails.
+/// A unique temporary folder, created on construction and removed with its contents on drop.
 struct ScratchFolder(PathBuf);
 
 impl ScratchFolder {
@@ -67,18 +65,7 @@ fn population(algorithm_details: bool) -> PopulationOptions {
     }
 }
 
-/// Seeded differential-evolution, genetic-algorithm, and particle-swarm runs give one frame per
-/// retained record, with the record's iteration, and the contour grid costs one objective call
-/// per grid point outside the solver counts.
-///
-/// Fixture: a two-variable sphere on `[-1, 1]^2`, seed 4, 8 members, 5 generations, and
-/// `history.stride = 2`, so iterations 1, 2, 4, and 5 are retained; `show_contour` with
-/// `contour_resolution = 5` and a counting objective. In the survivor panel of every
-/// differential-evolution and genetic-algorithm frame, the kept and discarded markers add up to
-/// twice the member count (each member and its candidate). Counts compare exactly.
-///
-/// Regression: frames renumbered by sparse retention, lost survivors, or contour calls counted in
-/// the solver result.
+/// Seeded population runs give one frame per retained record; contour calls stay out of the solver counts.
 #[test]
 fn seeded_population_runs_give_one_frame_per_retained_record() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
@@ -133,6 +120,7 @@ fn seeded_population_runs_give_one_frame_per_retained_record() -> Result<()> {
                 None,
             )?,
         };
+        // Retaining every second record of 5 generations keeps the iterations 1, 2, 4, and 5.
         let iterations: Vec<usize> = result.history.iter().map(|r| r.iteration).collect();
         assert_eq!(iterations, [1, 2, 4, 5], "{stage:?}");
         let counts = result.counts;
@@ -168,6 +156,7 @@ fn seeded_population_runs_give_one_frame_per_retained_record() -> Result<()> {
                 data.title
             );
             if stage != PopulationStage::ParticleSwarm {
+                // Kept and discarded markers: each of the 8 members and its candidate.
                 let survivors: usize = data.panels[3].layers.iter().map(|l| l.points.len()).sum();
                 assert_eq!(survivors, 16, "{stage:?}, frame {k}");
             }
@@ -179,14 +168,7 @@ fn seeded_population_runs_give_one_frame_per_retained_record() -> Result<()> {
     Ok(())
 }
 
-/// Runs without algorithm details, covariance matrix adaptation runs, and a contour request
-/// without its objective (or an objective without a contour) are input errors.
-///
-/// Fixture: the sphere runs of the frame test with `algorithm_details = false`, a two-generation
-/// covariance matrix adaptation run, and a differential-evolution run with details.
-///
-/// Regression: a view that reconstructs missing evidence, draws a covariance matrix adaptation run
-/// as a stage view, or silently ignores the contour request or the objective.
+/// Missing details, CMA (covariance matrix adaptation) runs, and unmatched contour inputs are input errors.
 #[test]
 fn missing_details_and_cma_records_are_input_errors() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
@@ -249,19 +231,7 @@ fn missing_details_and_cma_records_are_input_errors() -> Result<()> {
     Ok(())
 }
 
-/// The frames of a selected-pair stage view form a frame sequence that the run-folder index plays
-/// with a slider, and, with the `gif-export` feature, a GIF with one frame per retained record.
-///
-/// Fixture: a three-variable sphere on `[-1, 1]^3`, differential evolution with seed 4, 8
-/// members, 5 generations, and every second record retained (iterations 1, 2, 4, and 5), drawn
-/// with `selected_pairs = [[0, 2]]` (one pair, so a 2 x 2 grid of the four stages). Three variables
-/// draw no contour, so no objective is passed. The frames go to
-/// `differential_evolution_progress/frame_0000.svg` to `frame_0003.svg` with the manifest
-/// `frames.json` in a scratch folder that the test removes. The index page has one range slider
-/// and shows the last frame first. Counts and names compare exactly.
-///
-/// Regression: stage frames that the frame writer, the slider page, or the GIF export cannot read,
-/// or a pair selection that does not reach the frames.
+/// Selected-pair stage frames form a frame sequence for the slider index page and, optionally, a GIF.
 #[test]
 fn selected_pair_frames_form_a_frame_sequence() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0, -1.0, -1.0], array![1.0, 1.0, 1.0])?;
@@ -284,6 +254,7 @@ fn selected_pair_frames_form_a_frame_sequence() -> Result<()> {
         },
         ..PopulationStageFigureOptions::default()
     };
+    // Three variables draw no contour, so no objective is passed. One pair gives a 2 x 2 grid.
     let view = population_stage_view(&result, &bounds, None, &options)?;
     assert_eq!(view.frame_count(), 4);
     let data = population_stage_data(&view.history, Some(0), None, &view.options)?;
@@ -316,6 +287,7 @@ fn selected_pair_frames_form_a_frame_sequence() -> Result<()> {
     write_gallery_index(&scratch.0, "Stage frames")?.expect("index page");
     let page = fs::read_to_string(scratch.0.join("index.html")).unwrap();
     assert_eq!(page.matches("<input type=\"range\"").count(), 1);
+    // The index page shows the last frame first.
     assert!(page.contains(&format!("<img src=\"{name}/frame_0003.svg\"")));
     #[cfg(feature = "gif-export")]
     {

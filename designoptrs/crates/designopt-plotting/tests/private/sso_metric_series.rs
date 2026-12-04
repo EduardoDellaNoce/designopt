@@ -8,8 +8,7 @@ use crate::style::FigureColumn;
 use crate::{SsoPhase, SsoRunHistory, SsoRunKind, SsoStage, StageTimeSeries};
 use std::path::Path;
 
-/// Return the inputs of the derived series of the box (`component = false`) or component
-/// fixture of `tests/sso_metric_views.rs`: measures, purity, phases, and stage times.
+/// Return the derived-series inputs of the box or component fixture of `sso_metric_views.rs`.
 fn fixture(component: bool) -> SsoRunHistory {
     let table: &[(SsoStage, f64)] = if component {
         &[
@@ -85,13 +84,7 @@ fn close(actual: f64, expected: f64) -> bool {
         || (actual - expected).abs() <= 1e-12 * expected.abs().max(f64::MIN_POSITIVE)
 }
 
-/// The relative change, the kept fraction, the purity, the vertical limits of
-/// `TotalMeasureRelativeChange`, the consolidation start, the measure cap, and the rows of
-/// `TotalTimeElapsed` equal those of DesignOptPy (`G015-metric-views.json`, box and component
-/// cases). Floats compare with relative tolerance 1e-12 and NaN positions exactly; labels and
-/// texts compare exactly.
-///
-/// Regression: derived values that differ from DesignOptPy.
+/// The derived series of the metric views match DesignOptPy.
 #[test]
 fn derived_series_match_the_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -143,8 +143,9 @@ def run(
         Show the figure after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the window, and then it closes the figure.
     keep_figures : bool, default=False
-        Keep the figure open as a pyplot figure after the call. With ``results_folder=None`` and
-        both options False, the call draws no figure.
+        Keep the figure open as a pyplot figure after the call. With ``show_figures``, the
+        window opens without waiting. With ``results_folder=None`` and both options false, the
+        call draws no figure.
 
     Returns
     -------
@@ -306,16 +307,12 @@ def _draw_observations(axes: Axes, result: BayesianOptimizationResult, feasible:
     Parameters
     ----------
     axes : matplotlib.axes.Axes
-        Empty destination axes, created inside the figure style.
+        Empty destination axes, created inside the figure style. The function adds the
+        artists, labels, and title to ``axes`` and the legend to its figure.
     result : BayesianOptimizationResult
         Result whose evaluated designs and objectives are drawn.
     feasible : BoolArray
         Feasibility flag of each observation.
-
-    Returns
-    -------
-    None
-        The function adds the artists, labels, legend, and title to ``axes``.
 
     Notes
     -----

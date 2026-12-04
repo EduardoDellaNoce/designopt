@@ -1,4 +1,4 @@
-//! Full native Latin designs, criterion-based hit-and-run chains, and complete-batch region-filtered box sampling.
+//! Latin hypercube sampling, modified Lloyd relaxation, hit-and-run sampling, and filtered box sampling.
 
 use super::core_regions::metric_source;
 use super::scalars::checked_extract;
@@ -17,7 +17,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
-/// Parse every native modified Lloyd geometry, stopping, resource, and retention control through strict scalar helpers.
+/// Parse the options of `relax_lloyd_unit`; an omitted key keeps the native default.
 fn lloyd_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LloydOptions> {
     let mut options = LloydOptions::default();
     if let Some(dictionary) = dictionary {
@@ -61,7 +61,7 @@ fn lloyd_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LloydOption
     Ok(options)
 }
 
-/// Copy applied native Lloyd controls, preserving explicit zero resource limits and an absent history limit.
+/// Copy the applied Lloyd options; a zero resource limit stays zero, and an absent history limit stays None.
 fn lloyd_options_result<'py>(
     py: Python<'py>,
     options: &LloydOptions,
@@ -90,7 +90,9 @@ fn lloyd_options_result<'py>(
     Ok(result)
 }
 
-/// Copy actual charged geometry work and separate build/vertex counters, including discarded partial attempts.
+/// Copy the geometry work counts, with separate build and vertex counts.
+///
+/// Discarded partial attempts count too.
 fn lloyd_work_result<'py>(py: Python<'py>, record: &LloydWork) -> PyResult<Bound<'py, PyDict>> {
     let result = PyDict::new(py);
     result.set_item("total", record.total)?;
@@ -106,7 +108,9 @@ fn lloyd_work_result<'py>(py: Python<'py>, record: &LloydWork) -> PyResult<Bound
     Ok(result)
 }
 
-/// Copy actual Voronoi geometry without clipping vertices or replacing unavailable cell proposals with numeric substitutes.
+/// Copy the Voronoi geometry as computed.
+///
+/// The vertices are not clipped, and an unavailable cell proposal stays None.
 fn lloyd_geometry_result<'py>(
     py: Python<'py>,
     record: LloydGeometryDiagnostics,
@@ -137,7 +141,9 @@ fn lloyd_geometry_result<'py>(
     Ok(result)
 }
 
-/// Copy the last complete unit design, exact native termination, optional separation evidence, and requested geometry/history.
+/// Copy a Lloyd result: the last complete unit design, the termination, and the optional records.
+///
+/// The optional records are the separation, the geometry, and the history.
 fn lloyd_result<'py>(py: Python<'py>, record: LloydResult) -> PyResult<Bound<'py, PyDict>> {
     let result = PyDict::new(py);
     result.set_item("samples", record.samples.into_pyarray(py))?;
@@ -191,10 +197,12 @@ fn lloyd_result<'py>(py: Python<'py>, record: LloydResult) -> PyResult<Bound<'py
     Ok(result)
 }
 
-/// Relax finite unit-cube rows using native modified Lloyd finite-vertex means and rejection of outside proposals.
-/// Positive batches require at least two coordinates. Resource caps retain the last complete design with explicit nonconvergence.
-/// Planar Delaunay geometry and higher-dimensional enumeration remain native. Output arrays are owned copies.
-/// The relaxation runs without the GIL, so other Python threads can run meanwhile.
+/// Spread finite rows in the unit cube by modified Lloyd relaxation.
+///
+/// Each step moves a row toward the mean of the finite vertices of its Voronoi cell and rejects a proposal
+/// outside the cube. A nonempty batch needs at least two coordinates. When a resource cap stops the
+/// relaxation, the result holds the last complete design and reports nonconvergence. The relaxation runs
+/// without the GIL, so other Python threads can run meanwhile.
 #[pyfunction]
 #[pyo3(signature=(samples, *, options=None))]
 fn relax_lloyd_unit<'py>(
@@ -207,7 +215,7 @@ fn relax_lloyd_unit<'py>(
     lloyd_result(py, record.map_err(native_error)?)
 }
 
-/// Parse native Latin controls, preserving automatic quality-based optimization when optimization is None.
+/// Parse the Latin hypercube options; `optimization` None keeps the automatic quality search.
 fn latin_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LatinHypercubeOptions> {
     let mut options = LatinHypercubeOptions::default();
     if let Some(dictionary) = dictionary {
@@ -309,7 +317,7 @@ fn latin_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LatinHyperc
     Ok(options)
 }
 
-/// Copy native Latin samples and optional quality-search evidence without deriving work from history length.
+/// Copy the Latin hypercube samples and the optional quality-search record.
 fn latin_result<'py>(
     py: Python<'py>,
     record: LatinHypercubeResult,
@@ -373,10 +381,13 @@ fn latin_result<'py>(
     Ok(result)
 }
 
-/// Draw native Latin hypercube samples with explicit scrambling, strength, quality search, and coordinate-descent budgets.
-/// Fixed coordinates stay exact. More candidates or swaps cost work and can change design quality.
-/// Strength-two pair balance can change under coordinate descent, although Latin strata remain valid.
-/// Explicit modified Lloyd relaxation can change both marginal strata and strength-two pair balance.
+/// Draw `count` Latin hypercube samples in `bounds`.
+///
+/// The options control scrambling, strength, the quality search, and coordinate descent.
+///
+/// Fixed coordinates stay exact. More candidates or swaps cost more work and can improve the design.
+/// Coordinate descent keeps the Latin strata but can change the pair balance of strength two. A modified
+/// Lloyd relaxation can change both the strata and the pair balance.
 #[pyfunction]
 #[pyo3(signature=(bounds, count, *, options=None, seed=0))]
 fn sample_latin_hypercube_with_options<'py>(
@@ -400,12 +411,11 @@ fn sample_latin_hypercube_with_options<'py>(
     )
 }
 
-/// Parse every native hit-and-run initialization, movement, thinning, budget, and history control.
+/// Parse the options of `sample_hit_and_run`; an omitted key keeps the native default.
 ///
-/// Input: an optional options dictionary. Output: `HitAndRunOptions` with native defaults for omitted keys.
-/// `line_search_batched_first_search` (default False) evaluates the complete initial probe ladder of
-/// each ray in one predicate call. For a deterministic row-independent predicate, the samples do not
-/// change; the call count falls, and the evaluated row count can rise.
+/// `line_search_batched_first_search` (default False) evaluates all initial probes of each ray in one
+/// predicate call. For a deterministic predicate that treats each row on its own, the samples do not change;
+/// the call count falls, and the evaluated row count can rise.
 fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOptions> {
     let mut options = HitAndRunOptions::default();
     if let Some(dictionary) = dictionary {
@@ -510,9 +520,12 @@ fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOpti
     Ok(options)
 }
 
-/// Sample a finite box region using native bounded rays and adaptive shell moves with actual predicate work limits.
-/// The criterion receives copied rows and returns actual Boolean labels. Partial initialization/budget outcomes retain explicit status.
-/// Adaptive moves and distance thinning do not establish independent or uniformly distributed output rows.
+/// Sample `count` rows of the region inside `bounds` where `criterion` is True, by hit-and-run moves.
+///
+/// `criterion(rows)` receives a copy of the rows and returns one Boolean label per row. The chain moves along
+/// bounded rays and adaptive shells within the predicate work limits of `options`. When the initialization or
+/// the budget stops the chain early, the status reports it. The adaptive moves and the distance thinning do
+/// not make the rows independent or uniformly distributed.
 #[pyfunction]
 #[pyo3(signature=(bounds, count, criterion, *, options=None, seed=0))]
 fn sample_hit_and_run<'py>(
@@ -594,7 +607,7 @@ fn sample_hit_and_run<'py>(
     Ok(result)
 }
 
-/// Copy complete-batch accepted samples and independent proposal work/status evidence.
+/// Copy the accepted samples, the proposal counts, and the status.
 fn sampling_result<'py>(py: Python<'py>, record: SamplingResult) -> PyResult<Bound<'py, PyDict>> {
     let result = PyDict::new(py);
     result.set_item("samples", record.samples.into_pyarray(py))?;
@@ -614,8 +627,11 @@ fn sampling_result<'py>(py: Python<'py>, record: SamplingResult) -> PyResult<Bou
     Ok(result)
 }
 
-/// Draw full-count native uniform or Latin proposal batches and retain the accepted prefix under an optional Boolean criterion.
-/// Rejection, truncation, and combined batches can remove final Latin balance. Exhausted iteration budgets return partial native results.
+/// Draw `count` rows in `bounds` from full proposal batches, and keep the rows that `criterion` accepts.
+///
+/// `method` is "uniform" (default) or "latin-hypercube" (with `latin_options`). `criterion(rows)` returns one
+/// Boolean label per row; None accepts every row. The rejection, the truncation, and the combined batches can
+/// remove the Latin balance. When the iteration budget ends, the result holds the partial samples.
 #[pyfunction]
 #[pyo3(signature=(bounds, count, *, criterion=None, method="uniform", latin_options=None, options=None, seed=0))]
 #[allow(
@@ -720,7 +736,7 @@ fn sample_box_region<'py>(
     Ok(result)
 }
 
-/// Register complete native Latin, criterion hit-and-run, and filtered box batch samplers.
+/// Register the sampling bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(relax_lloyd_unit, module)?)?;
     module.add_function(wrap_pyfunction!(

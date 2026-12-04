@@ -1,7 +1,5 @@
-//! Synthetic box catalogues of the UAV study tests: each catalogue hull is the box of the design bounds of its
-//! component. They are test geometry, not product catalogue data.
-//!
-//! The test files include this file with `#[path = "fixtures/uav_catalogues.rs"] mod uav_catalogues;`.
+//! Synthetic box catalogues of the UAV (unmanned aerial vehicle) study tests: each hull is the box of the
+//! design bounds of its component. They are test geometry, not product catalogue data.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -35,8 +33,7 @@ pub fn box_hull(lower: &Array1<f64>, upper: &Array1<f64>) -> CatalogueHull {
     CatalogueHull::from_facets(points, normals).unwrap()
 }
 
-/// Return catalogues whose hulls are the boxes of the design bounds of each component.
-/// Every in-bound design is then physically feasible, and the performance requirements decide validity.
+/// Return catalogues whose hulls are the design-bound boxes, so every in-bound design is physically feasible.
 pub fn bound_box_catalogues(problem: &UavProblem) -> QuadrotorCatalogues {
     let hulls: Vec<CatalogueHull> = QuadrotorComponent::all()
         .iter()

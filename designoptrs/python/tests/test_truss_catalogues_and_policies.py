@@ -20,11 +20,7 @@ class TrussCataloguesAndPolicies(unittest.TestCase):
     """Check the new native truss functions through small fixed inputs."""
 
     def test_catalogues_and_sections_reach_python(self) -> None:
-        """The three catalogues return their records, and tube sections follow the closed-form formulas.
-
-        Regression: a catalogue or its name tuple is missing, or the section formulas or the invalid-section
-        markers (NaN area, positive-infinity deficit) differ from the native rule.
-        """
+        """The three catalogues return their records, and tube sections follow the closed-form formulas."""
         self.assertEqual(len(TRUSS_TOPOLOGY_NAMES), 10)
         self.assertEqual(len(BAR_PROPERTY_TRUSS_STUDY_NAMES), 8)
         self.assertEqual(len(MOVABLE_NODE_TRUSS_STUDY_NAMES), 7)
@@ -43,11 +39,7 @@ class TrussCataloguesAndPolicies(unittest.TestCase):
         self.assertEqual(section["geometry_deficit"].tolist(), [-1.0, 1.0])
 
     def test_material_policy_and_movable_node_bar_properties(self) -> None:
-        """The reject policy turns a NaN material score into an infeasible design, and material relations run.
-
-        Regression: `nonfinite_material_policy` is rejected or ignored, the movable-node bar evaluator is
-        missing, or a Poisson ratio does not add the local buckling columns of `truss_performance_names`.
-        """
+        """The reject policy makes a NaN material score infeasible, and the material relations run."""
         definition = two_bar_definition(-1000.0)
         design = np.array([[0.02, 0.002, 2.1e11, 7850.0, 2.5e8] * 2])
 

@@ -1,8 +1,44 @@
 //! Repeat a paired SSO batch over independent seeds and summarize the outcomes of both configurations.
+//!
+//! One batch with one seed compares two configurations once, and the comparison can reflect the draws of that
+//! seed instead of the configurations. This lesson repeats the same paired batch with independent seeds:
+//! independent replicates. Both configurations search a box in the radius-5 sphere from `[0, 0, 0]` in `[-6, 6]^3`
+//! with the growth rate 0.2 without adaptive growth, the consolidation purity 1, no leanness, 20 + 20 iterations,
+//! and the evaluation cap `2 * 20 * 200`. Only the sample count differs: `larger` samples 200 designs per iteration;
+//! `smaller` samples 100 and names `larger` as its reference. The outcome of a run is its last sampled volume before
+//! trimming; a run without iterations has an unavailable outcome, never zero.
+//!
+//! Replicate `i` (zero-based) creates `ChaCha8Rng::seed_from_u64(4 + i)`, and `iter_batch_box` starts both
+//! configurations from copies of it: the common random numbers technique. `seed_from_u64` expands each seed through
+//! the PCG32 generator into a full ChaCha8 key, so consecutive seeds give unrelated streams, and each replicate can
+//! be repeated by its seed alone.
+//!
+//! Statistics: `descriptive_statistics` gives the mean and the unbiased sample variance (divisor `n - 1`) of the
+//! available outcomes. The sample standard deviation is its square root, and the standard error divides it by the
+//! square root of the available count; it estimates the uncertainty of the mean. Fewer than two available outcomes
+//! give unavailable values (`-`), not zero.
+//!
+//! Paired difference: within a replicate both configurations share the start state, so the variance of their
+//! difference `smaller - larger` (the case minus its reference) is `var(a) + var(b) - 2 cov(a, b)`. It is smaller
+//! than the sum of the two variances only when common random numbers correlate the outcomes positively; a shared
+//! start state does not guarantee a positive covariance. Compare the mean difference with its standard error: a mean
+//! difference within about two standard errors is consistent with seed variation. This rule uses the normal
+//! approximation, which is valid for many replicates.
+//!
+//! Stopping reasons: the `larger` runs evaluate exactly the scheduled `2 * 20 * 200` rows, which equals the cap, so
+//! `evaluation-limit` appears among their reasons. When the last consolidation batch does not meet the purity 1, it
+//! is the only and primary reason. The cap refuses no batch, so it does not change the outcome. The `smaller` runs
+//! evaluate half of the cap.
+//!
+//! Limits: a completed run does not certify convergence. A supplied function with its own random numbers, such as a
+//! closure with a generator, needs separate control of its randomness. Very small budgets can give identical outcomes
+//! for both configurations.
+//!
 //! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_10_independent_replicates`.
-//! A plain run saves its console lines and `Results.json` in a new run folder below `RESULTS`; the lesson draws no
-//! figure. Add `--no-save` to write no file, or `--fast-first-run` for 3 instead of 10 replicates.
-//! `--help` lists the options.
+//! A plain run saves its console lines and `Results.json` with the search records of every replicate in a new run
+//! folder below `RESULTS`; the lesson draws no figure. The lesson keeps the default log threshold `Warn`, so the
+//! replicates print no per-iteration records. Add `--no-save` to write no file; the results document is still built
+//! and checked. Add `--fast-first-run` for 3 instead of 10 replicates. `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -48,8 +84,12 @@ fn sphere_distance(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 
 /// Read the command words: `--fast-first-run`, `--help`, and the common options of [`RunOptions::accept`].
 ///
-/// Output: the run options and the fast-first-run choice, or `None` after `--help`, which prints the options before
-/// any run starts. Errors: an input error for an unknown word and the errors of `RunOptions::accept`.
+/// Returns the run options and the fast-first-run choice, or `None` after `--help`, which prints the options before
+/// any run starts.
+///
+/// # Errors
+///
+/// `InvalidInput` for an unknown word, and the errors of [`RunOptions::accept`].
 fn arguments() -> Result<Option<(RunOptions, bool)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -90,49 +130,12 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
     Ok(Some((run, fast_first_run)))
 }
 
-/// Return a number with four significant digits (the `%.4g` text of DesignOptPy), or `missing` for `None`.
+/// Return a number with four significant digits (the `%.4g` format), or `missing` for `None`.
 fn general(value: Option<f64>, missing: &str) -> String {
     value.map_or_else(|| missing.to_owned(), |value| format_general(value, 4))
 }
 
-/// Repeat the paired batch `larger`/`smaller` over the seeds `4, 5, ...` and summarize the outcomes.
-///
-/// One batch with one seed compares two configurations once, and the comparison can reflect the draws of that
-/// seed instead of the configurations. This lesson repeats the same paired batch with independent seeds:
-/// independent replicates. Both configurations search a box in the radius-5 sphere from `[0, 0, 0]` in `[-6, 6]^3`
-/// with the growth rate 0.2 without adaptive growth, the consolidation purity 1, no leanness, 20 + 20 iterations,
-/// and the evaluation cap `2 * 20 * 200`. Only the sample count differs: `larger` samples 200 designs per iteration;
-/// `smaller` samples 100 and names `larger` as its reference. The outcome of a run is its last sampled volume before
-/// trimming; a run without iterations has an unavailable outcome, never zero.
-///
-/// Replicate `i` (zero-based) creates `ChaCha8Rng::seed_from_u64(4 + i)`, and `iter_batch_box` starts both
-/// configurations from copies of it: the common random numbers technique. `seed_from_u64` expands each seed through
-/// the PCG32 generator into a full ChaCha8 key, so consecutive seeds give unrelated streams, and each replicate can
-/// be repeated by its seed alone. Native seeds do not reproduce the NumPy samples of the DesignOptPy lesson, so the
-/// outcomes differ.
-///
-/// Statistics: `descriptive_statistics` gives the mean and the unbiased sample variance (divisor `n - 1`) of the
-/// available outcomes. The sample standard deviation is its square root, and the standard error divides it by the
-/// square root of the available count; it estimates the uncertainty of the mean. Fewer than two available outcomes
-/// give unavailable values (`-`), not zero.
-///
-/// Paired difference: within a replicate both configurations share the start state, so the variance of their
-/// difference `smaller - larger` (the case minus its reference) is `var(a) + var(b) - 2 cov(a, b)`. It is smaller
-/// than the sum of the two variances only when common random numbers correlate the outcomes positively; a shared
-/// start state does not guarantee a positive covariance. Compare the mean difference with its standard error: a mean
-/// difference within about two standard errors is consistent with seed variation. This rule uses the normal
-/// approximation, which is valid for many replicates.
-///
-/// Stopping reasons: the `larger` runs evaluate exactly the scheduled `2 * 20 * 200` rows, which equals the cap, so
-/// `evaluation-limit` appears among their reasons; when the last consolidation batch does not meet the purity 1, it
-/// is the only and primary reason. The cap refuses no batch, so it does not change the outcome. The `smaller` runs
-/// use half of the cap.
-///
-/// Limits: a completed run does not certify convergence. A supplied function with its own random numbers, such as a
-/// closure with a generator, needs separate control of its randomness. Very small budgets can give identical outcomes
-/// for both configurations. The lesson keeps the default log threshold `Warn`, so the replicates print no
-/// per-iteration records. The run writes `Results.json` with every replicate's search records; under `--no-save`
-/// the document is still built and checked, and nothing is written.
+/// Run the replicates of both configurations and print their statistics and paired differences.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let Some((run, fast_first_run)) = arguments()? else {

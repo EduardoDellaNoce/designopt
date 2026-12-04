@@ -1,19 +1,50 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Select visualization palettes and convert colors to normalized RGB channels.
+"""Select palettes and colormaps, and convert colors to normalized RGB rows.
 
-RGB means red, green, and blue. The Solution Space Optimization (SSO) palette assigns colors to
-names that describe each color's purpose, such as feasible or infeasible samples. Its colors are
-the color roles of :mod:`designoptpy.core.plotting.style`, taken from Paul Tol's "bright"
-palette, which stays distinguishable for the common forms of color-vision deficiency. Other
-functions select named palettes, decode hexadecimal values, or interpolate ordered color maps.
-Packaged data and fixed tables hold the channel values of each palette. Color names resolve
-through Matplotlib.
+RGB means red, green, and blue. A normalized RGB row holds the three channels as floats in
+``[0, 1]``: each stored integer channel is divided by the largest value of its width, for
+example 255 for two hexadecimal digits.
 
-Supported numeric domain for packed decimal colors: channel widths of at most 255 hexadecimal
-digits, so that the channel scale 16**number_digits - 1 is a finite float64 number. A wider
-channel raises ValueError that names number_digits.
+The Solution Space Optimization (SSO) palette, :data:`SSO_COLORS`, names each color by its
+purpose, such as feasible or infeasible samples. Its colors are the color roles of
+:mod:`designoptpy.core.plotting.style`, taken from Paul Tol's "bright" palette, which stays
+distinguishable for the common forms of color-vision deficiency.
+
+A palette is a short table of distinct colors for categories: :func:`color_palette_ibm`,
+:func:`color_palette_okabe_ito`, and :func:`color_palette_tol`. A colormap is an ordered color
+sequence for continuous values: :func:`colormap_viridis` and :func:`colormap_cmocean`. Fixed
+tables and packaged data hold the channel values. Color names resolve through Matplotlib.
+Hexadecimal conversion needs only NumPy.
+
+Resampling a colormap places the requested levels at equally spaced positions across the
+source rows and interpolates each channel separately. The ``interpolation_options`` argument of
+the colormap functions has one of these forms:
+
+- None selects ``"linear"``.
+- A method name, matched under the choice-name rule of :mod:`designoptpy.core.choices`.
+- A ``(method, fill_value)`` sequence. ``fill_value`` is the SciPy value for positions outside
+  the source range, for example ``"extrapolate"``. It also sets ``bounds_error=False``.
+- A mapping with the key ``method`` and the :func:`scipy.interpolate.interp1d` options
+  ``bounds_error``, ``fill_value``, ``assume_sorted``, and ``copy``. The keys ignore letter
+  case, underscores, and hyphens.
+
+The methods are:
+
+- ``"linear"`` joins adjacent channel values with straight segments.
+- ``"nearest"``, ``"nearest-up"``, ``"previous"``, ``"next"``, and ``"zero"`` use constant
+  pieces.
+- ``"slinear"``, ``"quadratic"``, and ``"cubic"`` use separate polynomials of degree one, two,
+  and three in each interval.
+- ``"pchip"`` is piecewise cubic Hermite interpolation. Its cubic pieces match the values and
+  estimated slopes, so a monotonic channel interval stays monotonic.
+- ``"makima"`` is modified Akima interpolation. It estimates each slope from the neighboring
+  intervals and fits cubic pieces.
+
+For more than one level, ``"pchip"`` and ``"makima"`` reject ``interp1d`` options.
+Higher-order methods can overshoot the channel range, so the resampled channels are clipped to
+``[0, 1]``.
 """
 
 from __future__ import annotations
@@ -68,7 +99,7 @@ outline on white, for example with :func:`designoptpy.core.plotting.style.darker
 
 
 def sso_color(name: str) -> str:
-    """Return the Solution Space Optimization (SSO) palette color for a purpose name.
+    """Return the SSO palette color for a purpose name.
 
     Parameters
     ----------
@@ -84,9 +115,9 @@ def sso_color(name: str) -> str:
     Raises
     ------
     TypeError
-        If name is not a string.
+        If ``name`` is not a string.
     ValueError
-        If name matches no key of SSO_COLORS.
+        If ``name`` matches no key of :data:`SSO_COLORS`.
     """
     return SSO_COLORS[parse_choice(name, SSO_COLORS, name="SSO color")]
 
@@ -404,21 +435,19 @@ def _palette(
     colors: dict[str, tuple[int, int, int]],
     index: int | str | Sequence[int | str] | None,
 ) -> NDArray[np.float64]:
-    """Select palette entries as normalized red, green, and blue (RGB) rows.
+    """Select palette entries as normalized RGB rows, in request order.
 
     Parameters
     ----------
     colors : dict
-        Authored color names mapped to three byte-valued channels in palette order.
+        Color names mapped to three byte-valued channels, in palette order.
     index : int, str, sequence, or None
-        Indices starting at zero, color names matched under the choice-name rule of
-        :mod:`designoptpy.core.choices`, or None for every palette entry.
-        A Boolean is not an index.
+        See :func:`color_palette_ibm`.
 
     Returns
     -------
-    ndarray
-        Selected colors of shape (n_colors, 3), including an empty (0, 3) selection.
+    ndarray of shape (n_colors, 3)
+        Selected colors. An empty request gives shape (0, 3).
 
     Raises
     ------
@@ -428,8 +457,6 @@ def _palette(
 
     Notes
     -----
-    Resolve each request in its supplied order. Divide byte channels by 255 to map their full
-    range to [0, 1]. Named palette wrappers share this selection and normalization policy.
     Python's ``bool`` is a subclass of ``int``, so ``True`` would otherwise select index 1. A
     Boolean request is almost always a flag or a mask passed by mistake, so it is rejected.
     """
@@ -454,33 +481,27 @@ def _palette(
 def color_palette_ibm(
     index: int | str | Sequence[int | str] | None = None,
 ) -> NDArray[np.float64]:
-    """Return colors from the IBM palette designed for color-blind accessibility.
+    """Return colors of the IBM palette, which is designed for color-blind accessibility.
 
-    Each row contains normalized red, green, and blue (RGB) channels.
+    The colors are ``"blue"``, ``"purple"``, ``"pink"``, ``"orange"``, and ``"yellow"``.
 
     Parameters
     ----------
-    index : int, str, sequence, or None
-        An index starting at zero for the first color, a color name (choice-name rule of
-        :mod:`designoptpy.core.choices`), a sequence mixing both, or ``None`` for the
-        complete palette. A Boolean is not an index.
+    index : int, str, sequence, or None, default=None
+        An index in ``[0, n_colors)``, a color name (choice-name rule of
+        :mod:`designoptpy.core.choices`), or a sequence mixing both. None selects the complete
+        palette. A Boolean is not an index.
 
     Returns
     -------
-    numpy.ndarray
-        Selected normalized RGB rows with shape ``(n_colors, 3)`` and channels in ``[0, 1]``,
-        in request order.
+    numpy.ndarray of shape (n_colors, 3)
+        Selected normalized RGB rows, in request order.
 
     Raises
     ------
     ValueError
         If a requested index or color name is absent from the palette, or an index is a
         Boolean.
-
-    Notes
-    -----
-    The function selects authored byte-valued channels and divides them by 255. This retains
-    palette order and maps each channel's full byte range to [0, 1].
     """
 
     return _palette(_IBM, index)
@@ -489,31 +510,26 @@ def color_palette_ibm(
 def color_palette_okabe_ito(
     index: int | str | Sequence[int | str] | None = None,
 ) -> NDArray[np.float64]:
-    """Return selected Okabe--Ito colors as normalized red, green, and blue (RGB) rows.
+    """Return colors of the Okabe--Ito palette as normalized RGB rows.
+
+    The colors are ``"black"``, ``"orange"``, ``"sky-blue"``, ``"bluish-green"``,
+    ``"yellow"``, ``"blue"``, ``"vermilion"``, and ``"reddish-purple"``.
 
     Parameters
     ----------
-    index : int, str, sequence, or None
-        An index starting at zero for the first color, a color name (choice-name rule of
-        :mod:`designoptpy.core.choices`), a sequence mixing both, or ``None`` for the
-        complete palette. A Boolean is not an index.
+    index : int, str, sequence, or None, default=None
+        Selection, as in :func:`color_palette_ibm`.
 
     Returns
     -------
-    numpy.ndarray
-        Selected normalized RGB rows with shape ``(n_colors, 3)`` and channels in ``[0, 1]``,
-        in request order.
+    numpy.ndarray of shape (n_colors, 3)
+        Selected normalized RGB rows, in request order.
 
     Raises
     ------
     ValueError
         If a requested index or color name is absent from the palette, or an index is a
         Boolean.
-
-    Notes
-    -----
-    The function divides the selected authored byte channels by 255 to produce normalized RGB
-    values.
     """
 
     return _palette(_OKABE_ITO, index)
@@ -523,45 +539,43 @@ def color_palette_tol(
     index: int | str | Sequence[int | str] | None = None,
     palette_type: str = "bright",
 ) -> NDArray[np.float64]:
-    """Return selected authored colors from a Paul Tol palette.
+    """Return colors of a Paul Tol palette as normalized RGB rows.
 
-    Each row contains normalized red, green, and blue (RGB) channels.
+    The eight qualitative palettes (``"bright"``, ``"high-contrast"``, ``"vibrant"``,
+    ``"muted"``, ``"medium-contrast"``, ``"pale"``, ``"dark"``, and ``"light"``) name their
+    colors. The ordered palettes (``"sunset"``, ``"nightfall"``, ``"burd"``, ``"prgn"``,
+    ``"ylorbr"``, ``"iridescent"``, ``"incandescent"``, ``"discrete-rainbow"``,
+    ``"discrete-rainbow-23"``, and ``"smooth-rainbow"``) keep their rows as the author lists
+    them, including the final bad-data color.
 
     Parameters
     ----------
-    index : int, str, sequence, or None
-        Indices starting at zero for the first color or qualitative color names. ``None``
-        selects all. A Boolean is not an index.
+    index : int, str, sequence, or None, default=None
+        An integer index, a color name of a qualitative palette (choice-name rule of
+        :mod:`designoptpy.core.choices`), or a sequence mixing both. None selects the complete
+        palette. An index wraps cyclically: index ``n_colors`` selects the first color again,
+        and index ``-1`` the last. A Boolean is not an index.
     palette_type : str, default="bright"
-        Tol palette name, matched under the choice-name rule of
-        :mod:`designoptpy.core.choices`.
+        Tol palette name, matched under the choice-name rule.
 
     Returns
     -------
-    numpy.ndarray
-        Selected normalized RGB rows with shape ``(n_colors, 3)`` and channels in ``[0, 1]``,
-        in request order.
+    numpy.ndarray of shape (n_colors, 3)
+        Selected normalized RGB rows, in request order.
 
     Raises
     ------
+    TypeError
+        If ``palette_type`` is not a string.
     ValueError
         If the palette name is unknown, a request is neither an integer nor a color name, a
-        requested color name is absent from the palette, a named request targets a palette
-        without color names, or an index is a Boolean.
-
-    Notes
-    -----
-    Numeric selection uses the remainder after division by the palette length, so indices
-    wrap cyclically for positive and negative values. Index ``n`` selects the first color
-    again, and index ``-1`` selects the last color. The eight qualitative palettes also
-    support named selection. The function decodes the selected authored hexadecimal channels
-    and normalizes each channel to [0, 1]. Ordered palettes retain their authored rows.
+        requested color name is absent from the palette, a named request targets an ordered
+        palette, or an index is a Boolean.
 
     References
     ----------
-    Paul Tol, "Colour schemes and templates",
-    https://sronpersonalpages.nl/~pault/ . Nightfall and iridescent values follow
-    the author's Figures 14 and 20, including their final bad-data colors.
+    Paul Tol, "Colour schemes and templates", https://sronpersonalpages.nl/~pault/ .
+    Nightfall and iridescent values follow the author's Figures 14 and 20.
     """
 
     colors = _TOL_COLORS[parse_choice(palette_type, _TOL_COLORS, name="palette_type")]
@@ -591,7 +605,9 @@ def color_palette_tol(
 def is_hex_color(value: object) -> bool:
     """Check whether a value is a hexadecimal RGB string with equal channel widths.
 
-    RGB means red, green, and blue.
+    A leading ``#`` is optional. The three channels have the same positive number of
+    hexadecimal digits, such as ``RGB``, ``RRGGBB``, or ``RRRGGGBBB``. An alpha (opacity)
+    channel is not supported.
 
     Parameters
     ----------
@@ -602,12 +618,6 @@ def is_hex_color(value: object) -> bool:
     -------
     bool
         Whether ``value`` has a supported hexadecimal form. Non-text values give False.
-
-    Notes
-    -----
-    A leading ``#`` is optional. Each channel may use any equal positive number of hexadecimal
-    digits, such as ``RGB``, ``RRGGBB``, or 12-bit channels. An alpha (opacity) channel is not
-    supported.
     """
 
     if not isinstance(value, str):
@@ -617,10 +627,7 @@ def is_hex_color(value: object) -> bool:
 
 
 def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
-    """Convert hexadecimal colors to normalized red, green, and blue (RGB) rows.
-
-    Each channel uses the same number of hexadecimal digits and is divided by that width's
-    maximum value.
+    """Convert hexadecimal colors to normalized RGB rows.
 
     Parameters
     ----------
@@ -629,13 +636,13 @@ def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
 
     Returns
     -------
-    numpy.ndarray
-        Array of shape ``(n_colors, 3)`` with values in ``[0, 1]``.
+    numpy.ndarray of shape (n_colors, 3)
+        One row per color, in input order. A single string gives one row.
 
     Raises
     ------
     ValueError
-        If a color has unequal channel widths or contains nonhexadecimal characters.
+        If a color is not accepted by :func:`is_hex_color`.
     """
 
     values = (value,) if isinstance(value, str) else value
@@ -653,40 +660,38 @@ def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
 
 
 def convert_base10hexcode_to_rgb(value: ArrayLike, number_digits: int = 2) -> NDArray[np.float64]:
-    """Decode packed decimal integers into normalized red, green, and blue (RGB) channels.
+    """Decode packed decimal integers into normalized RGB channels.
 
-    The least significant channel stores red. Each channel occupies the configured hexadecimal
-    digit width, followed by green and blue.
+    With base ``B = 16**number_digits``, the packed value is ``red + B * green + B**2 * blue``,
+    so red occupies the least significant digits. Each channel is divided by its largest
+    value, ``B - 1``.
 
     Parameters
     ----------
     value : array_like
         Nonnegative packed integers below ``2**63``.
     number_digits : int, default=2
-        Positive hexadecimal digit width per channel, at most 255. Booleans are invalid.
+        Hexadecimal digit width per channel, in ``[1, 255]``. Booleans are invalid.
 
     Returns
     -------
-    numpy.ndarray
-        Normalized channels in ``[0, 1]``. The output appends a final axis of length three,
-        ordered red, green, blue, to the input shape.
+    numpy.ndarray of shape (*value.shape, 3)
+        Normalized channels, ordered red, green, blue on the last axis.
 
     Raises
     ------
     TypeError
-        If the channel width is a Boolean or is not an integer.
+        If ``number_digits`` is a Boolean or is not an integer.
     ValueError
-        If the channel width is below one or a packed value is outside its supported range.
-        A width above 255 gives a channel scale ``16**number_digits - 1`` beyond the float64
-        range, outside the supported domain.
+        If ``number_digits`` is below one, a packed value is not a nonnegative integer below
+        ``2**63``, or a packed value needs more than three channels of the given width. A
+        width above 255 gives a channel scale ``16**number_digits - 1`` beyond the float64
+        range.
 
     Notes
     -----
-    Each hexadecimal digit stores four bits. With base ``B = 16**number_digits``, the packed
-    value is ``red + B * green + B**2 * blue``. Integer division and remainders therefore
-    separate the channels for widths below sixteen. Wider channels contain every supported packed
-    value entirely in red, because ``B`` then exceeds every value below ``2**63``. Each
-    channel is divided by its largest value, ``B - 1``.
+    For a width of sixteen digits or more, ``B`` exceeds every value below ``2**63``, so the
+    whole packed value is red, and green and blue are zero.
     """
 
     number_digits = validate_integer(number_digits, "number_digits", minimum=1)
@@ -730,10 +735,10 @@ def convert_base10hexcode_to_rgb(value: ArrayLike, number_digits: int = 2) -> ND
 def convert_color_name_or_hexcode_to_rgb(
     value: str | Sequence[str],
 ) -> NDArray[np.float64]:
-    """Convert color names or hexadecimal codes to red, green, and blue (RGB) rows.
+    """Convert color names or hexadecimal codes to normalized RGB rows.
 
-    Hexadecimal codes are decoded directly. Every other entry goes to
-    :func:`matplotlib.colors.to_rgb`, which resolves color names in any letter case.
+    Hexadecimal codes are decoded with :func:`convert_hexcode_to_rgb`. Every other entry goes
+    to :func:`matplotlib.colors.to_rgb`, which resolves color names in any letter case.
 
     Parameters
     ----------
@@ -742,15 +747,14 @@ def convert_color_name_or_hexcode_to_rgb(
 
     Returns
     -------
-    numpy.ndarray
-        Normalized array with shape ``(n_colors, 3)`` and channels in ``[0, 1]``. A scalar
-        string gives a ``(1, 3)`` array; a sequence gives one row per entry.
+    numpy.ndarray of shape (n_colors, 3)
+        One row per entry, in input order. A single string gives one row.
 
     Raises
     ------
     ValueError
-        If an entry is neither a supported hexadecimal color nor an accepted color name.
-        Matplotlib's color-conversion error propagates for an unknown name.
+        If an entry is neither a supported hexadecimal color nor a Matplotlib color. The
+        Matplotlib error propagates.
 
     Notes
     -----
@@ -779,61 +783,37 @@ def colormap_viridis(
     *,
     interpolation_options: InterpolationOptions = None,
 ) -> NDArray[np.float64]:
-    """Return or resample a color map from the viridis family.
+    """Return or resample a colormap of the viridis family as normalized RGB rows.
 
-    The function uses packaged red, green, and blue (RGB) data when available. Interpolation
-    maps requested levels onto the source color sequence.
+    The function reads packaged data. When the packaged table is absent, it builds a
+    256-level table from Matplotlib instead. The module docstring describes the resampling.
 
     Parameters
     ----------
     map_name : str, default="viridis"
-        Family name, matched under the choice-name rule of :mod:`designoptpy.core.choices`,
-        such as ``viridis``, ``plasma``, ``magma``,
-        ``inferno``, ``cividis``, ``turbo``, ``rocket``, or ``mako``.
-    number_levels : int, optional
-        Positive output row count. ``None`` preserves the base table.
-    interpolation_options : str, sequence, or mapping, optional
-        Resampling method and accepted SciPy options. The default method is ``"linear"``.
-        These controls apply when ``number_levels`` is supplied. See Notes for supported choices.
+        ``"viridis"``, ``"plasma"``, ``"magma"``, ``"inferno"``, ``"cividis"``, ``"turbo"``,
+        ``"rocket"``, or ``"mako"``, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
+    number_levels : int or None, default=None
+        Output row count, at least 1. None returns the source table without interpolation.
+        One level selects the first source row.
+    interpolation_options : str, sequence, mapping, or None, default=None
+        Resampling method and SciPy options (see the module docstring). None selects
+        ``"linear"``. Used only when ``number_levels`` is given.
 
     Returns
     -------
-    numpy.ndarray
-        Normalized RGB table with shape ``(number_levels, 3)``, or the source table shape
-        when ``number_levels`` is None. Resampled channels are clipped to ``[0, 1]``.
+    numpy.ndarray of shape (number_levels, 3)
+        New, writable table. With ``number_levels=None``, it has the source row count.
 
     Raises
     ------
     TypeError
-        If number_levels is not an integer or interpolation_options has an unsupported type.
+        If ``map_name`` is not a string, ``number_levels`` is not an integer, or
+        ``interpolation_options`` has an unsupported type.
     ValueError
-        If map_name or interpolation settings are invalid, or number_levels is below one.
-
-    Notes
-    -----
-    If ``number_levels`` is ``None``, the function returns packaged base data without
-    interpolation. When the packaged table is absent, it uses a 256-level Matplotlib table
-    instead.
-
-    ``interpolation_options`` accepts a method name, an ordered ``(method, fill_value)``
-    sequence, or a mapping. The second sequence value is the SciPy ``fill_value``, for example
-    ``"extrapolate"``. Mappings name the method with ``method``. Additional accepted options
-    are ``bounds_error``, ``fill_value``, ``assume_sorted``, and ``copy``.
-
-    The default ``"linear"`` method joins adjacent channel values with straight segments.
-    ``"nearest"``, ``"nearest-up"``, ``"previous"``, ``"next"``, and ``"zero"`` use constant
-    pieces. ``"slinear"``, ``"quadratic"``, and ``"cubic"`` use separate polynomials in each
-    interval. Their degrees are one, two, and three, respectively. ``"pchip"`` fits cubic
-    pieces matching values and estimated slopes at support locations. This piecewise cubic
-    Hermite interpolation preserves monotonic channel intervals. ``"makima"`` estimates slopes
-    from neighboring intervals and fits cubic pieces. This is modified Akima interpolation.
-    When resampling multiple levels, ``"pchip"`` and ``"makima"`` reject extra ``interp1d``
-    options.
-
-    The function maps equally spaced output positions across the source rows and interpolates
-    each channel separately. Higher-order interpolation can exceed the channel range, so the
-    function clips interpolated channels to [0, 1]. One output level selects the first source
-    row.
+        If ``map_name`` or the interpolation settings are invalid, ``number_levels`` is below
+        one, or the interpolation gives nonfinite channels.
     """
 
     normalized_name = parse_choice(
@@ -854,68 +834,40 @@ def colormap_cmocean(
     invert: bool = False,
     interpolation_options: InterpolationOptions = None,
 ) -> NDArray[np.float64]:
-    """Return cmocean red, green, and blue (RGB) data, with optional inversion and resampling.
+    """Return or resample a cmocean colormap as normalized RGB rows.
 
-    The optional cmocean dependency supplies its public palette data. An inverted request uses
-    the dedicated inverse data.
+    The function reads the color table from the data files of the installed cmocean package.
+    The module docstring describes the resampling.
 
     Parameters
     ----------
     map_name : str, default="algae"
-        cmocean palette name, matched under the choice-name rule of
+        A name of ``cmocean.cm.cmapnames``, matched under the choice-name rule of
         :mod:`designoptpy.core.choices`.
-    number_levels : int, optional
-        Positive output level count; ``None`` preserves source resolution.
+    number_levels : int or None, default=None
+        Output row count, at least 1. None returns the source table without interpolation.
+        One level selects the first source row.
     invert : bool, default=False
-        Reverse the palette using its inverted source or colormap.
-    interpolation_options : str, sequence, or mapping, optional
-        Resampling method and accepted SciPy options. The default method is ``"linear"``.
-        These controls apply when ``number_levels`` is supplied. See Notes for supported choices.
+        True reads the inverted table that cmocean supplies for the map.
+    interpolation_options : str, sequence, mapping, or None, default=None
+        Resampling method and SciPy options (see the module docstring). None selects
+        ``"linear"``. Used only when ``number_levels`` is given.
 
     Returns
     -------
-    numpy.ndarray
-        Normalized RGB table with shape ``(number_levels, 3)``, or the source table shape
-        when ``number_levels`` is None. Resampled channels are clipped to ``[0, 1]``.
+    numpy.ndarray of shape (number_levels, 3)
+        New, writable table. With ``number_levels=None``, it has the source row count.
 
     Raises
     ------
     ImportError
         If the optional cmocean dependency is absent. Install ``designoptpy-core[colors]``.
     TypeError
-        If invert is not Boolean, number_levels is not an integer, or interpolation_options has
-        an unsupported type.
+        If ``invert`` is not a bool, ``map_name`` is not a string, ``number_levels`` is not
+        an integer, or ``interpolation_options`` has an unsupported type.
     ValueError
-        If map_name or the selected interpolation settings are invalid, or number_levels is
-        below one.
-
-    Notes
-    -----
-    The function validates the name against ``cmocean.cm.cmapnames``, then reads the color
-    table from the resources of the installed cmocean package. It never searches parent
-    directories for data.
-
-    If ``number_levels`` is ``None``, the function preserves the source table without
-    interpolation. ``interpolation_options`` accepts a method name, an ordered
-    ``(method, fill_value)`` sequence, or a mapping. The second sequence value is the SciPy
-    ``fill_value``, for example ``"extrapolate"``. Mappings name the method with ``method``.
-    Additional accepted options are ``bounds_error``, ``fill_value``, ``assume_sorted``, and
-    ``copy``.
-
-    The default ``"linear"`` method joins adjacent channel values with straight segments.
-    ``"nearest"``, ``"nearest-up"``, ``"previous"``, ``"next"``, and ``"zero"`` use constant
-    pieces. ``"slinear"``, ``"quadratic"``, and ``"cubic"`` use separate polynomials in each
-    interval. Their degrees are one, two, and three, respectively. ``"pchip"`` fits cubic
-    pieces matching values and estimated slopes at support locations. This piecewise cubic
-    Hermite interpolation preserves monotonic channel intervals. ``"makima"`` estimates slopes
-    from neighboring intervals and fits cubic pieces. This is modified Akima interpolation.
-    When resampling multiple levels, ``"pchip"`` and ``"makima"`` reject extra ``interp1d``
-    options.
-
-    The function maps equally spaced output positions across the source rows and interpolates
-    each channel separately. Higher-order interpolation can exceed the channel range, so the
-    function clips interpolated channels to [0, 1]. One output level selects the first source
-    row.
+        If ``map_name`` or the interpolation settings are invalid, ``number_levels`` is below
+        one, or the interpolation gives nonfinite channels.
     """
 
     if not isinstance(invert, bool):
@@ -952,16 +904,15 @@ def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArra
     Parameters
     ----------
     normalized_name : str
-        Lower-case family name.
+        Canonical family name.
     original_name : str
         Name as supplied by the caller, used in errors.
 
     Returns
     -------
-    numpy.ndarray
-        RGB (red, green, blue) table of shape ``(256, 3)`` with channels in ``[0, 1]``.
-        ``rocket`` and ``mako`` interpolate nine stored anchor colors linearly, because
-        Matplotlib does not provide them.
+    numpy.ndarray of shape (256, 3)
+        Normalized RGB table. ``rocket`` and ``mako`` interpolate nine stored anchor colors
+        linearly, because Matplotlib does not provide them.
 
     Raises
     ------
@@ -991,8 +942,6 @@ def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArra
 def _load_first_party_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
     """Return an independent, writable copy of packaged palette data.
 
-    Package resources avoid dependence on the source checkout location.
-
     Parameters
     ----------
     folder, filename : str
@@ -1014,10 +963,7 @@ def _load_first_party_colormap(folder: str, filename: str) -> NDArray[np.float64
 
 @lru_cache(maxsize=16)
 def _cached_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
-    """Read palette data from package resources and keep a read-only copy for later requests.
-
-    Retaining a result for later requests with the same arguments is memoization, a form of
-    caching. It avoids reading the same packaged table repeatedly.
+    """Read palette data from package resources once, and cache it read-only.
 
     Parameters
     ----------
@@ -1056,26 +1002,23 @@ def _resample_colormap(
     number_levels: int | None,
     interpolation_options: InterpolationOptions,
 ) -> NDArray[np.float64]:
-    """Resample red, green, and blue (RGB) rows to the requested level count.
-
-    Estimating colors between source rows is interpolation. Clipping sets channels below zero
-    to zero and channels above one to one. It limits spline overshoot to valid RGB
-    channels. A request for one color is a singleton request and selects the first source row.
+    """Resample normalized RGB rows to a level count, as the module docstring describes.
 
     Parameters
     ----------
-    base : numpy.ndarray
-        Finite source RGB table of shape ``(n_source, 3)``.
+    base : numpy.ndarray of shape (n_source, 3)
+        Finite source table.
     number_levels : int or None
-        Requested positive output count; ``None`` returns a writable copy.
+        Output row count, at least 1. None returns a writable copy without interpolation, and
+        ``interpolation_options`` is then not checked. One level selects the first source row.
     interpolation_options : str, sequence, mapping, or None
         Resampling method and SciPy interpolation options.
 
     Returns
     -------
     numpy.ndarray
-        Finite clipped RGB output with shape ``(number_levels, 3)`` or the source shape. A
-        singleton request selects the first source color.
+        New table of shape ``(number_levels, 3)``, or the source shape, clipped to
+        ``[0, 1]``.
 
     Raises
     ------
@@ -1126,28 +1069,26 @@ def _parse_interpolation_options(
     Parameters
     ----------
     value : str, sequence, mapping, or None
-        Method name, method/extrapolation pair, named settings, or default linear interpolation.
+        Interpolation settings in a form that the module docstring lists.
 
     Returns
     -------
     method, options : tuple
-        Supported method name and a new dictionary of accepted interp1d settings.
+        Canonical method name and a new dictionary of ``interp1d`` keyword options.
 
     Raises
     ------
     TypeError
-        If value has an unsupported type or the first positional option is not text.
+        If ``value`` has an unsupported type or the first sequence item is not text.
     ValueError
-        If settings name an unsupported method or option, or contain too many positional values.
+        If the settings name an unsupported method or option, or a sequence has more than two
+        items.
 
     Notes
     -----
-    A text value selects the method. An ordered sequence accepts ``(method, fill_value)``; a
-    supplied ``fill_value`` also sets ``bounds_error=False``, so SciPy uses the fill value
-    instead of raising outside the source range. A dictionary-like mapping accepts ``method``
-    and supported ``interp1d`` options. Method names follow the choice-name rule of
-    :mod:`designoptpy.core.choices`. Mapping keys are option names, not choice names: they
-    ignore letter case, underscores, and hyphens.
+    A ``fill_value`` from a sequence also sets ``bounds_error=False``, so that SciPy uses the
+    fill value instead of raising outside the source range. Mapping keys are option names,
+    not choice names, so they also drop hyphens and underscores.
     """
 
     method: str = "linear"

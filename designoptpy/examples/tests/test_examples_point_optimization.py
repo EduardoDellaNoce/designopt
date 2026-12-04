@@ -1,11 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the point-optimization example objectives, constraints, and workflows.
-
-Known minima give zero objective values. Nonpositive constraint residuals identify feasible
-designs. Problem-family names select the study, so an unrecognized name must fail.
-"""
+"""Check the point-optimization example objectives, constraints, and workflows."""
 
 from __future__ import annotations
 
@@ -28,22 +24,8 @@ from examples.simple_examples.point_optimization import (
 
 
 def test_all_objective_families_have_their_known_minimum() -> None:
-    """Known minima give zero. A displaced paraboloid design gives a positive response.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Himmelblau vanishes at [3,2]; each weighted paraboloid term is a nonnegative square. At
-    [0.5,1.5], the weighted paraboloid is (0.5-1.5)**2+5*(1.5-2)**2=2.25.
-
-    Regression: example objectives shifting known minima or losing their batch values.
-    """
+    """Each example objective keeps its known zero minimum and its batch values."""
+    # Himmelblau vanishes at [3, 2]. At [0.5, 1.5], (0.5 - 1.5)**2 + 5 * (1.5 - 2)**2 = 2.25.
     assert float(himmelblau(np.array([[3.0, 2.0]]))[0]) == pytest.approx(0.0, abs=1e-12)
     assert_allclose(weighted_paraboloid(np.array([[1.5, 2.0], [0.5, 1.5]])), [0.0, 2.25])
     assert float(weighted_paraboloid(np.array([[1.5, 2.0, 3.0, 4.0]]))[0]) == pytest.approx(
@@ -52,27 +34,14 @@ def test_all_objective_families_have_their_known_minimum() -> None:
 
 
 def test_constrained_problem_factories_preserve_residual_signs() -> None:
-    """Nonpositive constraint residuals identify feasible designs.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The Rosenbrock residual x0-0.5 equals -0.25. Himmelblau residuals x0 and x1-2 both equal
-    -1.
-
-    Regression: example constraints reversing the nonpositive-feasibility convention.
-    """
+    """Example constraint residuals are nonpositive at feasible designs."""
     rosenbrock = make_problem("rosenbrock_constrained")
     assert rosenbrock.constraints is not None
+    # The Rosenbrock residual x0 - 0.5 is -0.25.
     assert_allclose(rosenbrock.constraints.evaluate([[0.25, 1.0]]).inequality, [[-0.25]])
     constrained_himmelblau = make_problem("himmelblau_constrained")
     assert constrained_himmelblau.constraints is not None
+    # The Himmelblau residuals x0 and x1 - 2 are both -1.
     assert_allclose(
         constrained_himmelblau.constraints.evaluate([[-1.0, 1.0]]).inequality, [[-1.0, -1.0]]
     )
@@ -80,49 +49,14 @@ def test_constrained_problem_factories_preserve_residual_signs() -> None:
 
 @pytest.mark.parametrize("family", ["typo", "rosenbrock_typo", "himmelblau_typo"])
 def test_problem_family_rejects_unrecognized_names(family: str) -> None:
-    """Typos cannot silently select a different optimization study.
-
-    Parameters
-    ----------
-    family : str
-        Unrecognized problem-family spelling supplied by the parameterized case.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A problem family chooses both an objective and its constraints. Silent fallback would
-    solve a different physical problem.
-
-    Regression: misspelled family names silently selecting another optimization study.
-    """
+    """A misspelled problem-family name raises instead of selecting another study."""
     with pytest.raises(ValueError, match="family"):
         make_problem(cast(ProblemFamily, family))
 
 
 def test_constrained_example_returns_phase_outcomes() -> None:
-    """The hybrid example exposes both statuses and independent final feasibility.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The constrained solution is [0.25,0.25], and the population example retains an integer
-    first coordinate.
-
-    The test passes small search and population budgets, so it stays short. It passes
-    ``results_folder=None``, so it writes no file.
-
-    Regression: the hybrid example losing phase results, feasibility, or integer values.
-    """
+    """The hybrid example keeps both phase results and a feasible optimum; x1 stays an integer."""
+    # Small budgets keep the run short.
     hybrid, population = run_constrained_workflows(
         search_options=PatternSearchOptions(max_iterations=5),
         refinement_options=ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 30}),

@@ -1,7 +1,5 @@
 //! Held-out prediction and model selection with observation-aligned scoring.
 
-#![doc = include_str!("../VALIDATION.md")]
-
 use crate::protocol::validate_weights;
 use crate::{
     Prediction, RegressionMetrics, SurrogateModel, TrainableModel, TrainingData, regression_metrics,
@@ -14,30 +12,33 @@ use rand_chacha::ChaCha8Rng;
 use std::borrow::Cow;
 use std::time::Instant;
 
-/// Cross-validation controls. One held-out prediction is produced for every accepted finite row.
+/// Settings of [`cross_validate`] and of the folds of [`select_model`].
 ///
-/// Fitting weights and diagnostic weights are independent. Both address raw rows, before the
-/// finite-row filter. Leave `training_weights` unset to fit without weights. Leave
-/// `diagnostic_weights` unset to score every row equally.
+/// Weights and group labels address raw input rows, before the finite-row filter.
 #[derive(Debug, Clone)]
 pub struct CrossValidationOptions {
+    /// Number of folds, from 2 to the accepted row count. Default: `5`. Ignored when `partition` is set.
     pub folds: usize,
-    /// Optional group label per raw row. Each complete group is withheld together.
+    /// Group label of each raw row. Each group is one fold, withheld complete. At least two groups must
+    /// remain after the filter. Default: `None`, which deals the rows to `folds` folds.
     pub partition: Option<Vec<usize>>,
+    /// Shuffle the accepted rows with a seeded ChaCha8 stream before they are dealt to the folds in turn.
+    /// With `false`, row `i` goes to fold `i % folds`. Default: `true`. Ignored when `partition` is set.
     pub shuffle: bool,
+    /// Seed of the shuffle. Default: `0`.
     pub seed: u64,
-    /// Optional fitting vector or quadratic matrix, aligned with raw input observations.
+    /// Fitting weights: an observation vector or a quadratic matrix. Default: `None`, fits without weights.
     pub training_weights: Option<ValidationTrainingWeights>,
-    /// Optional diagnostic vector for fold and overall metrics, aligned with raw input observations.
+    /// Nonnegative scoring weight of each raw row for the fold and overall metrics. Default: `None`, equal weights.
     /// Model selection scores with these weights too, unless a custom loss owns the weighting.
     pub diagnostic_weights: Option<Array1<f64>>,
+    /// Keep the row sets, predictions, metrics, and model of every fold in
+    /// [`CrossValidationResult::folds`]. Default: `true`.
     pub retain_folds: bool,
-    /// Fit one final model on all accepted rows after the folds. Default: true.
-    /// With false, `cross_validate` skips that fit: `model` is None and `model_fits` counts only the folds.
-    /// The predictions and the metrics do not use the final model, so they keep their values, with one exception:
-    /// the predictor count of the overall adjusted R-squared then comes from the fold models. It is available
-    /// only when every fold model reports the same count; otherwise the adjusted R-squared is unavailable.
-    /// Model selection always fits the selected candidate on all rows, so it rejects false with an input error.
+    /// Fit one final model on all accepted rows after the folds. Default: `true`.
+    /// With `false`, `cross_validate` skips that fit and saves its cost. The predictions and metrics keep their
+    /// values, except the adjusted R-squared (see [`CrossValidationResult::metrics`]).
+    /// Model selection always fits the selected candidate on all rows, so it rejects `false` with an input error.
     pub refit_all_rows: bool,
     /// Threads for the model fits. Default: one, every fit on the calling thread in the serial order.
     ///
@@ -65,56 +66,90 @@ impl Default for CrossValidationOptions {
 }
 
 /// Fitting weights, aligned with raw observation rows before finite-row filtering.
+///
+/// Fitting weights change the fitted models. They are independent of the scoring weights
+/// (`diagnostic_weights`), which change only the comparison.
 #[derive(Debug, Clone)]
 pub enum ValidationTrainingWeights {
-    /// Nonnegative observation multipliers with positive finite mass after filtering.
+    /// Finite, nonnegative observation multipliers with positive mass after filtering.
+    /// Each fit receives the entries of its training rows.
     Observation(Array1<f64>),
-    /// Symmetric positive-semidefinite, nonzero quadratic residual weights `W` in `r^T W r`.
-    /// Despite Python's covariance wording, this matrix is not inverted.
-    /// The caller already owns the `n` by `n` matrix. Filtering and fold blocks copy at most a few
-    /// more matrices of that size, so Rust sets no entry cap.
+    /// Finite, symmetric, nonzero `n` by `n` weights `W` of the quadratic residual cost `r^T W r`, for `n` raw rows.
+    /// Each fit receives the block of its training rows and calls `TrainableModel::fit_generalized`.
+    /// The matrix is never inverted: for observation covariance `Sigma`, pass `Sigma^-1`.
+    /// The model checks that the matrix is positive semidefinite. Filtering and each fold copy blocks of the
+    /// matrix, so memory grows by a few matrices of its size.
     QuadraticMatrix(Array2<f64>),
 }
 
-/// Evidence for one held-out fold. Row indices refer to accepted finite rows.
+/// Evidence of one held-out fold. Row indices refer to accepted finite rows.
 pub struct CrossValidationFold<M> {
+    /// Rows that fitted the fold model, in increasing order.
     pub training_indices: Vec<usize>,
+    /// Held-out rows, in increasing order.
     pub validation_indices: Vec<usize>,
+    /// Prediction of the held-out rows, in the order of `validation_indices`.
     pub predictions: Prediction,
+    /// Metrics of the held-out rows, or `None` when every one has zero scoring weight.
     pub metrics: Option<RegressionMetrics>,
+    /// The fold model.
     pub model: M,
 }
 
-/// Out-of-fold predictions in accepted input order and the final all-data model.
+/// Result of [`cross_validate`]. Row-aligned arrays follow the accepted rows in their original relative order.
 pub struct CrossValidationResult<M> {
+    /// Out-of-fold mean prediction of each accepted row, accepted rows by outputs.
     pub predictions: Array2<f64>,
+    /// Measures of the accepted rows, same shape as `predictions`.
     pub true_measures: Array2<f64>,
+    /// Fold of each accepted row. Fold `k` withholds the group label at position `k` of the sorted distinct labels.
     pub fold_index: Vec<usize>,
+    /// Raw input row of each accepted row.
     pub accepted_rows: Vec<usize>,
+    /// Metrics of the pooled out-of-fold predictions. The adjusted R-squared takes the predictor count of the
+    /// all-rows model. Without that model, it needs the same count from every fold model and is otherwise
+    /// unavailable.
     pub metrics: RegressionMetrics,
-    /// The model fitted on all accepted rows, or None when `CrossValidationOptions::refit_all_rows` is false.
+    /// The model fitted on all accepted rows, or `None` when `CrossValidationOptions::refit_all_rows` is false.
     pub model: Option<M>,
-    /// Per-fold metrics can be unavailable when every validation observation has zero scoring weight.
+    /// Metrics of each fold in fold order; `None` when every held-out row of the fold has zero scoring weight.
     pub fold_metrics: Vec<Option<RegressionMetrics>>,
+    /// Evidence of each fold in fold order, or `None` when `CrossValidationOptions::retain_folds` is false.
     pub folds: Option<Vec<CrossValidationFold<M>>>,
+    /// Model fits: one per fold, plus the all-rows fit when it runs.
     pub model_fits: usize,
+    /// Wall-clock time of the call, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Fit fresh models without their validation folds and reconstruct predictions in original accepted-row order.
-/// `factory` must create an independent unfitted model for each call. A final fit uses all accepted rows,
-/// unless `options.refit_all_rows` is false; then the result has no model and one fit less.
-/// Fitting weights are opt-in through `options.training_weights`. Models without that capability return
-/// their own error. A quadratic matrix dispatches through `TrainableModel::fit_generalized`.
-/// Scoring always uses `options.diagnostic_weights`. A fold with no positive diagnostic weight has no metrics.
-/// Input filtering happens once before partitioning, so paired data, groups, and weights remain aligned.
-/// Fit errors propagate. No unsupported matrix is converted into a vector or ignored.
-/// The fits run on the calling thread in fold order, so `options.workers` must be one; more workers return an
-/// input error. [`cross_validate_parallel`] runs the same validation with a `Fn + Sync` factory on several threads.
+/// Estimate how a model predicts unseen data: fit a fresh model without each fold and predict that fold.
 ///
-/// Progress records: before each fold fit the function writes the `Info` record `Training cross-validation fold K/N`
-/// through the `log` facade (target `designopt_surrogate::validation`), and before the final fit
-/// `Training the final model on all R rows`. The records follow the fold order and change no result.
+/// `factory` must return an independent unfitted model on each call. Paired rows with a nonfinite value are
+/// removed once, before partitioning, so groups and weights stay aligned. Each fold model predicts its held-out
+/// rows, and the predictions return to their accepted-row positions, so fold order never reorders the result.
+/// A final fit on all accepted rows follows unless `options.refit_all_rows` is false. The fits run on the
+/// calling thread in fold order; [`cross_validate_parallel`] runs them on several threads.
+///
+/// # Theory
+///
+/// A held-out prediction estimates how a model predicts data that it has not seen, because the model never saw
+/// the row that it predicts. Fitting weights change the fitted models, and scoring weights change only the
+/// metrics. Rows that are close to a held-out row, for example correlated neighbors, still leak information into
+/// its prediction; an explicit [`ValidationPlan`] of [`select_model`] can leave them out of the training set.
+/// No score proves model validity outside the observed data.
+///
+/// # Progress
+///
+/// Before each fold fit, the function writes the `Info` record `Training cross-validation fold K/N` through the
+/// `log` facade (target `designopt_surrogate::validation`), and before the final fit
+/// `Training the final model on all R rows`. The records change no result.
+///
+/// # Errors
+///
+/// - `InvalidInput` for more than one worker, invalid rows, an invalid fold count or partition, fewer than two
+///   nonempty groups, or invalid weights.
+/// - `Numerical` for a prediction of another shape.
+/// - Model errors propagate, for example from a model that does not support the requested weights.
 pub fn cross_validate<M, F>(
     mut factory: F,
     samples: ArrayView2<'_, f64>,
@@ -133,14 +168,12 @@ where
 
 /// Run [`cross_validate`] with a factory that several threads can call, on `options.workers` threads.
 ///
-/// Inputs and outputs are those of [`cross_validate`]. The factory must create an independent unfitted model for
-/// each call, and the models must be able to move to the calling thread (`Send`). Every fold fit and the final fit
-/// use fixed row sets and fresh models, so the fits are independent. The result keeps the fold order, and the first
-/// error in fold order is returned, so results, counts, and errors do not depend on the worker count.
-/// After an error, fits that already started finish, and their results are dropped.
-///
-/// Progress records: the function writes the records of [`cross_validate`]. Each record appears when its fit
-/// starts, so with more than one worker the record order can differ from the fold order.
+/// Inputs, outputs, progress records, and errors are those of [`cross_validate`], without the worker-count error.
+/// The models must be able to move to the calling thread (`Send`). Every fit uses fixed row sets and a fresh
+/// model, so the fits are independent. The result keeps the fold order, and the first error in fold order is
+/// returned, so results, counts, and errors do not depend on the worker count. After an error, fits that already
+/// started finish, and their results are dropped. Each record appears when its fit starts, so with more than one
+/// worker the record order can differ from the fold order.
 pub fn cross_validate_parallel<M, F>(
     factory: F,
     samples: ArrayView2<'_, f64>,
@@ -407,14 +440,16 @@ fn common_predictor_count(counts: &[Option<usize>]) -> Option<usize> {
         .then_some(first)
 }
 
-/// A named fresh-model factory for heterogeneous native model selection.
+/// A named fresh-model factory for [`select_model`].
 pub struct ModelCandidate {
+    /// Name of the candidate in [`ModelSelectionScore::name`].
     pub name: String,
+    /// Returns an independent unfitted model on each call.
     pub factory: Box<dyn FnMut() -> Box<dyn SurrogateModel>>,
 }
 
 impl ModelCandidate {
-    /// Name a factory that returns independent native surrogate instances.
+    /// Name a factory that returns an independent unfitted model on each call.
     pub fn new(
         name: impl Into<String>,
         factory: impl FnMut() -> Box<dyn SurrogateModel> + 'static,
@@ -431,12 +466,14 @@ impl ModelCandidate {
 /// Each call must return an independent unfitted model. A validation fit creates, fits, and drops its model on one
 /// worker thread, so the model itself need not move between threads.
 pub struct ParallelModelCandidate {
+    /// Name of the candidate in [`ModelSelectionScore::name`].
     pub name: String,
+    /// Returns an independent unfitted model on each call.
     pub factory: Box<dyn Fn() -> Box<dyn SurrogateModel> + Sync>,
 }
 
 impl ParallelModelCandidate {
-    /// Name a factory that several threads can call and that returns independent native surrogate instances.
+    /// Name a factory that several threads can call and that returns an independent unfitted model on each call.
     pub fn new(
         name: impl Into<String>,
         factory: impl Fn() -> Box<dyn SurrogateModel> + Sync + 'static,
@@ -448,15 +485,17 @@ impl ParallelModelCandidate {
     }
 }
 
-/// Settings for selection by held-out mean squared error (MSE).
+/// Settings of [`select_model`] and [`select_model_parallel`].
 #[derive(Debug, Clone)]
 pub struct ModelSelectionOptions {
+    /// Folds, weights, and workers. Default: [`CrossValidationOptions::default`] with `shuffle` and `retain_folds`
+    /// false. Selection keeps no fold evidence, so it ignores `retain_folds`.
     pub validation: CrossValidationOptions,
-    /// Nonnegative weight per response output with positive finite total.
-    /// A custom loss owns its own output weighting, so setting both returns an input error.
+    /// Nonnegative weight of each response output in the mean squared error (MSE), with positive finite total.
+    /// Default: `None`, equal weights. A custom loss owns its output weighting, so setting both is an input error.
     pub output_weights: Option<Array1<f64>>,
-    /// Explicit fold plan over accepted finite rows. It excludes `validation.partition`.
-    /// Without a plan, grouped or default complement folds follow `validation`.
+    /// Explicit fold plan over the accepted finite rows; it excludes `validation.partition`.
+    /// Default: `None`, the folds of `validation`, each trained on all other rows.
     pub plan: Option<ValidationPlan>,
 }
 
@@ -474,25 +513,37 @@ impl Default for ModelSelectionOptions {
     }
 }
 
-/// Candidate validation evidence. Numerical failures remain visible and do not become successful scores.
+/// Validation evidence of one model-selection candidate.
+///
+/// A candidate either has a finite `loss` or a `numerical_failure`, never both. A numerical failure of a fit, a
+/// prediction, or the MSE excludes the candidate from selection; it does not become a score.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ModelSelectionScore {
+    /// Name of the candidate.
     pub name: String,
+    /// Out-of-fold loss, or `None` after a numerical failure.
     pub loss: Option<f64>,
+    /// Message of the first numerical failure, or `None`.
     pub numerical_failure: Option<String>,
 }
 
-/// The selected all-data model and the finite-sample evidence used to select it.
+/// The selected model, fitted on all accepted rows, and the evidence of the selection.
 pub struct ModelSelectionResult {
+    /// The selected candidate, fitted on all accepted rows.
     pub model: Box<dyn SurrogateModel>,
+    /// Index of the selected candidate in the candidate list.
     pub selected_index: usize,
+    /// Evidence of each candidate, in candidate order.
     pub scores: Vec<ModelSelectionScore>,
+    /// Model fits: the held-out fits that the selection used, plus the final fit.
     pub model_fits: usize,
+    /// Wall-clock time of the call, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Training and validation indices for one fit, in the caller's chosen order.
-/// Indices address accepted finite rows after paired training-data filtering.
+/// Training and validation rows of one fold of a [`ValidationPlan`], in the caller's order.
+///
+/// Indices address the accepted finite rows after the paired filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationSplit {
     /// Unique, nonempty training rows. These need not include every nonvalidation row.
@@ -501,8 +552,11 @@ pub struct ValidationSplit {
     pub validation_indices: Vec<usize>,
 }
 
-/// A validated, immutable plan with exactly one held-out prediction per accepted observation.
-/// Every split has nonempty disjoint training/validation sets. Training may omit other rows.
+/// A checked, immutable fold plan with exactly one held-out prediction per accepted observation.
+///
+/// Every split has nonempty, disjoint training and validation sets. A training set may omit other rows, for
+/// example correlated neighbors of the validation rows, to limit information leakage; that also reduces the
+/// fitting data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationPlan {
     observation_count: usize,
@@ -510,10 +564,13 @@ pub struct ValidationPlan {
 }
 
 impl ValidationPlan {
-    /// Validate explicit row sets for at least two accepted observations and at least two folds.
-    /// Every index must be in range. Training indices must be unique within each fold.
-    /// Validation indices must cover all observations exactly once across the complete plan.
-    /// Return an input error before fitting for overlap, duplication, empty sets, or missing coverage.
+    /// Check explicit row sets for `observation_count` accepted observations.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` unless there are at least two observations and from two to `observation_count` folds,
+    /// every index is in range, training indices are unique within each fold, every set is nonempty, and the
+    /// validation sets cover every observation exactly once and are disjoint from their training sets.
     pub fn new(observation_count: usize, folds: Vec<ValidationSplit>) -> Result<Self> {
         if observation_count < 2 || folds.len() < 2 || folds.len() > observation_count {
             return Err(DesignOptError::InvalidInput(
@@ -570,41 +627,84 @@ impl ValidationPlan {
         })
     }
 
-    /// Return the accepted finite observation count against which this plan was validated.
+    /// Return the accepted observation count that the plan was checked against.
     pub fn observation_count(&self) -> usize {
         self.observation_count
     }
 
-    /// Borrow the validated folds without permitting mutation of their row sets.
+    /// Borrow the checked folds.
     pub fn folds(&self) -> &[ValidationSplit] {
         &self.folds
     }
 }
 
-/// Mutable original-unit loss callback receiving complete aligned truth and held-out prediction arrays.
-/// Both matrices are finite and sample-major. Return one finite scalar, minimized during selection.
-/// Capture weights or other settings in the closure. The selector does not apply MSE weights to this loss.
+/// Custom loss of [`select_model`]: `loss(truth, predicted)` returns one finite scalar to minimize.
+///
+/// Both matrices are finite, in original units, accepted rows by outputs, and aligned by row. Capture weights or
+/// other settings in the closure; the selection applies no weights to this loss.
 pub type ModelSelectionLoss<'a> = dyn for<'truth, 'prediction> FnMut(
         ArrayView2<'truth, f64>,
         ArrayView2<'prediction, f64>,
     ) -> Result<f64>
     + 'a;
 
-/// Select the lowest out-of-fold loss, then fit that model to all accepted observations.
-/// Without `loss`, the loss is the observation- and output-weighted original-unit mean squared error.
-/// Observation weights come from `options.validation.diagnostic_weights`.
-/// A custom `loss` owns its weighting, so it cannot accompany `output_weights` or `diagnostic_weights`.
-/// It is first checked on `(truth, truth)` before any model fit.
-/// All candidates use identical folds, fitting weights, and scoring weights. Ties retain the first candidate.
-/// `options.plan` addresses accepted finite rows in original relative order, after paired input filtering.
-/// One complete plan is reused for every candidate. Training sets are never replaced by complements.
-/// Weights address raw input rows. Every fold receives its exact training vector or quadratic matrix block.
-/// The final fit receives every accepted row and the complete accepted training-weight block.
-/// Numerical failures exclude candidates with evidence. Configuration errors and callback errors propagate.
-/// Callback errors and nonfinite scalar losses are input/callback failures, not failed-model scores.
-/// `options.validation.refit_all_rows` must stay true, because the result always holds the all-rows model.
-/// The fits run on the calling thread in candidate and fold order, so `options.validation.workers` must be one;
-/// more workers return an input error. [`select_model_parallel`] runs the same selection on several threads.
+/// Select the candidate with the lowest out-of-fold loss, then fit it on all accepted rows.
+///
+/// Every candidate uses the same folds, fitting weights, and scoring weights; ties keep the first candidate.
+/// The folds are `options.plan`, or those of `options.validation`. Fitting weights address raw rows: every fold
+/// receives the vector entries or matrix block of its training rows, and the final fit receives all accepted rows.
+/// Without `loss`, the loss is the MSE in original units, weighted by `options.validation.diagnostic_weights` over
+/// rows and `options.output_weights` over outputs. A custom `loss` owns its weighting, and it is first called on
+/// `(truth, truth)` before any fit. The work is at most `candidates * folds + 1` fits. The fits run on the
+/// calling thread in candidate and fold order; [`select_model_parallel`] runs them on several threads.
+///
+/// # Theory
+///
+/// Candidates scored on the same held-out rows are ranked by predictive quality, not by their fit to the training
+/// data ([`cross_validate`] explains held-out prediction). The loss decides the winner: for truth `[0, 0, 0, 0]`,
+/// predictions `[0, 0, 0, 4]` have MSE 4 and mean absolute error 1, while `[1.5, 1.5, 1.5, 1.5]` have MSE 2.25 and
+/// mean absolute error 1.5.
+///
+/// # Errors
+///
+/// - `InvalidInput`, before any fit, for no candidate, `options.validation.refit_all_rows` false, a custom loss
+///   together with `output_weights` or `diagnostic_weights`, a plan together with `validation.partition`, a plan
+///   for another row count, invalid rows, folds, or weights, or more than one worker. Also when the loss callback
+///   returns a nonfinite value.
+/// - `Numerical` when every candidate fails numerically ([`ModelSelectionScore`] describes a failure).
+/// - Other model errors and loss-callback errors propagate.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_surrogate::{
+///     CrossValidationOptions, LinearSurrogate, ModelCandidate, ModelSelectionOptions,
+///     PolynomialSurrogate, Result, select_model,
+/// };
+/// use ndarray::{ArrayView2, array};
+///
+/// let samples = array![[0.0], [1.0], [2.0], [3.0], [4.0], [5.0]];
+/// let measures = samples.mapv(|x| x * x);
+/// let mut candidates = vec![
+///     ModelCandidate::new("linear", || Box::new(LinearSurrogate::default())),
+///     ModelCandidate::new("quadratic", || Box::new(PolynomialSurrogate::default())),
+/// ];
+/// let options = ModelSelectionOptions {
+///     validation: CrossValidationOptions { folds: 2, ..Default::default() },
+///     ..Default::default()
+/// };
+/// // A custom loss owns its weighting. It is first checked on (truth, truth) before any fit.
+/// let mut mean_absolute_error = |truth: ArrayView2<'_, f64>, predicted: ArrayView2<'_, f64>| -> Result<f64> {
+///     Ok(truth.iter().zip(predicted.iter())
+///         .map(|(actual, estimated)| (actual - estimated).abs()).sum::<f64>() / truth.len() as f64)
+/// };
+/// let selected = select_model(
+///     &mut candidates, samples.view(), measures.view(), &options,
+///     Some(&mut mean_absolute_error),
+/// )?;
+/// assert_eq!(selected.selected_index, 1);
+/// # Ok::<(), designopt_surrogate::DesignOptError>(())
+/// ```
 pub fn select_model(
     candidates: &mut [ModelCandidate],
     samples: ArrayView2<'_, f64>,
@@ -635,10 +735,11 @@ pub fn select_model(
 
 /// Run [`select_model`] with factories that several threads can call, on `options.validation.workers` threads.
 ///
-/// Inputs and outputs are those of [`select_model`]. Every candidate and fold uses fixed row sets and a fresh model,
-/// so all `candidates * folds` held-out fits are independent and run first. The selection then applies them in
-/// candidate and fold order on the calling thread, as the serial selection does: it stops a candidate at its first
-/// numerical failure, returns the first other error, and calls the custom `loss` once per complete candidate.
+/// Inputs, outputs, and errors are those of [`select_model`], without the worker-count error. Every candidate and
+/// fold uses fixed row sets and a fresh model, so all `candidates * folds` held-out fits are independent and run
+/// first. The selection then applies them in candidate and fold order on the calling thread, as the serial
+/// selection does: it stops a candidate at its first numerical failure, returns the first other error, and calls
+/// the custom `loss` once per complete candidate.
 /// The scores, the selection, `model_fits`, and the errors therefore do not depend on the worker count.
 ///
 /// Tradeoff: a fit after the stop of a candidate or after an error also runs. Its result is dropped and not counted
@@ -1012,7 +1113,15 @@ fn fit_validation_model<M: TrainableModel + ?Sized>(
     }
 }
 
-/// Compute original-unit weighted MSE over samples and outputs. Reject nonfinite residual arithmetic.
+/// Return the weighted mean squared error `sum_ij (a_i / sum a)(b_j / sum b)(truth_ij - prediction_ij)^2`.
+///
+/// `a` holds the row weights and `b` the output weights; `None` gives equal weights.
+///
+/// # Errors
+///
+/// - `InvalidInput` for arrays of different or empty shape, a nonfinite entry, or weights that are not finite,
+///   nonnegative, and of positive total.
+/// - `Numerical` when the sum overflows.
 pub fn weighted_mse(
     truth: ArrayView2<'_, f64>,
     prediction: ArrayView2<'_, f64>,

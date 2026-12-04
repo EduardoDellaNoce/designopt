@@ -27,13 +27,7 @@ fn optional_count(value: &Value) -> Option<usize> {
     Some(value.as_u64().expect("nonnegative integer") as usize)
 }
 
-/// The budgeted enumeration returns the DesignOptPy schemes, completion, stop reason, and state count.
-///
-/// Every case of `G054-budgeted-enumeration.json` (`n = 0..4`, both orders, budgets none, 0, 1, 2, 3, 5,
-/// 8, and 12) gives the same values (exact). A complete run also equals `all_assignment_schemes`.
-/// Regression: a budget that counts results instead of entered states, a prefix that leaves the
-/// group-count order, a budget that stops one state early or late, or an abbreviation of an order name.
-/// Order names follow the choice-name rule, so `By_Groups` names `by-groups`.
+/// The budgeted enumeration returns the DesignOptPy schemes, completion, stop reason, and entered-state count.
 #[test]
 fn budgeted_enumeration_matches_reference_vectors() {
     let file = reference_vectors("G054-budgeted-enumeration.json");
@@ -74,6 +68,7 @@ fn budgeted_enumeration_matches_reference_vectors() {
         }
     }
     assert_eq!(AssignmentOrder::from_name("rgs"), None);
+    // Order names follow the choice-name rule, so `By_Groups` names `by-groups`.
     assert_eq!(
         AssignmentOrder::from_name("By_Groups"),
         Some(AssignmentOrder::ByGroups)

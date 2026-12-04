@@ -6,8 +6,7 @@
 
 use designopt_plotting::{SvgPlot, svg_grid};
 
-/// Return a one-panel figure grid of a 640 x 579 document with the given drawing. A figure grid keeps the drawn
-/// coordinates of its panels near the canvas, as every figure of this crate does.
+/// Return a one-panel figure grid of a 640 x 579 document with the given drawing.
 fn grid_of(drawing: &str) -> SvgPlot {
     let panel = SvgPlot {
         svg: format!(
@@ -34,18 +33,10 @@ fn path_numbers(svg: &str) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// Lines between distant, exactly known endpoints stay on their exact line and reach the band edges.
-///
-/// Fixture: lines y = k x for k = 3, 0.5, -1.75, and 64, from (-t1, -k t1) to (t2, k t2) and back, with the
-/// distances (t1, t2) taken from powers of two between 2^60 and 2^93, equal and unequal, and, for k = 3, the pair
-/// (1e20, 1e22). Every endpoint is an exact float on its line. The figure is 640 x 579 pixels, so the band of the
-/// clipped geometry is [-640, 1280] x [-640, 1219].
-/// Expected: every written point lies within 0.01 px of y = k x, and the first and last points lie within 0.01 px
-/// of the two points where the exact line leaves the band.
-/// Regression: the crossing with a band edge was computed in 64-bit floats, whose rounding near 1e20 (16384 px)
-/// moved the line; `M-1e20,-3e20L1e22,3e22` lost every point.
+/// Lines between distant exact endpoints stay on their exact line and reach the band edges.
 #[test]
 fn distant_lines_through_the_canvas_stay_on_their_exact_line() {
+    // Every endpoint is an exact float on its line, so the written points must lie on it.
     let powers = [(60, 93), (93, 60), (66, 81), (75, 75), (89, 62), (93, 93)];
     for k in [3.0_f64, 0.5, -1.75, 64.0] {
         let mut distances: Vec<(f64, f64)> = powers
@@ -99,15 +90,7 @@ fn distant_lines_through_the_canvas_stay_on_their_exact_line() {
     }
 }
 
-/// Coordinates up to `f64::MAX` write only finite numbers near the canvas, with and without a dash pattern.
-///
-/// Fixture: a 640 x 579 figure grid with lines, a polyline through a far point, a filled and stroked ring, and a
-/// rectangle, whose coordinates reach `f64::MAX`, among them the horizontal line from -1.3482698511467367e308 to
-/// 1.3482698511467367e308 at y = 100, each drawn solid and dashed (`stroke-dasharray="5.92 2.56"`).
-/// Expected: the figure holds no `NaN` or `inf` text, and every number of its path data is finite with a magnitude
-/// of at most 1920 (three figure sides, the outer band).
-/// Regression: the dash correction normalized a direction whose difference overflowed, so the dashed horizontal
-/// line was written as `MNaN,-640L-640,100L1280,100`.
+/// Coordinates up to `f64::MAX` write only finite numbers near the canvas, solid and dashed.
 #[test]
 fn huge_coordinates_write_only_finite_numbers() {
     let max = f64::MAX;
@@ -149,6 +132,7 @@ fn huge_coordinates_write_only_finite_numbers() {
     assert!(paths.len() >= 2 * shapes.len() - 2, "{}", figure.svg);
     for value in paths.iter().flatten() {
         assert!(
+            // 1920 pixels is three figure sides, the outer clipping band.
             value.is_finite() && value.abs() <= 1920.0,
             "{value} in {}",
             figure.svg

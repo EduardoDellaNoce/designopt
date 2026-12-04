@@ -38,12 +38,7 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
     """Keep run evidence, unavailable values, and frame counts explicit across the new figures."""
 
     def test_result_dashboard_reports_its_panels_and_missing_values(self) -> None:
-        """Protect `point_optimization_results_svg` and its `style`, `landscape`, and `gradient` inputs.
-
-        The drawn panels come back with their kinds and zero-based columns, a NaN objective value is
-        skipped and counted, `+inf` landscape values are accepted as unavailable, and an empty names
-        sequence or an old line name raises ValueError instead of selecting a default.
-        """
+        """`point_optimization_results_svg` reports its panels, counts missing values, and rejects invalid names."""
         grid = objective_landscape(PATH[0], 0, 1, (-2.0, 2.0), (-2.0, 2.0), LOWER, UPPER, sphere, resolution=6)
         values = grid.values
         values[0, 0] = np.inf
@@ -66,12 +61,7 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
                 style={"line_type": "step"})  # type: ignore[typeddict-item]
 
     def test_archive_scalarized_and_summary_views_count_invalid_rows(self) -> None:
-        """Protect `pareto_archive_svg`, `scalarized_objectives_svg`, and `design_variable_summaries_svg`.
-
-        An invalid population row is skipped and counted, `+inf` base objectives are accepted as
-        gaps, None names select the defaults while an empty sequence raises the native name-count
-        message, and the summaries return one figure per design variable.
-        """
+        """The archive counts invalid rows; the scalarized and summary views produce parsable SVG documents."""
         archive = pareto_archive_svg(PATH, np.array([[1.0, 4.0], [2.0, 2.0], [4.0, 1.0]]), LOWER, UPPER,
             final_population_objectives=np.array([[3.0, 3.0], [np.nan, 1.0]]))
         assert_svg(self, archive)
@@ -88,12 +78,7 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
             assert_svg(self, plot)
 
     def test_progress_views_draw_frames_and_reject_frames_outside_the_record(self) -> None:
-        """Protect the five progress views, their record mappings, and their helpers.
-
-        Each view draws the static view and one frame; a frame outside the record raises ValueError.
-        A NaN gradient entry omits and counts its arrow, a trial without an objective is counted,
-        and the pair and limit helpers return the native selections.
-        """
+        """The five progress views draw frames and reject a frame outside the record."""
         grid = objective_landscape(PATH[0], 0, 1, (-2.0, 2.0), (-2.0, 2.0), LOWER, UPPER, sphere, resolution=8)
         contour = grid.contours(grid.quantile_levels(4) or [1.0, 2.0])
         objective = sphere(PATH)
@@ -130,11 +115,7 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
         self.assertEqual(design_limits(-1.0, 1.0, [0.0, 0.5], False), (0.0, 0.5))
 
     def test_landscape_batches_cap_and_callback_errors(self) -> None:
-        """Protect `objective_landscape`, `LandscapeGrid`, and `check_landscape_budget`.
-
-        Batches do not change the values, the cap rejects a grid before the first call, `+inf` is
-        an unavailable value, and the first callback exception is raised unchanged.
-        """
+        """Landscape batches keep the values, the cap rejects a grid before any call, and callback errors propagate."""
         calls: list[int] = []
 
         def counted(designs: FloatArray) -> FloatArray:
@@ -171,11 +152,7 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
             LandscapeGrid(0, 1, whole.x, whole.y, np.full((5, 5), -np.inf))
 
     def test_frame_writers_publish_every_frame_once(self) -> None:
-        """Protect `write_frame_sequence` and `write_gif`.
-
-        The sequence folder holds one SVG per written frame and the manifest, the counts sum the
-        frame counts, a frame selection writes a subset, and the GIF file holds every frame.
-        """
+        """`write_frame_sequence` and `write_gif` write every selected frame once."""
         plots = [history_frame(k) for k in range(3)]
         with tempfile.TemporaryDirectory() as folder:
             sequence = write_frame_sequence(folder, "history", plots, selected_frames=[0, 2], slider_label="record")

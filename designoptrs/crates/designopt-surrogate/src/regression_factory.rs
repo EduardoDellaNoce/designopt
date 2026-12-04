@@ -1,7 +1,4 @@
-//! Per-output regression factory search with explicit automatic and one-fit policies.
-//!
-//! Automatic search draws 50 settings, evaluates five held-out folds, then refits the first lowest-MSE setting.
-//! Direct native estimator constructors remain available. Candidate errors abort rather than becoming successful fits.
+//! Regression model selection by cross-validation, per output: [`RegressionFactorySurrogate`].
 
 use crate::protocol::{appended_raw_rows, unfitted, validate_query};
 use crate::random_feature_kernel::{
@@ -20,44 +17,80 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::time::Instant;
 
-/// A direct native learner and its explicit base settings. Automatic search changes only the documented tunable fields.
+/// A model type of [`RegressionFactorySurrogate`] with its complete options.
+///
+/// The automatic search changes only the fields that [`RegressionFactorySearch::Automatic`] lists.
 #[derive(Debug, Clone)]
 pub enum RegressionFactoryFamily {
+    /// A regression tree ([`RegressionTreeSurrogate`]).
     Tree(RegressionTreeOptions),
+    /// An ensemble of regression trees ([`EnsembleTreeSurrogate`]).
     Ensemble(EnsembleTreeOptions),
+    /// Random Fourier feature regression ([`RandomFeatureKernelSurrogate`]).
     Kernel(RandomFeatureKernelOptions),
+    /// A neural network ([`NeuralNetworkSurrogate`]).
     Network(NeuralNetworkOptions),
-    /// Standardized epsilon-insensitive support-vector regression, the `svm` family of Python.
+    /// Epsilon-insensitive support vector regression ([`SupportVectorSurrogate`]).
     Svm(SupportVectorRegressionOptions),
 }
 
 impl Default for RegressionFactoryFamily {
+    /// Return a regression tree with its default options.
     fn default() -> Self {
         Self::Tree(RegressionTreeOptions::default())
     }
 }
 
-/// Factory policy. OneFit retains all explicit estimator settings without cross-validation.
+/// How [`RegressionFactorySurrogate`] chooses the settings of each output.
 #[derive(Debug, Clone, Default)]
 pub enum RegressionFactorySearch {
+    /// Draw `trials` random settings of the tunable fields of `family`, and keep the candidate with the lowest
+    /// cross-validated error.
+    ///
+    /// The draws are log-uniform unless stated, with `n` accepted rows and `r` the response interquartile range
+    /// divided by 1.349 (`1 / 1.349` at zero range):
+    /// - `Tree`: minimum leaf size, an integer in `[1, max(2, n / 2)]`.
+    /// - `Ensemble`: tree count, an integer in `[10, 500]`, and the minimum leaf size of `Tree`.
+    /// - `Kernel`: kernel scale in `[1e-3, 1e3]`, regularization in `[1e-3 / n, 1e3 / n]`, and epsilon in
+    ///   `[1e-3 r, 1e2 r]`.
+    /// - `Svm`: box constraint `C` in `[1e-3, 1e3]`, gamma in `[1e-6, 1e6]`, and epsilon in `[1e-3 r, 1e2 r]`.
+    /// - `Network`: one to three hidden layers (uniform) of integer widths in `[1, 300]`, L2 penalty in
+    ///   `[1e-5 / n, 1e5 / n]`, and a uniform choice of the four activations.
+    ///
+    /// The other fields keep the values of `family`.
     #[default]
     Automatic,
+    /// Fit `family` as given, once per output, without cross-validation.
+    ///
+    /// Tradeoff: one fit per output instead of `trials * folds + 1`, but no setting is tested, so the model can be
+    /// worse than a searched one.
     OneFit,
-    /// Ordered complete native configurations. They may contain different supported families.
+    /// Compare these complete candidates, in order, by cross-validated error. They can mix model types.
+    /// `family` and `trials` are not read. The list must not be empty.
     Candidates(Vec<RegressionFactoryFamily>),
 }
 
-/// Automatic factory controls. The default performs 50 randomized trials and five contiguous validation folds per output.
+/// Options of [`RegressionFactorySurrogate`].
 #[derive(Debug, Clone)]
 pub struct RegressionFactoryOptions {
+    /// Model type and base options: the model of [`RegressionFactorySearch::OneFit`], and the base of the
+    /// automatic draws. Default: [`RegressionFactoryFamily::Tree`] with default options.
     pub family: RegressionFactoryFamily,
+    /// Selection policy. Default: [`RegressionFactorySearch::Automatic`].
     pub search: RegressionFactorySearch,
+    /// Number of automatic candidates per output, at least 1. Default: `50`.
+    /// Each candidate costs `folds` fits, so the search cost is proportional to `trials`.
     pub trials: usize,
+    /// Number of cross-validation folds, between 2 and the accepted row count. Default: `5`.
+    /// The folds are contiguous blocks of rows with sizes that differ by at most one.
     pub folds: usize,
+    /// Seed of the automatic draws. Each output draws its candidates from a new stream with this seed.
+    /// Default: `0`.
     pub seed: u64,
-    /// Retain every trial's settings and original-unit validation MSE. Counts and selected settings always remain available.
+    /// Keep the settings and the validation error of every candidate in
+    /// [`RegressionFactoryOutputDiagnostics::trials`]. Default: `false`.
     pub retain_history: bool,
-    /// Positive interval of the hyperparameter search in a sequence of fits. Default: 1, a search in every fit.
+    /// Positive interval of the hyperparameter search in a sequence of fits. Default: `1`, a search in every fit.
     ///
     /// A fit continues a sequence when it is an append update (`SurrogateModel::update` or `update_weighted`),
     /// or a replacement fit that a learning loop prepared with `SurrogateModel::carry_selection_from`.
@@ -69,7 +102,7 @@ pub struct RegressionFactoryOptions {
     /// test other settings on the new data. The kept setting can lag behind the data, so the model can be worse.
     /// Such a fit reports `reused_selection = true`, no validation fits, and no selected validation error.
     pub search_interval: usize,
-    /// Threads for the validation fits of the candidates of each output. Default: one, the serial search.
+    /// Threads for the validation fits of the candidates of each output. Default: one worker, the serial search.
     ///
     /// With more workers, several candidates fit their validation folds at the same time. The losses, the selection,
     /// every count, and the first error do not depend on the worker count: the candidates are drawn before the
@@ -80,6 +113,7 @@ pub struct RegressionFactoryOptions {
 }
 
 impl Default for RegressionFactoryOptions {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             family: RegressionFactoryFamily::default(),
@@ -94,66 +128,100 @@ impl Default for RegressionFactoryOptions {
     }
 }
 
-/// Tunable settings from one complete native candidate. Other configured estimator controls remain unchanged.
+/// The searched settings of one candidate. The other options are those of the candidate.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RegressionFactoryParameters {
+    /// Settings of a regression tree.
     Tree {
+        /// Minimum number of rows in a leaf.
         minimum_samples_leaf: usize,
     },
+    /// Settings of a tree ensemble.
     Ensemble {
+        /// Number of trees.
         trees: usize,
+        /// Minimum number of rows in a leaf of each tree.
         minimum_samples_leaf: usize,
     },
+    /// Settings of random Fourier feature regression ([`RandomFeatureKernelOptions`]).
     Kernel {
+        /// Kernel length scale.
         kernel_scale: f64,
+        /// Regularization; `None` uses the default of the options.
         regularization: Option<f64>,
+        /// Band half width; `None` uses the default of the options.
         epsilon: Option<f64>,
     },
+    /// Settings of a neural network ([`NeuralNetworkOptions`]).
     Network {
+        /// Width of each hidden layer.
         hidden_layer_sizes: Vec<usize>,
+        /// L2 penalty coefficient.
         l2_regularization: f64,
+        /// Hidden activation: `"relu"`, `"tanh"`, `"logistic"`, or `"identity"`.
         activation: String,
     },
+    /// Settings of support vector regression ([`SupportVectorRegressionOptions`]).
     Svm {
+        /// Box constraint `C`.
         c: f64,
-        /// None keeps the scale-dependent default of the base options.
+        /// Kernel gamma; `None` uses the scale-dependent default of the options.
         gamma: Option<f64>,
+        /// Band half width.
         epsilon: f64,
     },
 }
 
-/// Arithmetic mean of held-out original-unit fold MSE values for one candidate. Smaller is better; the first exact tie wins.
+/// Cross-validated error of one candidate.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegressionFactoryTrial {
+    /// Searched settings of the candidate.
     pub parameters: RegressionFactoryParameters,
+    /// Mean over the folds of the held-out mean squared error, in squared response units. Every fold has equal
+    /// weight, also when the fold sizes differ, and the observation weights do not enter it.
     pub mean_squared_error: f64,
 }
 
-/// Independent selected model, work counts, and optional complete trial records for one output.
+/// Selection and work of one output of a [`RegressionFactorySurrogate`] fit.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegressionFactoryOutputDiagnostics {
+    /// Index of the selected candidate in the candidate order. A tie keeps the first lowest error. `0` for
+    /// [`RegressionFactorySearch::OneFit`].
     pub selected_index: usize,
+    /// Searched settings of the selected candidate.
     pub selected_parameters: RegressionFactoryParameters,
-    /// None for an explicit one-fit policy, because no validation occurred.
+    /// Cross-validated error of the selected candidate ([`RegressionFactoryTrial::mean_squared_error`]). `None`
+    /// when no validation ran: for `OneFit` and for a reused selection.
     pub selected_mean_squared_error: Option<f64>,
+    /// Candidates compared. `0` when no validation ran.
     pub candidate_count: usize,
+    /// Fits on validation folds: `candidate_count * folds`.
     pub validation_fits: usize,
+    /// Fits on all accepted rows: always 1.
     pub final_fits: usize,
+    /// Held-out rows predicted over all candidates: `candidate_count` times the accepted row count.
     pub validation_prediction_rows: usize,
+    /// One record per candidate, in candidate order. `None` unless
+    /// [`RegressionFactoryOptions::retain_history`] is set; empty for a reused selection.
     pub trials: Option<Vec<RegressionFactoryTrial>>,
     /// True when the fit kept the setting of an earlier search (`RegressionFactoryOptions::search_interval`).
     /// Then `selected_index` and `selected_parameters` describe that earlier selection, and no validation ran.
     pub reused_selection: bool,
 }
 
-/// Complete factory fit counts and elapsed time. Each output receives its own final fitted scalar model.
+/// Diagnostics of a [`RegressionFactorySurrogate`] fit.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegressionFactoryDiagnostics {
+    /// Rows with finite values.
     pub accepted_rows: usize,
+    /// Rows dropped because they held a nonfinite value.
     pub discarded_rows: usize,
+    /// Model fits over all outputs, validation and final fits included.
     pub model_fits: usize,
+    /// One record per output.
     pub outputs: Vec<RegressionFactoryOutputDiagnostics>,
+    /// Wall-clock time of the fit, in seconds.
     pub elapsed_seconds: f64,
 }
 
@@ -189,15 +257,21 @@ impl FittedRegression {
     }
 }
 
-/// Native high-level regression factory with automatic per-output model selection.
-/// Search minimizes the unweighted arithmetic mean of fold MSE values in original response units. Supplied observation weights affect estimator fitting.
-/// Native estimator algorithms and seeded draws do not reproduce sklearn trajectories. The selection policy and ranges are explicit.
-/// Automatic search costs `outputs*(trials*folds+1)` fits; OneFit costs one fit per output and can select different-quality models.
+/// Regression surrogate that selects, for each output, the candidate setting with the lowest cross-validated error.
+///
+/// Each output is fitted alone, by one model of one [`RegressionFactoryFamily`]. The search fits every candidate
+/// on each training fold, predicts the held-out fold, and keeps the candidate with the lowest mean of the fold
+/// mean squared errors, in original response units. It then fits that candidate on all accepted rows.
+/// Cross-validation estimates the error on unseen designs, so the selection prefers settings that generalize, not
+/// settings that only follow the training data. The observation weights enter every fit but not the validation
+/// error. The search costs `outputs * (candidates * folds + 1)` fits. The model predicts a mean only.
 #[derive(Debug, Clone, Default)]
 pub struct RegressionFactorySurrogate {
+    /// Options of the next fit.
     pub options: RegressionFactoryOptions,
     data: Option<TrainingData>,
     fitted: Vec<FittedRegression>,
+    /// Diagnostics of the last successful fit. `None` before the first fit.
     pub diagnostics: Option<RegressionFactoryDiagnostics>,
     /// Selected setting of each output in the last successful fit, for `RegressionFactoryOptions::search_interval`.
     selected: Vec<SelectedSetting>,
@@ -222,7 +296,7 @@ struct CarriedSelection {
 }
 
 impl RegressionFactorySurrogate {
-    /// Construct an unfitted factory. The default search policy is automatic, even when a base learner has explicit settings.
+    /// Create an unfitted model. The fit validates the options.
     pub fn new(options: RegressionFactoryOptions) -> Self {
         Self {
             options,
@@ -240,7 +314,12 @@ impl RegressionFactorySurrogate {
 }
 
 impl PredictionModel for RegressionFactorySurrogate {
-    /// Predict finite aligned rows with independently selected scalar models. Uncertainty remains unavailable.
+    /// Predict the mean at finite query rows with the model of each output. The standard deviation is `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit or for an invalid query. The prediction errors of the
+    /// selected models.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let data = self.data.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, data.samples.ncols())?;
@@ -259,7 +338,7 @@ impl PredictionModel for RegressionFactorySurrogate {
         Prediction::new(mean, None, None)
     }
 
-    /// Predict only requested output models, preserving duplicates and empty selections without unrelated model calls.
+    /// Predict only the models of the requested outputs, in the order of `outputs`.
     fn predict_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -284,14 +363,22 @@ impl PredictionModel for RegressionFactorySurrogate {
 }
 
 impl TrainableModel for RegressionFactorySurrogate {
-    /// Select and refit independent scalar models with equal training weights.
+    /// Fit without weights. See [`TrainableModel::fit_weighted`].
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Fit each candidate on its training folds only. Any candidate error preserves the prior complete factory fit.
-    /// Five-fold automatic validation uses contiguous balanced folds, as an unshuffled regression KFold does.
-    /// A selection carried by `carry_selection_from` applies to this fit attempt only; see `search_interval`.
+    /// Select and fit the model of each output, with optional relative observation weights.
+    ///
+    /// Rows with a nonfinite value are dropped. A selection carried by `carry_selection_from` applies to this fit
+    /// only; see [`RegressionFactoryOptions::search_interval`]. A failed fit leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for invalid data or weights, `search_interval = 0`, `folds` outside
+    /// `[2, accepted rows]` for a searching policy, `trials = 0` for the automatic policy, an empty candidate list,
+    /// or work counts beyond the addressable range. [`DesignOptError::Numerical`] if a held-out prediction or a
+    /// validation error is not finite. Any fit or prediction error of a candidate stops the fit and is returned.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -521,9 +608,8 @@ impl SurrogateModel for RegressionFactorySurrogate {
         self.data.as_ref()
     }
 
-    /// Append observations and refit `[retained rows; new rows as passed]` without weights, as the default update does.
-    /// The fit drops the nonfinite new rows, and the row record uses the coordinates of that combined matrix.
-    /// The fit continues the sequence of this model, so `search_interval` decides whether it searches.
+    /// Append observations and refit as [`SurrogateModel::update`] describes. The fit continues the sequence of
+    /// this model, so `search_interval` decides whether it searches.
     fn update(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -534,8 +620,8 @@ impl SurrogateModel for RegressionFactorySurrogate {
         self.fit_in_sequence(x.view(), y.view(), None, carried)
     }
 
-    /// Append raw observations and refit with weights for every combined row, as the default weighted update does.
-    /// The fit continues the sequence of this model, so `search_interval` decides whether it searches.
+    /// Append observations and refit with weights as [`SurrogateModel::update_weighted`] describes. The fit
+    /// continues the sequence of this model, so `search_interval` decides whether it searches.
     fn update_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -554,7 +640,7 @@ impl SurrogateModel for RegressionFactorySurrogate {
     }
 }
 
-/// Construct one unfitted complete native candidate without retaining another candidate's fitted state.
+/// Create an unfitted model of one candidate.
 fn construct(family: &RegressionFactoryFamily) -> FittedRegression {
     match family {
         RegressionFactoryFamily::Tree(o) => {
@@ -575,7 +661,8 @@ fn construct(family: &RegressionFactoryFamily) -> FittedRegression {
     }
 }
 
-/// Draw the target automatic parameter ranges from retained data. Leave unrelated base settings unchanged.
+/// Draw one automatic candidate from the ranges of [`RegressionFactorySearch::Automatic`]. The other base
+/// settings stay unchanged.
 fn automatic_candidate(
     base: &RegressionFactoryFamily,
     rows: usize,
@@ -609,7 +696,7 @@ fn automatic_candidate(
         }
         RegressionFactoryFamily::Svm(base) => {
             // The search draws the box constraint `c` and a kernel scale `s` log-uniformly on [1e-3, 1e3].
-            // The gamma range [1e-6, 1e6] equals 1 / s^2 over that interval, as in the DesignOptPy `svm` family.
+            // The gamma range [1e-6, 1e6] equals 1 / s^2 over that interval.
             let response_scale = response_scale(response)?;
             let mut o = base.clone();
             o.c = log_uniform(rng, 1e-3, 1e3);
@@ -624,7 +711,7 @@ fn automatic_candidate(
                 .map(|_| integer_log_uniform(rng, 1, 300))
                 .collect();
             // The search draws Lambda log-uniformly on [1e-5, 1e5] / n, with n the row count,
-            // for the penalty Lambda/2 * ||W||^2 of the native objective.
+            // for the penalty Lambda/2 * ||W||^2 of the network objective.
             o.l2_regularization = log_uniform(rng, 1e-5 / rows as f64, 1e5 / rows as f64);
             o.activation = match rng.random_range(0..4) {
                 0 => NeuralActivation::Relu,
@@ -669,8 +756,8 @@ fn integer_log_uniform(rng: &mut ChaCha8Rng, lower: usize, upper: usize) -> usiz
 /// original response units, or the first error in fold order: a fit or prediction error, a malformed or nonfinite
 /// held-out prediction, or a nonfinite loss.
 ///
-/// SearchCV gives every fold equal weight, including unequal fold sizes. The function builds fresh models and reads
-/// only its inputs, so candidates can run at the same time.
+/// Every fold has equal weight, also with unequal fold sizes. The function builds new models and reads only its
+/// inputs, so candidates can run at the same time.
 fn validation_loss(
     candidate: &RegressionFactoryFamily,
     folds: &[Vec<usize>],

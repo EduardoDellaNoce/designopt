@@ -91,7 +91,7 @@ impl NativeModelState {
         }
     }
 
-    /// Borrow the same native model protocol used by the Python binding.
+    /// Borrow the native model protocol of the retained model.
     pub(crate) fn model(&self) -> &dyn SurrogateModel {
         match self {
             Self::Native { family, .. } => family.model(),
@@ -109,7 +109,7 @@ impl NativeModelState {
 }
 
 /// Copy an exact Surrogate or CallbackSurrogate template under its checked owner-thread lock.
-/// SelectedSurrogate is deliberately excluded, as in the owning Python ModelTemplate conversion.
+/// A `SelectedSurrogate` is not a template and fails.
 pub(crate) fn model_template(
     object: &ObjectRef,
     context: &CallContext,
@@ -471,7 +471,7 @@ fn new(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     )))
 }
 
-/// Register only the explicit callback constructor and implemented model members.
+/// Register the explicit callback constructor and the model members.
 pub(super) fn register(registry: &mut Registry) {
     registry.register_class(const { Class {
         name: "CallbackSurrogate", doc: "Transactional explicit host fit/predict factory. Predict returns Prediction; retained checkpoints require snapshot.",

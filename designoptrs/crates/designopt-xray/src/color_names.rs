@@ -1,15 +1,4 @@
-//! The named colors of Matplotlib 3.11.1 and its default property cycle, for the workbook color reader.
-//!
-//! Behavior: `COLOR_NAMES` holds every entry of the Matplotlib color table (`matplotlib.colors._colors_full_map`):
-//! the CSS4 color keywords and the base one-letter codes, the Tableau 10 colors (`tab:` names), and the xkcd
-//! color survey names (`xkcd:` names), with the `gray` and `grey` spellings of each. The entries are sorted by
-//! the bytes of their names, so `colors::color_from_text` finds a name with a binary search. `DEFAULT_CYCLE`
-//! holds the ten colors of the default `axes.prop_cycle`, which `C0` to `C9` select.
-//!
-//! Theory: each value is `matplotlib.colors.to_rgb(name)`, written with the shortest decimal text that reads
-//! back to the same `f64` (Python `repr`). The reader therefore gives the exact channel values of DesignOptPy.
-//! The xkcd names come from the xkcd color survey (CC0). See `data/matplotlib-LICENSE.txt`.
-//! The source repository describes this table in `third-party-notices/matplotlib.md`.
+//! The Matplotlib 3.11.1 color table and default property cycle, for the workbook color reader.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,9 +6,16 @@
 // Generated with Python 3.13.5 and Matplotlib 3.11.1, in a fresh process with the Agg backend after
 // `matplotlib.rcdefaults()`: every name of `_colors_full_map` in byte order of its name, with
 // `to_rgb(name)`, and the colors of `rcParamsDefault["axes.prop_cycle"]`. Do not edit the entries by hand.
+// Each value is the shortest decimal text that reads back to the same `f64` (Python `repr`), so the
+// channels are exact. The xkcd names come from the xkcd color survey (CC0). See `data/matplotlib-LICENSE.txt`
+// and `third-party-notices/matplotlib.md` in the source repository.
 
 /// Every Matplotlib color name and its red, green, and blue channels in `[0, 1]`, sorted by name bytes.
-/// One entry per line keeps the generated table readable, so the formatter skips it.
+///
+/// The names are the CSS4 keywords, the base one-letter codes, the Tableau 10 colors (`tab:` names), and the
+/// xkcd survey names (`xkcd:` names), with the `gray` and `grey` spellings of each. The byte order allows a
+/// binary search.
+// One entry per line keeps the generated table readable, so the formatter skips it.
 #[rustfmt::skip]
 pub(crate) static COLOR_NAMES: [(&str, [f64; 3]); 1163] = [
     ("aliceblue", [0.9411764705882353, 0.9725490196078431, 1.0]),

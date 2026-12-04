@@ -1,20 +1,4 @@
-//! Select the training designs that lie near a requirement limit for a boundary-band refit.
-//!
-//! Behavior: [`select_boundary_band`] receives the requirement deficits of evaluated training designs.
-//! A deficit is the signed, normalized requirement margin of `designopt_core::measure_to_deficit`; a deficit
-//! at or below zero satisfies the requirement. The function selects every design whose absolute deficit is
-//! at most a band. When fewer than a minimum number of designs lie in the band, it widens the selection to
-//! the designs nearest to a limit. It returns the selection as a [`BoundaryBandSelection`] record, so a
-//! caller can inspect which designs a refit uses and why. DesignOptPy has the same function and record.
-//!
-//! Theory: a surrogate fitted by least squares gives every training design the same weight, also the designs
-//! far from every limit. A predicted label depends only on the predicted boundaries, where the prediction
-//! crosses a limit. A model that cannot follow the response everywhere can still place its predicted
-//! boundaries correctly, but a fit to all designs trades boundary accuracy for small residuals far from the
-//! limits. A refit on the designs near a limit is a weighted least-squares fit with weight one inside the band
-//! and zero outside it. This is called a *local fit*: it spends the shape of the model on the region that
-//! decides the labels. The minimum count keeps the refit well determined: with too few designs a
-//! least-squares fit can pass through every design, and its shape between them is arbitrary.
+//! Boundary-band selection of training designs: [`select_boundary_band`].
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,16 +9,20 @@ use ndarray::{Array1, ArrayView2};
 /// Band and minimum size of a boundary-band selection.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct BoundaryBandOptions {
-    /// Largest absolute deficit of a design inside the band (inclusive). Finite and positive. Default 0.1.
+    /// Largest absolute deficit of a design inside the band (inclusive), finite and positive. Default: `0.1`.
+    ///
+    /// A wide band admits designs far from the limits again.
     pub band: f64,
-    /// Smallest number of selected designs. Below it, the selection widens to the designs nearest to a limit.
-    /// Positive. Default 20.
+    /// Smallest number of selected designs, at least 1. Below it, the selection widens to the designs nearest
+    /// to a limit. Default: `20`.
+    ///
+    /// Choose at least the number of model coefficients. A quadratic in three variables has 10 coefficients,
+    /// so 20 designs give twice as many observations as coefficients.
     pub minimum_count: usize,
 }
 
 impl Default for BoundaryBandOptions {
-    /// Band 0.1 and at least 20 designs, as the hollow-sphere lesson uses: a quadratic in three variables has
-    /// 10 coefficients, so 20 designs give twice as many observations as coefficients.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             band: 0.1,
@@ -44,12 +32,11 @@ impl Default for BoundaryBandOptions {
 }
 
 impl BoundaryBandOptions {
-    /// Check the band and the minimum count before any work.
+    /// Check the band and the minimum count.
     ///
-    /// Output: `Ok(())` for a finite positive band and a positive minimum count.
-    /// Errors (`InvalidInput`, the DesignOptPy texts): `"band must be positive and finite"`, and
-    /// `"minimum_count must be a positive integer; received 0"`. A `usize` cannot be fractional, so the
-    /// DesignOptPy type error of a fractional count has no counterpart here.
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `band` is not finite and positive, or if `minimum_count = 0`.
     pub fn validate(&self) -> Result<()> {
         if !self.band.is_finite() || self.band <= 0.0 {
             return Err(DesignOptError::InvalidInput(
@@ -66,10 +53,9 @@ impl BoundaryBandOptions {
     }
 }
 
-/// Record which training designs a boundary-band refit selects, and why.
+/// Record of which training designs a boundary-band refit uses, and why.
 ///
-/// [`select_boundary_band`] returns this record. Arrays have one entry per training design, in the row order
-/// of the deficits. DesignOptPy `BoundaryBandSelection` has the same fields.
+/// Arrays have one entry per training design, in the row order of the deficits.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct BoundaryBandSelection {
     /// Requested band: the largest absolute deficit of a design inside the band.
@@ -84,53 +70,44 @@ pub struct BoundaryBandSelection {
     /// Number of true entries of `is_selected`, in `[0, n]`.
     pub design_count: usize,
     /// Largest absolute deficit among the selected designs. `None` when no design is selected, which happens
-    /// only for zero designs. It exceeds `band` only when the selection is widened (a necessary condition, not a
-    /// sufficient one): with fewer designs than `minimum_count`, every design is selected, and the value exceeds
-    /// `band` only when a design lies outside the band.
+    /// only for zero designs. It can exceed `band` only when the selection is widened.
     pub largest_deficit: Option<f64>,
     /// True when fewer than `minimum_count` designs lie in the band, so the selection holds the
     /// `min(minimum_count, n)` designs nearest to a limit instead.
     pub is_widened: bool,
 }
 
-/// Select the designs whose absolute deficit lies in a band, widened to a minimum count.
+/// Select the training designs near a requirement limit for a boundary-band refit (a local fit).
 ///
-/// Inputs: `deficits`, the finite deficits of the evaluated training designs, one row per design and
-/// `m >= 1` requirement columns (pass the deficits of the finite training rows of the model, for example from
-/// `designopt_core::measure_to_deficit`); `options`, the band and the minimum count.
+/// A surrogate fitted by least squares gives every training design the same weight, also the designs far from
+/// every limit. A predicted label depends only on the predicted boundaries, where the prediction crosses a limit.
+/// A model that cannot follow the response everywhere can still place its boundaries correctly, but a fit to all
+/// designs trades boundary accuracy for small residuals far from the limits. A least-squares refit on the selected
+/// designs is a weighted least-squares fit with weight one on the selected designs and zero on the others, a
+/// *local fit*. It spends
+/// the shape of the model on the region that decides the labels. The minimum count keeps the refit well
+/// determined: with too few designs, a least-squares fit can pass through every design, and its shape between
+/// them is arbitrary.
 ///
-/// Output: the [`BoundaryBandSelection`]. The function computes the absolute deficit of each row,
-/// `|max_j d_ij|`: the absolute value of the largest deficit of the row. It selects every row with an absolute
-/// deficit at most `band` (an inclusive band). When fewer than `minimum_count` rows lie in the band, it widens
-/// the selection: it sorts the absolute deficits in ascending order with a stable sort, so equal values keep
-/// their row order, and selects the first `min(minimum_count, n)` rows of that order. The band rows are among
-/// these rows, because every band value is at most every other value. With fewer rows than `minimum_count`,
-/// every row is selected. `largest_deficit` is `None` without a selected row.
+/// `deficits` holds one row per evaluated training design and `m >= 1` requirement columns, for example from
+/// `designopt_core::measure_to_deficit`. A deficit is a signed, normalized requirement margin: for
+/// `L <= y <= U` with normalization factor `s`, it is `max((L - y) / s, (y - U) / s)`. A design is good exactly
+/// when its largest deficit is at most zero. The absolute deficit of a row, `|max_j d_ij|`, is therefore the
+/// normalized distance of the design from the label change in its worst-case requirement. Any finite magnitude is
+/// valid, and every step is exact.
 ///
-/// Absolute deficit: for the requirement `L <= y <= U` with the normalization factor `s`, the deficit is
-/// `max((L - y) / s, (y - U) / s)`, so its absolute value is `min(|y - L|, |y - U|) / s` inside the limits:
-/// the distance from the nearest limit, divided by the normalization factor. Outside the limits it is the
-/// normalized violation.
+/// The function selects every row with an absolute deficit at most `band`. When fewer than `minimum_count` rows
+/// lie in the band, it selects the `min(minimum_count, n)` rows with the smallest absolute deficits instead
+/// (a stable sort, so a tie keeps the row order); the band rows are among them. A `(0, m)` matrix is valid and
+/// gives an empty selection with `is_widened = true`.
 ///
-/// Several requirements: a design is good exactly when its largest deficit is at most zero. The absolute value
-/// of the largest deficit is therefore the normalized distance of the design from its predicted label change in
-/// the worst-case requirement. This rule gives `|d_i|` for one column.
+/// # Errors
 ///
-/// Zero rows: a `(0, m)` matrix with `m >= 1` is valid. The result has an empty mask, `design_count = 0`,
-/// `largest_deficit = None`, and `is_widened = true`, because zero designs are fewer than the minimum.
+/// [`DesignOptError::InvalidInput`], in this order: the errors of [`BoundaryBandOptions::validate`]; `deficits`
+/// has no column; a deficit is NaN or infinite. An infinite deficit marks a rejected design or a design without
+/// an active requirement. It has no distance from a limit, so it is an input error.
 ///
-/// Numeric domain: finite `f64` deficits of any magnitude. The absolute value, the row maximum, the stable sort,
-/// and the maximum are exact operations, so the outputs are exact functions of the inputs.
-///
-/// Errors (`InvalidInput`, the DesignOptPy texts), in this order: the errors of
-/// [`BoundaryBandOptions::validate`]; `"deficits must have at least one requirement column"`; and
-/// `"deficits must be finite"` for NaN or a signed infinity. A signed infinite deficit marks a rejected design or
-/// a design without an active requirement; it has no distance from a limit, so it is an input error, not a
-/// ranked value.
-///
-/// Theory: a least-squares refit on the selected designs is a weighted fit with weight one inside the band and
-/// zero outside it, a *local fit*. It moves the predicted boundaries toward the true limits when the model class
-/// cannot follow the response far from them. A wide band admits far designs again.
+/// # Examples
 ///
 /// ```
 /// use designopt_surrogate::{BoundaryBandOptions, select_boundary_band};

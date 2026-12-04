@@ -7,8 +7,7 @@ use designopt_io::workbook::{
 };
 use std::io::{Cursor, Read, Write};
 
-/// A one-column table keeps its missing cell through a write and read, even though blank lines are skipped on input.
-/// This protects against shifting later rows up when a quoted empty field is mistaken for a blank line.
+/// A one-column table keeps its missing cell through a write and read, so later rows do not shift up.
 #[test]
 fn one_column_missing_cell_survives_a_round_trip() {
     let options = CsvOptions::default();
@@ -19,6 +18,7 @@ fn one_column_missing_cell_survives_a_round_trip() {
         read_numeric_csv(bytes.as_slice(), &options).unwrap(),
         values
     );
+    // The reader skips a true blank line, so the writer must quote the empty field to keep it.
     assert_eq!(
         read_csv(
             b"1
@@ -71,21 +71,21 @@ fn csv_retains_quotes_missing_and_special_numbers() {
     assert!(write_numeric_csv(Vec::new(), &[vec![]], &CsvOptions::default()).is_err());
 }
 
-/// A ragged numerical table reports its shape error even when an earlier field is not a number.
-/// A CSV limit error in a later record takes precedence over both.
-/// This regression protects the error priority of the single-pass numerical reader.
+/// The single-pass numerical CSV reader reports a limit error first, then a shape error, then a parse error.
 #[test]
 fn numerical_csv_errors_keep_shape_and_limit_priority() {
     let ragged = CsvOptions {
         rectangular: false,
         ..CsvOptions::default()
     };
+    // The shape error wins even though an earlier field is not a number.
     let error = read_numeric_csv(b"x,1\n2\n".as_slice(), &ragged).unwrap_err();
     assert!(error.to_string().contains("rectangular"), "{error}");
     let limited = CsvOptions {
         max_rows: 2,
         ..ragged
     };
+    // A limit error in a later record wins over both.
     let error = read_numeric_csv(b"x,1\n2\n3\n".as_slice(), &limited).unwrap_err();
     assert!(
         error.to_string().contains("row, column, or field limit"),
@@ -95,9 +95,7 @@ fn numerical_csv_errors_keep_shape_and_limit_priority() {
     assert!(error.to_string().contains("\"x\""), "{error}");
 }
 
-/// The writer counts one cell for a sheet without written cells, as the reader preflight does.
-/// It rejects such a workbook at the cell limit, and a workbook that it accepts reads back.
-/// This regression protects agreement of the write-time and read-time cell limits.
+/// The XLSX writer and reader apply the same cell limit, so a workbook that the writer accepts reads back.
 #[test]
 fn workbook_write_and_read_agree_at_the_cell_limit() {
     let data = WorkbookData {
@@ -114,6 +112,7 @@ fn workbook_write_and_read_agree_at_the_cell_limit() {
     };
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("limit.xlsx");
+    // The writer counts one cell for the empty sheet, as the reader preflight does: two cells in total.
     let at_limit = WorkbookLimits {
         max_cells: 2,
         ..WorkbookLimits::default()
@@ -128,9 +127,7 @@ fn workbook_write_and_read_agree_at_the_cell_limit() {
     assert!(read_workbook(&path, &below).is_err());
 }
 
-/// The one-sheet reader decodes only the selected sheet, by position or by exact name.
-/// An unused sheet that fails only in the decode stage, here by a long text cell, does not block it.
-/// This regression protects the selected-sheet contract that batch tables rely on.
+/// The one-sheet reader decodes only the selected sheet, so a decode failure in another sheet does not block it.
 #[test]
 fn selected_sheet_reader_ignores_decode_limits_of_other_sheets() {
     let data = WorkbookData {
@@ -148,6 +145,7 @@ fn selected_sheet_reader_ignores_decode_limits_of_other_sheets() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("two_sheets.xlsx");
     write_xlsx(&path, &data, &WorkbookLimits::default()).unwrap();
+    // The long text cell of `Notes` fails only in the decode stage.
     let short_text = WorkbookLimits {
         max_text_bytes: 8,
         ..WorkbookLimits::default()
@@ -210,7 +208,7 @@ fn workbook_retains_types_positions_and_escaped_markers() {
     assert!(read_workbook(&path, &limits).is_err());
 }
 
-/// Replace one ZIP XML entry in a small workbook. The temporary fixture remains owned by its test.
+/// Replace one ZIP XML entry in a temporary workbook.
 fn replace_entry(path: &std::path::Path, name: &str, data: &[u8]) {
     let bytes = std::fs::read(path).unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();

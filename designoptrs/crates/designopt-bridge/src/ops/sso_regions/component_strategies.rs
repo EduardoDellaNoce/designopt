@@ -1,7 +1,4 @@
-//! Synchronous native lazy-query adapters for component rankings and whole trimming.
-//!
-//! Callback scopes replace Python generator requests. They expose native cached observations only.
-//! A lazy unavailable observation returns `{value: None, status: native status}`.
+//! Lazy-query adapters for host component rankings and host whole trimming.
 
 use super::components::{layout, layout_value, prepared_regions, trim_value, trimming_options};
 use super::regions::{region_values, regions_value};
@@ -146,7 +143,8 @@ fn pass_diagnostic(value: &ComponentPassDiagnostic<'_>) -> BridgeResult<Value> {
         ("cuts".into(), Value::List(cuts)),
     ]))
 }
-/// Preserve explicit native geometry unavailability as reply evidence instead of raising a callback failure.
+/// Build the reply `{value, status}` of a lazy measure request: `status` is None for a value, and an
+/// unavailable measure returns `{value: None, status: <native geometry status>}` instead of a failure.
 fn measure_reply(result: ComponentStrategyResult<f64>) -> BridgeResult<Value> {
     match result {
         Ok(value) => Ok(Value::Record(vec![

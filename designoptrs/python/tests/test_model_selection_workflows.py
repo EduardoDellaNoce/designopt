@@ -606,12 +606,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
         self.assertTrue(all(output["history"] for output in diagnostics["outputs"]))
 
     def test_stepwise_projection_screening_keeps_the_refit_selection(self) -> None:
-        """Projection screening selects the refit terms and coefficients and reports its screening work.
-
-        Regression: a projection score that changed a clear selection, an accepted move without its SVD refit,
-        or a screening count missing from the diagnostics would make the option unsafe to use. An unknown
-        screening name is an input error, not a silent default.
-        """
+        """Projection screening keeps the refit selection, reports its screening work, and rejects an unknown name."""
         rows = np.arange(40.0)
         x = np.column_stack([(rows * 3.0 % 40.0) / 39.0, (rows * 5.0 % 40.0) / 39.0, (rows * 7.0 % 40.0) / 39.0])
         noise = 0.05 * np.cos(7.0 * rows)

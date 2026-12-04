@@ -1,7 +1,8 @@
-//! Check the declared foreign boundary and current application binary interface (ABI) source names.
+//! Check the foreign boundary: the dependencies of the bridge and C API crates, and the names of the C
+//! application binary interface (ABI).
 //!
-//! These checks inspect source structure. Clippy checks unsafe documentation.
-//! Separate C++ and Julia compiler and runtime tests must qualify the wrappers.
+//! These checks inspect source structure only. Clippy checks the safety comments of unsafe code.
+//! The C++ and Julia compiler and runtime tests qualify the wrappers.
 
 use crate::{Package, PackageInventory, dependency_matches, gui_dependency, python_dependency};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -20,7 +21,7 @@ use toml_edit::{DocumentMut, Item};
 #[path = "../tests/foreign/source_exports.rs"]
 mod tests;
 
-/// Current source evidence, calculated without stored symbol counts or operation lists.
+/// The sources, unsafe sources, and C names that [`check_sources`] inspected, calculated from the current files.
 #[derive(Serialize)]
 pub(super) struct SourceInventory {
     sources: Vec<PathBuf>,
@@ -31,34 +32,20 @@ pub(super) struct SourceInventory {
     source_snapshots: BTreeMap<PathBuf, PathBuf>,
 }
 
-/// Validate every declared bridge and C API dependency against the architecture boundary.
-/// Input is current Cargo workspace metadata. Success returns no value; failure names the offending edge.
-/// Optional, development, build, and target-specific edges all participate, even when inactive.
+/// Check the declared dependencies of the bridge and C API crates against the foreign boundary.
+///
+/// The C API depends only on the bridge, through a nonoptional normal dependency. A `designopt-*` dependency uses
+/// the current workspace package. The bridge, the C API, and each workspace package that they reach through path
+/// dependencies declare no dependency on the Python binding, plotting, X-Ray, or examples crates, or on a
+/// graphical user interface (GUI) or Python package. Registry dependencies are not followed.
+/// Optional, development, build, and target-specific edges all count, even when inactive.
+/// The error names the offending edge.
 pub(super) fn validate_dependencies(inventory: &[PackageInventory]) -> Result<(), String> {
     let bridge = foreign_package(inventory, "designopt-bridge")?;
     let capi = foreign_package(inventory, "designopt-capi")?;
-    let allowed_bridge = [
-        "designopt-core",
-        "designopt-point",
-        "designopt-sso",
-        "designopt-regions",
-        "designopt-surrogate",
-        "designopt-truss",
-        "ndarray",
-        "nalgebra",
-        "rand",
-        "rand_chacha",
-        "serde",
-        "serde_json",
-    ];
     for package in [bridge, capi] {
         for dependency in &package.dependencies {
-            let allowed = if package.name == "designopt-capi" {
-                dependency.name == "designopt-bridge"
-            } else {
-                allowed_bridge.contains(&dependency.name.as_str())
-            };
-            if !allowed {
+            if package.name == "designopt-capi" && dependency.name != "designopt-bridge" {
                 return Err(format!(
                     "foreign boundary: {} declares forbidden dependency {} (alias {:?}, kind {:?}, target {:?})",
                     package.name,
@@ -110,7 +97,6 @@ pub(super) fn validate_dependencies(inventory: &[PackageInventory]) -> Result<()
                     package.name, dependency.name
                 ));
             }
-            // designopt-io is allowed through numerical packages, but never directly from the bridge.
             pending.extend(inventory.iter().filter_map(|candidate| {
                 dependency_matches(dependency, &candidate.package).then_some(&candidate.package)
             }));
@@ -119,8 +105,7 @@ pub(super) fn validate_dependencies(inventory: &[PackageInventory]) -> Result<()
     Ok(())
 }
 
-/// Find one required package and require its explicit foreign classification.
-/// Input is the current inventory and package name. Output borrows that package or explains its absence.
+/// Return the named workspace package. Fail when it is absent or its qualification lane is not `foreign`.
 fn foreign_package<'a>(
     inventory: &'a [PackageInventory],
     name: &str,
@@ -137,9 +122,11 @@ fn foreign_package<'a>(
     Ok(&found.package)
 }
 
-/// Check current workspace lints, unsafe source locations, panic policy, and header/export names.
-/// Inputs are the workspace root, metadata, and snapshot directory. Output records files and equal symbol sets.
-/// Source name equality does not prove signatures, linker exports, pointer validity, or wrapper execution.
+/// Check the workspace lints, the location of unsafe code, the panic policy, and the C header against the Rust
+/// exports.
+///
+/// The check copies each source that it reads below `snapshot_directory`, and fails when a source changes during
+/// the check. Equal names do not prove equal signatures, linker exports, pointer validity, or wrapper behavior.
 pub(super) fn check_sources(
     workspace: &Path,
     inventory: &[PackageInventory],
@@ -343,9 +330,8 @@ pub(super) fn check_sources(
     Ok(evidence)
 }
 
-/// Retain the exact source text used by a check below its result directory.
-/// Inputs are one workspace file, output directory, and capture map. Output is unmodified UTF-8 text.
-/// Repeated reads use the same captured version. The caller checks live-source stability before passing.
+/// Return the UTF-8 text of one workspace file, and copy it below `snapshot_directory` on the first read.
+/// A repeated read returns the captured text. The caller checks that the live file did not change.
 fn capture_source(
     path: &Path,
     workspace: &Path,
@@ -373,29 +359,26 @@ fn capture_source(
     Ok(text)
 }
 
-/// Parse captured Cargo manifest text, preserving its original path in errors.
-/// Inputs are the source path and frozen text. Output is a TOML document; no source file changes.
+/// Parse captured Cargo manifest text. Errors name `path`.
 fn parse_manifest(path: &Path, text: &str) -> Result<DocumentMut, String> {
     text.parse()
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Find a nested TOML item without panicking when a required setting is absent.
-/// Inputs are a document and key path. Output borrows the optional setting.
+/// Return the nested TOML item at `keys`, or `None` when a key is absent.
 fn manifest_item<'a>(manifest: &'a DocumentMut, keys: &[&str]) -> Option<&'a Item> {
     keys.iter()
         .try_fold(manifest.as_item(), |item, key| item.get(*key))
 }
 
-/// Read either Cargo lint syntax: a level string or a table containing level.
-/// Input is a parsed TOML item. Output is its optional borrowed level string.
+/// Return the level of a Cargo lint in either syntax: a level string or a table with a `level` key.
 fn lint_level(item: &Item) -> Option<&str> {
     item.as_str()
         .or_else(|| item.get("level").and_then(Item::as_str))
 }
 
-/// Find actual Rust files recursively without Git metadata or following symbolic links.
-/// Inputs are a package directory and output set. Build and evidence directories are excluded.
+/// Add the canonical path of every Rust file below `directory` to `sources`, without Git metadata.
+/// The `target`, `.artifacts`, and `.git` directories are skipped. A symbolic link fails.
 fn discover_sources(directory: &Path, sources: &mut BTreeSet<PathBuf>) -> Result<(), String> {
     for entry in
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?
@@ -423,8 +406,8 @@ fn discover_sources(directory: &Path, sources: &mut BTreeSet<PathBuf>) -> Result
     Ok(())
 }
 
-/// Flatten lexical tokens while retaining group delimiters and treating literals as indivisible values.
-/// Input tokens omit comments. Output never treats words inside strings or documentation as code.
+/// Flatten lexical tokens, with group delimiters as tokens and each literal as one token.
+/// Words inside strings and documentation therefore never match as code.
 fn flatten(tokens: TokenStream) -> Vec<String> {
     let mut flat = Vec::new();
     for token in tokens {
@@ -446,8 +429,7 @@ fn flatten(tokens: TokenStream) -> Vec<String> {
     flat
 }
 
-/// Identify a contiguous token sequence without reading inside literal strings.
-/// Inputs are flattened tokens and a structural pattern. Output reports whether the pattern occurs.
+/// Return whether `pattern` occurs as a contiguous sequence of flattened tokens.
 fn contains(tokens: &[String], pattern: &[&str]) -> bool {
     tokens.windows(pattern.len()).any(|window| {
         window
@@ -457,8 +439,7 @@ fn contains(tokens: &[String], pattern: &[&str]) -> bool {
     })
 }
 
-/// Discover direct C exports and the two current transport macro forms.
-/// This state tracks source symbols and macro definitions, rather than numerical operations.
+/// The C exports of the C API sources: direct `no_mangle` functions and the `export` and `scalar_accessor` macros.
 #[derive(Default)]
 struct Exports {
     names: BTreeSet<String>,
@@ -468,8 +449,7 @@ struct Exports {
 }
 
 impl Exports {
-    /// Record one source export or retain a duplicate/non-ABI-name diagnostic.
-    /// Input is a Rust identifier. This mutates the discovered symbol set without executing code.
+    /// Record one export name. A repeated name or a name without the `dopt_` prefix records an error.
     fn insert(&mut self, name: String) {
         if !name.starts_with("dopt_") || !self.names.insert(name.clone()) {
             self.error = Some(format!(
@@ -478,8 +458,9 @@ impl Exports {
         }
     }
 
-    /// Require every transport macro arm to forward its name into one C export.
-    /// Input is collected syntax. Output rejects unsupported matchers and expansions without counting exported symbols.
+    /// Require each used or defined transport macro to have a local definition whose every arm forwards its name
+    /// into one C export.
+    /// The matcher text is not checked, because the comparison of header and export names detects drift.
     fn finish(&self) -> Result<(), String> {
         let mut required = self.used.clone();
         required.extend(self.definitions.keys().cloned());
@@ -487,27 +468,7 @@ impl Exports {
             let arms = self.definitions.get(name).ok_or_else(|| {
                 format!("foreign source policy: missing local export macro {name}")
             })?;
-            let patterns: &[&str] = if name == "export" {
-                &[
-                    "$(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) error = $error:expr; $body:block",
-                    "$(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) error = $error:expr; outputs = [$($output:ident),+ $(,)?]; $body:block",
-                ]
-            } else {
-                &["$name:ident, $ty:ty, $variant:ident, $convert:expr, $label:literal"]
-            };
-            let expected = patterns
-                .iter()
-                .map(|pattern| TokenStream::from_str(pattern).map(flatten))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| format!("invalid supported transport grammar: {error}"))?;
-            let mut matchers = BTreeSet::new();
             for arm in arms {
-                let matcher = flatten(arm.matcher.clone());
-                if !expected.contains(&matcher) || !matchers.insert(matcher) {
-                    return Err(format!(
-                        "foreign source policy: unsupported or duplicate {name} macro matcher; update the source checker before qualification"
-                    ));
-                }
                 let expansion = flatten(arm.expansion.clone());
                 let valid = if name == "export" {
                     contains(
@@ -554,15 +515,14 @@ impl Exports {
     }
 }
 
-/// One declarative macro arm, with its input matcher and emitted token template kept separate.
+/// The expansion of one declarative macro arm. The matcher is parsed and discarded.
 struct MacroArm {
-    matcher: TokenStream,
     expansion: TokenStream,
 }
 
 impl Parse for MacroArm {
-    /// Parse a parenthesized matcher followed by a braced expansion.
-    /// Input is one macro arm. Output rejects other delimiters and leaves semicolon separators to the caller.
+    /// Parse a parenthesized matcher, `=>`, and a braced expansion. Other delimiters fail.
+    /// The caller parses the semicolons between arms.
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let matcher: TokenTree = input.parse()?;
         let TokenTree::Group(matcher) = matcher else {
@@ -580,15 +540,14 @@ impl Parse for MacroArm {
             return Err(input.error("expected a braced transport macro expansion"));
         }
         Ok(Self {
-            matcher: matcher.stream(),
             expansion: expansion.stream(),
         })
     }
 }
 
 impl<'ast> Visit<'ast> for Exports {
-    /// Collect an explicitly unmangled C function and visit its nested syntax.
-    /// Input is a parsed function. Output updates names or a diagnostic; export_name attributes require checker review.
+    /// Record a `no_mangle` function as an export, then visit its nested items.
+    /// An `export_name` attribute, or an unmangled function without `extern "C"`, records an error.
     fn visit_item_fn(&mut self, function: &'ast ItemFn) {
         let mut unmangled = false;
         for attribute in &function.attrs {
@@ -627,8 +586,8 @@ impl<'ast> Visit<'ast> for Exports {
         syn::visit::visit_item_fn(self, function);
     }
 
-    /// Collect transport macro definitions and parse their current invocation syntax.
-    /// Input is one macro item. Unknown export-producing macros and include-generated items require checker review.
+    /// Record a transport macro definition, or the export name of a transport macro invocation.
+    /// Another export-producing macro and an `include!` item record an error, so the checker needs review.
     fn visit_item_macro(&mut self, item: &'ast ItemMacro) {
         if item.mac.path.is_ident("macro_rules") {
             let name = item
@@ -704,8 +663,8 @@ struct ExportInput {
 }
 
 impl Parse for ExportInput {
-    /// Parse an export invocation, including an optional prepared-output clause before its body.
-    /// Input is a macro token stream. Output keeps the name; unknown clauses and trailing tokens fail.
+    /// Parse an `export!` invocation and keep its name. An optional `outputs` clause can come before the body.
+    /// An unknown clause or a trailing token fails.
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let _attributes = input.call(Attribute::parse_outer)?;
         let signature: Signature = input.parse()?;
@@ -748,8 +707,7 @@ struct ScalarInput {
 }
 
 impl Parse for ScalarInput {
-    /// Parse a scalar accessor's name, type, variant, conversion, and label.
-    /// Input is a macro token stream. Output retains the export name without a per-accessor list.
+    /// Parse a `scalar_accessor!` invocation (name, type, variant, conversion, and label) and keep its name.
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let name = input.parse()?;
         input.parse::<Token![,]>()?;

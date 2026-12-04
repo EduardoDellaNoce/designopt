@@ -1,5 +1,6 @@
-//! Launch the actual compiled native Box X-Ray demo, registered model, or saved session.
-//! Headless mode performs numerical work and optional file export without creating a window.
+//! The `designopt-xray` command: open the demo, a workbook, or a saved session in the window or headless.
+//!
+//! Headless mode computes and optionally exports files without creating a window. `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,7 +12,7 @@ use designopt_xray::{
 };
 use std::path::PathBuf;
 
-/// Command-line inputs for one finite native workflow.
+/// The parsed command-line options.
 #[derive(Default)]
 struct Arguments {
     headless: bool,
@@ -34,7 +35,7 @@ struct Arguments {
     workers: WorkerCount,
 }
 
-/// Run one explicit native command and report typed failures with a nonzero exit status.
+/// Run the command. Print a failure and exit with status 1.
 fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
@@ -42,7 +43,7 @@ fn main() {
     }
 }
 
-/// Parse options, resolve a compiled model, and run the requested native GUI or headless workflow.
+/// Parse the options, resolve the model, and run the window or the headless workflow.
 fn run() -> Result<()> {
     let Some(args) = parse_arguments()? else {
         return Ok(());
@@ -275,7 +276,7 @@ fn open_window(
     }
 }
 
-/// Parse documented options without importing model source or silently accepting unknown flags.
+/// Parse the command-line options. Return `None` after `--help`. An unknown option is an error.
 fn parse_arguments() -> Result<Option<Arguments>> {
     let mut args = Arguments::default();
     let mut inputs = std::env::args().skip(1);

@@ -1,7 +1,5 @@
-//! Leanness applies the accepted cuts of an exact-mask component in one combined update.
-//!
-//! These tests protect the contract of the combined update: it keeps every kept design, it gives the
-//! regions of one update per exclusion, and the run records count the updates of each kind.
+//! Protect the combined leanness update of exact-mask components: it keeps every kept design, gives the
+//! regions of one update per exclusion, and is counted in the run records.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,8 +10,7 @@ use designopt_sso::LeannessPolicy;
 use designopt_sso::components::*;
 use ndarray::{Array1, Array2, ArrayView2, array};
 
-/// Two planar and corner components in the unit square, with kept rows near the center and
-/// removable rows near the corners.
+/// Two planar and corner components in the unit square, with kept rows near the center and removable rows near the corners.
 fn leanness_fixture() -> (Vec<Region>, ComponentLayout, ComponentTrimData) {
     let square = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
     let regions = vec![
@@ -42,10 +39,7 @@ fn leanness_fixture() -> (Vec<Region>, ComponentLayout, ComponentTrimData) {
     (regions, layout, data)
 }
 
-/// The combined update keeps every kept design and gives the regions of one update per exclusion.
-/// It protects against a deferred update that loses a protected row or changes the returned geometry.
-/// Regression: DesignOptRs combines leanness updates by default, unlike DesignOptPy, whose default
-/// `defer_leanness_updates = False` applies one update per exclusion.
+/// The opt-in combined update keeps every kept design and gives the regions of one update per exclusion.
 #[test]
 fn combined_leanness_update_keeps_kept_designs() {
     let (regions, layout, data) = leanness_fixture();
@@ -101,7 +95,6 @@ fn combined_leanness_update_keeps_kept_designs() {
 }
 
 /// A component run records the leanness update counts of each iteration and of the whole run.
-/// It protects against counters that do not reach the iteration records or the run totals.
 #[test]
 fn component_run_records_leanness_update_counts() -> Result<()> {
     let square = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;

@@ -22,18 +22,12 @@ class StencilEvaluationControls(unittest.TestCase):
     """Check that each new stencil key reaches the native plan and that results report the actual calls."""
 
     def test_batches_known_base_rows_and_metadata_reach_the_plan(self) -> None:
-        """Batched calls keep the derivative, a known base row saves one model row, and metadata is kept per call.
-
-        The forward stencil [0, 1] in two coordinates needs the base row and two probe rows. With the known
-        base value the plan skips the base row, so the model evaluates two rows. A batch size of one sends
-        them in two calls, and a model that returns FunctionEvaluation records one metadata map per call.
-        Regression: the keys `max_evaluations`, `evaluation_batch_size`, `base_value`, or the renamed
-        `use_relative_step_size` are rejected, or `batch_metadata` and `evaluations` are missing.
-        """
+        """Batched stencil calls keep the derivative, a known base row saves one model row, and metadata is kept per call."""
         sample = np.array([[1.0, 2.0]])
         options: StencilOptions = {"relative_points": [0.0, 1.0], "use_relative_step_size": False,
                                    "step_size": [1e-6]}
         reference = StencilDifferentiationPlan(sample, options=options).evaluate(quadratic)[0]
+        # The forward stencil [0, 1] in two coordinates needs the base row and two probe rows.
         self.assertEqual(reference["evaluations"], 3)
         calls: list[int] = []
 
@@ -47,6 +41,7 @@ class StencilEvaluationControls(unittest.TestCase):
         plan = StencilDifferentiationPlan(sample, options=controlled)
         self.assertTrue(plan.replaces_base_row)
         result = plan.evaluate(tagged)[0]
+        # The known base value skips the base row, and a batch size of one sends two calls.
         self.assertEqual(calls, [1, 1])
         self.assertEqual(result["evaluations"], 2)
         self.assertEqual(result["batch_metadata"], [{"call": "1"}, {"call": "2"}])

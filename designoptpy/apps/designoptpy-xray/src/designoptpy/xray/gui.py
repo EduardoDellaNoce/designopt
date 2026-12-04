@@ -1,14 +1,83 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Display solution-box projections and controls in a Qt graphical user interface (GUI).
+"""Show solution-box projections and their controls in a Qt graphical user interface (GUI).
 
-The module binds an XRayDomain configuration to an XRaySession. The interface evaluates or optimizes
-the box, moves bounds, activates requirements, and inspects samples. It exports current projection
-and optimization evidence with the figures. The engine retains model configuration and numeric
-evidence. The controller retains the window. Matplotlib draws the projections on one canvas inside
-that window. A hidden window supports tests, batch rendering, and use inside another application.
-Recorded evidence cannot capture hidden state inside custom model functions.
+The X-Ray window shows how a solution box sits in its design space. The design space is the outer
+box of the allowed designs, and the solution box is an axis-parallel box inside it. Each projection
+is a scatter plot of two design variables. Its samples vary the two plotted variables over the
+design space and keep every other variable inside the solution box, so a sample whose two plotted
+coordinates lie inside the box is a sample of the whole box. A design is good when it meets every
+active performance requirement, physically feasible when it meets every physical feasibility
+requirement, and valid when it is both. A quantity of interest (QoI) is a model output with
+acceptance limits. The model returns a raw measure for each QoI, and the domain converts it to a
+normalized deficit; a deficit at or below zero meets the requirement. The user moves bounds, edits
+limits and parameters, runs box Solution Space Optimization (SSO), inspects single samples, and
+saves the evidence.
+
+:class:`XRayController` binds an :class:`XRayDomain`, the editable configuration, to an
+:class:`XRaySession`, which keeps the numeric evidence. The controller owns one window, and
+Matplotlib draws the projections on one canvas inside it. A session has one controller at a time: a
+new controller closes the earlier one, so an earlier window or worker cannot change the new
+evidence. A hidden window serves tests, batch rendering, and use inside another application.
+:func:`create_xray_gui` creates a controller, and :func:`main` runs the ``designoptpy-xray``
+command.
+
+The model runs one computation at a time. The buttons submit background jobs to one worker thread.
+The public methods that edit inputs or evaluate work synchronously and raise RuntimeError while a
+job runs, because the job evaluates a copy of the inputs with the same model object, and a second
+evaluation would call that model from two threads at once. Python cannot stop a running thread, so a
+model call can continue after its window closed; its result is then discarded. All Matplotlib and Qt
+work stays on the controller thread.
+
+Every model computation, synchronous or in the background, draws one child seed from the controller
+generator and computes with a new generator from that seed. A seed is an integer that fixes the
+start state of a random generator. One derivation for both paths gives the same samples with and
+without a display.
+
+A retained result is current when its producing inputs (the domain identity, its revision, and the
+declared model inputs) match the current inputs; otherwise it is outdated. Edits in the window do
+not evaluate the model, so the shown samples stay outdated until Update Plot, and a save refuses
+outdated evidence. The public ``set_*`` methods of :class:`XRayController` evaluate after the
+edit. The solid box outlines the box of the shown samples, and the dashed box is the current box;
+they separate after a bound edit. A bound decides only where samples are drawn, so the
+shown samples stay selectable after a bound edit. Recorded evidence cannot capture hidden state
+inside custom model functions.
+
+The figure and the retained evidence must show the same samples. Each redraw first invalidates the
+render stamp, a record of the projection result that the figure shows. It commits the stamp only
+when every retained projection has its own axes and the canvas finished drawing. Readiness and
+saving require a stamp that names the current projection result.
+
+Moving a bound redraws only the overlays: the bound lines, the box outlines, and the selection
+rings. The canvas keeps one copy of its pixels without the overlays. A bound change restores those
+pixels, draws the overlays on them, and shows the result. This method is called blitting, and it
+keeps dragging fast.
+
+The normal view shows ``domain.desired_pairs``. The matrix view is a scatterplot matrix of every
+ordered pair: row ``i`` holds variable ``i`` on the vertical axis, and column ``j`` holds variable
+``j`` on the horizontal axis, so the tiles of one row or column share an axis scale. The upper
+triangle repeats the lower one with the axes swapped, so it shows class shares instead. Each
+diagonal tile shows a class-share profile: the share of each class along one variable. A view change
+shows, without new samples, the last result of the target view when it is current, or else the shown
+result rearranged for the target pairs; with ``domain.reuse_transposed_pair_samples``, a missing
+pair then takes the samples of its transposed pair with the axes swapped. Without a current
+candidate, the change shows an outdated one, which the notice reports. Without any candidate, a
+background job evaluates the target pairs. Leaving the matrix view therefore returns to the earlier
+normal projections when they are current, not to a selection of matrix projections.
+
+The Samples display draws one marker per sample. Valid samples lie lowest and failures on top, so a
+region that holds bad designs never looks good. The Class shares display divides each projection
+into cells whose edges include the box bounds, so each cell lies inside or outside the box. A cell
+is shaded by its share of good samples and hatched by its most frequent failure. A failure counts as
+the most frequent only when it leads the next one by more than sampling noise; otherwise the cell
+shows an unclear cross. A cell with too few samples shows no share. The Auto marker size scales the
+markers by the area that they cover, so a small tile and a large export show about the same density.
+
+A save writes Portable Network Graphics (PNG) images, a comma-separated values (CSV) table, and a
+NumPy archive (NPZ) of the current evidence; see :meth:`XRayController.save`. The counts that the
+window and an export state are sampled estimates. They are evidence, not proof that every design in
+the box is good.
 """
 
 from __future__ import annotations
@@ -128,18 +197,18 @@ _TITLE_PREFIX = "Solid box: "
 _TITLE_CHARACTER_WIDTH = 0.5
 # Hatches of the requirement classes in the class-share views, in requirement order and repeated.
 # A hatch keeps the classes apart without color; valid shares have none, and physically
-# infeasible shares use the other diagonal ("////") on white.
+# infeasible shares use _INFEASIBLE_HATCH on white.
 _SHARE_HATCHES = ("\\\\\\", "...", "|||", "---", "+++", "xxx")
 # Hatch of physically infeasible shares: small circles, the area version of the open ring.
 _INFEASIBLE_HATCH = "ooo"
 # Line width, in points, of the hatches of the share views: thin, so the hatches stay a cue
 # and do not darken a region.
 _HATCH_WIDTH = 0.6
-# Hatch and hatch color of a cell with too few samples for a share.
-# Hatch of a cell whose most frequent failure does not lead the next one by more than sampling
-# noise, and its class number in the share drawing.
+# Hatch of the unclear class in the share styles: a cell whose most frequent failure does not
+# lead the next one by more than sampling noise. Such a cell shows a cross (_draw_cell_crosses).
 _MIXED_HATCH = "xx"
-# Hatch color of mixed failures: a light gray, so cells without a clear failure stay quiet.
+# Color of the unclear crosses and of the unclear hatch: a gray, so cells without a clear failure
+# stay quiet.
 _MIXED_COLOR = "#909090"
 # Opacity of the unclear crosses on every cell: a mid-gray at this opacity stays visible on the
 # green shades and stays quieter than a failure hatch.
@@ -149,9 +218,11 @@ _CROSS_SIZE = 6.0
 # The result line of an export legend wraps at this many characters: wider than the class
 # labels, so it takes fewer lines.
 _RESULT_CHARACTERS = 40
+# Class number of the unclear cells in the share drawing.
 _MIXED_FAILURES = -9
 # Opacity of the light failure hatch in cells where at least half of the samples are good.
 _LIGHT_HATCH_ALPHA = 0.3
+# Fill color of a cell with too few samples for a share.
 _SPARSE_COLOR = "#d0d0d0"
 # Strength of the good color (mixed with white) of the good-share levels of the Class shares
 # display: all good, 75 to 99 %, 50 to 74 %, 25 to 49 %, 1 to 24 %, and none good.
@@ -311,9 +382,9 @@ _SESSION_JOB_SERVICES: WeakKeyDictionary[XRaySession, ReferenceType[XRayJobServi
 
 @dataclass(frozen=True, slots=True)
 class _Boundary:
-    """Identify a design variable, its lower or upper bound, and the line orientation.
+    """Identify one bound line: its design variable, its side, and its orientation.
 
-    The controller uses this record to move the same bound across its projections.
+    The controller uses this record to move the same bound in every projection.
 
     Attributes
     ----------
@@ -322,8 +393,7 @@ class _Boundary:
     is_lower : bool
         True for the lower solution bound, False for the upper one.
     vertical : bool
-        True when the bound line is vertical, that is, when the variable is on the
-        horizontal axis.
+        True when the bound line is vertical, that is, when the variable is on the horizontal axis.
     """
 
     variable: int
@@ -333,16 +403,15 @@ class _Boundary:
 
 @dataclass(frozen=True, slots=True)
 class _RenderStamp:
-    """Record the projection result that a completely rendered controller figure shows.
+    """Name the projection result that a completely rendered figure shows.
 
-    A render stamp lets the controller check that the figure and the retained numeric
-    evidence describe the same samples before it reports readiness or exports both.
+    This record is the render stamp; see the module docstring.
 
     Attributes
     ----------
     projection_result : XRayProjectionResult or None
-        Session result whose samples the figure shows, or None when the figure shows no
-        projection result.
+        Session result whose samples the figure shows. None when the figure shows no projection
+        result.
     """
 
     projection_result: XRayProjectionResult | None
@@ -352,9 +421,9 @@ class _RenderStamp:
 class _Freshness:
     """Record the freshness of the retained results, from one capture of the current inputs.
 
-    One user-interface event, such as one pointer move of a bound drag, changes no input after
-    its edit. Every freshness check of that event therefore reads this record, instead of
-    capturing the domain again and comparing it again with the producing inputs.
+    One user-interface event, such as one pointer move of a bound drag, changes no input after its
+    edit. Every freshness check of that event therefore reads this record, instead of capturing the
+    domain again and comparing it again with the producing inputs.
 
     Attributes
     ----------
@@ -363,7 +432,7 @@ class _Freshness:
     projection : dict[str, bool | str]
         :meth:`XRaySession.result_configuration_status` of the projection result.
     optimization_current : bool
-        :meth:`XRaySession.is_current` of the optimization result; False without one.
+        :meth:`XRaySession.is_current` of the optimization result. False without one.
     """
 
     current: ConfigurationCapture
@@ -375,8 +444,8 @@ class _Freshness:
 class _PreparedExport:
     """Hold every input of the file writes of one save, so that any thread can write them.
 
-    The controller renders the figure on its own thread. The files then need only these inputs
-    and no figure, so the background worker can encode and write them.
+    The controller renders the figure on its own thread. The files then need only these inputs and
+    no figure, so the background worker can encode and write them.
 
     Attributes
     ----------
@@ -385,15 +454,14 @@ class _PreparedExport:
     dpi : float
         Export resolution in dots per inch (DPI). Each image file records it.
     images : tuple of tuple[str, tuple[int, int, int, int] | bytes]
-        File name of each image and its source: the ``(top, left, height, width)`` pixel box of
-        a crop of ``pixels``, or the Portable Network Graphics (PNG) bytes of a separate render.
+        File name of each image and its source: the ``(top, left, height, width)`` pixel box of a
+        crop of ``pixels``, or the PNG bytes of a separate render.
     session : XRaySession
         Session whose current results the table and the archive store.
     current : ConfigurationCapture
-        Capture of the declared inputs of ``session.domain``, taken on the controller thread
-        when the save was prepared. The writers check freshness and write the session record
-        against it, so they never read the configuration of a shared evaluator or sampler
-        again.
+        Capture of the declared inputs of ``session.domain``, taken on the controller thread when
+        the save was prepared. The writers check freshness and write the session record against it,
+        so they never read the configuration of a shared evaluator or sampler again.
     """
 
     pixels: np.ndarray
@@ -404,14 +472,9 @@ class _PreparedExport:
 
     @property
     def file_count(self) -> int:
-        """Return the number of files: the images, the table with projections, and the archive.
+        """Return the number of files that :func:`_write_export_files` writes, at least 1.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Positive number of files that :func:`_write_export_files` writes.
+        The files are the images, the table when the session holds projections, and the archive.
         """
         return len(self.images) + (2 if self.session.projections else 1)
 
@@ -423,12 +486,10 @@ def _write_export_files(
 ) -> None:
     """Write the images, the results table, and the archive of one save into a folder.
 
-    The function encodes each image as Portable Network Graphics (PNG). It writes the
-    comma-separated values (CSV) table when the session holds projections, and then the NumPy
-    archive (NPZ). It reads only ``export`` and uses no figure, so the background worker can
-    run it while the window stays responsive. The freshness checks and the session record use
-    the capture ``export.current``, so the writers read no live evaluator or sampler
-    configuration.
+    The function writes the CSV table only when the session holds projections. It reads only
+    ``export`` and no figure, so the background worker can run it while the window stays responsive.
+    The freshness checks and the session record use the capture ``export.current``, so the writers
+    read no live evaluator or sampler configuration.
 
     Parameters
     ----------
@@ -437,13 +498,7 @@ def _write_export_files(
     export : _PreparedExport
         Rendered pixels, image sources, session, and input capture of the save.
     progress : Callable[[int, int], None] or None, default=None
-        Callback that receives the written and the total file counts after each file. None
-        reports nothing.
-
-    Returns
-    -------
-    None
-        No return value.
+        Called after each file with the written and the total file counts. None reports nothing.
 
     Raises
     ------
@@ -456,8 +511,8 @@ def _write_export_files(
 
     Notes
     -----
-    A crop of the whole-figure pixels and the whole figure use the same encoder call, so a
-    save gives the same image bytes on the controller thread and on the worker.
+    A crop and the whole figure use the same encoder call, so a save gives the same image bytes on
+    the controller thread and on the worker.
     """
     total = export.file_count
     written = 0
@@ -489,124 +544,82 @@ def _write_export_files(
 
 @dataclass(eq=False, slots=True, weakref_slot=True)
 class XRayController:
-    """Coordinate an X-Ray domain, session, and Qt graphical user interface (GUI).
+    """Coordinate an X-Ray domain, its session, and the Qt window that shows them.
 
-    The window has three regions: configuration tabs on the left, a legend strip and a grid of
-    square projections on the right, and a status row below.
-    Quantities of interest (QoIs) are model outputs with configured acceptance limits. A handle
-    is a Python reference to a window, widget, or plotted object. The controller stores its window
-    handle; the engine session stores the numeric evidence. Synchronous work finishes before its
-    method returns. Asynchronous work continues after return.
+    The window has configuration tabs on the left, a legend strip and a grid of square projections
+    on the right, and a status row below. The controller keeps the window, and the session keeps the
+    numeric evidence. The module docstring explains the background jobs, the child seeds, the render
+    stamp, and the views.
 
     Parameters
     ----------
     domain : XRayDomain
-        Changeable domain configuration containing variables, quantities of interest,
-        solution/design boxes, and display options.
+        Editable configuration: design variables, quantities of interest, design space, solution
+        box, and display options.
     runtime : XRaySession
-        Evaluation and optimization state associated with ``domain``.
-    rng : numpy.random.Generator | int | None, default=None
-        Source of the child seeds of projection sampling, random requirement-color
-        selection, and box optimization. A seed is an integer that sets the initial state of
-        a random generator. Each model computation draws one child seed. Construction converts
-        ``rng`` once with ``numpy.random.default_rng``: a Generator is used directly, a
-        nonnegative integer seed creates a new generator, and None draws fresh
-        operating-system entropy. The field keeps the supplied value.
-    selection_callbacks : list of callable, optional
-        Observers called with a defensive copy of a selected full design.
-    job_service : XRayJobService, optional
-        Worker service owned and shut down by this controller. The default creates one.
-    render_policy : XRayRenderPolicy, optional
-        Canvas sizes and the window and export resolutions. The default is
-        ``XRayRenderPolicy()``.
+        Evaluation and optimization evidence of ``domain``. A new controller of the same session
+        closes the earlier controller.
+    rng : numpy.random.Generator or int or None, default=None
+        Source of the child seeds of projection sampling, random requirement-color selection, and
+        box optimization. Construction converts it once with ``numpy.random.default_rng``: a
+        Generator is used directly, a nonnegative integer seeds a new generator, and None draws
+        fresh operating-system entropy. The field keeps the given value.
+    selection_callbacks : list of callable, default=[]
+        Functions called with a copy of each selected full design.
+    job_service : XRayJobService, default=XRayJobService()
+        Worker service that this controller owns and shuts down.
+    render_policy : XRayRenderPolicy, default=XRayRenderPolicy()
+        Canvas sizes and the window and export resolutions.
     synchronous_initial : bool, default=True
-        Whether direct controller construction completes its first evaluation before
-        returning. :func:`create_xray_gui` selects its default from its ``show`` argument
-        instead.
+        True completes the first evaluation before construction returns. False runs it as a
+        background job. :func:`create_xray_gui` selects this value from its ``show`` argument.
     initial_evaluation : bool, default=True
-        Whether construction evaluates the projections of the first view. False draws the
-        figure without samples and submits no job; ``synchronous_initial`` then has no
-        effect. Use it when the next call, such as :meth:`optimize`, replaces those
-        projections anyway.
+        Whether construction evaluates the projections of the first view. False draws the figure
+        without samples and submits no job, so :attr:`ready` stays False until a later evaluation,
+        and ``synchronous_initial`` has no effect. Use it when the next call, such as
+        :meth:`optimize`, replaces those projections anyway.
 
     Attributes
     ----------
     window : XRayWindow
-        Main window with the tabs, the buttons, and the status row. Reading it before
-        construction finishes or after ``close`` raises ``RuntimeError``.
+        Main window with the tabs, the buttons, and the status row.
     figure : matplotlib.figure.Figure
-        Figure of the projections, shown on the canvas of the window. Reading it before
-        construction finishes or after ``close`` raises ``RuntimeError``.
+        Figure of the projections, shown on the canvas of the window.
     axes : dict[tuple[int, int], matplotlib.axes.Axes]
-        Projection axes of the shown view, keyed by zero-based design-variable pairs in grid
-        order. Empty after ``close``.
+        Projection axes of the shown view, keyed by zero-based design-variable pairs in grid order.
+        Empty after :meth:`close`.
     legend_axes : matplotlib.axes.Axes or None
-        Hidden axes that hold the one legend of all projections. A save shows them as an extra
-        tile of the exported figure. The window shows the same legend in a fixed strip above the
-        projections. None without projection pairs and after ``close``.
+        Hidden axes that hold the one legend of all projections. A save shows them as an extra tile;
+        the window shows the same legend in a strip above the projections. None without projection
+        pairs and after :meth:`close`.
     last_error : Exception or None
         Most recent recoverable evaluation, rendering, optimization, input, or save failure.
     last_render_plan : XRayRenderPlan or None
         Most recent accepted canvas plan of the main window, or None before the first plan.
 
+    Raises
+    ------
+    ValueError
+        If the domain has no design variables, or the canvas size is not a positive finite number.
+    TypeError
+        If ``render_policy`` is not an :class:`XRayRenderPolicy`.
+    RuntimeError
+        If the worker of an earlier controller of the same session still runs its model. The earlier
+        controller and the session stay unchanged.
+
     Notes
     -----
-    Construction builds the window. ``synchronous_initial=True`` completes the initial
-    projection before returning; false starts a background job. The public factory defaults
-    to asynchronous initial work when ``show=True`` and synchronous work when ``show=False``.
-    Inspect ``ready``, ``active_job`` and ``last_error``; a Qt event loop polls automatically,
-    while a caller without an event loop uses ``poll_jobs()``. ``initial_evaluation=False``
-    skips this first evaluation: ``ready`` stays False until a later evaluation.
+    Inspect :attr:`ready`, :attr:`active_job`, and :attr:`last_error` to follow the state. A running
+    Qt event loop applies background results on a timer; a caller without an event loop calls
+    :meth:`poll_jobs`.
 
-    Every model computation, synchronous or in the background, draws one child seed from
-    the supplied random number generator (RNG) and computes with a new generator from that
-    seed. One derivation for both paths means that the same seed gives the same samples with
-    and without a display.
+    A controller keeps the source mode of its construction: a model source or stored data
+    (``domain.sample_data``). The two modes have different controls. If the domain later changes
+    between them, the public methods that evaluate, optimize, or edit inputs raise ValueError.
+    Create a new controller for the new source mode.
 
-    Model work runs one computation at a time. Widgets submit background jobs. The public
-    methods that edit model inputs or evaluate (the ``set_*`` methods, ``refresh`` with
-    evaluation, and ``optimize``) work synchronously and raise ``RuntimeError`` while a
-    background job runs. The job evaluates a copy of the earlier inputs with the same model
-    object, so a second evaluation would call that model from two threads at once. The Save
-    button and the S key render the images on the controller thread and write the files in a
-    background job; :meth:`save` writes them before it returns.
-
-    A session owns one controller at a time. Reusing a session closes its previous
-    controller before binding the new domain. Earlier windows and worker events
-    therefore cannot change replacement session evidence. A worker can still run the model
-    after its controller closed, for example after the user closed the window, because
-    Python cannot stop a running thread. Construction therefore raises ``RuntimeError``,
-    before it closes or rebinds anything, while the worker of an earlier controller of the
-    same session still runs.
-
-    The figure and the retained evidence must show the same samples. Every redraw first
-    invalidates a render stamp, a record of the projection result that the figure shows. It
-    commits the stamp only when every retained projection has its own axes and the canvas
-    finished drawing. ``ready`` and ``save`` require a committed stamp that names the
-    session's current projection result.
-
-    Moving a bound redraws only the bound lines, which makes dragging fast. The sample markers
-    change only when a redraw draws them, so the canvas keeps one copy of the pixels without
-    the bound lines. A bound change restores those pixels, draws the lines on them, and shows
-    the result. This method is called blitting.
-
-    The window has two views. The normal view shows ``domain.desired_pairs``. The matrix view
-    shows every ordered pair as a scatterplot matrix: row ``i`` holds variable ``i`` on the
-    vertical axis, column ``j`` holds variable ``j`` on the horizontal axis, and the diagonal
-    tiles show the class shares along each variable. A reader therefore compares the
-    projections of one row or one column at the same axis scale. ``domain.initial_view``
-    selects the first view, so a session that starts in the matrix view evaluates its pairs
-    once. A view change shows, without new samples, the
-    last result of the target view when it is current, or else the shown result rearranged for
-    the target pairs when that result is current. A rearranged result takes each missing pair
-    from its transpose, with the axes swapped (``reuse_transposed_pair_samples``). Without a
-    current candidate, the change shows an earlier candidate, which the notice reports as
-    outdated. Without any candidate, a background job evaluates the target pairs, and the plots
-    change when it completes. Leaving the matrix view therefore returns to the earlier normal
-    projections, not to a selection of matrix projections.
-
-    Controllers use identity equality and hashing. Callback registries can therefore retain
-    weak references to these mutable owners without hashing their arrays or session fields.
+    Controllers use identity equality and hashing, so callback registries can hold weak references
+    to these mutable owners without hashing their arrays or session fields.
     """
 
     domain: XRayDomain
@@ -711,7 +724,7 @@ class XRayController:
     # The generator converted from rng; every model computation draws its child seed here.
     _generator: np.random.Generator = field(init=False, repr=False)
     _stored_source: bool = field(init=False, repr=False)
-    # True while the figure shows the matrix view; see the class notes.
+    # True while the figure shows the matrix view; see the module docstring.
     _matrix_view: bool = field(init=False, default=False, repr=False)
     # View that the running projection job will show, or None without a pending view change.
     _requested_view: bool | None = field(init=False, default=None, repr=False)
@@ -731,36 +744,16 @@ class XRayController:
     initial_evaluation: bool = True
 
     def __post_init__(self) -> None:
-        """Validate domain state, claim the session, build controls, and evaluate projections.
+        """Validate the inputs, claim the session, build the window, and run the first evaluation.
 
-        No explicit inputs.
-
-        The method reads the domain, runtime, rng, selection callbacks, job service, render
-        policy, synchronous_initial, and initial_evaluation fields documented by
-        XRayController.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        ValueError
-            If the domain has no design variables or the canvas size is not a positive
-            finite number.
-        TypeError
-            If ``render_policy`` is not an ``XRayRenderPolicy``.
-        RuntimeError
-            If the worker of an earlier controller of the same session still runs its model.
-            The earlier controller and the session stay unchanged.
+        The errors are listed on :class:`XRayController`.
 
         Notes
         -----
-        The session check uses ``_SESSION_JOB_SERVICES``, not the earlier controller. A
-        closed controller leaves the controller registry at once, but its worker can still be
-        inside a model call; the job service records that call until it returns. A save job
-        of the earlier controller does not block: it writes from a copy and calls no model.
+        The session check asks the job service of the earlier controller, not that controller. A
+        closed controller leaves the controller registry at once, but its worker can still be inside
+        a model call. A save job of the earlier controller does not block, because it writes from a
+        copy and calls no model.
         """
 
         if not self.domain.variables:
@@ -811,20 +804,12 @@ class XRayController:
 
     @property
     def window(self) -> XRayWindow:
-        """Return the main window owned by this controller.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        XRayWindow
-            Main window handle.
+        """Return the main window of this controller.
 
         Raises
         ------
         RuntimeError
-            If the window does not exist yet (during construction) or no longer exists
-            (after ``close``).
+            During construction or after :meth:`close`.
         """
         if self._window is None:
             raise RuntimeError("the X-Ray window does not exist before construction or after close")
@@ -832,27 +817,12 @@ class XRayController:
 
     @property
     def figure(self) -> Figure:
-        """Return the main figure owned by this controller.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        matplotlib.figure.Figure
-            Main window handle.
+        """Return the figure of the projections, shown on the canvas of the window.
 
         Raises
         ------
         RuntimeError
-            If the figure does not exist yet (during construction) or no longer exists
-            (after ``close``).
-
-        Notes
-        -----
-        The controller creates the figure during construction and releases it in
-        ``close``. Between these two events the figure always exists. For this reason the
-        accessor returns a ``Figure`` instead of ``Figure | None``. A closed controller
-        reports its state instead of returning a released window.
+            During construction or after :meth:`close`.
         """
         if self._figure is None:
             raise RuntimeError("the X-Ray figure does not exist before construction or after close")
@@ -860,47 +830,31 @@ class XRayController:
 
     @property
     def active_job(self) -> XRayJobHandle | None:
-        """Return the active background-job handle, or None.
+        """Return the handle of the running background job, or None when no job runs.
 
-        No explicit inputs.
-
-        The handle identifies the queue messages that this controller can apply.
-
-        Returns
-        -------
-        XRayJobHandle or None
-            Current background operation, or None when no controller job is active.
+        The handle identifies the worker events that this controller applies; see :meth:`poll_jobs`.
         """
 
         return self._active_job
 
     @property
     def ready(self) -> bool:
-        """Return whether current projection evidence is ready for use.
+        """Return whether the retained projections are current and shown, so a save can use them.
 
-        No explicit inputs.
-
-        The controller is ready when it is open, has no active job, and holds nonempty
-        projections. The figure must show those projections, and the producing inputs must
-        match the current inputs.
-
-        Returns
-        -------
-        bool
-            Whether retained samples are current for projection exports. Selection needs a
-            weaker condition, which a bound edit keeps; see :meth:`select_nearest`.
+        The controller is ready when it is open, runs no job, and holds nonempty projections. The
+        figure must show them (see the render stamp in the module docstring), and their producing
+        inputs must match the current inputs. Selection needs a weaker condition; see
+        :meth:`select_nearest`.
 
         Notes
         -----
-        ``last_error`` does not affect readiness. A failed evaluation keeps the earlier
-        projections, and a failed save changes no evidence, so the retained projections stay
-        usable while they are current.
+        ``last_error`` does not affect readiness. A failed evaluation keeps the earlier projections,
+        and a failed save changes no evidence, so the retained projections stay usable while they
+        are current.
 
-        The producing inputs of the retained result are compared with the current inputs
-        once. The domain declares its identity and revision among these inputs, so a match
-        also excludes domain replacement and recorded edits. Declared model inputs detect
-        changes that bypass domain setters. Hidden model state remains unverifiable unless
-        the model declares it.
+        The compared inputs include the identity and the revision of the domain, so a match also
+        excludes a domain replacement and recorded edits. Declared model inputs detect changes that
+        bypass the domain setters.
         """
         return (
             not self._closed
@@ -911,19 +865,10 @@ class XRayController:
         )
 
     def _figure_shows_retained_projections(self) -> bool:
-        """Return whether the last complete redraw shows the session's projection result.
+        """Return whether the render stamp names the session's current projection result.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        bool
-            True when the render stamp names the current ``runtime.projection_result``.
-
-        Notes
-        -----
-        A missing render stamp means that a redraw is in progress or failed. A stamp for
-        another result means that the session changed its projections after the redraw.
+        A missing stamp means that a redraw runs or failed. A stamp for another result means that
+        the session changed its projections after the redraw.
         """
         stamp = self._render_stamp
         return stamp is not None and stamp.projection_result is self.runtime.projection_result
@@ -931,22 +876,17 @@ class XRayController:
     def _selection_available(self) -> bool:
         """Return whether a shown sample can be selected and its values reported.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        bool
-            True when the controller is open, no job runs, the figure shows the retained
-            projections, and no input other than a bound changed since they were computed.
+        Selection needs an open controller, no running job, a figure that shows the retained
+        projections, and no changed input other than a bound since they were computed.
 
         Notes
         -----
-        A bound decides only where samples are drawn, so after a bound edit each shown sample
-        still holds the model values of its design; see
+        A bound decides only where samples are drawn, so after a bound edit each shown sample still
+        holds the model values of its design; see
         :meth:`designoptpy.sso.xray.XRaySession.projection_rows_current`. An edit of a parameter, a
-        limit, or a requirement can change those values, so it blocks selection until Update
-        Plot. :attr:`ready` keeps the stronger condition, because an export describes the
-        projections as a whole.
+        limit, or a requirement can change those values, so it blocks selection until Update Plot.
+        :attr:`ready` keeps the stronger condition, because an export describes the projections as a
+        whole.
         """
         return (
             not self._closed
@@ -957,44 +897,41 @@ class XRayController:
         )
 
     def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionPanel, ...]:
-        """Re-evaluate projections and redraw plots and box boundaries.
+        """Evaluate new projections, or redraw the retained ones, and redraw the box bounds.
 
         Parameters
         ----------
         evaluate : bool, default=True
-            If true, request new projection samples from the runtime for the pairs of the
-            shown view: ``domain.desired_pairs``, or every ordered pair in the matrix view. If
-            false, redraw the runtime's cached projections without model evaluation.
+            True requests new samples for the pairs of the shown view: ``domain.desired_pairs``, or
+            every ordered pair in the matrix view. False redraws the retained projections without
+            model evaluation.
 
         Returns
         -------
         tuple[ProjectionEvaluation | StoredProjectionEvaluation, ...]
-            The drawn projection records in the runtime's configured order: new records
-            after a successful evaluation, otherwise the retained records.
+            The drawn projection records in the configured order: the new records after a successful
+            evaluation, otherwise the retained records.
 
         Raises
         ------
         ValueError
-            If the current canvas size or resolution is not a positive finite number.
+            If the canvas size or resolution is not a positive finite number, or the source mode
+            changed; see :class:`XRayController`.
         RuntimeError
             If ``evaluate`` is true while a background job runs.
 
         Notes
         -----
-        Model errors are captured in :attr:`last_error` and shown in the status area so an
-        interactive window remains usable. They are not re-raised. The figure then keeps
-        showing the retained projections, which the session also keeps, so the figure and an
-        export describe the same samples. Redrawing cached evidence moves boundaries without
-        resampling. Edited numerical inputs therefore leave those samples historical until
-        evaluation replaces them.
+        The method does not raise a model error or a rendering error. It stores the error in
+        :attr:`last_error` and shows it in the status row, so an interactive window stays usable.
+        The session and the figure then keep the earlier projections, so the figure and an export
+        describe the same samples. A rendering failure, or a ``desired_pairs`` edit that leaves a
+        retained projection without axes, leaves the render stamp invalid: :attr:`ready` is then
+        False and :meth:`save` refuses until a later redraw succeeds.
 
-        The redraw first invalidates the render stamp. It commits the stamp, with the drawn
-        projection result, only when every retained projection has its own axes and the canvas
-        finished drawing. The canvas draws at once, not at the next idle event, because
-        Matplotlib parses texts such as legend labels only while it draws. A rendering failure,
-        and axes for other pairs after a ``desired_pairs`` edit, are stored in
-        :attr:`last_error` and leave the stamp invalid. ``ready`` is then False and ``save``
-        refuses until a later redraw succeeds.
+        A redraw without evaluation keeps the samples, so edited model inputs leave them outdated
+        until an evaluation replaces them. The canvas draws at once, not at the next idle event,
+        because Matplotlib parses texts such as legend labels only while it draws.
         """
 
         self._require_source_mode()
@@ -1136,18 +1073,17 @@ class XRayController:
         seconds : float or None
             Duration of the evaluation, or None for a redraw without evaluation.
         new_samples : bool
-            True when the redraw shows samples that an evaluation just produced. Only then does
-            the text report a pending optimization outcome.
+            True when the redraw shows samples that an evaluation just produced. Only then does the
+            text report a pending optimization outcome.
 
         Returns
         -------
         tuple[str or None, str, bool]
-            The optimization outcome or None, the plot text, such as ``Plot completed in 1.2 s:
-            10 projections ready. Inside the box: 982 of 1,000 samples are valid (98.2 %).``, and
-            whether the outcome is a warning. An outcome exists only for the first plot update
-            after a model optimization. It is a warning when the optimization stopped without
-            convergence. The method then consumes the outcome, so a later update does not repeat
-            it.
+            The optimization outcome or None; the plot text, such as ``Plot completed in 1.2 s: 10
+            projections ready. Inside the box: 982 of 1,000 samples are valid (98.2 %).``; and
+            whether the outcome is a warning. An outcome exists only for the first plot update after
+            a model optimization, and it is a warning when the optimization stopped without
+            convergence. The method consumes the outcome, so a later update does not repeat it.
         """
         duration = "" if seconds is None else f" in {_duration(seconds)}"
         result = self.runtime.projection_result
@@ -1172,27 +1108,17 @@ class XRayController:
         return text, message, not converged
 
     def _inside_box_summary(self) -> str:
-        """Return how many shown samples inside the solution box are valid.
+        """Return the status sentence on the shown samples inside the solution box.
 
-        No explicit inputs.
+        For a model source, it is the pooled count of :meth:`_pooled_text`. For stored rows, it is
+        the text of :meth:`_stored_box_text`: every stored projection holds the same rows inside the
+        box, so those rows count once.
 
         Returns
         -------
         str
             Text such as ``Inside the solid box, pooled over 10 projections: 982 of 1,000 samples
             are valid (98 %).``, the same sentence as the result line of an export.
-
-        Notes
-        -----
-        A sample lies inside the box when its two plotted coordinates lie inside the box. Its
-        other coordinates lie inside the box already, because they were sampled there. For a
-        model source, the count pools the samples of all projections, and a transposed pair
-        that reuses the samples of its pair counts once (see :meth:`_pooled_text`). Stored rows
-        are the exception: every stored projection holds
-        the same rows inside the box, so the text counts those rows once, as the legend strip
-        and the saved note do (see :meth:`_stored_box_text`). It is a sampled estimate: it is
-        evidence, not a proof that every design in the box is valid. The class word follows the
-        legend: valid when physical feasibility requirements exist, good otherwise.
         """
         if self._stored_source:
             return self._stored_box_text() or "No stored point lies inside the box."
@@ -1202,13 +1128,11 @@ class XRayController:
     def _pooled_tallies(self) -> list[tuple[int, int, bool]]:
         """Return the box counts of the projections, each sample set once.
 
-        No explicit inputs.
-
         Returns
         -------
         list of tuple[int, int, bool]
-            :func:`_box_counts` of each projection. A transposed pair that reuses the samples of
-            its pair shows the same samples again, so then each unordered pair counts once.
+            :func:`_box_counts` of each projection. A transposed pair that reuses the samples of its
+            pair shows the same samples again, so then each unordered pair counts once.
         """
         projections = list(self.runtime.projections)
         result = self.runtime.projection_result
@@ -1226,19 +1150,19 @@ class XRayController:
     def _pooled_text(self) -> str:
         """Return the pooled count of the good samples inside the solid box, as one sentence.
 
-        No explicit inputs.
-
         Returns
         -------
         str
-            Text such as ``Inside the solid box, pooled over 10 projections: 1,452 of 7,483
-            samples are good (19 %).``, or that no sample lies inside the box.
+            Text such as ``Inside the solid box, pooled over 10 projections: 1,452 of 7,483 samples
+            are good (19 %).``, or that no sample lies inside the box. The class word is "valid"
+            when a projection has physical feasibility requirements, and "good" otherwise.
 
         Notes
         -----
-        Every sample inside the box, in any projection, is a uniform sample of the whole box,
-        because its other variables were drawn inside the box. The pooled count therefore
-        estimates the share of good designs in the box. It is a sampled estimate, not a proof.
+        Every sample inside the box (see :func:`_box_counts`), in any projection, is a uniform
+        sample of the whole box, because its other variables were drawn inside the box. The pooled
+        count therefore estimates the share of good designs in the box. It is a sampled estimate,
+        not a proof.
         """
         tallies = self._pooled_tallies()
         inside = sum(count for count, _, _ in tallies)
@@ -1261,25 +1185,22 @@ class XRayController:
         seconds : float or None
             Duration of the optimization in seconds, or None when unknown.
         before : float
-            Fraction of the design space that the solution box covered before the optimization.
+            Fraction of the design space that the solution box covered before the optimization; see
+            :meth:`_box_coverage`.
 
         Returns
         -------
         tuple[str, bool] or None
-            Text that states, in plain words, why the optimization stopped, and on a second line
-            its iteration count, its duration, and the box volume before and after; and whether
-            the stop is a convergence. None for a stored-row result, which
-            ``_show_stored_optimization_outcome`` reports instead. The Export tab shows the reason
-            code.
+            The text and whether the stop is a convergence. The first line states in plain words why
+            the optimization stopped. The second line gives the iteration count, the duration, and
+            the box volume before and after. None for a stored-row result, which
+            :meth:`_show_stored_optimization_outcome` reports instead.
 
         Notes
         -----
-        The termination reason states why the stochastic search stopped. It is not a proof
-        that every design in the box is good, so the text adds no verdict. A stop without
-        convergence, such as the iteration limit, makes the status a warning, and the text states
-        that the shown box is the last candidate of the stopped search. The volume
-        fraction is the product of the box widths divided by the design-space widths. It shows
-        how much the box grew or shrank, independent of the units of the variables.
+        A termination reason states why the stochastic search stopped. It is not a proof that every
+        design in the box is good, so the text adds no verdict. After a stop without convergence,
+        the text states that the shown box is the last candidate of the stopped search.
         """
         result = self.runtime.optimization
         reason = getattr(result, "termination_reason", None)
@@ -1300,13 +1221,11 @@ class XRayController:
     def _box_coverage(self) -> float:
         """Return the fraction of the design space that the current solution box covers.
 
-        No explicit inputs.
-
         Returns
         -------
         float
-            Product over the variables of the box width divided by the design-space width, in
-            the range 0 to 1.
+            Product over the variables of the box width divided by the design-space width, in [0,
+            1]. It does not depend on the units of the variables.
         """
         fraction = 1.0
         for variable in self.domain.variables:
@@ -1318,17 +1237,14 @@ class XRayController:
     def _update_optimization_state(self, freshness: _Freshness | None = None) -> None:
         """Show on the Export tab whether an optimization result is stored and current.
 
+        A stored result that no longer matches the inputs blocks a combined export, so the text
+        tells the user how to continue.
+
         Parameters
         ----------
         freshness : _Freshness or None, default=None
             Freshness of the current event from :meth:`_freshness`. None checks the stored
             optimization result directly.
-
-        Returns
-        -------
-        None
-            No return value. A stored result that no longer matches the inputs blocks a
-            combined export, so the text tells the user how to continue.
         """
         reason = getattr(self.runtime.optimization, "termination_reason", None)
         code = "" if reason is None else f" Its termination reason code is {reason}."
@@ -1353,34 +1269,25 @@ class XRayController:
             )
 
     def optimize(self) -> None:
-        """Run box Solution Space Optimization (SSO), update sliders, and evaluate projections.
+        """Run box Solution Space Optimization (SSO), then evaluate the projections of the new box.
 
-        No explicit inputs.
-
-        Optimization changes the session's solution box. The method stores a failure in
-        :attr:`last_error` and shows it in the status area instead of raising it, which keeps
-        the graphical user interface (GUI) available for correction.
-
-        Returns
-        -------
-        None
-            No return value.
+        Optimization changes the session's solution box. With a model, exploration grows the box
+        before sampling, and consolidation samples its current bounds. With stored data, trimming
+        starts from the valid rows and never grows the box, so regions without rows stay untested.
+        The status states why a model optimization stopped, its iteration count, and the box volume
+        before and after. Stored-row trimming reports its row counts.
 
         Raises
         ------
+        ValueError
+            If the source mode changed; see :class:`XRayController`.
         RuntimeError
-            If a background job runs; see the class notes.
+            If a background job runs; see the module docstring.
 
         Notes
         -----
-        With a model, exploration grows the box before sampling; consolidation samples its
-        current bounds. With stored data, trimming starts from the valid rows and never grows
-        the box. Regions without rows remain untested. Both paths draw one child seed from
-        ``rng``, as their background jobs do.
-
-        The status then states why a model optimization stopped, with its iteration count and
-        the box coverage before and after, on a line before the plot outcome. Stored-row
-        trimming reports its row counts.
+        The method stores an optimization or evaluation failure in :attr:`last_error` and shows it
+        in the status row instead of raising it, so the window stays available for correction.
         """
 
         self._require_no_active_job()
@@ -1400,30 +1307,24 @@ class XRayController:
             self._set_status(str(error), error=True)
 
     def set_solution_box(self, variable: int, lower: float, upper: float) -> None:
-        """Set one variable's solution bounds and refresh projections.
+        """Set the solution-box bounds of one variable and evaluate new projections.
 
         Parameters
         ----------
         variable : int
             Zero-based design-variable index.
         lower, upper : float
-            New finite solution-box bounds with ``lower <= upper``, inside the variable's
-            design-space interval. Domain validation enforces these conditions.
-
-        Returns
-        -------
-        None
-            No return value.
+            Finite bounds with ``lower <= upper``, inside the design-space interval of the variable.
 
         Raises
         ------
         TypeError
             If ``variable`` is not a non-Boolean integer.
         ValueError
-            If ``variable`` is outside the configured design dimensions, or the interval
-            violates the domain's box constraints.
+            If ``variable`` is outside the configured design dimensions, the interval violates the
+            box constraints of the domain, or the source mode changed; see :class:`XRayController`.
         RuntimeError
-            If a background job runs; see the class notes.
+            If a background job runs; see the module docstring.
         """
 
         variable = _record_index(variable, len(self.domain.variables), name="variable")
@@ -1434,20 +1335,14 @@ class XRayController:
         self.refresh()
 
     def set_design_space(self, variable: int, lower: float, upper: float) -> None:
-        """Set one design-space interval and rebuild the graphical user interface (GUI) controls.
+        """Set the design-space interval of one variable and evaluate new projections.
 
         Parameters
         ----------
         variable : int
             Zero-based design-variable index.
         lower, upper : float
-            New finite outer design-space bounds. They must continue to contain the current
-            solution interval.
-
-        Returns
-        -------
-        None
-            No return value.
+            Finite design-space bounds. They must contain the current solution-box interval.
 
         Raises
         ------
@@ -1455,9 +1350,10 @@ class XRayController:
             If ``variable`` is not a non-Boolean integer.
         ValueError
             If ``variable`` is outside the configured design dimensions, the new design space
-            excludes part of the solution box, or the bounds fail domain validation.
+            excludes part of the solution box, the bounds fail domain validation, or the source mode
+            changed; see :class:`XRayController`.
         RuntimeError
-            If a background job runs; see the class notes.
+            If a background job runs; see the module docstring.
         """
 
         variable = _record_index(variable, len(self.domain.variables), name="variable")
@@ -1471,46 +1367,34 @@ class XRayController:
         self.refresh()
 
     def set_qoi_limits(self, quantity: int, lower: float, upper: float) -> None:
-        """Set one raw-measure quantity-of-interest acceptance interval and redraw.
+        """Set the acceptance limits of one quantity of interest (QoI) and evaluate new projections.
 
-        The method requires an ordinary evaluator callable or a ``response`` method that
-        returns raw measures. An evaluator with an ``evaluate`` method controls its own
-        deficit conversion, so it rejects this edit.
+        The limits apply to raw measures; see the module docstring. An evaluator with an
+        ``evaluate`` method returns deficits and owns the limits of its conversion, so the method
+        rejects this edit for it.
 
         Parameters
         ----------
         quantity : int
-            Zero-based quantity-of-interest (QoI) index.
+            Zero-based QoI index.
         lower, upper : float
-            Inclusive acceptable limits, not NaN, with ``lower <= upper``. A lower limit of
-            ``-inf`` or an upper limit of ``+inf`` leaves that side unbounded. This method
-            accepts a restrictive infinite limit (``lower = +inf`` or ``upper = -inf``). For
-            an active quantity, the deficit conversion then raises ValueError, and
-            :meth:`refresh` stores that error in :attr:`last_error`. An inactive quantity
-            uses unbounded effective limits, so its stored limits take effect only when it
-            becomes active.
-
-        Returns
-        -------
-        None
-            No return value.
+            Inclusive limits, not NaN, with ``lower <= upper``. ``lower = -inf`` or ``upper = +inf``
+            leaves that side unbounded. The method accepts a restrictive infinite limit (``lower =
+            +inf`` or ``upper = -inf``). For an active quantity, the deficit conversion then raises
+            ValueError, and :meth:`refresh` stores that error in :attr:`last_error`. An inactive
+            quantity uses unbounded limits, so its stored limits take effect only when it becomes
+            active.
 
         Raises
         ------
         TypeError
             If ``quantity`` is not a non-Boolean integer.
         ValueError
-            If ``quantity`` does not identify a configured QoI, ``lower`` exceeds ``upper``, a
-            limit is otherwise invalid, or the evaluator has an ``evaluate`` method.
+            If ``quantity`` does not identify a configured QoI, ``lower`` exceeds ``upper``, a limit
+            is otherwise invalid, the evaluator has an ``evaluate`` method, or the source mode
+            changed; see :class:`XRayController`.
         RuntimeError
-            If a background job runs; see the class notes.
-
-        Notes
-        -----
-        A raw measure is an original model output. The domain compares it with these limits
-        to obtain a normalized deficit. A deficit at or below zero satisfies its requirement.
-        An evaluator's ``evaluate`` method already supplies deficits. Its owner controls the
-        underlying limits, so changing displayed measure limits cannot change that conversion.
+            If a background job runs; see the module docstring.
         """
 
         quantity = _record_index(quantity, len(self.domain.quantities_of_interest), name="quantity")
@@ -1524,33 +1408,27 @@ class XRayController:
         self.refresh()
 
     def set_qoi_active(self, quantity: int, active: bool) -> None:
-        """Enable or disable one quantity of interest and refresh labels.
+        """Activate or deactivate one quantity of interest and evaluate new projections.
+
+        The domain records the change as a model-input edit, so the shown classes follow the new set
+        of active requirements.
 
         Parameters
         ----------
         quantity : int
-            Zero-based quantity-of-interest (QoI) index.
+            Zero-based QoI index.
         active : bool
-            Whether this requirement participates in goodness classification.
-
-        Returns
-        -------
-        None
-            No return value.
+            Whether this requirement takes part in the good/bad classification.
 
         Raises
         ------
         TypeError
-            If quantity is not a non-Boolean integer or active is not Boolean.
+            If ``quantity`` is not a non-Boolean integer or ``active`` is not Boolean.
         ValueError
-            If quantity is outside the configured requirements.
+            If ``quantity`` is outside the configured requirements, or the source mode changed; see
+            :class:`XRayController`.
         RuntimeError
-            If a background job runs; see the class notes.
-
-        Notes
-        -----
-        The domain records requirement activation as a model-input edit. Re-evaluation computes
-        labels under the new active set instead of presenting previous labels as current.
+            If a background job runs; see the module docstring.
         """
 
         quantity = _record_index(quantity, len(self.domain.quantities_of_interest), name="quantity")
@@ -1563,33 +1441,27 @@ class XRayController:
         self.refresh()
 
     def set_parameter(self, parameter: int, value: float) -> None:
-        """Set one shared model parameter and redraw function-based mappings.
+        """Set one shared model parameter and evaluate new projections.
+
+        The parameter applies to every sampled design and can change every raw measure, so the
+        method evaluates complete new projections.
 
         Parameters
         ----------
         parameter : int
             Zero-based design-parameter index.
         value : float
-            Finite replacement parameter value passed to subsequent mapping calls.
-
-        Returns
-        -------
-        None
-            No return value.
+            Finite parameter value for the later model calls.
 
         Raises
         ------
         TypeError
-            If parameter is not a non-Boolean integer.
+            If ``parameter`` is not a non-Boolean integer.
         ValueError
-            If parameter is outside the configured records or value is not finite.
+            If ``parameter`` is outside the configured records, ``value`` is not finite, or the
+            source mode changed; see :class:`XRayController`.
         RuntimeError
-            If a background job runs; see the class notes.
-
-        Notes
-        -----
-        The parameter belongs to every sampled design. A change can affect all raw quantities,
-        so refresh requests complete new projections rather than editing cached labels alone.
+            If a background job runs; see the module docstring.
         """
 
         parameter = _record_index(parameter, len(self.domain.parameters), name="parameter")
@@ -1600,45 +1472,35 @@ class XRayController:
         self.refresh()
 
     def select_nearest(self, pair: tuple[int, int], x: float, y: float) -> np.ndarray | None:
-        """Select the projected sample nearest an axes coordinate.
+        """Select the shown sample nearest to a point of one projection.
 
-        The status text shows the clicked pair's named coordinates first, followed by up to two
-        named quantities. Raw measures show their configured units. Normalized deficits are
-        dimensionless. The text reports counts of omitted design coordinates and quantities.
-        The method retains all selected arrays. Then it calls each function in
-        ``selection_callbacks``. A function that the controller calls after an event is a
-        callback. The row arrays are defensive copies: editing a returned row cannot change
-        retained selection data.
-
-        The status text shows model response and physical feasibility as separate states. A
-        model rejection has no physical feasibility classification because the model gave no
-        response. Zero physical deficit columns mean that physical feasibility is not
-        required.
+        The Inspect tab then shows the design variables and the QoI values of the sample, its class,
+        its model response, and its physical feasibility state. Raw measures carry their units;
+        normalized deficits are dimensionless. A model rejection has no physical feasibility state,
+        because the model gave no response. Without physical feasibility requirements, the state is
+        "not required". The method then calls each function in ``selection_callbacks`` with its own
+        copy of the design.
 
         Parameters
         ----------
         pair : tuple[int, int]
-            Design-variable dimensions shown on the projection axes.
+            Design-variable indices of the projection axes.
         x, y : float
-            Cursor coordinate in the pair's design units.
+            Point in the design units of the pair.
 
         Returns
         -------
         ndarray of shape (n_variables,) or None
-            Defensive copy of the selected full design, or ``None`` when the projection is
-            unavailable or contains no samples. An active job also prevents selection, and so
-            does an edit of an input other than a bound until the next plot update.
+            Copy of the selected full design. None when the projection does not exist or has no
+            samples, while a job runs, and after an edit of an input other than a bound until the
+            next plot update.
 
         Notes
         -----
-        A bound edit keeps selection available. The bounds decide only where samples are
-        drawn, so each shown sample still holds the model values of its design.
-
-        Distance is normalized by each axis span of the shown projection, preventing a
-        large-unit variable from dominating selection. The axes keep the design space of their
-        last draw, so a design-space edit changes this measure only after the next draw. Each
-        callback receives its own copy of the selected row. Replacing projection
-        evidence clears the retained selection and its quantities.
+        The distance is measured in fractions of each axis span, so a variable with large units does
+        not dominate the selection. The axes keep the design space of their last draw, so a
+        design-space edit changes this measure only after the next draw. New projection evidence
+        clears the retained selection.
         """
 
         if not self._selection_available():
@@ -1660,10 +1522,14 @@ class XRayController:
     ) -> np.ndarray:
         """Select one sample row of a shown projection and report it.
 
+        The method retains the row and its quantities, updates the Inspect tab, places the selection
+        rings, and calls each function in ``selection_callbacks`` with its own copy. The caller
+        checks that selection is available; see :meth:`select_nearest`.
+
         Parameters
         ----------
         pair : tuple[int, int]
-            Design-variable dimensions of the projection.
+            Design-variable indices of the projection.
         projection : ProjectionEvaluation or StoredProjectionEvaluation
             Retained projection of ``pair`` with at least one sample.
         row : int
@@ -1672,13 +1538,7 @@ class XRayController:
         Returns
         -------
         ndarray of shape (n_variables,)
-            Defensive copy of the selected full design.
-
-        Notes
-        -----
-        The method retains the row and its quantities, updates the Inspect tab, places the
-        selection rings, and calls each function in ``selection_callbacks`` with its own copy.
-        The caller checks that selection is available; see :meth:`select_nearest`.
+            Copy of the selected full design.
         """
         selected = cast(np.ndarray, projection.samples[row].copy())
         self.runtime.selected_values = selected.copy()
@@ -1738,15 +1598,7 @@ class XRayController:
         return selected
 
     def _on_clear_selection(self) -> None:
-        """Remove the selected sample, its values, and its rings.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Remove the selected sample, its values, and its rings."""
         if self._closed:
             return
         self.runtime.selected_values = None
@@ -1760,22 +1612,19 @@ class XRayController:
     def _on_selection_step(self, horizontal: int, vertical: int) -> None:
         """Select the nearest sample in one direction from the selected sample.
 
+        Without a sample in that direction, the selection stays. Without a selection, the step
+        selects a first sample; see :meth:`_select_first_sample`.
+
         Parameters
         ----------
         horizontal, vertical : int
             Direction in the projection of the selection: -1, 0, or 1 on each axis.
 
-        Returns
-        -------
-        None
-            No return value. Without a sample in that direction, the selection stays. Without a
-            selection, the step selects a first sample; see :meth:`_select_first_sample`.
-
         Notes
         -----
-        The step gives a keyboard path to every sample. It measures distances in fractions of
-        the shown axis spans, as a click does. It first looks inside a 90-degree cone around
-        the direction, so the step follows the arrow, and then anywhere ahead of the selection.
+        The step gives a keyboard path to every sample. It measures distances in fractions of the
+        shown axis spans, as a click does. It first looks inside a 90-degree cone around the
+        direction, so the step follows the arrow, and then anywhere ahead of the selection.
         """
         pair, selected = self._selected_pair, self.runtime.selected_values
         if not self._selection_available():
@@ -1806,19 +1655,11 @@ class XRayController:
                 return
 
     def _select_first_sample(self) -> None:
-        """Select the sample nearest to the box center of the first projection, on Inspect.
+        """Select the sample nearest to the box center of the first projection, on the Inspect tab.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value. Outside the Inspect tab, or without samples, nothing changes.
-
-        Notes
-        -----
-        The arrow keys step from the selected sample, so a keyboard user needs a first
-        selection. The box center lies among the samples that the box encloses.
+        Outside the Inspect tab, or without samples, nothing changes. The arrow keys step from the
+        selected sample, so a keyboard user needs a first selection. The box center lies among the
+        samples that the box encloses.
         """
         if not self.window.values_tab_active():
             return
@@ -1834,17 +1675,8 @@ class XRayController:
     def _on_revert_box(self) -> None:
         """Return the design space and the solution box to those of the shown samples.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The revert undoes bound edits since the last plot update, so the user can try a bound and
-        go back. It changes no other input, such as a limit or a parameter.
+        The revert undoes the bound edits since the last plot update, so the user can try a bound
+        and go back. It changes no other input, such as a limit or a parameter.
         """
         projections = self.runtime.projections
         if self._closed or not projections:
@@ -1852,7 +1684,7 @@ class XRayController:
         space, box = projections[0].design_space, projections[0].solution_box
 
         def edit() -> None:
-            """Install the bounds of the shown samples. The function has no inputs or output."""
+            """Install the bounds of the shown samples."""
             records = [
                 replace(
                     variable,
@@ -1881,16 +1713,11 @@ class XRayController:
         bound : int
             0 for the lower bound, 1 for the upper bound.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        The revert passes the exact text of the plotted value through the edit of the field, so
-        it uses the same checks and messages as a typed value. Python's ``repr`` writes the
-        shortest text that converts back to the same number, so no digit is lost.
+        The revert passes the text of the plotted value through the edit of the field, so it uses
+        the same checks and messages as a typed value. Python's ``repr`` writes the shortest text
+        that converts back to the same number, so no digit is lost.
         """
         projections = self.runtime.projections
         if self._closed or not projections:
@@ -1912,17 +1739,11 @@ class XRayController:
         box : bool
             True for the solution box, False for the design space.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        Both bounds of the row change in one edit. Two separate edits could clip the first bound
-        at the other bound, which has not been reverted yet. A reverted design space keeps the box
-        inside it, and a reverted box that lies outside a changed design space is rejected with
-        a message.
+        Both bounds of the row change in one edit. Two separate edits could clip the first bound at
+        the other bound, which is not reverted yet. A reverted design space keeps the box inside it.
+        A reverted box that lies outside a changed design space is rejected with a message.
         """
         projections = self.runtime.projections
         if self._closed or not projections:
@@ -1933,7 +1754,7 @@ class XRayController:
         part = "solution box" if box else "design space"
 
         def edit() -> None:
-            """Install the plotted row. The function has no inputs and no output."""
+            """Install the plotted row."""
             record = self.domain.variables[variable]
             if box:
                 bounds = self.domain.solution_box.as_array()
@@ -1962,21 +1783,13 @@ class XRayController:
     def _on_marker_scale_changed(self, scale: float | None) -> None:
         """Draw the sample markers with a new size factor, without model evaluation.
 
+        A marker size changes the display only, so current samples stay current. During a job, the
+        next redraw applies the new size.
+
         Parameters
         ----------
         scale : float or None
-            Positive factor on the marker areas, or None for Auto; see
-            :meth:`_auto_marker_scale`.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A marker size changes the display only, so current samples stay current. During a job,
-        the next redraw applies the new size.
+            Positive factor on the marker areas. None selects Auto; see :meth:`_auto_marker_scale`.
         """
         self._marker_scale = scale
         if not self._closed and self._active_job is None:
@@ -1985,21 +1798,14 @@ class XRayController:
     def _on_share_view_changed(self, shares: bool) -> None:
         """Show sample markers or class shares in grid cells, without model evaluation.
 
+        The choice changes the display only, so current samples stay current, and a save exports the
+        shown display. During a job, the next redraw applies the choice.
+
         Parameters
         ----------
         shares : bool
-            True shows the class shares of each projection in grid cells (see
-            :meth:`_plot_shares`); False shows one marker per sample.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The choice changes the display only, so current samples stay current, and a save
-        exports the shown display. During a job, the next redraw applies the choice.
+            True shows the class shares of each projection in grid cells (see :meth:`_plot_shares`).
+            False shows one marker per sample.
         """
         self._share_view = shares
         if not self._closed and self._active_job is None:
@@ -2073,6 +1879,9 @@ class XRayController:
     ) -> list[tuple[str, bool | None]]:
         """Return, for each quantity of interest, whether the selected sample meets its limits.
 
+        The text states the limits in the units of the shown value, so the user can check the value
+        against them. A positive infinite deficit is a model rejection.
+
         Parameters
         ----------
         deficits : ndarray of shape (n_quantities,)
@@ -2083,14 +1892,8 @@ class XRayController:
         Returns
         -------
         list of tuple[str, bool or None]
-            State text and whether the sample meets the limits. None marks a quantity that is
-            not applied or a value that is unavailable.
-
-        Notes
-        -----
-        A deficit at or below zero meets the requirement, and a positive deficit violates it.
-        A positive infinite deficit is a model rejection. The text states the limits in the
-        units of the shown value, so the user can check the value against them.
+            State text and whether the sample meets the limits. None marks a quantity that is not
+            applied or a value that is unavailable.
         """
         states: list[tuple[str, bool | None]] = []
         for quantity, deficit in zip(self.domain.quantities_of_interest, deficits, strict=False):
@@ -2117,58 +1920,45 @@ class XRayController:
         return states
 
     def save(self, directory: str | Path | None = None) -> Path:
-        """Save a timestamped combined figure, per-axis images, results table, and numeric archive.
+        """Save the combined figure, one image per projection, the results table, and the archive.
 
-        The method requires current projection evidence and a current result for any retained
-        optimization. It writes ``projections.png`` and one Portable Network Graphics (PNG)
-        image per projection. Per-axis filenames are ``plot_axis_x-{name}_y-{name}.png``;
-        export resolution defaults to 300 dots per inch. It also writes a comma-separated
-        values (CSV) table to ``results.csv`` and a compressed NumPy archive to ``data.npz``.
-
-        The application writes the table as CSV. ``XRaySession.export_results_workbook``
-        writes the same rows as an Excel workbook.
+        The method requires current projection evidence, a figure that shows it (see the render
+        stamp in the module docstring), and a current result for any retained optimization. It does
+        all the work before it returns, so a caller without an event loop can use it. The Save
+        button and the S key run the same steps but write the files on the background worker; see
+        :meth:`_start_save`. :meth:`XRaySession.export_results_workbook` writes the same table as an
+        Excel workbook.
 
         Parameters
         ----------
-        directory : str or pathlib.Path, optional
-            Parent output directory. The default is ``RESULTS/XRay`` below the
-            current working directory.
+        directory : str or pathlib.Path or None, default=None
+            Parent output directory. None selects ``RESULTS/XRay`` below the current working
+            directory.
 
         Returns
         -------
         pathlib.Path
-            Newly created timestamped folder containing ``projections.png``,
-            one ``plot_axis_x-*_y-*.png`` file per projection, ``results.csv``
-            (when projections have been evaluated), and ``data.npz``.
+            New timestamped folder ``XRay-YYYYmmdd-HHMMSS-ffffff``. It holds ``projections.png``,
+            one ``plot_axis_x-<name>_y-<name>.png`` per projection, ``results.csv`` when the session
+            holds projections, and ``data.npz``. The images have the resolution
+            ``render_policy.export_dpi``.
 
         Raises
         ------
         FileExistsError
-            If the timestamped destination already exists.
+            If the timestamped folder already exists.
         OSError
-            If the directory, image, table, or archive cannot be written.
+            If the directory, an image, the table, or the archive cannot be written.
         ValueError
-            If retained evidence is stale, or the figure does not show the retained projection
-            result. Also if an export image has a size that is not a positive finite number.
+            If retained evidence is stale, the figure does not show the retained projection result,
+            or the size of an export image is not a positive finite number.
 
         Notes
         -----
-        The images and the numeric files must describe the same samples. The render stamp
-        records which projection result the figure shows; a missing or different stamp,
-        for example after a rendering failure, rejects the save before anything is written.
-
-        The images omit the selection ring, because it marks an interactive choice and not a
-        result. The save validates the size of every export image before writing. No pixel or byte
-        limit applies to the images or the written files. An image that does not fit in memory
-        raises the Matplotlib error or ``MemoryError``. The figure is rendered once at the
-        export resolution, and the per-axis images are crops of that image. The writers fill a
-        staged folder. The folder is renamed into the destination only when every writer
-        finished. Failed writers remove their staging folder and do not publish an
-        incomplete export.
-
-        This method does all the work before it returns, so a caller without an event loop
-        can use it. The Save button and the S key run the same steps, but they write the files
-        on the background worker; see :meth:`_start_save`.
+        The method checks every image size before it writes a file. No pixel or byte limit applies,
+        so an image that does not fit in memory raises the Matplotlib error or ``MemoryError``. A
+        failure publishes no incomplete export: the folder appears only with every file. The images
+        omit the selection rings, because they mark an interactive choice and not a result.
         """
 
         root, folder = self._export_destination(directory)
@@ -2216,38 +2006,27 @@ class XRayController:
     def _start_save(self, directory: str | Path | None) -> None:
         """Render a save on the controller thread and write its files on the background worker.
 
-        The Save button and the S key call this method. It runs the checks of :meth:`save` and
-        renders the images with Matplotlib, which must stay on the controller thread. The worker
-        then encodes the Portable Network Graphics (PNG) images and writes the table and the
-        archive, so the window stays responsive. The controls stay locked as during other jobs,
-        and the progress row counts the written files. :meth:`poll_jobs` reports
-        ``Saved to ...`` when the folder is published, or stores the write error in
-        :attr:`last_error` and the status, as :meth:`save_safely` does. A request while a job
-        runs or after closure is ignored.
+        The Save button and the S key call this method. Matplotlib renders the images on the
+        controller thread. The worker then encodes them and writes the table and the archive, so the
+        window stays responsive. The controls stay locked as during other jobs, and the progress row
+        counts the written files. A failed check or render goes to :attr:`last_error` and the
+        status; :meth:`poll_jobs` reports the published folder or the write error. The method
+        ignores a request while a job runs or after :meth:`close`.
 
         Parameters
         ----------
         directory : str or pathlib.Path or None
             Parent output directory, as for :meth:`save`.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        The worker reads only inputs that no other thread changes: the rendered pixels, the
-        image file names and crop boxes, a copy of the session with a snapshot of the domain,
-        and one capture of the declared inputs, taken on the controller thread at the click.
-        The writers check freshness and write the session record against this capture. An
-        evaluator or sampler without ``clone_configuration`` stays shared with the snapshot,
-        but the worker does not read its configuration again. A domain or model edit during
-        the write therefore cannot change or reject the saved evidence. As
-        in :meth:`save`, the staged folder is renamed into the destination only after every
-        file is written. An export job cannot be cancelled; see
-        :class:`~designoptpy.xray._jobs.XRayJobService`. The total work equals that of
-        :meth:`save`; only its place changes.
+        The worker reads only inputs that no other thread changes: the rendered pixels, the image
+        sources, a copy of the session with a snapshot of the domain, and one capture of the
+        declared inputs, taken at the click. A domain or model edit during the write therefore
+        cannot change or reject the saved evidence. An evaluator or sampler without
+        ``clone_configuration`` stays shared with the snapshot, but the worker does not read its
+        configuration again. An export job cannot be cancelled; see
+        :class:`~designoptpy.xray._jobs.XRayJobService`.
         """
         if self._active_job is not None or self._closed:
             return
@@ -2266,12 +2045,12 @@ class XRayController:
                 export = self._prepare_export(self._admit_save_canvases(), session)
 
             def write(progress: Callable[[int, int], None]) -> Path:
-                """Write the prepared files into a staged folder and publish it, on the worker.
+                """Write the prepared files into a staging folder and publish it, on the worker.
 
                 Parameters
                 ----------
                 progress : Callable[[int, int], None]
-                    Callback that receives the written and total file counts.
+                    Called with the written and the total file counts.
 
                 Returns
                 -------
@@ -2296,29 +2075,17 @@ class XRayController:
 
     @contextmanager
     def _export_layout(self) -> Iterator[None]:
-        """Show the legend in the figure while a save writes it.
+        """Give the figure its export layout until the block ends.
 
-        No explicit inputs.
-
-        Yields
-        ------
-        None
-            The figure holds the export layout until the block ends.
-
-        Notes
-        -----
-        The window shows the legend in a strip outside the figure, but a saved figure must hold
-        its own legend. The method adds one tile for the legend, before the first projection,
-        grows the figure by the rows that this tile needs, so every tile keeps its size, and
-        places the axes again. When the projections fill at most one row, the legend takes one
-        more column of that row instead, so the export has no row that holds the legend alone.
-        In the matrix view, the legend takes one more column at the right, as high as the matrix,
-        so row ``i`` still holds variable ``i`` on every vertical axis, also when the window shows
-        one projection. A band below the projections, across the whole width, holds the note of
-        :meth:`_sampling_note` at ``_NOTE_SIZE``; the figure grows by the height of the band, so
-        the tiles keep their size, and the legend keeps a readable size. At the end it
-        restores the size and the layout of the window and redraws the canvas, so the kept pixels
-        of the window match the window again.
+        The window shows the legend in a strip outside the figure, but a saved figure must hold its
+        own legend and the sampling note of :meth:`_sampling_note`. The method adds one legend tile
+        before the first projection and a note band below the projections. It grows the figure by
+        their size, so every tile keeps its size. With at most one row of projections, the legend
+        takes one more column of that row, so no row holds the legend alone. In the matrix view, the
+        legend takes one more column at the right, so row ``i`` still holds variable ``i``. When the
+        dashed current box lies on the solid box, the export draws the solid box alone. At the end,
+        the method restores the window layout and redraws the canvas, so the kept pixels match the
+        window again.
         """
         figure, legend_axes = self.figure, self.legend_axes
         if legend_axes is None:
@@ -2403,32 +2170,26 @@ class XRayController:
         Parameters
         ----------
         folder : pathlib.Path
-            New timestamped destination. A staged folder receives the files first.
+            New timestamped destination. :func:`_staged_export` publishes it complete or not at all.
         extents : Mapping[tuple[int, int], Bbox]
-            Tight bounding box of each projection in inches, from
-            :meth:`_admit_save_canvases`.
-
-        Returns
-        -------
-        None
-            No return value.
+            Tight bounding box of each projection in inches, from :meth:`_admit_save_canvases`.
         """
         with _staged_export(folder) as staging:
             _write_export_files(staging, self._prepare_export(extents, self.runtime))
 
     def save_safely(self, directory: str | Path | None = None) -> Path | None:
-        """Save outputs while retaining write failures as controller state.
+        """Save as :meth:`save` does, but keep a failure as controller state instead of raising it.
 
         Parameters
         ----------
-        directory : str or pathlib.Path, optional
+        directory : str or pathlib.Path or None, default=None
             Parent output directory forwarded to :meth:`save`.
 
         Returns
         -------
         pathlib.Path or None
-            The new output folder, or ``None`` when saving fails. A failure is
-            exposed through :attr:`last_error` and the controller status.
+            The new output folder, or None when the save fails. :attr:`last_error` and the status
+            row then hold the failure.
         """
 
         try:
@@ -2439,21 +2200,11 @@ class XRayController:
             return None
 
     def discard_optimization(self) -> None:
-        """Discard previous optimizer evidence without changing manual bounds or samples.
+        """Discard the stored optimization result without changing the bounds or the samples.
 
-        No explicit inputs.
-
-        If a job is active, retain all evidence and report in the status area that the caller
-        must wait. Otherwise clear the optimization result and its producing metadata, then
-        redraw the cached projections. Projection freshness remains independent: removing a
-        historical optimizer result permits a combined export only when the retained
-        projections themselves are current.
-        If no optimization result is stored, show a warning and keep the current display.
-
-        Returns
-        -------
-        None
-            No return value.
+        The method clears the result and its producing metadata, then redraws the retained
+        projections. A combined export then needs only current projections. While a job runs, or
+        without a stored result, the method keeps everything and shows a warning.
         """
         if self.active_job is not None:
             self._set_status("Wait for the active job before discarding optimization", warning=True)
@@ -2468,27 +2219,25 @@ class XRayController:
     def _admit_save_canvases(self) -> dict[tuple[int, int], Bbox]:
         """Validate the size and resolution of every export image of a save before writing.
 
-        No explicit inputs.
-
         Returns
         -------
         dict[tuple[int, int], Bbox]
-            Tight bounding box of each projection in inches, keyed by its pair, from one draw of
-            the export layout at the current figure resolution. A projection without a box has
-            no entry. The images of the save crop these boxes.
+            Tight bounding box of each projection in inches, keyed by its pair, from one draw of the
+            export layout at the current figure resolution. A projection without a box has no entry.
+            The images of the save crop these boxes.
 
         Raises
         ------
         ValueError
-            If the current canvas, the full export canvas, or a cropped projection has a size
-            or resolution that is not a positive finite number.
+            If the current canvas, the full export canvas, or a cropped projection has a size or
+            resolution that is not a positive finite number.
 
         Notes
         -----
-        Validating every image first means that a save with an invalid image size fails
-        before any file is written. No pixel or memory limit applies. The layout does not
-        change until the save ends, so the image writer uses these boxes and needs no second
-        draw. The selection rings are clipped to their axes, so they cannot enlarge a box.
+        Validating every image first means that a save with an invalid image size fails before any
+        file is written. No pixel or memory limit applies. The layout does not change until the save
+        ends, so the image writer uses these boxes and needs no second draw. The selection rings are
+        clipped to their axes, so they cannot enlarge a box.
         """
         self._admit_canvas()
         dpi = self.render_policy.export_dpi
@@ -2515,29 +2264,28 @@ class XRayController:
     def _prepare_export(
         self, extents: Mapping[tuple[int, int], Bbox], session: XRaySession
     ) -> _PreparedExport:
-        """Render the figure once for a save and plan one cropped image per projection axes.
+        """Render the figure once for a save and plan one cropped image per projection.
 
-        The method renders the whole figure once at ``render_policy.export_dpi``, which
-        defaults to 300 dots per inch (DPI). The render becomes ``projections.png``, and each
-        projection image is a crop of it. Files are named after their variable pairs. The
-        method filters invalid filename characters. When names would collide without regard
-        to letter case, it adds the pair indices, then a counter. The method encodes and
-        writes no file; :func:`_write_export_files` does that from the returned record.
+        The method renders the whole figure once at ``render_policy.export_dpi``. The render becomes
+        ``projections.png``, and each projection image is a crop of it. Files are named after their
+        variable pairs, without invalid filename characters. When two names differ only in letter
+        case or are equal, the method adds the pair indices, then a counter. It encodes and writes
+        no file; :func:`_write_export_files` does that from the returned record.
 
         Parameters
         ----------
         extents : Mapping[tuple[int, int], Bbox]
-            Tight bounding box of each projection in inches, from
-            :meth:`_admit_save_canvases`. A pair without a box gets no image.
+            Tight bounding box of each projection in inches, from :meth:`_admit_save_canvases`. A
+            pair without a box gets no image.
         session : XRaySession
-            Session whose results the table and the archive of the save store: the live
-            session for :meth:`save`, or a copy for :meth:`_start_save`.
+            Session whose results the table and the archive store: the live session for
+            :meth:`save`, or a copy for :meth:`_start_save`.
 
         Returns
         -------
         _PreparedExport
-            Whole-figure pixels, the source of each image file, ``session``, and one capture
-            of the declared inputs of ``session.domain``, taken now on this thread.
+            Whole-figure pixels, the source of each image file, ``session``, and one capture of the
+            declared inputs of ``session.domain``, taken now on this thread.
 
         Raises
         ------
@@ -2546,25 +2294,16 @@ class XRayController:
 
         Notes
         -----
-        :meth:`save` validates every image size first, in ``_admit_save_canvases``. The
-        selection ring marks an interactive choice, not a result, so the render omits it.
+        A tight bounding box is the smallest rectangle around the axes, its labels, and its tick
+        labels. The method converts it to export pixels as Matplotlib sizes an image with
+        ``bbox_inches``: it rounds the corner to the nearest pixel and truncates the width and the
+        height. A crop therefore matches a separate ``savefig(..., bbox_inches=extent)`` render to
+        within half a pixel of position, and it costs no second render.
 
-        Each projection image holds the pixels of the render inside the tight bounding box of
-        its axes. This box is the smallest rectangle around the axes, its labels, and its tick
-        labels. The box comes from the draw of ``_admit_save_canvases`` at the current figure
-        resolution and is converted to export pixels. Its corner is rounded to the nearest
-        pixel, and its width and height are truncated, as Matplotlib sizes an image with
-        ``bbox_inches``. A crop therefore
-        matches a separate ``savefig(..., bbox_inches=extent)`` render to within half a pixel
-        of position, and it costs no second render.
-
-        Two cases keep a separate render, which the method encodes at once. In the first case,
-        a box extends outside the figure, for example with a long axis label at the figure
-        edge. The figure render does not hold the pixels outside the figure, so that
-        projection image is rendered with ``bbox_inches=extent``. In the second case, the
-        Matplotlib setting ``savefig.bbox="tight"`` crops a saved figure. Then
-        ``projections.png`` comes from its own ``savefig`` call, and the crops still come from
-        the whole-figure render.
+        Two cases keep a separate render, which the method encodes at once. First, a box can extend
+        outside the figure, for example with a long axis label at the figure edge; the figure render
+        does not hold those pixels. Second, the Matplotlib setting ``savefig.bbox="tight"`` crops a
+        saved figure, so ``projections.png`` comes from its own ``savefig`` call.
         """
 
         dpi = self.render_policy.export_dpi
@@ -2633,23 +2372,20 @@ class XRayController:
     def show(self, *, block: bool | None = None) -> None:
         """Maximize the window on the configured monitor and optionally run the Qt event loop.
 
+        The window uses monitor ``domain.monitor`` (one-based), or the last monitor when fewer
+        exist.
+
         Parameters
         ----------
-        block : bool or None, optional
+        block : bool or None, default=None
             True runs the event loop until the last window closes. False returns at once. None
             blocks except in an interactive Python session, which keeps the prompt available.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        The window uses monitor ``domain.monitor`` (one-based), or the last monitor when fewer
-        exist. An event loop that already runs, for example in a host application, already
-        serves this window, so the method does not start another. Qt's ``offscreen`` platform
-        has no user who could close the window, so the method never blocks there.
+        An event loop that already runs, for example in a host application, already serves this
+        window, so the method does not start another. Qt's ``offscreen`` platform has no user who
+        could close the window, so the method never blocks there.
         """
         window = self.window
         screens = QGuiApplication.screens()
@@ -2669,30 +2405,18 @@ class XRayController:
             qt_application().exec()
 
     def close(self, *, wait: bool | None = None) -> None:
-        """Request cancellation and close the controller's window.
+        """Request cancellation of the running job and close the window.
 
-        By default, the method waits for the worker until it returns or the job deadline passes. A
-        model function that runs past the deadline can continue, but its isolated result is
-        discarded. A save job has no deadline and ignores cancellation, so by default the method
-        waits until its files are written and its folder is published. The ``wait`` argument
-        overrides the waiting rule.
+        A model function can run past the job deadline, but its isolated result is discarded, so a
+        late return cannot change this controller or its replacement. A save job has no deadline and
+        ignores cancellation. A second call returns at once.
 
         Parameters
         ----------
-        wait : bool | None, default=None
-            True waits until the worker returns, False does not wait, and None waits at most
-            until the job deadline.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Clear owned window references and unregister this session owner. Repeated closure returns
-        immediately. A worker uses isolated evidence, so a late return cannot commit into the
-        closed controller or its replacement.
+        wait : bool or None, default=None
+            True waits until the worker returns, and False does not wait. None waits until the
+            worker returns or the job deadline passes; for a save job, until its folder is
+            published.
         """
         if self._closed:
             return
@@ -2726,34 +2450,24 @@ class XRayController:
             window.retire()
 
     def _on_window_closing(self) -> None:
-        """Release an already-closing window without waiting on user functions.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Release a closing window without waiting on user functions."""
         self.close(wait=False)
 
     def cancel_background_job(self) -> bool:
-        """Request cancellation of the active projection or optimization job.
-
-        No explicit inputs.
+        """Request cancellation of the running projection or optimization job.
 
         Returns
         -------
         bool
-            True when an unfinished controller job received the request.
+            True when an unfinished job received the request.
 
         Notes
         -----
-        Cancellation is cooperative: projection work checks the request between evaluation
-        batches and between variable pairs. Optimization checks it before each evaluator
-        batch and after the optimizer returns; the job then ends without a proposal. A save
-        job cannot be cancelled, because it publishes its folder in its last step. The method
-        then returns False and states this in the status as a warning.
+        Cancellation is cooperative. Projection work checks the request between evaluation batches
+        and between variable pairs. Optimization checks it before each evaluator batch and after the
+        optimizer returns; the job then ends without a proposal. A save job cannot be cancelled,
+        because it publishes its folder in its last step. The method then returns False and shows a
+        warning.
         """
         if self._active_job is None:
             return False
@@ -2768,43 +2482,25 @@ class XRayController:
         return cancelled
 
     def _child_rng(self) -> np.random.Generator:
-        """Create the random generator of one model computation from a child seed.
-
-        No explicit inputs.
-
-        A seed is an integer that fixes the start state of a random generator, so the same
-        seed gives the same random draws.
+        """Create the generator of one model computation from a new child seed.
 
         Returns
         -------
         numpy.random.Generator
-            New generator seeded with one integer in ``[0, 2**63 - 1)`` drawn from the
-            controller generator, which construction converted from ``rng``.
-
-        Notes
-        -----
-        Synchronous calls and background jobs both use this derivation, so the same
-        controller seed gives the same samples on both paths. The computation advances only
-        its own generator; a worker thread therefore never shares a generator with the
-        controller thread.
+            New generator seeded with one integer in ``[0, 2**63 - 1)``, drawn from the controller
+            generator. A worker advances only this generator, so it never shares a generator with
+            the controller thread.
         """
         seed = int(self._generator.integers(0, np.iinfo(np.int64).max))
         return np.random.default_rng(seed)
 
     def _require_no_active_job(self) -> None:
-        """Raise RuntimeError while a background job evaluates the model.
-
-        No explicit inputs.
+        """Raise RuntimeError while a background job runs.
 
         The worker evaluates a copy of the inputs with the same model object. A synchronous
-        evaluation at the same time would call that model from two threads, and an input
-        edit would make the running job obsolete. Widgets are disabled during a job for the
-        same reason.
-
-        Returns
-        -------
-        None
-            No return value.
+        evaluation at the same time would call that model from two threads, and an input edit would
+        make the running job obsolete. The method also raises ValueError after a source-mode change;
+        see :meth:`_require_source_mode`.
         """
         self._require_source_mode()
         if self._active_job is not None:
@@ -2813,33 +2509,26 @@ class XRayController:
             )
 
     def _require_source_mode(self) -> None:
-        """Reject a source-mode change before the window edits or redraws its inputs.
+        """Raise ValueError when the domain changed between a model source and stored data.
 
-        The method has no inputs and returns None. A model window and a stored-data window
-        have different controls. A replacement mode therefore needs a new controller.
+        A model window and a stored-data window have different controls, so a new source mode needs
+        a new controller.
         """
         if (self.domain.sample_data is not None) != self._stored_source:
             raise ValueError("an X-Ray window keeps its source mode; create a new controller")
 
     def _start_job(self, kind: XRayJobKind) -> None:
-        """Submit projection evaluation or optimization to the background worker.
+        """Submit a projection evaluation or an optimization to the background worker.
 
-        Update, Optimize, shortcuts, a committed optimization, and a view change without
-        retained samples request computation through this method. A projection job evaluates
-        the pairs of the requested view, or else of the shown view. Ignore the request while a
-        job runs or after closure.
-        Reserve a worker generator, disable the controls that change model inputs, and report
-        submission errors in the status. All Matplotlib updates stay on the controller thread.
+        A projection job evaluates the pairs of the requested view, or else of the shown view. The
+        method draws a child seed for the worker, locks the controls that change model inputs, and
+        reports a submission error in the status. It ignores the request while a job runs or after
+        :meth:`close`.
 
         Parameters
         ----------
         kind : XRayJobKind
             ``PROJECTION_EVALUATION`` or ``OPTIMIZATION``.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         if self._active_job is not None or self._closed:
             return
@@ -2870,21 +2559,13 @@ class XRayController:
         )
 
     def poll_jobs(self) -> None:
-        """Read worker events and apply them on the controller thread.
+        """Read the worker events and apply them on the controller thread.
 
-        No explicit inputs.
-
-        The method ignores events for other jobs and shows progress events in the status area.
-        After a final event, it restores the controls and applies the outcome. A cancellation
-        shows a status. A timeout or a failure is stored in :attr:`last_error`. A completed
-        result is committed. A completed export records its parent folder as the save
-        directory and reports ``Saved to ...``, as :meth:`save` does. An interactive canvas
-        calls this method on a timer.
-
-        Returns
-        -------
-        None
-            No return value.
+        The method ignores the events of other jobs and shows progress events. After a final event,
+        it unlocks the controls and applies the outcome: a cancellation shows a status, a timeout or
+        a failure goes to :attr:`last_error`, and a completed result is committed. A completed
+        export records its parent folder as the save directory. A Qt event loop calls this method on
+        a timer; a caller without an event loop calls it directly.
 
         Raises
         ------
@@ -2893,10 +2574,9 @@ class XRayController:
 
         Notes
         -----
-        A revision counts changes to model inputs. The method discards a completed result, with
-        a status message, when the domain identity or revision differs from the result's
-        producing domain. A direct domain edit during the job causes this difference.
-        Comparing revisions prevents the controller from accepting outdated results.
+        A revision counts the changes to model inputs. The method discards a completed result, with
+        a status message, when the domain identity or revision differs from those of the producing
+        domain of the result, for example after a direct domain edit during the job.
         """
         if get_ident() != self._ui_thread_identifier:
             raise RuntimeError("X-Ray job events must be applied on the controller thread")
@@ -2956,8 +2636,8 @@ class XRayController:
     ) -> None:
         """Commit a worker result into the session and redraw on the controller thread.
 
-        Projection results redraw cached samples. Optimization results update sliders, then
-        queue fresh projection evaluation.
+        A projection result redraws the figure with its samples. An optimization result updates the
+        bound fields and starts a projection job for the new box.
 
         Parameters
         ----------
@@ -2966,26 +2646,17 @@ class XRayController:
         seconds : float
             Duration of the job in seconds. The status reports it.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Raises
         ------
         ValueError
-            If the session rejects the result or the canvas size is not a positive finite
-            number.
+            If the session rejects the result, or the canvas size is not a positive finite number.
 
         Notes
         -----
-        The outcome of a model optimization waits until the plot update that follows it
-        completes. The status then reports both, so the redraw does not hide the termination
-        reason of the optimization.
-
-        An optimization changes only the solution box, and the projection job that follows it
-        redraws the figure with new samples. The method therefore moves the box overlays of the
-        shown samples and does not rebuild the figure in between.
+        The outcome of a model optimization waits until the plot update that follows it completes.
+        The status then reports both, so the redraw does not hide the termination reason. An
+        optimization changes only the solution box, and the projection job that follows redraws the
+        figure, so the method moves only the box overlays in between.
         """
         before = self._box_coverage()
         shown = self.runtime.projection_result
@@ -3014,10 +2685,10 @@ class XRayController:
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
 
     def _show_stored_optimization_outcome(self) -> None:
-        """Show stored-row trimming counts and the limits of that evidence.
+        """Show the row counts of a stored-row trimming result and the limits of that evidence.
 
-        The method has no inputs and returns None. A stored-data optimization evaluates no new
-        design. Remaining nonvalid rows or an incomplete search produce a warning.
+        A stored-data optimization evaluates no new design. Rows inside the box that are not valid,
+        or a trimming search that is incomplete or does not report completion, give a warning.
         """
         result = self.runtime.optimization
         if (
@@ -3041,40 +2712,25 @@ class XRayController:
         )
 
     def _set_background_controls(self, active: bool) -> None:
-        """Enable or disable model-affecting widgets during isolated work.
+        """Lock or unlock the controls that change model inputs.
 
         Parameters
         ----------
         active : bool
-            True enables model-edit controls and disables Cancel. False applies the opposite
-            state, so Cancel works only while a job runs.
-
-        Returns
-        -------
-        None
-            No return value.
+            True unlocks the model-edit controls and disables Cancel. False does the opposite, so
+            Cancel works only while a job runs.
         """
         self.window.set_controls_enabled(active)
 
     def _build_window(self) -> None:
         """Create the projection figure, its canvas, the window, and the event connections.
 
-        No explicit inputs.
-
-        The method sizes the grid from the pairs of the first view: ``domain.desired_pairs`` and
-        the maximum plots per row, or every ordered pair on a square grid of one row and one
-        column per variable for the matrix view, with one hidden name tile per variable on its
-        diagonal. The window shows the legend in a strip above the grid, so it stays visible
-        while the grid scrolls. A shown window later chooses its own column count for the panel
-        size; see ``_on_grid_changed``. The method validates the render plan before it creates the
-        figure. The figure is not registered with ``matplotlib.pyplot``, so no global plotting
-        state changes. A callback is a function that Matplotlib or Qt calls when an input event
-        occurs.
-
-        Returns
-        -------
-        None
-            No return value.
+        The grid comes from the pairs of the first view: ``domain.desired_pairs`` with at most
+        ``domain.maximum_number_of_plots_per_row`` columns, or one row and one column per variable
+        in the matrix view. The window shows the legend in a strip above the grid, so it stays
+        visible while the grid scrolls. A shown window later chooses its own column count; see
+        :meth:`_on_grid_changed`. The figure is not registered with ``matplotlib.pyplot``, so no
+        global plotting state changes.
 
         Raises
         ------
@@ -3218,9 +2874,9 @@ class XRayController:
         Returns
         -------
         int
-            Zero-based tile, row by row. In the normal view, the tile is the position. In the
-            matrix view, pair ``(j, i)`` takes tile ``i * n + j`` of the ``n`` by ``n`` grid,
-            so the projections skip the diagonal tiles, which name the variables.
+            Zero-based tile, row by row. In the normal view, the tile is the position. In the matrix
+            view, pair ``(j, i)`` takes tile ``i * n + j`` of the ``n`` by ``n`` grid, so the
+            projections skip the diagonal tiles, which hold the class-share profiles.
         """
         if not self._matrix_view:
             return position
@@ -3228,7 +2884,14 @@ class XRayController:
         return row * len(self.domain.variables) + column
 
     def _plot_profile(self, axes: Axes, variable: int) -> None:
-        """Draw the class shares along one design variable on its diagonal tile of the matrix.
+        """Draw the class shares along one design variable on its diagonal tile of the matrix view.
+
+        The tile divides the design space of the variable into bins. In each bin, stacked areas from
+        0 to 100 % show the share of each sample class: valid (or good) at the bottom, then each
+        violated requirement, then physically infeasible, then model rejected. The fills use the
+        class styles of :meth:`_share_styles`. The profile shows where along the variable each
+        requirement starts to fail, and so which bound of the box it limits. Solid black lines mark
+        the box of the shown samples, and gray bands lie outside the design space.
 
         Parameters
         ----------
@@ -3237,29 +2900,15 @@ class XRayController:
         variable : int
             Zero-based design-variable index.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        The tile shows, for each interval (bin) of the variable over its design space, the
-        share of each sample class among the samples in that bin, as stacked areas from 0 to
-        100 %: valid (or good) at the bottom, then each violated requirement, then physically
-        infeasible, then model rejected. The fills take the colors of the drawn markers and
-        the hatch of the class (see :meth:`_share_styles`), so the classes stay apart without
-        color. This view is a one-variable profile: it shows directly where along the variable
-        each requirement starts to fail, and so which bound of the box it limits.
-
-        The samples come from the projections of the column of the variable, pairs
-        ``(variable, j)``: there the variable varies over its design space and every other
-        variable but ``j`` lies inside the box. Only samples with variable ``j`` inside the box
-        count, so every counted sample has all other variables inside the box. The column holds
-        each other variable once, so no sample counts twice. A bin with fewer than
-        ``_PROFILE_MINIMUM`` samples has no area, so a share from very few samples is not
-        drawn. The solid black lines mark the box of the shown samples, and the gray bands
-        lie outside the design space, as in the projections.
+        The samples come from the projections ``(variable, j)`` of the column of the variable. There
+        the variable spans its design space, and every other variable except ``j`` lies inside the
+        box. Only samples with variable ``j`` inside the box count, so every counted sample has all
+        other variables inside the box. The column holds each other variable once, so no sample
+        counts twice. For stored rows, one projection of the column holds every such row. A bin with
+        fewer than ``_PROFILE_MINIMUM`` samples shows no area, because a share of very few samples
+        varies too much.
         """
         record = self.domain.variables[variable]
         lower, upper = record.lower, record.upper
@@ -3343,6 +2992,9 @@ class XRayController:
     def _plot_shares(self, axes: Axes, projection: ProjectionPanel) -> None:
         """Shade the cells of one projection by their share of good samples, in place of markers.
 
+        This is the Class shares display; see the module docstring. The class collections stay in
+        the axes for the legend and the selection, but they are hidden.
+
         Parameters
         ----------
         axes : matplotlib.axes.Axes
@@ -3350,44 +3002,26 @@ class XRayController:
         projection : ProjectionEvaluation
             Projection whose samples the cells count.
 
-        Returns
-        -------
-        None
-            No return value. The class collections stay in the axes for the legend and the
-            selection, but they are hidden.
-
         Notes
         -----
-        The **Class shares** display divides the design space of the two plotted variables into
-        cells, about ``k`` per axis, with ``k`` about the square root of the sample count
-        divided by ``_CELL_SAMPLES`` (100), from 5 to 24, so a cell holds about 100 samples, and
-        the sampling noise of a share stays below the width of a shade level. The
-        bounds of the box of the shown samples are cell edges, and the box holds the finest of 6
-        to 2 cells per axis for which a cell of every projection keeps about
-        ``_MIN_CELL_SAMPLES`` (50) samples, one value for the whole figure (see
-        :meth:`_figure_box_cells` and :func:`_cell_edges`), so every cell lies inside or outside
-        the box, and the cells inside the box describe the box alone. The note of an export
-        states the mean count per cell, so the reader can judge the noise of a share.
+        For ``n`` samples, the design space of the two plotted variables splits into about ``k =
+        round(sqrt(n / _CELL_SAMPLES))`` cells per axis, clipped to [5, 24]. A cell then holds about
+        ``_CELL_SAMPLES`` samples, so the sampling noise of a share stays below the width of a shade
+        level. :meth:`_figure_box_cells` and :func:`_cell_edges` choose the cells across the box.
+        The note of an export states the mean count per cell, so the reader can judge the noise.
 
-        Each cell has one of six shades of green by the share of its good (valid) samples: all
-        good (the full good color), 75 to 99 %, 50 to 74 %, 25 to 49 %, under 25 %, or none
-        (white). This encoding has no position inside a cell, so it cannot suggest where in the
-        cell the good samples lie. In every cell that is not all good, a hatch in a darker shade
-        of the color of the most frequent failure shows which class limits that region; in a
-        cell where at least half are good, the same hatch has a low contrast
-        (``_LIGHT_HATCH_ALPHA``), so the green shade stays the main signal. The failure is a
-        violated requirement, physical infeasibility (a sample that is infeasible and also bad
-        counts as infeasible), or a rejected row. A failure counts as the most frequent only when
-        its count ``a`` leads the next count ``b`` by at least ``2 sqrt(a + b)``, about two
-        standard deviations of the difference of two counts of a multinomial sample; otherwise
-        the cell shows one small gray cross at its center (unclear: two failures nearly tied),
-        so a near tie that a
-        new sample could flip draws no false pattern. A cell with one failure kind shows it. A
-        cell with fewer than ``_PROFILE_MINIMUM`` samples is plain gray
-        instead of a shade, so a share from very few samples is not drawn, and the cell differs
-        from a cell with no good sample. Thin white lines separate the cells. This view replaces
-        a dense texture of markers, where markers cover one another
-        and shapes cannot be read. It shows no single sample: the Samples display shows those.
+        Each cell takes one of six levels of green by its share of good (valid) samples: all good,
+        75 to 99 %, 50 to 74 %, 25 to 49 %, under 25 %, or none (white). A cell with fewer than
+        ``_PROFILE_MINIMUM`` samples is plain gray, so it differs from a cell with no good sample.
+
+        In every cell that is not all good, the hatch of the most frequent failure shows which class
+        limits that region: a violated requirement, physical infeasibility (an infeasible and bad
+        sample counts as infeasible), or a rejected row. Where at least half of the samples are
+        good, the hatch is pale (``_LIGHT_HATCH_ALPHA``), so the green stays the main signal. A
+        failure with count ``a`` is the most frequent only when it leads the next count ``b`` by at
+        least ``2 sqrt(a + b)``, about two standard deviations of the difference of two multinomial
+        counts. Otherwise the cell shows one small gray cross (unclear). A cell with one failure
+        kind shows it.
         """
         x, y = projection.dimensions
         sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
@@ -3434,6 +3068,9 @@ class XRayController:
         ) -> None:
             """Draw the selected cells as one compound path with the given patch style.
 
+            One path fills and hatches all cells in one pass, which is much faster than one patch
+            per cell.
+
             Parameters
             ----------
             selected : numpy.ndarray of bool
@@ -3445,15 +3082,9 @@ class XRayController:
             edgecolor : str or tuple of float, default="none"
                 Color of the hatch; the path has no outline.
             hatch : str, default=""
-                Matplotlib hatch, or no hatch.
+                Matplotlib hatch. The empty text draws no hatch.
             alpha : float, default=1.0
-                Opacity of the path, from 0 to 1.
-
-            Returns
-            -------
-            None
-                No return value. A renderer fills and hatches one path in one pass, which is
-                much faster than one patch per cell.
+                Opacity of the path, in [0, 1].
             """
             if np.any(selected):
                 path = MarkerPath.make_compound_path_from_polys(corners[selected])
@@ -3501,8 +3132,8 @@ class XRayController:
                 [np.bincount(cell[code == number], minlength=size) for number in numbers]
             )
             # The most frequent failure must lead the next one by more than sampling noise:
-            # by at least 2 sqrt(a + b) for counts a and b. Otherwise the cell shows the neutral
-            # mixed-failures hatch, so a near tie that sampling could flip draws no false pattern.
+            # by at least 2 sqrt(a + b) for counts a and b. Otherwise the cell shows an unclear
+            # cross, so a near tie that sampling could flip draws no false pattern.
             ordered = np.sort(tallies, axis=0)
             first, second = ordered[-1], ordered[-2] if len(numbers) > 1 else np.zeros(size)
             # A single observed failure kind is the only candidate, so it is shown.
@@ -3571,20 +3202,17 @@ class XRayController:
     def _figure_box_cells(self) -> int:
         """Return the number of share cells across the box, one value for the whole figure.
 
-        No explicit inputs.
-
         Returns
         -------
         int
-            The finest of ``_BOX_CELLS`` (6), 5, 4, 3, and 2 cells across the box for which a
-            cell of every projection keeps about ``_MIN_CELL_SAMPLES`` samples, or 1 (no
-            minimum) when none does.
+            The finest of ``_BOX_CELLS``, ..., 3, 2 cells across the box for which a cell of every
+            projection keeps about ``_MIN_CELL_SAMPLES`` samples, or 1 (no minimum) when none does.
 
         Notes
         -----
-        A finer grid shows more spatial detail, and a coarser one gives each share more
-        support. The smallest value over the projections applies to every tile, so the tiles
-        of one figure compare cell for cell.
+        A finer grid shows more spatial detail, and a coarser one gives each share more support. The
+        smallest value over the projections applies to every tile, so the tiles of one figure
+        compare cell for cell.
         """
         best = _BOX_CELLS
         variables = self.domain.variables
@@ -3615,13 +3243,11 @@ class XRayController:
     def _typical_cell_samples(self) -> str:
         """Return the mean number of samples per shaded cell of the last share drawing, as text.
 
-        No explicit inputs.
-
         Returns
         -------
         str
-            The mean over the projections of the mean count of the cells with a share, rounded
-            to whole samples with a thousands separator, such as ``104``.
+            The mean over the projections of the mean count of the cells with a share, rounded to
+            whole samples with a thousands separator, such as ``104``.
         """
         counts = [count for count in self._cell_samples if count > 0]
         return f"{round(float(np.mean(counts))) if counts else 0:,}"
@@ -3632,14 +3258,14 @@ class XRayController:
         Parameters
         ----------
         level : int
-            Index into ``_SHARE_TINTS``: 0 all good, then 75 to 99 %, 50 to 74 %, 25 to 49 %,
-            and 1 to 24 % good, and 5 none good.
+            Index into ``_SHARE_TINTS``: 0 for all good, then 75 to 99 %, 50 to 74 %, 25 to 49 %,
+            and 1 to 24 % good, and 5 for none good.
 
         Returns
         -------
         tuple of float
-            Red, green, and blue in ``[0, 1]``: the good color mixed with white by
-            ``_SHARE_TINTS``, so a larger share of good samples is a stronger green.
+            Red, green, and blue in [0, 1]: the good color mixed with white by ``_SHARE_TINTS``, so
+            a larger share of good samples is a stronger green.
         """
         tint = _SHARE_TINTS[level]
         green = np.asarray(to_rgba(GOOD_COLOR)[:3])
@@ -3658,15 +3284,15 @@ class XRayController:
         -------
         numpy.ndarray of int
             0 for a valid (good) sample, ``k >= 1`` for a feasible sample whose shown violated
-            requirement is ``k`` (1 for every bad sample with ``marker_colors_criterion``
-            None), -1 for a physically infeasible sample, and -2 for a model-rejected row.
+            requirement is ``k`` (1 for every bad sample when ``marker_colors_criterion`` is None),
+            -1 for a physically infeasible sample, and -2 for a model-rejected row.
 
         Notes
         -----
-        The projections draw an infeasible and bad sample as a ring around a shape. A share
-        needs one class per sample, so such a sample counts as physically infeasible, the
-        class that no box can repair by a performance requirement. A feasible bad sample
-        without a requirement index counts with the first requirement.
+        The projections draw an infeasible and bad sample as a ring around a shape. A share needs
+        one class per sample, so such a sample counts as physically infeasible: no performance
+        requirement can repair it. A feasible bad sample without a requirement index counts with the
+        first requirement.
         """
         rows = len(projection.samples)
         refused = (
@@ -3695,17 +3321,16 @@ class XRayController:
         -------
         list of tuple[int, dict[str, Any], str]
             In stacking order, from the bottom: valid (class 0), each requirement (``k``),
-            physically infeasible (-1), and model rejected (-2). Each entry holds the class
-            number of :meth:`_sample_classes`, Matplotlib fill keywords, and the legend text.
+            physically infeasible (-1), and model rejected (-2). Each entry holds the class number
+            of :meth:`_sample_classes`, Matplotlib fill keywords, and the legend text.
 
         Notes
         -----
-        A fill takes the face color of the class markers, with an opacity of 0.8 and no
-        outline, so the shares stay lighter than markers. Each requirement has its own hatch in
-        a darker shade of its color (``_SHARE_HATCHES``), so the classes stay apart without
-        color, as the marker shapes keep them apart in the Samples display.
-        Physically infeasible shares are white with a dense hatch in the ring color, the fill
-        version of the open ring. Rejected rows are light gray.
+        A fill takes the face color of the class markers, translucent and without an outline, so the
+        shares stay lighter than markers. Each requirement has its own hatch (``_SHARE_HATCHES``) in
+        a darker shade of its color, so the classes stay apart without color, as the marker shapes
+        keep them apart in the Samples display. Physically infeasible shares are white with a dense
+        hatch in the ring color, the area version of the open ring. Rejected rows are light gray.
         """
         collected: dict[str, tuple[Any, Any, str]] = {}
         for axes in axes_list:
@@ -3797,23 +3422,16 @@ class XRayController:
     def _set_profile_ticks(self, axes: Axes, variable: int) -> None:
         """Set the ticks of a class-share profile: the column ticks and three share ticks.
 
+        The horizontal ticks follow the rule of the projections for the tile size, so the profile
+        and the projections of its column show the same ticks. The vertical axis is a share, with
+        ticks at 0, 50, and 100 %.
+
         Parameters
         ----------
         axes : matplotlib.axes.Axes
             Diagonal axes of the matrix view, at their current size.
         variable : int
             Zero-based design-variable index of the diagonal tile.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The horizontal ticks follow the rule of the projections for the tile size, so the
-        profile and the projections of its column show the same ticks. The vertical axis is a
-        share, with ticks at 0, 50, and 100 %.
         """
         self._set_ticks(axes, (variable, variable))
         axes.set_yticks([0.0, 0.5, 1.0], ["0 %", "50 %", "100 %"])
@@ -3840,21 +3458,17 @@ class XRayController:
     def _set_view(self, matrix: bool) -> None:
         """Show the axes and the grid of the normal or the matrix view.
 
+        The axes of the earlier view are cleared and hidden. The caller redraws the projections.
+
         Parameters
         ----------
         matrix : bool
             True for the matrix view, False for the normal view.
 
-        Returns
-        -------
-        None
-            No return value. The caller redraws the projections.
-
         Notes
         -----
-        The axes of the earlier view are cleared and hidden. A hidden window keeps the figure
-        size of the default grid, so a save of the new view keeps the tile size; a shown window
-        sizes the canvas from its panel.
+        A hidden window keeps the figure size of the default grid, so a save of the new view keeps
+        the tile size. A shown window sizes the canvas from its panel.
         """
         self._matrix_view = matrix
         pairs = self._view_pairs()
@@ -3900,23 +3514,19 @@ class XRayController:
     def _on_matrix_view_requested(self, matrix: bool) -> None:
         """Change between the normal and the matrix view, with new samples only when needed.
 
+        The module docstring gives the order of the candidate results. While a job runs, the view
+        stays, and the window selects the shown view again.
+
         Parameters
         ----------
         matrix : bool
             True requests the matrix view, False the normal view.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        The class notes give the order of the candidates. A current candidate is preferred, so
-        a view change never replaces current samples with outdated ones. An outdated candidate
-        is still preferred to an evaluation, because an evaluation would also apply input edits
-        that the user did not yet submit with Update Plot. A running job keeps its view: the
-        window then selects the shown view again.
+        A current candidate is preferred, so a view change never replaces current samples with
+        outdated ones. An outdated candidate is still preferred to an evaluation, because an
+        evaluation would also apply input edits that the user did not yet submit with Update Plot.
         """
         if self._closed:
             return
@@ -3957,15 +3567,7 @@ class XRayController:
         self.refresh(evaluate=False)
 
     def _end_view_request(self) -> None:
-        """End a view change whose job ended without a result: the window shows the shown view.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value. Nothing changes without a pending view change.
-        """
+        """End a view change whose job ended without a result, and show the shown view again."""
         if self._requested_view is None:
             return
         self._requested_view = None
@@ -3975,10 +3577,7 @@ class XRayController:
     def _admit_canvas(self) -> XRayRenderPlan:
         """Validate the current canvas size and resolution before drawing.
 
-        No explicit inputs.
-
-        The method builds a render plan from inches and dots per inch (DPI) with
-        ``render_policy``. It stores the validated plan in :attr:`last_render_plan`.
+        The method stores the validated plan of ``render_policy`` in :attr:`last_render_plan`.
 
         Returns
         -------
@@ -4005,35 +3604,21 @@ class XRayController:
         Parameters
         ----------
         legend_tile : bool, default=False
-            True places the legend axes in the first tile, as an export shows them. False lays out
-            the projections only, as the window shows them.
-
-        Returns
-        -------
-        None
-            No return value.
+            True places the legend axes as an export shows them; see :meth:`_export_layout`. False
+            lays out the projections only, as the window shows them.
 
         Notes
         -----
         Each projection is a square, so the grid compares the projections at one scale. The
         single-projection view is the exception: the canvas then holds one wide tile, and its
-        one projection takes the full width of it. Every projection takes this tile, so each
-        keeps the tile size for its ticks and markers, but only the chosen projection is
-        visible. A draw therefore renders one projection, and a step to another projection
-        changes only which axes are visible. An export shows every projection again.
+        projection takes the full width. Every projection takes this tile, so each keeps the tile
+        size for its ticks and markers, but only the chosen projection is visible. A step to another
+        projection therefore changes only which axes are visible. An export shows every projection.
 
         The margins have fixed physical sizes, because tick labels and axis labels keep their font
-        size when the canvas changes. A proportional margin would crop the labels on a small
-        canvas. An automatic layout would measure every text at each resize, which costs time.
-
-        In an export, the legend takes the first tile. It has no tick labels, so it uses the
-        whole tile, with a small inset, instead of the square plot area. The grid then has one
-        more tile; see :meth:`_export_layout`. In the matrix view, the legend takes one more
-        column at the right instead, as high as the whole matrix.
-
-        The matrix view is a scatterplot matrix: pair ``(j, i)`` takes row ``i`` and column
-        ``j`` (:meth:`_tile_index`), and the diagonal tiles name the variables. The diagonal
-        tiles take the whole tile, as the legend does.
+        size when the canvas changes. A proportional margin would crop the labels on a small canvas.
+        An automatic layout would measure every text at each resize, which costs time. The legend
+        tile has no tick labels, so it uses the whole tile with a small inset.
         """
         rows, columns = self._grid_shape
         lead = self._legend_tiles() if legend_tile else 0
@@ -4115,29 +3700,20 @@ class XRayController:
         self._fit_titles()
 
     def _fit_titles(self) -> None:
-        """Shrink the title of a narrow projection or profile so it stays inside its tile.
+        """Shrink the titles of narrow projections and profiles so they stay inside their tiles.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
+        A title is centered on its plot and may use the plot width and the right margin on each
+        side. The method estimates the width of the longest title line from its characters
+        (``_TITLE_CHARACTER_WIDTH`` font sizes per character) and reduces the font size below
+        ``_TITLE_SIZE`` when needed, down to ``_TITLE_SMALLEST``. When the full titles would shrink
+        below ``_TITLE_COMPACT``, every projection title first shortens ``Solid box:`` to
+        ``Solid:``, so a four-digit count stays readable. When that is still too long, as in the
+        matrix view, every title takes its short form: the share alone (``Solid: 19 % good``), the
+        shown-row count of stored rows, or ``Class shares`` on the diagonal.
 
         Notes
         -----
-        A title is centered on its plot. It may use the plot width and the right margin on each
-        side, so it stays inside its tile and does not reach the next tile. The width of a text
-        grows in proportion to its font size, so the method estimates the width of the longest
-        title line from its characters (``_TITLE_CHARACTER_WIDTH`` font sizes per character) and
-        reduces the size below ``_TITLE_SIZE`` when needed, down to ``_TITLE_SMALLEST``. When
-        the full titles would shrink below ``_TITLE_COMPACT``, every projection title shortens
-        its prefix ``Solid box:`` to ``Solid:`` first, so a four-digit count stays readable and
-        the title still names the counted box. When that is still too long, as in the matrix
-        window, every title takes its short form: the share alone (``Solid: 19 % good``), the
-        shown-row count of stored
-        rows, or ``Class shares`` on the diagonal. Every title of the figure takes the size of
-        the narrowest fit, so the titles look alike. An
+        Every title of the figure takes one size and one form, so no title looks more important. An
         estimate needs no text layout, so a resize stays fast.
         """
         width = float(self.figure.get_size_inches()[0])
@@ -4193,20 +3769,13 @@ class XRayController:
         export : bool, default=False
             True while a save lays out the figure, False in the window.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        In the matrix view, every tile of a row shares its vertical variable, so only the
-        leftmost projection of a row shows the vertical label. A saved matrix shows the
-        horizontal labels only in its bottom row, where the last diagonal tile carries the label
-        of the last column. The window grid scrolls vertically, so its bottom row can lie out of
-        view; every tile of the window therefore keeps its horizontal label. The tick labels
-        stay on every tile, because each tile has its own bounds to read. The other views show
-        both labels on every tile.
+        In the matrix view, every tile of a row shares its vertical variable, so only the leftmost
+        projection of a row shows the vertical label. A saved matrix shows the horizontal labels
+        only in its bottom row. The window grid scrolls vertically, so its bottom row can lie out of
+        view; every tile of the window therefore keeps its horizontal label. The tick labels stay on
+        every tile, because each tile has its own bounds to read.
         """
         x, y = pair
         last = len(self.domain.variables) - 1
@@ -4217,31 +3786,30 @@ class XRayController:
     def _legend_tiles(self) -> int:
         """Return the number of export tiles before the first projection.
 
-        No explicit inputs.
-
         Returns
         -------
         int
-            1 for the legend tile, or 0 in the matrix view, where the legend takes a column at
-            the right, so row ``i`` keeps variable ``i`` on its vertical axes.
+            1 for the legend tile, or 0 in the matrix view, where the legend takes a column at the
+            right, so row ``i`` keeps variable ``i`` on its vertical axes.
         """
         return 0 if self._matrix_view else 1
 
     def _focused_tile(self) -> int | None:
         """Return the projection that the single-projection view shows, or None for the grid.
 
-        No explicit inputs.
-
         Returns
         -------
         int or None
-            Zero-based index into :attr:`axes` in the single-projection view of an open window,
-            else None.
+            Zero-based index into :attr:`axes` in the single-projection view of an open window, else
+            None.
         """
         return None if self._window is None else self._window.focused_projection()
 
     def _on_grid_changed(self, rows: int, columns: int, resized: bool) -> None:
         """Place the tiles on the grid that a shown window chose for its panel size.
+
+        A narrow panel uses fewer columns of readable tiles, and a short panel uses more columns, so
+        the tiles stay as large as the panel allows.
 
         Parameters
         ----------
@@ -4249,26 +3817,16 @@ class XRayController:
             Positive grid shape. The grid holds every projection, or the one tile of the
             single-projection view.
         resized : bool
-            True when the visible canvas changes size right after this report. Its resize
-            event then places the tiles at the new size.
-
-        Returns
-        -------
-        None
-            No return value.
+            True when the visible canvas changes size right after this report. Its resize event then
+            places the tiles at the new size.
 
         Notes
         -----
-        A narrow panel uses fewer columns of readable tiles, and a short panel uses more columns,
-        so the tiles stay as large as the panel allows. The canvas size usually changes with the
-        grid, and its resize event places the tiles and redraws, so the method stores only the
-        shape. For an unchanged size, or a hidden canvas, the method places the tiles and
-        requests a redraw itself. One layout pass therefore runs per grid change, at the final
-        size. Until that draw finishes, the render stamp stays suspended, as after any resize.
-
-        In the single-projection view, a report with the same one-tile grid can still show
-        another projection, so the method then always places the tiles. A step between two
-        projections therefore costs one draw of the new projection.
+        When the canvas size changes, its resize event places the tiles and redraws, so the method
+        stores only the shape. For an unchanged size, or a hidden canvas, the method places the
+        tiles and requests a redraw itself. One layout pass therefore runs per grid change, at the
+        final size. In the single-projection view, a report with the same one-tile grid can show
+        another projection, so the method then always places the tiles.
         """
         if self._closed or ((rows, columns) == self._grid_shape and self._focused_tile() is None):
             return
@@ -4281,37 +3839,33 @@ class XRayController:
     def _auto_marker_scale(self, axes: Axes, applied: float) -> float:
         """Return the marker-size factor that the Auto choice gives one projection.
 
+        The coverage ``c`` is the summed normal marker area divided by the plot area, both in square
+        points. Above ``_AUTO_COVERAGE``, the factor is ``_AUTO_COVERAGE / c``, so the markers cover
+        that share of the plot area again. It stays at least ``_AUTO_SMALLEST``, or at least the
+        Tiny factor when ``c`` exceeds ``_AUTO_DENSE_COVERAGE``. Below ``_AUTO_SPARSE_COVERAGE``,
+        the factor is the Large factor. Otherwise it is 1 (Normal).
+
         Parameters
         ----------
         axes : matplotlib.axes.Axes
-            Projection axes with its sample markers, at its current size on the canvas.
+            Projection axes with their sample markers, at their current size on the canvas.
         applied : float
-            Positive factor that the markers of the axes use now. Their areas divided by it
-            give the normal areas.
+            Positive factor that the markers of the axes use now. Their areas divided by it give the
+            normal areas.
 
         Returns
         -------
         float
-            The marker factor from the coverage ``c``, the summed normal marker area divided by
-            the plot area: ``_AUTO_COVERAGE / c`` (0.35 / c) above 0.35, at least
-            ``_AUTO_SMALLEST`` (0.45), or at least the Tiny factor above
-            ``_AUTO_DENSE_COVERAGE`` (2.5); the Large factor below
-            ``_AUTO_SPARSE_COVERAGE`` (0.08); and else 1.0 (Normal).
+            Positive marker factor.
 
         Notes
         -----
-        The coverage is the sum of the normal marker areas, in square points, divided by the
-        plot area in square points. Above about 0.35, the markers of random samples overlap so much
-        that most shapes touch another shape. Auto then scales the marker areas down until the
-        markers cover 35 % of the plot area again, so a small window tile and a large export
-        tile show about the same density. The factor stays at least 0.45, where the shapes can
-        still be read, unless the coverage is above 2.5, where no shape can be read anyway; then
-        the smallest factor is the Tiny factor, below which a marker would shrink to a dot. Tiny
-        markers, with edges thinned in proportion, show the share of each class as a fine
-        texture, and the dark edges no longer dominate it. Below
-        0.08, for example on the large tile of the single-projection view, normal markers look
-        sparse and their shapes are hard to see, so Large markers show the shapes. The rule
-        depends on the tile size and on the number of samples. Only the display changes: every
+        Above ``_AUTO_COVERAGE``, the markers of random samples overlap so much that most shapes
+        touch another shape. ``_AUTO_SMALLEST`` is the smallest factor at which the shapes can still
+        be read. Above ``_AUTO_DENSE_COVERAGE``, no shape can be read anyway, so tiny markers with
+        thin edges show the share of each class as a fine texture instead. Below
+        ``_AUTO_SPARSE_COVERAGE``, for example on the large tile of the single-projection view,
+        normal markers look sparse and their shapes are hard to see. Only the display changes: every
         sample stays drawn.
         """
         points = 72.0 / self.figure.dpi
@@ -4338,23 +3892,16 @@ class XRayController:
     def _rescale_auto_markers(self) -> None:
         """Give every projection the one marker factor that Auto chooses for the figure.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
+        Auto finds the factor of each projection with :meth:`_auto_marker_scale` and applies the
+        smallest of them to every projection. The method multiplies the marker areas by the ratio of
+        the new factor to the applied one, so no projection needs a new plot. A fixed size choice
+        keeps its factor.
 
         Notes
         -----
-        Auto finds the factor of each projection from its coverage (see
-        :meth:`_auto_marker_scale`) and applies the smallest of them to every projection. One
-        factor per figure keeps one marker size across the projections, so a reader cannot take
-        a size difference for a density difference; the densest projection decides, so no
-        projection gets markers too large for its samples. The method multiplies the marker
-        areas by the ratio of the new factor to the applied one, so no projection needs a new
-        plot. It runs after a redraw and after a tile size change. A fixed size choice keeps its
-        factor.
+        One factor per figure keeps one marker size across the projections, so a reader cannot take
+        a size difference for a density difference. The densest projection decides, so no projection
+        gets markers too large for its samples.
         """
         if self._marker_scale is not None:
             return
@@ -4379,74 +3926,55 @@ class XRayController:
             self._applied_marker_scale[axes] = scale
 
     def _plot_projection(self, axes: Axes, panel: ProjectionPanel) -> None:
-        """Draw one projection with the sample categories of ``plot_projection``.
+        """Draw one projection with the sample classes of ``plot_projection``.
+
+        :func:`designoptpy.sso.plotting.plot_projection` decides which rows are valid, violate a
+        requirement, are physically infeasible, or are model rejected, so the window and the library
+        plots apply one rule. The method then restyles the classes, draws the solid box of the shown
+        samples, and sets the title: the samples inside that box and how many are good (valid, with
+        physical feasibility requirements); see :func:`_box_counts`. A stored-row title counts the
+        shown rows instead. In the Class shares display, and in the upper triangle of the matrix
+        view, :meth:`_plot_shares` draws cells in place of the markers.
 
         Parameters
         ----------
         axes : matplotlib.axes.Axes
-            Destination axes for the selected dimension pair.
+            Destination axes for the pair of the projection.
         panel : ProjectionEvaluation or StoredProjectionEvaluation
-            Retained projection: samples, labels, model rejections, and the one-based
-            ``requirement_violated`` index of each bad row. A stored panel is read once into
-            a ``ProjectionEvaluation`` of its rows for the drawing.
-
-        Returns
-        -------
-        None
-            No return value.
+            Retained projection: samples, classes, model rejections, and the one-based
+            ``requirement_violated`` index of each bad row. A stored panel is converted once into a
+            ``ProjectionEvaluation`` of its rows.
 
         Notes
         -----
-        :func:`designoptpy.sso.plotting.plot_projection` decides which rows are physically
-        infeasible, violate a requirement, are model rejected, or are valid, so the window and
-        the library plots apply one rule. The domain plot options style the categories.
-        Model-rejected rows use the bad-sample options.
+        Drawing reads the retained ``requirement_violated`` indices, which the session computed with
+        the color criterion of the domain, and draws no random numbers, so a redraw cannot recolor
+        samples. With the criterion None, every violated row is one class in one common color.
 
-        The session computed ``requirement_violated`` with the domain's color criterion.
-        Drawing reads these retained indices and draws no random numbers, so a redraw cannot
-        recolor samples. Each requirement uses its quantity's violation color and text. With
-        the criterion None, every violated row is drawn as one class in one common color.
+        The window changes these defaults of the library plot. The domain plot options still
+        override each of them, and model-rejected rows use the bad-sample options. Green means good
+        and red means bad, as in every DesignOptPy figure (:mod:`designoptpy.core.plotting.style`).
 
-        The solid black box shows the box of these samples, and thin gray dotted guides extend its
-        bounds across the plot. They stay when the user moves a draggable line. A difference
-        between the two shows that the samples do not describe the current box. The title counts
-        the samples inside this box and how many of them are good (valid, with physical
-        feasibility requirements); see ``_box_counts``. A stored-row title counts the shown
-        rows instead: every stored projection holds the same rows inside the box, so the
-        legend note and the status state that count once.
+        - Valid samples are green filled circles with a darker edge of their fill color.
+        - Physically infeasible samples are open rings in a darker red. The open shape separates
+          them from the valid circles also in grayscale. A row that also violates a requirement
+          shows its requirement shape inside the larger ring.
+        - Each violated requirement has its own filled marker shape and color, so a reader who
+          cannot separate the colors can still separate the classes; see ``requirement_marker``. The
+          quantity records set the colors. A missing color, and the one common bad class, use red.
+        - Model-rejected samples are dark gray open squares. Such a row has no model result, so it
+          is neither good nor bad.
+        - Thin gray dotted guides extend the bounds of the solid box behind the samples.
 
-        The window changes these defaults of the library plot, and the domain plot options still
-        override each of them. The colors follow :mod:`designoptpy.core.plotting.style`: green
-        means good and red means bad in every DesignOptPy figure.
-
-        - Valid samples are green filled circles with a thin edge in a darker shade of their
-          fill color, so they keep their full color and stay visible among the crosses.
-        - Physically infeasible samples are open rings in a darker shade of the red. The open
-          shape separates them from the filled valid circles also in grayscale. A row that also
-          violates a requirement shows its requirement shape inside the ring; the ring is larger
-          than the shapes, so a small gap separates the two.
-        - Each violated requirement has its own filled marker shape as well as its own color, so
-          a reader who cannot separate the colors can still separate the classes; see
-          ``requirement_marker``. A darker edge of the fill color outlines each shape. A
-          configured line-shaped marker, such as ``x``, is slightly thicker instead. The quantity
-          records set the colors. A missing color, and the one common bad class, use red.
-        - Model-rejected samples are dark gray open squares. Such a row has no model result, so
-          it is neither good nor bad.
-        - The guides are thin gray dotted lines behind the samples, so the two box outlines
-          stand out.
-
-        The classes have about the same marker area, so no class looks more frequent only
-        because its marker is larger. The valid samples lie lowest, and the bad classes lie on
-        top of them, so a region that holds bad designs never looks good. Among the requirement
-        classes, the most frequent one lies lowest, so a rare class stays visible. A dense class
-        is drawn in up to 16 interleaved layers, so in a crowded region each class shows about in
-        proportion to its sample count; see ``_interleave_layers``. When a box holds only a few
-        samples that are not good (at most ``_RARE_FAILURES``, or ``_RARE_SHARE`` of its
-        samples), those samples lie above every layer, so the title count of a nearly clean box
-        can be checked by eye; see ``_lift_inside_box``. Many such samples stay interleaved,
-        because lifting them would hide the good samples inside the box and draw a false edge
-        at the box outline. The marker size choice of
-        the window then scales every marker area and every edge width.
+        The classes have about the same marker area, so no class looks more frequent only because
+        its marker is larger. Among the requirement classes, the most frequent one lies lowest, so a
+        rare class stays visible. A dense class is drawn in up to ``_DRAW_LAYERS`` interleaved
+        layers (see :func:`_interleave_layers`), so in a crowded region each class shows about in
+        proportion to its count. When a box holds only a few samples that are not good (at most
+        ``_RARE_FAILURES``, or ``_RARE_SHARE`` of its samples), :func:`_lift_inside_box` draws them
+        above every layer, so the title count of a nearly clean box can be checked by eye. Many such
+        samples stay interleaved, because lifting them would hide the good samples and draw a false
+        edge at the box outline.
         """
 
         projection = (
@@ -4650,33 +4178,24 @@ class XRayController:
         )
 
     def _draw_legend(self) -> None:
-        """Draw one legend with the first drawn entry of each sample class, in the strip.
+        """Collect one legend entry per drawn sample class and show the legend in the strip.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
+        A projection can lack a class that another projection shows, so the legend collects the
+        classes over all projections. A class without samples has no entry. The order is the valid
+        class, the other classes in drawing order, the combined mark of :meth:`_compound_entry`,
+        then the solid box of the shown samples, the dashed current box, the selection ring, and the
+        band outside the design space. The Class shares display and the matrix view add the shade
+        levels and the failure hatches. The strip icons come from the drawn artists, so they show
+        the plotted shapes and colors. The hidden ``legend_axes`` hold the same legend for an
+        export; see :meth:`_fit_legend_tile`.
 
         Notes
         -----
-        A projection can lack a class that another projection shows, so the legend collects the
-        classes over all projections. A class without any sample has no legend entry. The order is
-        the valid class, then the other classes in drawing order, then the combined mark of an
-        infeasible and bad sample (see :meth:`_compound_entry`), then the two box outlines, the
-        selection ring, and the gray band. The solid black line is the solution box of the shown
-        samples (points, for stored rows): the box at the last plot update. The window and an
-        export use this one name. The dashed line is the current solution
-        box. Both entries are needed, because the two boxes separate after an edit, and the reader
-        must know which one the samples describe. The texts name what a mark means, not what a
-        click does, because a click on a projection has another meaning on each tab.
-
-        The window shows the legend in a strip above the projections, with as many columns as fit
-        the strip. Its icons come from the drawn artists, so they show the plotted shapes and
-        colors. The hidden ``legend_axes`` hold the same legend for an export, which shows it as
-        a tile; see :meth:`_fit_legend_tile`. The method lays out the hidden legend, so an
-        invalid label fails here, before the window shows it.
+        Both box entries are needed, because the two boxes separate after an edit, and the reader
+        must know which one the samples describe. The texts name what a mark means, not what a click
+        does, because a click has another meaning on each tab. Matplotlib parses label texts only
+        during layout, so the method lays out the hidden legend: an invalid label then fails in this
+        redraw, before the window shows it.
         """
         legend_axes = self.legend_axes
         if legend_axes is None:
@@ -4909,8 +4428,6 @@ class XRayController:
     def _legend_options(self) -> dict[str, Any]:
         """Return the legend options of the domain over the window defaults.
 
-        No explicit inputs.
-
         Returns
         -------
         dict[str, Any]
@@ -4928,26 +4445,18 @@ class XRayController:
     def _fit_legend_tile(self) -> None:
         """Draw the export legend with the largest font size that fits its tile.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
+        Without a configured font size, the legend uses the largest size in ``_LEGEND_FONT_RANGE``
+        that fits the tile, so it fills a large tile and never covers the labels of the next
+        projection. The export legend omits the selection ring, because saved images omit it. When
+        the two boxes coincide, it shows one box entry, because the export then draws the solid box
+        alone (see :meth:`_export_layout`). Its last entry is the result text of
+        :meth:`_result_text`.
 
         Notes
         -----
-        Without a configured font size, the legend uses the largest size in
-        ``_LEGEND_FONT_RANGE`` that fits the tile, so it fills a large tile and never covers the
-        labels of the next projection. The legend size grows in proportion to its font size,
-        because its spacing is defined in font units. One measurement at a reference size
-        therefore gives the fitting size, and a second measurement confirms it. Saved images omit
-        the selection ring, so the export legend omits its entry. The note on what each
-        projection samples lies in a band below the projections; see :meth:`_export_layout`. An
-        export needs current evidence, so its current solution box
-        normally lies on the box of the shown samples. The export then draws only the solid box
-        (see :meth:`_export_layout`), and the legend shows that line once, as the solution box of
-        the shown samples.
+        The legend size grows in proportion to its font size, because its spacing is defined in font
+        units. One measurement at a reference size therefore gives the fitting size, and a second
+        measurement confirms it.
         """
         legend_axes, (all_handles, all_labels) = self.legend_axes, self._legend_entries
         if legend_axes is None or not all_handles:
@@ -5031,13 +4540,7 @@ class XRayController:
     def _boxes_coincide(self) -> bool:
         """Return whether the current solution box equals the box of every shown projection.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        bool
-            True when every retained projection was sampled with the current solution box, so
-            its solid and dashed outlines lie on each other.
+        When it does, the solid and the dashed outlines lie on each other.
         """
         box = self.domain.solution_box
         return all(
@@ -5051,6 +4554,10 @@ class XRayController:
     ) -> tuple[tuple[object, object], str] | None:
         """Return the legend entry of a sample that is physically infeasible and also bad.
 
+        The projection draws the requirement shape of such a row inside the infeasible ring. The
+        legend lists the two classes separately, so this entry shows the combined mark and names its
+        meaning.
+
         Parameters
         ----------
         handles : Sequence[object]
@@ -5061,16 +4568,9 @@ class XRayController:
         Returns
         -------
         tuple of (tuple of two handles, str) or None
-            A pair of handles, the ring and the first requirement shape, which the legend draws
-            on top of each other, and its text, wrapped as the other legend texts. The text
-            says that the ring can surround the shape of any violated requirement. None when no
-            shown row is both physically infeasible and bad, or the legend has no such classes.
-
-        Notes
-        -----
-        A row can be physically infeasible and violate a requirement at once. The projection
-        then draws the requirement shape inside the ring. The legend lists the two classes
-        separately, so this entry shows the combined mark and names its meaning.
+            The ring and the first requirement shape, which the legend draws on top of each other,
+            and the wrapped text. None when no shown row is both physically infeasible and bad, or
+            the legend has no such classes.
         """
         both = any(
             bool(np.any(~item.is_feasible & (item.requirement_violated > 0)))
@@ -5094,24 +4594,17 @@ class XRayController:
         return (ring, shapes[0]), wrap_text_to_limit(text, _LEGEND_CHARACTERS)
 
     def _result_text(self) -> str:
-        """Return the result sentence of an export: the stored-row count or optimization outcome.
+        """Return the result sentence of an export.
 
-        No explicit inputs.
+        A saved figure states this result as its last legend entry, next to the marks that it
+        explains, and the method in the note below the projections; see :meth:`_sampling_note`.
 
         Returns
         -------
         str
-            For stored rows, the count of the rows inside the box in every variable (see
-            :meth:`_stored_box_text`). After a current box optimization, how many samples
-            inside the box are not good, and in how many projections. Otherwise the pooled count
-            of the good samples inside the box over all projections. The empty text without
-            projections.
-
-        Notes
-        -----
-        A saved figure states its result as the last legend entry, next to the marks it
-        explains, and the method in the note below the projections; see
-        :meth:`_fit_legend_tile` and :meth:`_export_layout`.
+            For stored rows, the text of :meth:`_stored_box_text`. After a current box optimization,
+            how many samples inside the box are not good, and in how many projections. Otherwise the
+            pooled count of :meth:`_pooled_text`. The empty text without projections.
         """
         if self._stored_source:
             return self._stored_box_text()
@@ -5136,23 +4629,21 @@ class XRayController:
         )
 
     def _stored_box_text(self) -> str:
-        """Return the count of the stored rows inside the box in every variable, or nothing.
-
-        No explicit inputs.
+        """Return the count of the stored rows inside the box in every variable.
 
         Returns
         -------
         str
-            For stored rows, a sentence such as ``Inside the box in every variable: 11 of 59
-            stored points are good (19 %).``, or that no stored point lies there. The empty
-            text for a model source or without projections.
+            A sentence such as ``Inside the box in every variable: 11 of 59 stored points are good
+            (19 %).``, or that no stored point lies there. The empty text for a model source or
+            without projections.
 
         Notes
         -----
-        A stored projection shows the rows whose other variables lie inside the box, so the
-        rows inside the box in its two plotted variables are the rows inside the box in every
-        variable. Every projection therefore holds the same such rows, and the window and the
-        saved note state their count once instead of on every tile.
+        A stored projection shows the rows whose other variables lie inside the box. The rows inside
+        the box in its two plotted variables are therefore the rows inside the box in every
+        variable. Every projection holds the same such rows, so the window and the saved note state
+        their count once instead of on every tile.
         """
         if not self._stored_source or not self.runtime.projections:
             return ""
@@ -5165,19 +4656,17 @@ class XRayController:
         )
 
     def _sampling_note(self) -> str:
-        """Return the sentence that states what the samples of each projection are.
-
-        No explicit inputs.
+        """Return the note of an export that states what the samples of each projection are.
 
         Returns
         -------
         str
-            For a model source, the number of samples of each projection, or their range, and
-            the box of the other variables, if any. For stored rows, the rule that selects the
-            rows. Then the enlarged marks, when shown, that samples are evidence and not proof,
-            how the class-share cells and the matrix diagonal count, when shown, and the
-            requirement that a bad sample shows when it violates several. The result of the
-            figure stands in the legend instead; see :meth:`_result_text`.
+            For a model source, the number of samples of each projection, or their range, and the
+            box of the other variables, if any. For stored rows, the rule that selects the rows.
+            Then, when they apply: the enlarged marks, that the samples are evidence and not proof,
+            how the share cells and the matrix diagonal count, and which violated requirement a bad
+            sample shows. The result of the figure stands in the legend instead; see
+            :meth:`_result_text`.
         """
         others = len(self.domain.variables) > 2
         noun = "point" if self._stored_source else "sample"
@@ -5185,7 +4674,6 @@ class XRayController:
         if not tallies and not self._stored_source:
             return "No samples."
         word = "valid" if any(physical for _, _, physical in tallies) else "good"
-        # The result comes first: the box count of stored rows, or the outcome of an optimization.
         # The result (the stored-row count or the outcome of an optimization) stands in the
         # legend of an export; see _result_text. The note states the method.
         note = ""
@@ -5231,33 +4719,24 @@ class XRayController:
         return note
 
     def _format_axes(self, axes: Axes, pair: tuple[int, int]) -> None:
-        """Apply variable limits, labels, units, tick format, and a square axes aspect.
-
-        ``axes`` shows the design-variable ``pair`` (x index, y index). Its white area is the
-        design space of these variables.
+        """Apply the variable limits, labels, units, tick format, and square aspect of a projection.
 
         Parameters
         ----------
-        axes : Axes
-            Projection axes whose limits, labels, and aspect are updated.
+        axes : matplotlib.axes.Axes
+            Projection axes whose limits, labels, and aspect are updated. Their white area is the
+            design space of the pair.
         pair : tuple[int, int]
             Zero-based horizontal and vertical design-variable indices.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        The axis limits extend the design space by ``_AXIS_PADDING`` on each side, and a gray
-        band fills the extension. A bound at the edge of the design space therefore stays
-        visible, and the gray band shows where no sample can lie. Large values use the tick
-        formatter of the sliders, for example ``250k``, so a tick reads the same on both, and no
-        separate power-of-ten factor collides with the axis label. Each axis has at most
-        ``TICK_INTERVALS`` round intervals, chosen by the slider rule, so an axis and its slider
-        show the same ticks. A small projection then has no crowded labels, and a redraw creates
-        fewer tick artists, which takes less time.
+        The axis limits extend the design space by ``_AXIS_PADDING`` on each side, and a gray band
+        fills the extension. A bound at the edge of the design space therefore stays visible, and
+        the gray band shows where no sample can lie. Large values use the tick formatter of the
+        sliders, for example ``250k``, so a tick reads the same on both, and no separate
+        power-of-ten factor collides with the axis label. The tick rule is that of
+        :meth:`_set_ticks`.
         """
 
         x, y = pair
@@ -5308,7 +4787,7 @@ class XRayController:
                 axis.set_major_formatter(EngFormatter(sep="", useMathText=True))
 
     def _set_ticks(self, axes: Axes, pair: tuple[int, int]) -> None:
-        """Choose round ticks for the design spaces of a projection and its current size.
+        """Choose round ticks for the design spaces of a projection at its current size.
 
         Parameters
         ----------
@@ -5317,20 +4796,15 @@ class XRayController:
         pair : tuple[int, int]
             Zero-based horizontal and vertical design-variable indices.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
         The method tries up to ``TICK_INTERVALS`` round intervals, chosen by the slider rule, and
-        keeps the largest count whose labels stay apart. A long axis, such as the axes of the
-        single-projection view, may use one interval per ``_PIXELS_PER_TICK`` pixels, up to
-        ``_MOST_TICK_INTERVALS``. The horizontal axis needs the width of
-        its longest label between two ticks; the vertical axis needs one text line. Short labels,
-        such as ``0.2``, therefore keep four intervals on a small projection, while long labels,
-        such as ``250k``, drop to fewer intervals.
+        keeps the largest count whose labels stay apart, so an axis and its slider show the same
+        ticks. A long axis, such as in the single-projection view, may use one interval per
+        ``_PIXELS_PER_TICK`` pixels, up to ``_MOST_TICK_INTERVALS``. The horizontal axis needs the
+        width of its longest label between two ticks; the vertical axis needs one text line. Short
+        labels, such as ``0.2``, therefore keep more intervals on a small projection than long
+        labels, such as ``250k``. Fewer ticks also make a redraw faster.
         """
         width = axes.get_position().width * self.figure.bbox.width
         height = axes.get_position().height * self.figure.bbox.height
@@ -5370,13 +4844,12 @@ class XRayController:
                 axis.get_major_ticks(len(ticks))
 
     def _plot_boundaries(self, axes: Axes, pair: tuple[int, int]) -> None:
-        """Draw four draggable solution-box lines and register their bound identities.
+        """Draw the draggable bounds and the current box outline of one projection.
 
-        Each line is registered with its variable, its lower or upper end, and its
-        orientation, so a bound edit moves the same bound in every projection that shows the
-        variable. The method draws a translucent selection rectangle behind each line. The
-        rectangle spans the full opposite-axis range. Its half-width is
-        ``patch_relative_width`` times the design-space length of the line's variable.
+        Each bound line is registered with its variable, its side, and its orientation, so a bound
+        edit moves the same bound in every projection that shows the variable. Each line gets a
+        selection rectangle; see :meth:`_plot_boundary_patch`. The outline of the current box is
+        split into resting and moved sides; see :meth:`_outline_parts`.
 
         Parameters
         ----------
@@ -5385,21 +4858,16 @@ class XRayController:
         pair : tuple[int, int]
             Zero-based design-variable indices on the horizontal and vertical axes.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        The lines and rectangles are marked as animated. A normal draw then skips them, so the
-        pixels that the canvas keeps do not contain them; see :meth:`_on_draw`. An export draws
-        them, because Matplotlib draws animated artists into saved files.
+        These overlays are animated. A normal draw then skips them, so the kept canvas pixels do not
+        contain them (see blitting in the module docstring). An export draws them, because
+        Matplotlib draws animated artists into saved files.
 
         Full-length lines show where a bound lies across the whole plot, but four crossing lines
-        read as a grid. The method therefore draws a thick dashed outline of the current box,
-        which reads as one rectangle, and shows the thin full-length line of a bound only while
-        the user drags it. A press still grabs a bound anywhere along its full length.
+        read as a grid. The method therefore draws a dashed outline of the current box, which reads
+        as one rectangle, and shows the full-length line of a bound only while the user drags it. A
+        press still grabs a bound anywhere along its full length.
         """
 
         x, y = pair
@@ -5502,9 +4970,9 @@ class XRayController:
         Returns
         -------
         dict[str, Any]
-            Matplotlib line keywords: the draggable-lines color, a dashed style, the width, and
-            the domain options. Where the current box lies on the wider black box of the last
-            plot update, the black line shows in the gaps, so the two read as one dashed line.
+            Matplotlib line keywords: the draggable-lines color, a dashed style, the width, and the
+            domain options. Where the current box lies on the wider solid box, the black line shows
+            in the gaps, so the two read as one dashed line.
         """
         return cast(
             dict[str, Any],
@@ -5526,19 +4994,13 @@ class XRayController:
         pair : tuple[int, int]
             Zero-based design-variable indices on the horizontal and vertical axes.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        A white halo lies under a black ring, so the ring stays visible on markers of every
-        color. The rings are animated, so a selection redraws only the overlays, as a drag does.
-        Every projection shows the selected design at its own two coordinates. The design is
-        one sample of the projection where the user clicked. In another projection, the ring
-        marks where that same design lies; that projection holds other samples. The class marker
-        of the design inside the ring therefore shows its class in every projection.
+        A white halo lies under a black ring, so the ring stays visible on markers of every color.
+        The rings are animated, so a selection redraws only the overlays, as a drag does. Every
+        projection shows the selected design at its own two coordinates. In a projection other than
+        the clicked one, the ring marks where that same design lies among other samples. The class
+        marker inside the ring therefore shows the class of the design in every projection.
         """
         rings = []
         for color, width in (("white", 5.0), ("black", 2.4)):
@@ -5563,15 +5025,7 @@ class XRayController:
         self._overlays.setdefault(axes, []).extend((rings[0], rings[1], mark))
 
     def _place_selection_markers(self) -> None:
-        """Move the selection rings to the selected design, or hide them without a selection.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Move the selection rings to the selected design, or hide them without a selection."""
         selected = self.runtime.selected_values
         marker = self._selected_marker
         for (x, y), rings in self._selection_markers.items():
@@ -5590,26 +5044,21 @@ class XRayController:
                 mark.set_markeredgewidth(1.6)
 
     def _plot_boundary_patch(self, axes: Axes, boundary: _Boundary, position: float) -> None:
-        """Draw and register a rectangular selection area around one solution bound.
+        """Draw and register the selection rectangle around one solution bound.
 
-        The rectangle is centered on the bound line. Its thickness across the line is
-        ``2 * patch_relative_width`` times the design-space length of the bound's variable,
-        which is also the grab distance of the line. Along the line, it spans the full axis
-        range, so a thin line remains easy to select.
+        The rectangle is centered on the bound line. Its thickness across the line is ``2 *
+        patch_relative_width`` times the design-space length of the variable of the bound, which is
+        also the grab distance of the line (see :meth:`_boundary_at`). Along the line, it spans the
+        full axis range, so a thin line stays easy to select.
 
         Parameters
         ----------
         axes : matplotlib.axes.Axes
             Projection axes that receive the rectangle.
         boundary : _Boundary
-            Variable, end, and orientation of the bound.
+            Variable, side, and orientation of the bound.
         position : float
-            Bound value in the variable's design units.
-
-        Returns
-        -------
-        None
-            No return value.
+            Bound value in the design units of the variable.
         """
 
         x_lower, x_upper = axes.get_xlim()
@@ -5646,23 +5095,18 @@ class XRayController:
         self._overlays.setdefault(axes, []).append(rectangle)
 
     def _on_draw(self, _event: Event) -> None:
-        """Keep the canvas pixels of a finished draw, then draw the bound lines on them.
+        """Keep the canvas pixels of a finished draw, then draw the bound overlays on them.
 
         Parameters
         ----------
-        _event : Event
-            Unused Matplotlib draw event.
-
-        Returns
-        -------
-        None
-            No return value.
+        _event : matplotlib.backend_bases.Event
+            Matplotlib draw event. The method does not read it.
 
         Notes
         -----
-        A save draws at the export resolution. Its pixels do not fit the window, so the method
-        keeps nothing during a save. A finished draw also restores the render stamp that a canvas
-        resize suspended, because the canvas then shows the stamped result again.
+        A save draws at the export resolution. Its pixels do not fit the window, so the method keeps
+        nothing during a save. A finished draw also restores the render stamp that a canvas resize
+        suspended, because the canvas then shows the stamped result again.
         """
         canvas = self.figure.canvas
         if canvas.is_saving():
@@ -5676,22 +5120,14 @@ class XRayController:
     def _draw_boundaries(self, only: set[Axes] | None = None) -> None:
         """Draw the bound rectangles, the bound lines, the box outlines, and the selection rings.
 
+        Each projection keeps its overlays in draw order, so the method visits only the overlays of
+        the requested projections. Hidden axes, such as the other projections of the
+        single-projection view, draw nothing.
+
         Parameters
         ----------
         only : set of Axes or None, default=None
             Projections whose overlays are drawn. None draws the overlays of every projection.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Each projection keeps its overlays in draw order, so the method visits only the
-        overlays of the requested projections. Every overlay is clipped to its axes, so the
-        order between projections does not change a pixel. Hidden axes, such as the other
-        projections of the single-projection view, draw nothing.
         """
         for axes in self._overlays if only is None else only:
             if not axes.get_visible():
@@ -5700,31 +5136,26 @@ class XRayController:
                 axes.draw_artist(artist)
 
     def _blit_overlays(self, only: set[Axes] | None = None) -> None:
-        """Show moved overlays: the box lines, the box outlines, and the selection rings.
+        """Show moved overlays by blitting: bound lines, box outlines, and selection rings.
+
+        With kept pixels, the method restores them and draws only the overlays, which takes a small
+        fraction of the time of a full draw. Without kept pixels, it requests a full draw.
 
         Parameters
         ----------
         only : set of Axes or None, default=None
             Projections whose overlays changed. None redraws the overlays of every projection.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        With kept pixels, the method restores them and draws only the overlays, which takes a
-        small fraction of the time of a full draw. Without kept pixels, it requests a full draw.
-        A moved bound changes only the projections that show its variable. For a given set, the
-        method therefore restores, draws, and shows only the areas of those projections. Every
-        overlay is clipped to its axes, so no pixel outside these areas changes. A display box
-        counts rows from the bottom of the canvas, and the kept pixel buffer counts them from
-        the top, so the method converts the rows of each area before it restores the area.
-        Matplotlib places a partial area relative to the origin of the kept buffer, so the
-        method passes that origin as the destination. A hidden projection shares the tile of the
-        single-projection view, so restoring its area would erase the overlays of the shown
-        projection; the method skips it.
+        A moved bound changes only the projections that show its variable, so for a given set the
+        method restores, draws, and shows only the areas of those projections. Every overlay is
+        clipped to its axes, so no pixel outside these areas changes. A display box counts rows from
+        the bottom of the canvas, and the kept pixel buffer counts them from the top, so the method
+        converts the rows of each area. Matplotlib places a partial area relative to the origin of
+        the kept buffer, so the method passes that origin as the destination. A hidden projection
+        shares the tile of the single-projection view, so restoring its area would erase the
+        overlays of the shown projection; the method skips it.
         """
         if self._figure is None:
             return
@@ -5757,20 +5188,15 @@ class XRayController:
 
         Parameters
         ----------
-        _event : Event or None
-            Unused Matplotlib resize event, or None after a grid change. The figure already
-            holds the new size.
-
-        Returns
-        -------
-        None
-            No return value.
+        _event : matplotlib.backend_bases.Event or None
+            Matplotlib resize event, which the method does not read, or None after a grid change.
+            The figure already holds the new size.
 
         Notes
         -----
         Qt redraws after a resize at the next idle event, and Matplotlib only prints an error of
-        that draw. ``ready`` therefore stays False until a draw finishes. After a failed draw, it
-        stays False, and ``save`` refuses, until a later redraw succeeds.
+        that draw. :attr:`ready` therefore stays False until a draw finishes. After a failed draw,
+        it stays False, and :meth:`save` refuses, until a later redraw succeeds.
         """
         if self._render_stamp is not None:
             self._resized_stamp, self._render_stamp = self._render_stamp, None
@@ -5784,28 +5210,17 @@ class XRayController:
                 self._set_profile_ticks(cell, variable)
 
     def _move_boundaries(self, freshness: _Freshness | None = None) -> None:
-        """Move registered lines and patches to the current domain bounds without sampling.
+        """Move the bound overlays to the current domain bounds, without sampling.
 
-        Each boundary record identifies its variable, endpoint, and orientation. Shared-variable
-        projections therefore move together. Patches keep their width or height so the visible
-        selection area follows its line. The notice about input changes is also updated.
+        The bound records move every projection that shares a variable together. The rectangles keep
+        their size, so the selection area follows its line. The method also updates the notice about
+        input changes, and it blits only the projections whose bound lines moved.
 
         Parameters
         ----------
         freshness : _Freshness or None, default=None
             Freshness of the current event from :meth:`_freshness`, passed to the notice. None
             computes it.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The redraw uses :meth:`_blit_overlays` for the projections whose bound lines moved. A drag
-        of one bound therefore redraws only the overlays of the projections that show its
-        variable.
         """
         changed: set[Axes] = set()
         for line, boundary in self._boundary_lines.items():
@@ -5837,33 +5252,29 @@ class XRayController:
     ) -> None:
         """Run one edit from a control, report a rejection, and show the accepted values.
 
+        Input edits do not evaluate the model. The samples stay outdated until Update Plot, and the
+        notice states this. An accepted change is reported in the status, unless the edit reported
+        an adjustment itself. After a rejection, the field shows the value in use again, and the
+        message says so. A closed controller ignores the edit.
+
         Parameters
         ----------
         edit : callable
             Function that validates the proposed value and installs it in the domain. It raises an
-            exception to reject the value. It changes nothing for a value equal to the current
-            one, because the changed domain revision would mark current samples as historical.
+            exception to reject the value. It changes nothing for a value equal to the current one,
+            because a new domain revision would mark current samples as outdated.
         target : str
-            Rich-text name of the edited value, such as the F_1 solution-box upper bound, with a
+            Rich-text name of the edited value, such as the F_1 solution-box upper bound with a
             rendered subscript. A rejection message names it, so the user knows which field to
             correct.
         field : QLineEdit or None, default=None
             Field that holds the edited text. After a rejection, it gets a red border and an error
             symbol until the next accepted edit, and the message states the value that it keeps.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        A closed controller ignores the edit. An edit during a job restores the accepted value,
-        because a job evaluates a copy of the earlier inputs. Input edits do not evaluate the
-        model. The samples stay historical until Update Plot, and the notice states this. An
-        accepted change is also reported in the status, unless the edit reported an adjustment
-        itself. After a rejection, the field shows the value in use again, and the message says
-        so.
+        An edit during a job restores the accepted value, because the job evaluates a copy of the
+        earlier inputs.
         """
         if self._closed:
             return
@@ -5978,6 +5389,10 @@ class XRayController:
     def _on_box_bound_edited(self, variable: int, bound: int, text: str) -> None:
         """Apply a solution-box bound typed into a field.
 
+        A value outside the allowed interval moves to its nearest end: a lower bound lies in [space
+        lower, box upper], and an upper bound in [box lower, space upper]. The status reports this
+        as a warning, so the user sees that the box differs from the typed value.
+
         Parameters
         ----------
         variable : int
@@ -5986,22 +5401,11 @@ class XRayController:
             0 for the lower bound, 1 for the upper bound.
         text : str
             Proposed numeric text.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A value outside the allowed interval moves to its nearest end: a lower bound lies in
-        [space lower, box upper], and an upper bound lies in [box lower, space upper]. The status
-        reports this as a warning, so the user sees that the box differs from the typed value.
         """
         target = f"{self._variable_name(variable)} solution-box {('lower', 'upper')[bound]} bound"
 
         def edit() -> None:
-            """Clip the proposed bound and install it. The function has no inputs and no output."""
+            """Clip the proposed bound and install it."""
             value = _parse_number(text)
             if not np.isfinite(value):
                 raise ValueError("a solution-box bound must be a finite number")
@@ -6028,6 +5432,9 @@ class XRayController:
     def _on_space_bound_edited(self, variable: int, bound: int, text: str) -> None:
         """Apply a design-space bound typed into a field, and keep the box inside the new space.
 
+        The variable record holds the space and the box together, so one validated record replaces
+        both. No intermediate state has a box outside its space.
+
         Parameters
         ----------
         variable : int
@@ -6036,20 +5443,10 @@ class XRayController:
             0 for the lower bound, 1 for the upper bound.
         text : str
             Proposed numeric text.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The record holds the space and the box together, so one validated record replaces both.
-        This avoids an intermediate state with a box outside its space.
         """
 
         def edit() -> None:
-            """Validate the proposed bound and install it. The function has no inputs or output."""
+            """Validate the proposed bound and install it."""
             value = _parse_number(text)
             record = self.domain.variables[variable]
             lower = value if bound == 0 else record.lower
@@ -6082,15 +5479,10 @@ class XRayController:
             Zero-based design-variable index.
         lower, upper : float
             Proposed ordered bounds inside the design space.
-
-        Returns
-        -------
-        None
-            No return value.
         """
 
         def edit() -> None:
-            """Install the proposed interval. The function has no inputs and no output."""
+            """Install the proposed interval."""
             bounds = self.domain.solution_box.as_array()
             if (bounds[0, variable], bounds[1, variable]) != (lower, upper):
                 bounds[:, variable] = (lower, upper)
@@ -6107,15 +5499,10 @@ class XRayController:
             Zero-based design-parameter index.
         text : str
             Proposed numeric text.
-
-        Returns
-        -------
-        None
-            No return value.
         """
 
         def edit() -> None:
-            """Install a changed value. The function has no inputs and no output."""
+            """Install a changed value."""
             value = _parse_number(text)
             if value != self.domain.parameters[parameter].value:
                 records = list(self.domain.parameters)
@@ -6130,7 +5517,7 @@ class XRayController:
         )
 
     def _on_limit_edited(self, quantity: int, bound: int, text: str) -> None:
-        """Apply a quantity-of-interest (QoI) limit typed into a field.
+        """Apply a QoI limit typed into a field.
 
         Parameters
         ----------
@@ -6140,15 +5527,10 @@ class XRayController:
             0 for the lower limit, 1 for the upper limit.
         text : str
             Proposed numeric text. ``Inf`` and ``-Inf`` are valid unbounded limits.
-
-        Returns
-        -------
-        None
-            No return value.
         """
 
         def edit() -> None:
-            """Install a changed limit. The function has no inputs and no output."""
+            """Install a changed limit."""
             if hasattr(self.domain.evaluator, "evaluate"):
                 raise ValueError("measure limits are unavailable for normalized-deficit evaluators")
             value = _parse_number(text)
@@ -6167,7 +5549,7 @@ class XRayController:
         )
 
     def _on_active_toggled(self, quantity: int, active: bool) -> None:
-        """Apply the activation checkbox of one quantity of interest (QoI).
+        """Apply the activation checkbox of one QoI.
 
         Parameters
         ----------
@@ -6176,15 +5558,10 @@ class XRayController:
             names stay unambiguous.
         active : bool
             Requested activation.
-
-        Returns
-        -------
-        None
-            No return value.
         """
 
         def edit() -> None:
-            """Install the changed flag. The function has no inputs and no output."""
+            """Install the changed flag."""
             records = list(self.domain.quantities_of_interest)
             if records[quantity].active != active:
                 records[quantity] = replace(records[quantity], active=active)
@@ -6195,21 +5572,14 @@ class XRayController:
     def _on_color_edited(self, quantity: int, color: tuple[float, float, float]) -> None:
         """Apply a violation color, and redraw the retained samples without model evaluation.
 
+        A color changes the display only, so current samples stay current.
+
         Parameters
         ----------
         quantity : int
             Zero-based QoI index.
         color : tuple[float, float, float]
-            Red, green, and blue components in the range 0 to 1.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A color changes the display only, so current samples stay current.
+            Red, green, and blue components in [0, 1].
         """
         if self._closed:
             return
@@ -6238,15 +5608,10 @@ class XRayController:
         ----------
         text : str
             Proposed positive integer text. Empty text selects the automatic count.
-
-        Returns
-        -------
-        None
-            No return value.
         """
 
         def edit() -> None:
-            """Install a changed count. The function has no inputs and no output."""
+            """Install a changed count."""
             try:
                 count = int(text) if text.strip() else None
             except ValueError:
@@ -6266,16 +5631,11 @@ class XRayController:
         checked : bool
             New option value.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        The option changes how the next Update Plot computes, not a declared input, so the
-        shown projections stay current. During a job the menu is locked; a toggle that still
-        arrives is undone, because the job uses a copy of the earlier domain.
+        The option changes how the next Update Plot computes, not a declared input, so the shown
+        projections stay current. During a job the menu is locked; a toggle that still arrives is
+        undone, because the job uses a copy of the earlier domain.
         """
         if self._closed:
             return
@@ -6287,50 +5647,28 @@ class XRayController:
         self._set_status(f"{text}: {'on' if checked else 'off'}. The next Update Plot uses it.")
 
     def _on_save_path_edited(self, text: str) -> None:
-        """Store the parent folder of exports. This edit does not change any model input.
+        """Store the parent folder of exports. This edit changes no model input.
 
         Parameters
         ----------
         text : str
-            Folder path. Empty text selects the default folder.
-
-        Returns
-        -------
-        None
-            No return value.
+            Folder path. Empty text selects the default folder of :meth:`save`.
         """
         if not self._closed:
             self.runtime.save_directory = Path(text).expanduser() if text.strip() else None
 
     def _on_update(self) -> None:
-        """Handle Update Plot by starting a projection job.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Handle Update Plot by starting a projection job."""
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
 
     def _on_relabel(self) -> None:
         """Handle Relabel: label the shown samples again without a model run.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The command runs on the controller thread, because a relabel is array arithmetic on
-        the retained rows (:meth:`designoptpy.sso.xray.XRaySession.compute_relabeled_projections`).
-        It keeps the samples of the last update and labels them for the current limits and
-        activation. An edit that a relabel cannot cover, such as a bound or a parameter, leaves
-        the plot unchanged and the status says that Update Plot draws new samples.
+        The relabel keeps the samples of the last update and labels them for the current limits and
+        activation. It runs on the controller thread, because it is array arithmetic on the retained
+        rows; see :meth:`designoptpy.sso.xray.XRaySession.compute_relabeled_projections`. An edit
+        that a relabel cannot cover, such as a bound or a parameter, leaves the plot unchanged, and
+        the status says that Update Plot draws new samples.
         """
         if self._active_job is not None or self._closed:
             return
@@ -6353,46 +5691,20 @@ class XRayController:
         )
 
     def _on_optimize(self) -> None:
-        """Handle Optimize by starting an optimization job.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Handle Optimize by starting an optimization job."""
         self._start_job(XRayJobKind.OPTIMIZATION)
 
     def _on_cancel(self) -> None:
-        """Handle Cancel by requesting that the active job stops.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Handle Cancel by requesting that the running job stops."""
         if not self._closed:
             self.cancel_background_job()
 
     def _on_save(self) -> None:
         """Handle Save: render the images, then write the files on the background worker.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The S key works also while the Save button is disabled. The status then gives the reason
-        as a warning, so the user does not need the tooltip of the button to learn it. A write
-        error reaches :attr:`last_error` and the status when the job ends; see
-        :meth:`_start_save`.
+        The S key works also while the Save button is disabled. The status then gives the reason as
+        a warning, so the user does not need the tooltip of the button. A write error reaches
+        :attr:`last_error` and the status when the job ends; see :meth:`_start_save`.
         """
         if self._closed:
             return
@@ -6402,15 +5714,7 @@ class XRayController:
         self._start_save(self.runtime.save_directory)
 
     def _on_discard(self) -> None:
-        """Handle Discard Optimization Result.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Handle Discard Optimization Result; see :meth:`discard_optimization`."""
         if not self._closed:
             self.discard_optimization()
 
@@ -6446,9 +5750,9 @@ class XRayController:
 
         Notes
         -----
-        The grab distance of a coordinate is ``patch_relative_width`` times its design-space range,
-        and at least ``_MINIMUM_GRAB_PIXELS``. The minimum keeps a thin line usable on small axes.
-        Distances are divided by the grab distance, so the two axes compare in one measure.
+        The grab distance of a coordinate is ``patch_relative_width`` times its design-space length,
+        and at least ``_MINIMUM_GRAB_PIXELS``, so a thin line stays usable on small axes. Distances
+        are divided by the grab distance, so the two axes compare in one measure.
         """
         axes = self.axes[pair]
         x_record, y_record = (self.domain.variables[index] for index in pair)
@@ -6468,18 +5772,13 @@ class XRayController:
     def _on_mouse_press(self, event: MouseEvent) -> None:
         """Select a sample on the Inspect tab, and otherwise start dragging a bound.
 
-        A separate tab for selection means that a press near a bound always has one meaning. An
-        active job, another mouse button, or a press outside the projection axes is ignored.
+        A separate tab for selection gives a press near a bound one meaning. The method ignores a
+        press while a job runs, with another mouse button, or outside the projection axes.
 
         Parameters
         ----------
         event : matplotlib.backend_bases.MouseEvent
             Mouse press with the pressed axes and data coordinates.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         pair = self._pair_at(event.inaxes)
         if (
@@ -6513,19 +5812,14 @@ class XRayController:
 
         The drag converts the pointer position with the axes where the drag started, so a position
         over another projection cannot supply a coordinate of another variable. A lower bound stays
-        between the design-space lower bound and the current upper bound. The symmetric rule applies
-        to an upper bound. A pointer that leaves the axes therefore moves the bound to its limit.
-        Motion does not evaluate the model.
+        between the design-space lower bound and the current upper bound, and an upper bound between
+        the current lower bound and the design-space upper bound. A pointer that leaves the axes
+        therefore moves the bound to its limit. Motion does not evaluate the model.
 
         Parameters
         ----------
-        event : MouseEvent
+        event : matplotlib.backend_bases.MouseEvent
             Mouse-motion event.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         if self._closed:
             return
@@ -6538,7 +5832,7 @@ class XRayController:
             return
 
         def edit() -> None:
-            """Install the clamped pointer coordinate. The function has no inputs and no output."""
+            """Install the clamped pointer coordinate."""
             x, y = axes.transData.inverted().transform((event.x, event.y))
             coordinate = x if boundary.vertical else y
             variable = self.domain.variables[boundary.variable]
@@ -6562,20 +5856,13 @@ class XRayController:
     def _update_cursor(self, event: MouseEvent) -> None:
         """Set the pointer shape from the action that a press at the pointer would start.
 
+        A cross marks sample selection, and a resize arrow marks a bound that can move. The shape
+        shows the action before the press, because a bound line is thin.
+
         Parameters
         ----------
-        event : MouseEvent
+        event : matplotlib.backend_bases.MouseEvent
             Mouse-motion event.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A cross marks sample selection, and a resize arrow marks a bound that can move. This shape
-        shows the action before the press, because a bound line is thin.
         """
         pair = self._pair_at(event.inaxes)
         shape = Qt.CursorShape.ArrowCursor
@@ -6600,17 +5887,12 @@ class XRayController:
             cast(Any, self.figure.canvas).setCursor(shape)
 
     def _on_mouse_release(self, _event: MouseEvent) -> None:
-        """Finish an active drag and leave classifications historical until Update Plot.
+        """Finish an active drag. The samples stay outdated until Update Plot.
 
         Parameters
         ----------
-        _event : MouseEvent
-            Unused mouse-release event. The retained projection rows stay unchanged.
-
-        Returns
-        -------
-        None
-            No return value.
+        _event : matplotlib.backend_bases.MouseEvent
+            Mouse-release event. The method does not read it.
         """
         dragged = self._active_drag is not None
         self._active_drag = None
@@ -6621,17 +5903,8 @@ class XRayController:
     def _show_drag_lines(self) -> None:
         """Show the full-length lines of the dragged bound, and hide all others.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        While the user drags a bound, its line crosses every projection that shows its variable,
-        so the user can read the bound against the samples and the ticks of the whole plot.
+        While the user drags a bound, its line crosses every projection that shows its variable, so
+        the user can read the bound against the samples and the ticks of the whole plot.
         """
         changed: set[Axes] = set()
         for line, boundary in self._boundary_lines.items():
@@ -6645,18 +5918,14 @@ class XRayController:
     def _freshness(self) -> _Freshness:
         """Capture the current inputs once and compare them with both retained results.
 
-        No explicit inputs.
+        Call this method after the last input change of an event. The checks of the event then share
+        one capture and one comparison per result. A later event takes a new record, so a declared
+        collaborator edit that bypasses the domain setters is seen at the next event.
 
         Returns
         -------
         _Freshness
             The capture, the projection status, and whether a stored optimization is current.
-
-        Notes
-        -----
-        Call this method after the last input change of an event. The checks of the event then
-        share one capture and one comparison per result. A later event takes a new record, so
-        a declared collaborator edit that bypasses the domain setters is seen at the next event.
         """
         current = capture_configuration(self.domain)
         return _Freshness(
@@ -6666,28 +5935,25 @@ class XRayController:
         )
 
     def _update_freshness_notice(self, freshness: _Freshness | None = None) -> None:
-        """Show whether current inputs changed since the last retained plot update.
+        """Show above the projections whether the inputs changed since the last plot update.
+
+        While a job runs, the notice states what the job does, because Update Plot is then disabled.
+        The method also marks each bound field that differs from the bounds of the shown samples,
+        offers Revert Box for such a difference, and updates the Save state; see
+        :meth:`_update_save_state`.
 
         Parameters
         ----------
         freshness : _Freshness or None, default=None
             Freshness of the current event from :meth:`_freshness`. None computes it.
 
-        Returns
-        -------
-        None
-            No return value. The method reads the session's projection configuration evidence
-            and updates the persistent text above the projections. An unchanged opaque model
-            remains unverifiable because its hidden inputs cannot be inspected. While a job
-            runs, the notice states what the job does, because Update Plot is then disabled.
-
         Notes
         -----
-        The notice has four colors. Green means that the plot shows the current inputs. Amber
-        means that the inputs changed, so the samples describe earlier inputs. Blue means that a
-        job runs. Gray means that no samples exist or their inputs cannot be compared. The
-        method also marks each bound field that differs from the bounds of the shown samples,
-        offers Revert Box for such a difference, and enables Save only when a save can succeed.
+        The notice has four color states. ``current`` means that the plot shows the current inputs.
+        ``changed`` means that the inputs changed, so the samples describe earlier inputs.
+        ``running`` means that a job runs. ``neutral`` means that no samples exist or their inputs
+        cannot be compared. A current plot of a model with hidden inputs adds that hidden changes
+        cannot be detected.
         """
         messages = self._notice_messages()
         job = self._active_job
@@ -6730,8 +5996,6 @@ class XRayController:
     def _notice_messages(self) -> dict[str, tuple[str, str]]:
         """Return every text of the notice above the projections, with its color state.
 
-        No explicit inputs.
-
         Returns
         -------
         dict[str, tuple[str, str]]
@@ -6740,8 +6004,8 @@ class XRayController:
 
         Notes
         -----
-        The window keeps the notice at the height of the longest of these texts, so the
-        projections do not move when the state changes.
+        The window keeps the notice at the height of the longest of these texts, so the projections
+        do not move when the state changes.
         """
         stored = self._stored_source
         evaluate = "select and label the stored rows" if stored else "evaluate the new inputs"
@@ -6783,18 +6047,16 @@ class XRayController:
     def _changed_bounds(self) -> list[tuple[bool, bool, bool, bool]]:
         """Return, for each variable, which bounds differ from those of the shown samples.
 
-        No explicit inputs.
-
         Returns
         -------
         list of tuple of bool
-            For each variable: the design-space lower and upper bounds, then the solution-box
-            lower and upper bounds. Without shown samples, every flag is False.
+            For each variable: the design-space lower and upper bounds, then the solution-box lower
+            and upper bounds. Without shown samples, every flag is False.
 
         Notes
         -----
-        Every retained projection holds the design space and the solution box of its samples,
-        and one plot update draws all projections with one box, so the first one suffices.
+        One plot update draws all projections with one design space and one box, so the first
+        retained projection gives the bounds of the shown samples.
         """
         projections = self.runtime.projections
         if not projections:
@@ -6813,23 +6075,15 @@ class XRayController:
     def _update_save_state(self, freshness: _Freshness | None = None) -> None:
         """Enable Save only when a save can succeed, and state the reason otherwise.
 
+        A save requires the conditions that :meth:`save` checks: no running job, shown samples whose
+        inputs match the current inputs, a figure that shows them, and a current optimization result
+        if one is stored. The S key reports the same reason in the status; see :meth:`_on_save`.
+
         Parameters
         ----------
         freshness : _Freshness or None, default=None
-            Freshness of the current event from :meth:`_freshness`, when the caller already
-            computed it. None computes it when the decision needs it.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A save requires the conditions that :meth:`save` checks: no running job, shown samples
-        whose inputs match the current inputs, a figure that shows them, and a current
-        optimization result if one is stored. The S key then reports the same reason in the
-        status; see :meth:`_on_save`.
+            Freshness of the current event from :meth:`_freshness`. None computes it when the
+            decision needs it.
         """
         if self._closed:
             return
@@ -6861,36 +6115,31 @@ class XRayController:
         rich: bool = False,
         detail: str = "",
     ) -> None:
-        """Show the last outcome, using red for errors and dark orange for warnings.
+        """Show the last outcome in the status row: red for errors, dark orange for warnings.
 
-        ``message`` replaces the status text. An error takes precedence over a warning.
-        Neither outcome opens a dialog, so hidden and visible windows report the same way.
+        ``message`` replaces the status text. An error takes precedence over a warning. Neither
+        outcome opens a dialog, so hidden and visible windows report the same way.
 
         Parameters
         ----------
         message : str
             Replacement status text.
-        error : bool, optional
+        error : bool, default=False
             True adds an Error prefix and uses red text.
-        warning : bool, optional
-            True adds a Warning prefix and uses dark orange text when error is False.
-        rich : bool, optional
+        warning : bool, default=False
+            True adds a Warning prefix and uses dark orange text, unless ``error`` is True.
+        rich : bool, default=False
             True when ``message`` and ``detail`` are Qt rich text, for example with rendered
             subscripts in a variable name. The caller then escapes every other part of the text.
-        detail : str, optional
-            Second part in the normal text color, on its own line, such as the plot outcome
-            after an optimization warning.
-
-        Returns
-        -------
-        None
-            No return value.
+        detail : str, default=""
+            Second part in the normal text color, on its own line, such as the plot outcome after an
+            optimization warning.
 
         Notes
         -----
-        While a field keeps the mark of a rejected entry, every message ends with a line that
-        names the field and the value that it keeps. A later message therefore never leaves the
-        mark without an explanation on screen.
+        While a field keeps the mark of a rejected entry, every message ends with a line that names
+        the field and the value that it keeps. A later message therefore never leaves the mark
+        without an explanation on screen.
         """
 
         if self._rejected_note:
@@ -6913,69 +6162,54 @@ def create_xray_gui(
     render_policy: XRayRenderPolicy | None = None,
     initial_evaluation: bool = True,
 ) -> XRayController:
-    """Create a validated Box X-Ray graphical user interface (GUI) controller.
+    """Create an X-Ray controller, optionally show its window, and start the first evaluation.
 
-    The function builds the window and its figure. It then computes initial projections
-    synchronously or submits a background job. Synchronous work completes before return;
-    asynchronous work completes later through worker messages. The default follows ``show``: visible
-    windows start work asynchronously; undisplayed windows complete it before returning. Domain
-    validation prevents the controller from using invalid model or box configuration. The controller
-    creates and closes its window.
+    By default, a shown window runs the first evaluation as a background job, and a hidden window
+    completes it before the function returns.
 
     Parameters
     ----------
     domain_configuration : XRayDomain
-        Design variables, quantities of interest, mapping, solution box, and
-        visualization options for the session.
-    gui_runtime_state : XRaySession, optional
-        Existing session to reuse. If omitted, a new session is constructed for
-        ``domain_configuration``. A caller-supplied session is rebound to the supplied
-        domain before controller construction.
+        Design variables, quantities of interest, model, solution box, and display options.
+    gui_runtime_state : XRaySession or None, default=None
+        Session to reuse. The controller binds it to ``domain_configuration``. None creates a new
+        session.
     show : bool, default=True
-        Display the figure while initial work runs. Pass false for tests, rendering without a
-        display, or embedding in another application.
+        True shows the window. False keeps it hidden, for tests, rendering without a display, or use
+        inside another application.
     block : bool or None, default=None
-        Blocking behavior forwarded to :meth:`XRayController.show` when ``show`` is true.
-    rng : numpy.random.Generator | int | None, default=None
-        Source of the child seeds of projection sampling and optimization. It is a Generator,
-        a nonnegative integer seed, or None for a fresh generator. A seed is an integer that
-        sets the initial state of a random generator. The controller converts ``rng`` with
-        ``numpy.random.default_rng``. Each model computation, synchronous or in the
-        background, draws one child seed from it. One seed therefore gives the same samples
-        on both paths.
+        Passed to :meth:`XRayController.show` when ``show`` is True.
+    rng : numpy.random.Generator or int or None, default=None
+        Source of the child seeds; see the ``rng`` parameter of :class:`XRayController`.
     synchronous_initial : bool or None, default=None
-        Complete initial evaluation before returning when true. False submits it in the
-        background. None selects false for ``show=True`` and true for ``show=False``. Inspect
-        ``ready``, ``active_job`` and ``last_error``; asynchronous callers without a display
-        apply queue messages with ``poll_jobs``.
+        True completes the first evaluation before the function returns. False runs it as a
+        background job. None selects ``not show``. A caller without a Qt event loop applies a
+        background result with :meth:`XRayController.poll_jobs`.
     render_policy : XRayRenderPolicy or None, default=None
-        Panel sizes and the window and export resolutions in dots per inch (DPI). ``None``
-        uses the default policy. The size and resolution check runs before a canvas is
-        created or exported; no panel or raster-memory limit applies.
+        Panel size and the window and export resolutions. None selects ``XRayRenderPolicy()``. The
+        sizes are checked before a canvas is created or exported; no memory limit applies.
     initial_evaluation : bool, default=True
-        Evaluate the projections of the first view during construction. False builds the
-        window without samples and submits no job, so ``synchronous_initial`` has no effect.
-        A caller that optimizes or evaluates next then saves one projection evaluation and
-        one figure draw of samples, whose result it would replace. The skipped evaluation
-        still draws its child seed from ``rng``, so a seeded optimization and the projections
-        after it are the same with and without the skip.
+        False builds the window without samples and submits no job, so ``synchronous_initial`` has
+        no effect. A caller that optimizes or evaluates next then saves one evaluation and one draw.
+        The skipped evaluation still draws its child seed, so a seeded optimization and the
+        projections after it are the same with and without the skip.
 
     Returns
     -------
     XRayController
-        Controller with its window initialized; initial evidence
-        is ready after synchronous work or a successful queued result is committed.
+        Controller with its window. The first projections are ready when
+        :attr:`XRayController.ready` is True.
 
     Raises
     ------
     TypeError
-        If ``domain_configuration`` is not :class:`XRayDomain` or
-        ``gui_runtime_state`` is neither :class:`XRaySession` nor ``None``.
+        If ``domain_configuration`` is not an :class:`XRayDomain`, or ``gui_runtime_state`` is
+        neither an :class:`XRaySession` nor None.
     ValueError
-        If the domain has no design variables or contains invalid state.
+        If the domain has no design variables or holds invalid state.
     RuntimeError
-        If the worker of an earlier controller of ``gui_runtime_state`` still runs the
-        model. Cancel that job and wait until it returns, then create the controller.
+        If the worker of an earlier controller of ``gui_runtime_state`` still runs the model. Cancel
+        that job and wait until it returns, then create the controller.
     """
 
     if not isinstance(domain_configuration, XRayDomain):
@@ -6997,42 +6231,40 @@ def create_xray_gui(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Read a workbook, bind an optional evaluator, and open the Box X-Ray window.
+    """Run the ``designoptpy-xray`` command: read a workbook and open the X-Ray window.
 
-    The function configures variables and requirements with
-    :func:`~designoptpy.sso.xray.parse_xray_workbook`. Stored-data workbooks need no evaluator.
-    Otherwise it imports the evaluator selected by ``--evaluator`` from the running
-    environment. A seed sets the initial random-generator state; reusing it reproduces
-    sampling for unchanged inputs. Unless ``--seed`` is supplied, the function creates an
-    unseeded projection generator.
+    The workbook configures the variables and the requirements; see
+    :func:`~designoptpy.sso.xray.parse_xray_workbook`. A workbook with stored samples needs no
+    evaluator. Otherwise ``--evaluator MODULE:ATTRIBUTE`` names the evaluator to import. ``--seed``
+    sets the controller seed, so the same seed reproduces the samples for unchanged inputs. Without
+    it, each run draws fresh samples.
 
     Parameters
     ----------
-    argv : Sequence[str], optional
-        Ordered command-line argument strings without the program name. ``sys.argv[1:]`` is
-        parsed when omitted.
+    argv : Sequence[str] or None, default=None
+        Command-line arguments without the program name. None reads ``sys.argv[1:]``.
 
     Returns
     -------
     int
-        Process exit status; zero once the interactive window is closed.
+        Exit status 0 after the window closes.
 
     Raises
     ------
     SystemExit
-        If argument parsing displays help or rejects invalid command-line arguments.
+        If argument parsing shows help or rejects an argument, or the workbook has neither stored
+        samples nor an ``--evaluator``.
     ImportError
-        If the selected evaluator module cannot be imported.
+        If the evaluator module cannot be imported.
     ValueError
-        If the evaluator reference, workbook configuration, or rendering plan is invalid.
+        If the evaluator reference, the workbook configuration, or the render plan is invalid.
     OSError
         If the workbook cannot be read.
 
     Notes
     -----
-    Use a trusted evaluator module. Importing the selected target executes Python with the
-    process's permissions. Close the controller in finally so ordinary closure or an error
-    releases its window ownership. Worker threads cannot forcibly stop arbitrary model functions.
+    Use a trusted evaluator module. The import runs its Python code with the permissions of the
+    process.
     """
 
     parser = argparse.ArgumentParser(
@@ -7087,7 +6319,7 @@ def _duration(seconds: float) -> str:
     Returns
     -------
     str
-        Text such as ``0.043 s`` or ``4.1 s``. A fast step then does not read as ``0.0 s``.
+        Text such as ``0.043 s`` or ``4.1 s``, so a fast step does not read as ``0.0 s``.
     """
     return f"{seconds:.2g} s" if seconds < 1.0 else f"{seconds:.1f} s"
 
@@ -7133,14 +6365,14 @@ def _class_style(
     Returns
     -------
     dict[str, Any]
-        ``Axes.scatter`` keywords. A configured face color (``facecolors`` or an alias) removes
-        the default face color, a configured edge color (``edgecolors`` or an alias) removes the
-        default edge color, and ``c`` or ``color`` removes both, so a configured color applies
-        alone. A blue ``edgecolors`` on the open infeasible ring therefore gives a blue ring.
-        A configured line width key, such as ``lw``, removes the default line widths. A
-        configured line marker, such as ``x``, turns an open default (no face color) into the
-        marker color, because Matplotlib draws a line marker with its face color. The marker
-        color is then the configured edge color, or else the default edge color.
+        ``Axes.scatter`` keywords. A configured face color (``facecolors`` or an alias) removes the
+        default face color, a configured edge color (``edgecolors`` or an alias) removes the default
+        edge color, and ``c`` or ``color`` removes both, so a configured color applies alone. A blue
+        ``edgecolors`` on the open infeasible ring therefore gives a blue ring. A configured line
+        width key, such as ``lw``, removes the default line widths. A configured line marker, such
+        as ``x``, turns an open default (no face color) into the marker color, because Matplotlib
+        draws a line marker with its face color. The marker color is then the configured edge color,
+        or else the default edge color.
 
     Notes
     -----
@@ -7268,20 +6500,17 @@ def _compact_title(title: str) -> str:
 def _draw_cell_crosses(axes: Axes, corners: np.ndarray, alpha: float) -> None:
     """Draw one small cross of a fixed size at the center of each given cell.
 
+    Each cross is ``_CROSS_SIZE`` points wide, or half its cell when the cell is smaller, so a large
+    cell does not get a large cross that reads as crossed out.
+
     Parameters
     ----------
     axes : matplotlib.axes.Axes
         Projection axes.
-    corners : numpy.ndarray
-        Corners of the cells, shape ``(cells, 4, 2)``, in data coordinates.
+    corners : numpy.ndarray of shape (cells, 4, 2)
+        Corners of the cells in data coordinates.
     alpha : float
-        Opacity of the crosses, from 0 to 1.
-
-    Returns
-    -------
-    None
-        No return value. Each cross is ``_CROSS_SIZE`` points wide, or half its cell when the
-        cell is smaller, so a large cell does not get a large cross that reads as crossed out.
+        Opacity of the crosses, in [0, 1].
     """
     if not len(corners):
         return
@@ -7391,17 +6620,16 @@ def _box_counts(projection: ProjectionPanel) -> tuple[int, int, bool]:
     Returns
     -------
     tuple[int, int, bool]
-        The number of samples inside the box, the number of those that are good, physically
-        feasible, and not model rejected, and whether the projection has physical feasibility
-        requirements. The last value selects the class word: valid with such requirements,
-        good without them.
+        The number of samples inside the box; the number of those that are good, physically
+        feasible, and not model rejected; and whether the projection has physical feasibility
+        requirements. The last value selects the class word: valid with such requirements, good
+        without them.
 
     Notes
     -----
     A sample lies inside the box when its two plotted coordinates lie inside the box, bounds
-    included. Its other coordinates lie inside the box already, because they were sampled
-    there, or, for stored data, because the projection shows only such rows. The count is a
-    sampled estimate: it is evidence, not a proof that every design in the box is good.
+    included. Its other coordinates lie inside the box already: they were sampled there, or, for
+    stored data, the projection shows only such rows.
     """
     x, y = projection.dimensions
     sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
@@ -7439,6 +6667,10 @@ def _lift_inside_box(
 ) -> None:
     """Move the markers of one class that lie inside the box into a collection on top.
 
+    The collection keeps the markers outside the box. The axes receive one new collection, with the
+    same style, label, and identifier, that holds the markers inside the box at ``_LIFTED_ZORDER``.
+    Nothing changes without such markers.
+
     Parameters
     ----------
     axes : matplotlib.axes.Axes
@@ -7448,26 +6680,19 @@ def _lift_inside_box(
     x_bounds, y_bounds : tuple[float, float]
         Lower and upper bounds of the box of the shown samples on the two plotted axes.
     scale : float, default=1.0
-        Marker factor that the collection uses now; the lifted markers take the normal area
-        times ``_LIFTED_SIZE`` whatever this factor.
-
-    Returns
-    -------
-    None
-        No return value. The collection keeps the markers outside the box, and the axes
-        receive one new collection, with the same style, label, and identifier, that holds the
-        markers inside the box at ``_LIFTED_ZORDER``. Nothing changes without such markers.
+        Marker factor that the collection uses now. The lifted markers take the normal area times
+        ``_LIFTED_SIZE``, whatever this factor.
 
     Notes
     -----
-    Interleaved layers show each class about in proportion to its count, so a single bad
-    sample inside a box of good samples can lie under a later layer of good markers. The title
-    then counts a bad sample that a reader cannot find. Inside the box, bad markers therefore
-    lie above all good markers and above the box outlines, so a failure on a box edge stays
-    visible; the caller lifts only a few markers. Inside the box a bad class can then
-    look more frequent than it is; this is the safe side, because a box that holds bad designs
-    must not look good. A class with a property per sample, such as configured sizes or mapped
-    colors, or with a configured drawing order (``zorder``), stays in one piece.
+    Interleaved layers show each class about in proportion to its count, so a single bad sample
+    inside a box of good samples can lie under a later layer of good markers. The title would then
+    count a bad sample that a reader cannot find. Inside the box, bad markers therefore lie above
+    all good markers and above the box outlines, so a failure on a box edge stays visible. A bad
+    class can then look more frequent than it is inside the box; this is the safe side, because a
+    box that holds bad designs must not look good. A class with a property per sample, such as
+    configured sizes or mapped colors, stays in one piece. The caller does not lift a class with a
+    configured drawing order (``zorder``).
     """
     offsets = np.asarray(collection.get_offsets())
     if not len(offsets) or collection.get_array() is not None:
@@ -7510,7 +6735,7 @@ def _lift_inside_box(
 
 
 def _scale_markers(collection: PathCollection, factor: float) -> None:
-    """Scale the marker areas and the edge widths of one scatter collection.
+    """Scale the marker areas and the edge widths of one scatter collection in place.
 
     Parameters
     ----------
@@ -7519,16 +6744,11 @@ def _scale_markers(collection: PathCollection, factor: float) -> None:
     factor : float
         Positive factor on the marker areas.
 
-    Returns
-    -------
-    None
-        No return value. The collection changes in place.
-
     Notes
     -----
-    The edge widths take the same factor. A smaller factor is a denser projection, where the
-    markers touch; thinner dark edges then cover less of the fill colors, so a crowded region
-    keeps about the colors of the legend. A larger factor gives thicker edges for large markers.
+    The edge widths take the same factor. A smaller factor is a denser projection, where the markers
+    touch; thinner dark edges then cover less of the fill colors, so a crowded region keeps about
+    the colors of the legend.
     """
     collection.set_sizes(np.asarray(collection.get_sizes()) * factor)
     collection.set_linewidth((np.asarray(collection.get_linewidth()) * factor).tolist())
@@ -7537,42 +6757,34 @@ def _scale_markers(collection: PathCollection, factor: float) -> None:
 def _interleave_layers(axes: Axes, collection: PathCollection, layers: int) -> None:
     """Split a sample class into layers that interleave with the layers of the other classes.
 
+    The collection keeps its first layer. The axes receive one new collection, with the same style,
+    label, and identifier, for each further layer, so the legend, the selection, and the marker size
+    choice treat it as part of the class.
+
     Parameters
     ----------
     axes : matplotlib.axes.Axes
         Projection axes that hold the collection.
     collection : matplotlib.collections.PathCollection
-        Scatter collection of one sample class, with its final style and drawing order
-        (``zorder``) between 1 and 2.
+        Scatter collection of one sample class, with its final style and drawing order (``zorder``)
+        between 1 and 2.
     layers : int
-        Positive number of layers of the projection, the same for every class. One keeps the
-        class in one piece.
-
-    Returns
-    -------
-    None
-        No return value. The collection keeps its first layer, and the axes receive one new
-        collection, with the same style, label, and identifier, for each further layer.
+        Positive number of layers of the projection, the same for every class. 1 keeps the class in
+        one piece.
 
     Notes
     -----
     Markers drawn later cover markers drawn earlier. If each class were drawn in one piece, the
-    class drawn last would cover a crowded region, and it would look more frequent than it is.
-    The function therefore deals the rows of the class to ``k = layers`` layers, row ``i`` to
-    layer ``i mod k``. The caller chooses ``k`` from the samples of the whole projection, at most
-    ``_DRAW_LAYERS`` and with at least ``_LAYER_SAMPLES`` samples per layer, so every class of
-    a projection has the same layers, and a rare class is spread over them like a frequent one.
-    Layer ``j`` of every class lies above layer ``j - 1`` of every class, and the class order
-    holds only inside one layer. Every layer lies below the box outlines and the selection
-    ring, so the boxes stay visible on any number of samples. The top layer then holds about
-    the same fraction of each class, so the visible area of a class follows its sample count.
-    The rows are dealt by their index, so a redraw gives the same picture and draws no random
-    numbers.
-
-    A copied layer takes the style, the label, and the identifier of the class, so the legend,
-    the selection, and the marker size choice treat it as part of the class. A class with a
-    property per sample, such as configured sizes or mapped colors, stays in one piece, and
-    the caller keeps a class with a configured drawing order (``zorder``) in one piece.
+    class drawn last would cover a crowded region and look more frequent than it is. The function
+    therefore deals row ``i`` of the class to layer ``i mod layers``. The caller chooses ``layers``
+    from the samples of the whole projection, at most ``_DRAW_LAYERS`` and with at least
+    ``_LAYER_SAMPLES`` samples per layer, so a rare class is spread over the layers like a frequent
+    one. Layer ``j`` of every class lies above layer ``j - 1`` of every class, and the class order
+    holds only inside one layer. Every layer lies below the box outlines and the selection ring, so
+    the boxes stay visible on any number of samples. The rows are dealt by their index, so a redraw
+    gives the same picture and draws no random numbers. A class with a property per sample, such as
+    configured sizes or mapped colors, stays in one piece. The caller keeps a class with a
+    configured drawing order (``zorder``) in one piece.
     """
     offsets = np.asarray(collection.get_offsets())
     # Every layer lies between 1 and 1.9, below the box outlines at 2. The class order, from 1 to
@@ -7610,25 +6822,20 @@ def _interleave_layers(axes: Axes, collection: PathCollection, layers: int) -> N
 
 
 def _even_legend_markers(legend: Legend | None) -> None:
-    """Give every sample-class marker of a legend one readable area.
+    """Give every sample-class marker of a legend one readable area, in place.
 
     Parameters
     ----------
     legend : matplotlib.legend.Legend or None
         Export legend, or None when the figure has no legend.
 
-    Returns
-    -------
-    None
-        No return value. The markers of the legend change in place.
-
     Notes
     -----
-    A legend copies the marker areas of its scatter collections. The marker size choice of the
-    window shrinks these areas for a dense projection, so a cross in the legend would shrink to
-    a dot that no reader can match with a class. The legend therefore shows each class at
-    ``_LEGEND_MARKER_AREA`` times the square of its marker scale, so the markers grow with the
-    legend font and have equal areas.
+    A legend copies the marker areas of its scatter collections. The marker size choice shrinks
+    these areas for a dense projection, so a cross in the legend would shrink to a dot that no
+    reader can match with a class. The legend therefore shows each class at ``_LEGEND_MARKER_AREA``
+    times the square of its marker scale, so the markers grow with the legend font and have equal
+    areas.
     """
     if legend is None:
         return
@@ -7641,8 +6848,6 @@ def _even_legend_markers(legend: Legend | None) -> None:
 def _plot_style() -> AbstractContextManager[None]:
     """Return the Matplotlib settings context in which the window creates its plot artists.
 
-    No inputs.
-
     Returns
     -------
     contextlib.AbstractContextManager[None]
@@ -7650,10 +6855,10 @@ def _plot_style() -> AbstractContextManager[None]:
 
     Notes
     -----
-    An artist reads the font and the math font when it is created, so every text that the
-    window creates inside this context uses Computer Modern, as the other DesignOptPy figures
-    do. The context sets no layout engine: the window places its axes itself, and the figure
-    exists before the first context. The explicit font sizes of the window stay.
+    An artist reads the font and the math font when it is created, so every text that the window
+    creates inside this context uses the font of the other DesignOptPy figures. The context sets no
+    layout engine, because the window places its axes itself. The explicit font sizes of the window
+    stay.
     """
     return cast(AbstractContextManager[None], mpl.rc_context(cast(Any, figure_style())))
 
@@ -7661,25 +6866,22 @@ def _plot_style() -> AbstractContextManager[None]:
 def _legend_icon(handle: object) -> QPixmap:
     """Draw the icon of one legend entry from its Matplotlib handle.
 
+    The icons use the renderer of the Quantities and Inspect pages, so a class marker has one look
+    everywhere in the window.
+
     Parameters
     ----------
     handle : object
-        Scatter collection, line, or patch of the legend, or a tuple of them for a combined
-        mark.
+        Scatter collection, line, or patch of the legend, or a tuple of them for a combined mark.
 
     Returns
     -------
     QPixmap
-        Marker icon for a sample class or a ring, line icon for a box outline, rectangle icon
-        for an area, and the icons of its parts on top of each other for a tuple, with a later
-        marker drawn smaller, so it shows inside the first. A tuple of a marker and an area
-        shows the two icons side by side. Other
-        handles give an empty icon.
-
-    Notes
-    -----
-    The icons use the renderer of the Quantities and Inspect pages, so a class marker has one
-    look everywhere in the window.
+        A marker icon for a sample class or a ring, a line icon for a box outline, and a rectangle
+        icon for an area. A tuple of a marker and an area shows the two icons side by side. Another
+        tuple draws the icons of its parts on top of each other, with a later marker drawn smaller,
+        so it shows inside the first. A heading without a mark, and any other handle, give an empty
+        icon.
     """
     if isinstance(handle, tuple) and any(isinstance(part, Patch) for part in handle):
         # A marker and an area side by side: the class in the projections and on the diagonal.
@@ -7842,22 +7044,21 @@ def _math_text(text: str) -> str:
 
 
 def _axis_label(name: str | None, unit: str) -> str:
-    """Format an axes label with an optional display name and bracketed unit.
+    """Format an axis label from a display name and an optional unit.
 
-    The label is ``"name [unit]"``, or only the name when ``unit`` is empty. A None name
-    gives an empty name part. Subscripts and superscripts render as Matplotlib math text.
+    Subscripts and superscripts render as Matplotlib math text; see :func:`_math_text`.
 
     Parameters
     ----------
-    name : str | None
-        Optional display name. None supplies an empty name part.
+    name : str or None
+        Display name. None gives an empty name part.
     unit : str
-        Unit text. Empty text omits the unit suffix.
+        Unit text. Empty text omits the unit.
 
     Returns
     -------
     str
-        Display name followed by a bracketed unit when unit is nonempty.
+        ``"name [unit]"``, or only the name when ``unit`` is empty.
     """
 
     label = _math_text("" if name is None else name)
@@ -7867,32 +7068,33 @@ def _axis_label(name: str | None, unit: str) -> str:
 def wrap_text_to_limit(text: str, character_limit: int) -> str:
     """Wrap text at spaces without splitting words.
 
+    The function appends each space-delimited word to the current line while the line fits, and
+    otherwise starts a new line.
+
     Parameters
     ----------
     text : str
-        Text to wrap. Existing spaces delimit words; an empty string is returned
-        unchanged.
+        Text to wrap. Spaces delimit the words. Empty text is returned unchanged.
     character_limit : int
-        Positive preferred maximum line width.
+        Preferred maximum line width, at least 1. A word longer than the limit stays intact on its
+        own line, because splitting it would change its readable form.
 
     Returns
     -------
     str
-        Lines joined with newline characters. A single word longer than the
-        preferred limit remains intact on its own line.
+        Lines joined with newline characters.
 
     Raises
     ------
     TypeError
         If ``text`` is not a string.
     ValueError
-        If ``character_limit`` is Boolean, non-integral, or less than one.
+        If ``character_limit`` is Boolean, not an integer, or less than 1.
 
-    Notes
-    -----
-    The function appends each space-delimited word while the proposed line fits. Otherwise it
-    starts a new line. The limit is a preference because splitting a long word would change its
-    readable form.
+    Examples
+    --------
+    >>> wrap_text_to_limit("Physically infeasible and bad", 12)
+    'Physically\\ninfeasible\\nand bad'
     """
 
     if (

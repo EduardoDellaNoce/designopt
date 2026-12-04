@@ -1,7 +1,4 @@
-//! Native scalar and Pareto population workflows over physical and integer domains.
-//!
-//! Native coordinators own objective-before-combined-constraint ordering, budgets,
-//! feasibility comparisons, retained observations, archive checks, and count scopes.
+//! Scalar and Pareto population workflows over physical and integer domains.
 
 use super::support::*;
 use crate::{
@@ -32,7 +29,6 @@ impl FromValue for ConstraintSelection {
 }
 
 impl ToValue for ParetoViolationTies {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         match self {
             Self::Exact => Value::Record(vec![("kind".into(), "exact".value())]),

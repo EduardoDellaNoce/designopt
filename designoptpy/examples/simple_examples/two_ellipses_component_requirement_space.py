@@ -15,14 +15,12 @@ boxes, the measure of each component region, the product measure with the termin
 and the elapsed time. It draws one figure, ``ellipses_and_components``: both ellipses, the box
 of the sampling boxes, each two-variable component region, and the initial design. It also
 draws the SSO metric views of the search. By default the run records the console output, the
-figures as PNG files, and ``Results.json``, the settings with the box of the sampling boxes, the
-measures, and the termination reason, in a new
+figures, and ``Results.json`` in a new
 ``RESULTS/two_ellipses_component_requirement_space/<timestamp>`` folder below the current
-folder, and shows the figures after the run folder closes.
-``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
-``keep_figures=True`` keeps the figures open after the call. Direct execution runs the default
-lesson; ``--no-save`` and ``--no-show`` turn off the run folder and the windows. Importing the
-module runs no search.
+folder, and shows the figures after the run folder closes. ``results_folder=None`` writes no
+file, ``show_figures=False`` opens no window, and ``keep_figures=True`` keeps the figures open
+after the call. Direct execution runs the default lesson; ``--no-save`` and ``--no-show`` turn
+off the run folder and the windows. Importing the module runs no search.
 
 Theory:
 
@@ -175,17 +173,12 @@ def run(
 ) -> TwoEllipsesComponentRun:
     """Search planar-trimming component requirement spaces between two ellipses and draw them.
 
-    The function builds the two-ellipse evaluator, groups the variables into components,
-    searches one planar-trimming region per component from the initial design with the
-    selected rule, prints the components, the sampling boxes, the component measures, and the
-    product measure, and draws the ellipses with the regions and the metric views.
-
     Parameters
     ----------
     performance_ellipse, physical_feasibility_ellipse : array_like of shape (5,)
-        ``[center_x, center_y, semi_axis_1, semi_axis_2, rotation]`` of each ellipse, with
-        the defaults ``(11, 5, 7, 2, 1.8)`` and ``(5, 6, 7, 2, 0.2)``: finite values with
-        positive semi-axes; rotation in radians, counterclockwise.
+        ``[center_x, center_y, semi_axis_1, semi_axis_2, rotation]`` of each ellipse: finite
+        values with positive semi-axes; rotation in radians, counterclockwise. Defaults:
+        ``(11, 5, 7, 2, 1.8)`` and ``(5, 6, 7, 2, 0.2)``.
     lower_bound, upper_bound : array_like of shape (2,), default=(-2, -2) and (14, 12)
         Finite bounds of the design space with ``lower_bound < upper_bound``.
     initial_design : array_like of shape (2,), default=(10, 6)
@@ -230,8 +223,7 @@ def run(
     Returns
     -------
     TwoEllipsesComponentRun
-        The checked inputs, the search result, the box of the sampling boxes, the run folder,
-        the run time, and the kept figures.
+        The checked inputs, the search result, and the run record.
 
     Raises
     ------
@@ -247,17 +239,14 @@ def run(
 
     Notes
     -----
-    Search settings: the selected rule; ``number_samples`` samples per iteration in both
-    phases; fixed iteration counts with ``iterations_per_phase`` iterations in each phase;
-    planar trimming for every component; the growth rate ``growth_rate`` with adaptive
-    growth; leanness only at the end; padding samples used in trimming; the reuse of earlier
-    evaluated samples in consolidation; reduced trimming passes; and the trimming order
+    Fixed search settings: planar trimming for every component, adaptive growth, leanness
+    only at the end, padding samples used in trimming, the reuse of earlier evaluated samples
+    in consolidation, reduced trimming passes, and the trimming order
     score-ascending-then-descending. Every other option keeps the library default.
 
-    The figure draws a two-variable region with its first variable ``x_1`` horizontal, also
-    for the group ``(1, 0)``. With ``results_folder=None`` and both figure options false, no
-    figure is drawn. A figure that fails to draw or save is closed before the error
-    propagates.
+    The figure draws ``x_1`` horizontal, also for the group ``(1, 0)``. With
+    ``results_folder=None`` and both figure options False, no figure is drawn. A figure that
+    fails to draw or save is closed before the error propagates.
     """
     started = time.perf_counter()
     # Check every input before the run folder opens, so an invalid call writes no file.
@@ -280,10 +269,8 @@ def run(
     for name, flag in (("show_figures", show_figures), ("keep_figures", keep_figures)):
         if not isinstance(flag, bool):
             raise TypeError(f"{name} must be a Boolean")
-    # Search settings: the rule, fixed iteration counts in both phases, planar trimming for
-    # every component, leanness only at the end, padding samples in trimming, reuse of earlier
-    # samples in consolidation, reduced trimming passes, and the score-ascending-then-
-    # descending trimming order. The options also check logging_level.
+    # The fixed search settings are listed in the Notes of run. The options also check
+    # logging_level.
     options = ComponentSsoOptions(
         requirement_space=rule,
         number_samples=samples,
@@ -512,18 +499,7 @@ def run(
 
 
 def _checked_component_indices(component_indices: object) -> tuple[tuple[int, ...], ...]:
-    """Check the component groups of the two design variables.
-
-    Parameters
-    ----------
-    component_indices : object
-        Candidate zero-based variable groups, any value to check; valid is a sequence of
-        integer sequences.
-
-    Returns
-    -------
-    tuple of tuple of int
-        The groups as built-in integers, in the given order.
+    """Return the component groups of the two design variables as built-in integers, in order.
 
     Raises
     ------
@@ -560,18 +536,7 @@ def _checked_component_indices(component_indices: object) -> tuple[tuple[int, ..
 
 
 def _group_text(group: tuple[int, ...]) -> str:
-    """Return the one-based variable names of one component, for example ``{x_2, x_1}``.
-
-    Parameters
-    ----------
-    group : tuple of int
-        Zero-based variable indices of the component, in its coordinate order.
-
-    Returns
-    -------
-    str
-        The variable names in braces, in the coordinate order of the component.
-    """
+    """Return the one-based variable names of one component in its order, such as ``{x_2, x_1}``."""
     return "{" + ", ".join(f"x_{index + 1}" for index in group) + "}"
 
 

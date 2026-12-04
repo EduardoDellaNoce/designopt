@@ -1,11 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check independent compatibility ranges with small controlled metadata fixtures.
-
-Runtime selection uses declared bounds and a supplied current interpreter.
-Project eligibility follows each declaration instead of requiring equal ranges.
-"""
+"""Check that each project contributes its own Python range to the runtime selection."""
 
 from __future__ import annotations
 
@@ -20,21 +16,7 @@ from tooling.runtimes import (
 
 
 def test_independent_ranges_select_their_combined_minor_runtimes() -> None:
-    """Check that overlapping project declarations contribute their supported runtimes.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A runtime belongs in the matrix when at least one project's declared range accepts it.
-
-    Regression: runtime selection intersecting independent project support ranges.
-    """
+    """The runtime matrix is the union of the project ranges, not their intersection."""
     specifications = {"first": ">=3.12,<3.14", "second": ">=3.13,<3.15"}
     assert set(selected_python_versions(specifications, current=(3, 13))) == {
         "3.12",
@@ -47,21 +29,7 @@ def test_independent_ranges_select_their_combined_minor_runtimes() -> None:
 
 
 def test_open_range_selects_through_the_supplied_current_runtime() -> None:
-    """Check that open upper bounds select current runtimes without claiming future support.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The supplied current interpreter bounds the otherwise open candidate range.
-
-    Regression: open support ranges selecting unprovided future runtimes.
-    """
+    """An open upper bound selects runtimes up to the supplied current interpreter only."""
     assert set(selected_python_versions({"project": ">=3.12"}, current=(3, 14))) == {
         "3.12",
         "3.13",
@@ -70,24 +38,7 @@ def test_open_range_selects_through_the_supplied_current_runtime() -> None:
 
 
 def test_runtime_selection_uses_distribution_metadata_independently(tmp_path: Path) -> None:
-    """Check that actual discovered metadata preserves each distribution's eligibility.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The controlled distributions accept opposite endpoint runtimes.
-
-    Regression: one distribution's Python bounds overriding another's metadata.
-    """
+    """Each discovered distribution keeps its own ``requires-python`` eligibility."""
     for relative, name, specification in (
         (".", "umbrella", ">=3.13,<3.15"),
         ("packages/component", "component", ">=3.12,<3.14"),
@@ -107,25 +58,7 @@ def test_runtime_selection_uses_distribution_metadata_independently(tmp_path: Pa
 def test_matrix_behavior_roots_follow_runtime_eligibility_and_implementation_ownership(
     tmp_path: Path,
 ) -> None:
-    """Check implementation tests without collecting umbrella or development tooling.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Only eligible implementation projects own behavior roots; the umbrella adds integration
-    tests.
-
-    Regression: runtime matrices collecting ineligible projects or development-only tests.
-    """
+    """Matrix test roots hold eligible project tests and integration tests, not tooling tests."""
     for relative, name, specification, buildable in (
         (".", "umbrella", ">=3.13,<3.15", True),
         ("packages/earlier", "earlier", ">=3.12,<3.14", True),

@@ -184,7 +184,7 @@ fn with_gaussian_selection_loss(args: &Args, context: &mut CallContext) -> Bridg
     Ok(Value::Object(ObjectCell::new("Surrogate", state)))
 }
 
-/// Register real GP callback configurators. Scoped probes replace Python generator requests.
+/// Register the Gaussian-process (GP) callback configurators. The host reads likelihoods through scoped probes.
 pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,

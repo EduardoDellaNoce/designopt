@@ -41,10 +41,6 @@ fn close(actual: f64, expected: f64, name: &str, case: &str) {
 }
 
 /// The evaluator reproduces the DesignOptPy merit, scalarized objective, and policy totals.
-///
-/// Regression: a merit formula that differs from DesignOptPy, for example a penalty multiplied
-/// instead of divided by `penalty_constant`, a lost Lagrange or merit-weight term, or a record
-/// that skips the policy at `penalty_constant == 0`. Tolerance: relative `1e-14`, absolute `1e-15`.
 #[test]
 fn merit_values_match_the_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -151,14 +147,6 @@ fn close_vector(actual: ArrayView1<'_, f64>, expected: &Array1<f64>, name: &str,
 }
 
 /// Records and batch rows keep one penalty or barrier term per residual, as DesignOptPy does.
-///
-/// Each case of `G116-objective-decomposition.json` gives one or two design rows with their
-/// objective columns and residuals, the policy, and the expected totals and term arrays. Design
-/// row `i` is the point `[i]`, so the callbacks return the rows of the case in order. Both
-/// `evaluate` (per-design records) and `evaluate_batch` (sample-row arrays) must give the
-/// expected values. Regression: only the totals are kept, the terms are scaled by
-/// `penalty_constant`, or a barrier fills the penalty terms. Tolerance: relative `1e-14`,
-/// absolute `1e-15`.
 #[test]
 fn evaluation_records_keep_per_constraint_terms() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -255,13 +243,7 @@ fn evaluation_records_keep_per_constraint_terms() {
     }
 }
 
-/// A batch record holds one sample row per design, and a zero-row batch keeps the known widths.
-///
-/// Two designs of a two-column objective with two inequalities and one equality: `record(i)`
-/// equals the `evaluate` record of row `i` field by field. A zero-row batch calls no callback; its
-/// arrays have zero rows, the point width, the residual widths of the source (known from its
-/// tolerances), and the objective width of the latest call (0 before any call). Regression: the
-/// batch layout mixes rows, a zero-row batch calls the model, or it loses the widths.
+/// A batch record holds one sample row per design, and a zero-row batch calls no model and keeps the known widths.
 #[test]
 fn evaluation_batch_holds_sample_rows() {
     let calls = Rc::new(Cell::new(0_usize));
@@ -331,11 +313,6 @@ fn evaluation_batch_holds_sample_rows() {
 }
 
 /// A batch record keeps the presence of a constraint source that returns no residual.
-///
-/// A bound-only source (two empty residual groups) gives `constraints: Some(empty)` in the
-/// `evaluate` record and in `record(0)` of the batch; an evaluator without a source gives `None`
-/// in both. Regression: the batch record turns an empty source into an absent one, so it no
-/// longer equals the `evaluate` record field by field.
 #[test]
 fn batch_record_keeps_an_empty_constraint_source() {
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
@@ -364,11 +341,6 @@ fn batch_record_keeps_an_empty_constraint_source() {
 }
 
 /// A merit policy composes with scalarization and a penalty, and a solver can minimize it.
-///
-/// Objective `(x - 2)^2`, inequality `x - 1 <= 0`, penalty constant `0.5`: the merit is
-/// `(x - 2)^2 + max(x - 1, 0)^2 / 0.5`, which is `0.75` at `x = 1.5` and has its minimum at
-/// `x = 4/3`. Regression: the policy is not composable as an `Objective`, or the penalty scaling
-/// changes the merit minimum. Tolerances: `1e-14` for the merit value, `1e-5` for the minimizer.
 #[test]
 fn evaluator_composes_scalarization_and_penalty_as_an_objective() {
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok((x[0] - 2.0).powi(2)) };
@@ -385,6 +357,7 @@ fn evaluator_composes_scalarization_and_penalty_as_an_objective() {
     };
     let mut evaluator =
         ObjectiveEvaluator::new(&mut objective, Some(&mut constraints), options).unwrap();
+    // The merit `(x - 2)^2 + max(x - 1, 0)^2 / 0.5` is 0.75 at `x = 1.5` and has its minimum at `x = 4/3`.
     assert!((evaluator.scalar(array![1.5].view()).unwrap() - 0.75).abs() <= 1e-14);
 
     let bounds = PointBounds::new(array![-10.0], array![10.0]).unwrap();
@@ -407,9 +380,6 @@ fn evaluator_composes_scalarization_and_penalty_as_an_objective() {
 }
 
 /// At `penalty_constant == 0`, `values` runs no penalty policy, and `evaluate` runs it once per row.
-///
-/// Regression: a disabled penalty costs policy calls (and can stop a solve with a policy error), or
-/// records lose the decomposition that explains the merit.
 #[test]
 fn zero_penalty_constant_skips_policy_callbacks_for_values() {
     let calls = Rc::new(Cell::new(0_usize));
@@ -444,15 +414,11 @@ fn zero_penalty_constant_skips_policy_callbacks_for_values() {
     assert_eq!(records[0].inequality_penalty, 0.0);
 }
 
-/// The default row sum of finite objective columns must stay finite.
-///
-/// Two columns of `1e308` overflow to an infinite sum. No column is infinite, and no rejection
-/// policy applies, so the sum is an invalid scalarization, as DesignOptPy reports it.
-/// Regression: an overflowing sum becomes a positive-infinite merit, which a solver would treat
-/// as a rejected design.
+/// An overflowing default row sum of finite objective columns is an evaluation error, as in DesignOptPy.
 #[test]
 fn overflowing_default_row_sum_is_an_evaluation_error() {
     let mut objective =
+        // Two finite columns of `1e308` overflow to an infinite sum, which a solver would treat as a rejected design.
         |_: ArrayView1<'_, f64>| -> Result<Array1<f64>> { Ok(array![1e308, 1e308]) };
     let mut evaluator = ObjectiveEvaluator::with_vector_objective(
         &mut objective,

@@ -161,7 +161,7 @@ fn fallback(dictionary: &Value) -> BridgeResult<designopt_surrogate::GaussianFal
     Ok(result)
 }
 
-/// Construct a Gaussian process with exact native option parsing. Removed variance and bound controls are rejected.
+/// Construct a Gaussian process with exact native option parsing. An unknown key is an input error.
 pub(super) fn construct_model(dictionary: Option<&Value>) -> BridgeResult<NativeFamily> {
     let mut options = designopt_surrogate::GaussianProcessOptions::default();
     if let Some(dictionary) = dictionary {

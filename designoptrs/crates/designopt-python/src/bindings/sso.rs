@@ -1,4 +1,5 @@
-//! Bind sampled box optimization with explicit candidate and termination evidence.
+//! Bind box stochastic solution space optimization (SSO), greedy box trimming, and the Python
+//! sampler and trimmer adapters.
 
 use super::evaluators::{PythonEvaluator, PythonScore};
 use super::regions::to_python;
@@ -23,10 +24,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::{cell::RefCell, rc::Rc};
 
-/// Return the error for a text that names no choice of an enumeration.
-///
-/// Inputs: the option name, the text that names no choice, and the canonical names. Output: a
-/// `ValueError` that lists the canonical names, the form of DesignOptPy messages.
+/// Return the `ValueError` for a text that names no choice; the message lists the accepted names.
 fn invalid_choice(name: &str, value: &str, valid: &[&str]) -> PyErr {
     PyValueError::new_err(format!(
         "{name} must be one of {}; got '{value}'",
@@ -34,7 +32,8 @@ fn invalid_choice(name: &str, value: &str, valid: &[&str]) -> PyErr {
     ))
 }
 
-/// Read independent feasible-margin and violation-ranking policies for one group.
+/// Read a scoring policy mapping: `good` ("geometric-mean" or "worst-case") and `bad`
+/// ("euclidean-norm" or "worst-case").
 pub(super) fn scoring_from_python(
     dictionary: &Bound<'_, PyDict>,
 ) -> PyResult<DeficitScoringPolicy> {
@@ -71,7 +70,7 @@ pub(super) fn scoring_from_python(
     Ok(policy)
 }
 
-/// Return stable names for both independently selected native ranking policies.
+/// Return the names of both ranking policies of a scoring policy.
 fn scoring_to_python<'py>(
     py: Python<'py>,
     policy: &DeficitScoringPolicy,
@@ -82,7 +81,7 @@ fn scoring_to_python<'py>(
     Ok(item)
 }
 
-/// Read greedy-trimming controls while retaining omitted native defaults.
+/// Read the `trimming` mapping of the box options; omitted keys keep the native defaults.
 fn trim_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrimOptions> {
     let mut options = TrimOptions::default();
     if let Some(dictionary) = dictionary {
@@ -117,8 +116,10 @@ fn trim_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrimOptions>
     Ok(options)
 }
 
-/// Read box controls and nested trimming controls, retaining omitted native defaults.
-/// A box run keeps no physical score, so the dictionary has no physical scoring keys. An unknown key raises `ValueError`.
+/// Read the `options` mapping of `optimize_box`; omitted keys keep the native defaults.
+///
+/// A box run keeps no physical score, so the mapping has no physical scoring keys. An unknown key
+/// raises `ValueError`.
 pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BoxSsoOptions> {
     let mut options = BoxSsoOptions::default();
     if let Some(dictionary) = dictionary {
@@ -313,7 +314,7 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
     Ok(options)
 }
 
-/// Copy effective box options into a dictionary with stable lowercase enumeration names.
+/// Copy the effective box options into a dictionary with lowercase choice names.
 pub(super) fn options_to_python<'py>(
     py: Python<'py>,
     options: &BoxSsoOptions,
@@ -416,13 +417,24 @@ pub(super) fn options_to_python<'py>(
     Ok(item)
 }
 
-/// Return a new dictionary of native box defaults, including full greedy trimming.
+/// Return a new dictionary with the default options of `optimize_box`, including full greedy
+/// trimming.
+///
+/// The keys are the fields of the native `BoxSsoOptions` (designopt-sso), which documents their
+/// meanings: sample counts (`number_samples`, `exploration_samples`, `consolidation_samples`),
+/// iteration and evaluation budgets, growth controls (`growth_rate`, `adaptive_growth`,
+/// `growth_adaptation`, and their bounds), purity thresholds, `requirement_space` ("Omega0" to
+/// "Omega3"), `performance_scoring` (`{"good": ..., "bad": ...}`), `performance_weights`,
+/// `trimming_order` and `leanness_order` ("score-ascending", "score-descending",
+/// "score-ascending-then-descending", or "random"), `apply_leanness` ("always", "end-only", or
+/// "never"), `trimming` (`slack`, `maximum_passes`, `passes` ("single", "full", or "reduced"), and
+/// `workers`), and the retention switches (`retain_history` and the `save_*` keys).
 #[pyfunction]
 fn box_sso_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     options_to_python(py, &BoxSsoOptions::default())
 }
 
-/// Copy selected trimming geometry and its search-completeness evidence.
+/// Copy the trimmed box and its search-completeness record.
 fn trim_to_python<'py>(py: Python<'py>, result: &TrimResult) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item(
@@ -446,7 +458,7 @@ fn trim_to_python<'py>(py: Python<'py>, result: &TrimResult) -> PyResult<Bound<'
     Ok(item)
 }
 
-/// Copy one iteration, preserving None for diagnostics that were not requested.
+/// Copy one iteration; a record that was not requested stays None.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &BoxIterationRecord,
@@ -491,7 +503,8 @@ fn iteration_to_python<'py>(
         "interval_size_after_trim",
         record.interval_size_after_trim.clone().into_pyarray(py),
     )?;
-    // The shared stage record serializes directly: fourteen DesignOptPy stage names, None for a stage that did not run.
+    // The shared stage record serializes directly: one entry per stage, None for a stage that did
+    // not run.
     item.set_item("timings", to_python(py, &record.timings)?)?;
     item.set_item(
         "candidate_box_before_trim",
@@ -564,9 +577,9 @@ fn labels_into_python<'py>(py: Python<'py>, labels: DesignLabels) -> PyResult<Bo
 
 /// Convert one finished iteration record and move its retained sample arrays into Python.
 ///
-/// The output equals `iteration_to_python`, including the key order. The record is consumed,
-/// so the samples, evaluation, and label arrays move into Python instead of being copied.
-/// A progress callback observes a record that the solver still owns, so it uses `iteration_to_python`.
+/// The output equals `iteration_to_python`, including the key order. The record is consumed, so the
+/// samples, evaluation, and label arrays move into Python instead of being copied. A progress
+/// callback observes a record that the solver still owns, so it uses `iteration_to_python`.
 fn iteration_into_python<'py>(
     py: Python<'py>,
     mut record: BoxIterationRecord,
@@ -592,8 +605,8 @@ fn iteration_into_python<'py>(
 
 /// Convert a finished run result and move its retained iteration arrays into Python.
 ///
-/// The output equals `result_to_python`, including the key order. Use it when the caller
-/// drops the native result after the conversion, which halves the peak memory of a retained history.
+/// The output equals `result_to_python`, including the key order. Use it when the caller drops the
+/// native result after the conversion; it halves the peak memory of a retained history.
 fn result_into_python<'py>(
     py: Python<'py>,
     mut result: BoxOptimizationResult,
@@ -608,7 +621,7 @@ fn result_into_python<'py>(
     Ok(item)
 }
 
-/// Copy a candidate result and its measured evidence without inventing a success flag.
+/// Copy a run result; no success flag is added.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &BoxOptimizationResult,
@@ -690,16 +703,17 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
-/// Supply custom samples with an independent per-request seed drawn from the optimizer's explicit generator.
+/// Adapt a Python sampler: `sampler(bounds, count, seed)` returns `count` sample rows.
 ///
-/// The callable receives a copied `DesignBox`, the requested count, and a `u64` seed, and returns sample-major
-/// rows. Native code checks the shape, finiteness, and containment. The box SSO and the component samplers use it.
+/// The callable receives a copied `DesignBox`, the requested count, and an int seed drawn from the
+/// run stream. Native code checks the shape, the finite values, and the containment. The box SSO
+/// and the component samplers use it.
 pub(super) struct PythonSampler<'a, 'py> {
     pub(super) callback: Bound<'py, PyAny>,
     pub(super) errors: &'a RefCell<Option<PyErr>>,
 }
 impl BoxSampler for PythonSampler<'_, '_> {
-    /// Pass immutable copied bounds, requested count, and a u64 seed; copy returned real sample-major rows.
+    /// Pass the copied bounds, the count, and a seed; copy the returned rows.
     fn sample(
         &mut self,
         bounds: &designopt_core::DesignBox,
@@ -723,15 +737,18 @@ impl BoxSampler for PythonSampler<'_, '_> {
     }
 }
 
-/// Adapt a custom geometric trimmer while native code checks containment and truthful trimming evidence.
-/// The box SSO workflows and the X-Ray stored trim use it with the same call protocol.
+/// Adapt a Python trimmer; native code checks the containment and the returned record.
+///
+/// The box SSO workflows and the X-Ray stored trim use it with the same call protocol, which
+/// `optimize_box` documents.
 pub(super) struct PythonTrimmer<'a, 'py> {
     pub(super) py: Python<'py>,
     pub(super) callback: Bound<'py, PyAny>,
     pub(super) errors: &'a RefCell<Option<PyErr>>,
 }
 impl BoxTrimmer for PythonTrimmer<'_, '_> {
-    /// Pass owned samples/labels/orders, immutable geometry, and native options; require every TrimResult field.
+    /// Pass copies of the samples, labels, and orders, the candidate box, and the options; require
+    /// every result field.
     fn trim(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -758,8 +775,9 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
                     PyValueError::new_err(format!("missing trim result field: {name}"))
                 })
             };
-            // The two residual-row keys of `trim_box` results are accepted and ignored: the workflow recounts
-            // the residual rows for every trimmer, so a returned `trim_box` result is a valid reply.
+            // The two residual-row keys of `trim_box` results are accepted and ignored: the
+            // workflow recounts the residual rows for every trimmer, so a returned `trim_box`
+            // result is a valid reply.
             for (key, _) in dictionary {
                 if !matches!(
                     key.extract::<String>()?.as_str(),
@@ -794,25 +812,52 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
     }
 }
 
-/// Approximate an acceptable box from copied, sample-major evaluator batches.
+/// Approximate a box solution space with sampled evaluator batches.
 ///
-/// The evaluator receives a float64 sample matrix and returns DesignEvaluation.
-/// A NativeEvaluator runs natively, without a Python call, with the same results and errors.
-/// Options override box_sso_defaults(). The optional progress callback observes
-/// copied iteration dictionaries; True requests a stop. A custom measure receives
-/// (DesignBox, useful_fraction) and returns a finite nonnegative scalar.
-/// Python exceptions propagate unchanged. Callbacks run attached to Python.
+/// The run alternates growth and trimming of a candidate box. Finite samples do not certify the box
+/// between the samples, and a stop is not a global optimum.
 ///
-/// Return candidate geometry, logical termination, counts, elapsed seconds,
-/// random provenance, and optional sampled diagnostics. Finite samples do not
-/// certify feasibility between samples. A stop reason is not a global optimum.
-/// The geometry_change callback receives copied prior/current boxes and returns finite nonnegative change.
-/// Retain that optional exploration observation with save_geometry_change; no disabled diagnostic is fabricated.
-/// The scorers dictionary takes only performance_good and performance_bad. A box run keeps no physical
-/// score, so any other key raises ValueError.
-/// evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator), after the input
-/// checks and before the first batch, also when no batch runs. The returned object (or None) is the
-/// result key evaluator_snapshot, by identity; an exception of the call propagates unchanged.
+/// Parameters:
+/// - `evaluator` (callable or `NativeEvaluator`): takes a float64 sample matrix and returns a
+///   `DesignEvaluation`. A `NativeEvaluator` runs without a Python call, with the same results and
+///   errors.
+/// - `initial` (`DesignBox`): the initial candidate box.
+/// - `domain` (`DesignBox`): the design space.
+/// - `options` (dict or None): overrides of `box_sso_defaults()`, which lists the keys.
+/// - `seed` (int): the seed of an independent ChaCha8 stream. The draws do not reproduce NumPy.
+///   Default 0.
+/// - `progress` (callable or None): receives a copied iteration dictionary; True stops the run.
+/// - `measure` (callable or None): `measure(box, useful_fraction)` returns a finite nonnegative
+///   float; `useful_fraction` can be None. It runs on the calling thread, so it raises `ValueError`
+///   together with more than one trimming worker.
+/// - `sampler` (callable or None): `sampler(bounds, count, seed)` returns `count` rows inside the
+///   `DesignBox` `bounds`.
+/// - `trimmer` (callable or None): `trimmer(samples, viable, orders, candidate, options)` returns a
+///   dictionary with every field of a `trim_box` result.
+/// - `growth_adaptation` (callable or None): `growth_adaptation(purity, target, dimension,
+///   added_fraction)` returns the new growth rate.
+/// - `geometry_change` (callable or None): `geometry_change(previous, current)` takes two
+///   `DesignBox` values and returns a finite nonnegative change. Set
+///   `options["save_geometry_change"]` to retain it.
+/// - `scorers` (dict or None): `performance_good` and `performance_bad`, callables `(deficits,
+///   weights) -> scores` that replace the built-in performance scores. Another key raises
+///   `ValueError`.
+/// - `ordering` (callable or None): takes the scores of the local samples (1D array) and returns a
+///   list of complete exclusion permutations (lists of int) for the trimming. It replaces
+///   `options["trimming_order"]`.
+/// - `leanness_ordering` (callable or None): as `ordering`, for the leanness step; it must return
+///   one order. It replaces `options["leanness_order"]`.
+/// - `evaluator_snapshot` (callable or None): called once as `evaluator_snapshot(evaluator)`, after
+///   the input checks and before the first batch, also when no batch runs. The returned object (or
+///   None) is the result key `evaluator_snapshot`, by identity.
+///
+/// Returns: a dictionary with the candidate box, the termination, the counts, the elapsed seconds,
+/// the random-stream record, and the optional sampled records.
+///
+/// Raises:
+/// - `ValueError`: invalid input or an unknown option key.
+///
+/// The first exception of a Python callable is raised unchanged; callbacks run attached to Python.
 #[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, geometry_change=None, scorers=None, ordering=None, leanness_ordering=None, evaluator_snapshot=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1015,15 +1060,24 @@ fn py_optimize_box<'py>(
     result_into_python(py, result)
 }
 
-/// Greedily trim a finite sample matrix with explicit zero-based exclusion orders.
+/// Greedily trim a candidate box so that it excludes the sample rows in the given orders.
 ///
-/// Viable is a row-aligned Boolean vector. Each order lists sample rows to exclude.
-/// Return candidate_box, measure, passes_completed, search_complete, and
-/// residual_exclusions, residual_exclusion_indices, and all_requested_exclusions_removed.
-/// Full trimming remains greedy and does not certify
-/// unsampled feasibility. Pass caps and inclusive-boundary conflicts remain visible.
-/// Without `candidate`, the search starts from the strict bounding box of all sample rows, as DesignOptPy does.
-/// The trimming runs without the GIL, so other Python threads can run meanwhile.
+/// Full trimming stays greedy and does not certify the unsampled designs. The pass caps and
+/// conflicts on the inclusive boundary stay visible in the result. The trimming releases the global
+/// interpreter lock (GIL), so other Python threads can run meanwhile.
+///
+/// Parameters:
+/// - `samples` (2D array of float): finite designs, one per row.
+/// - `viable` (1D array of bool): one label per row.
+/// - `orders` (list of lists of int): each order lists zero-based rows to exclude.
+/// - `candidate` (`DesignBox` or None): the start box. None starts from the strict bounding box of
+///   all rows.
+/// - `options` (dict or None): `slack`, `maximum_passes`, `passes` ("single", "full", or
+///   "reduced"), and `workers` (positive). The native `TrimOptions` (designopt-sso) documents their
+///   meanings and defaults.
+///
+/// Returns: `{candidate_box, measure, passes_completed, search_complete, residual_exclusions,
+/// residual_exclusion_indices, all_requested_exclusions_removed}`.
 #[pyfunction(name = "trim_box", signature = (samples, viable, orders, candidate=None, *, options=None))]
 fn py_trim_box<'py>(
     py: Python<'py>,
@@ -1053,7 +1107,7 @@ fn py_trim_box<'py>(
     trim_to_python(py, &result)
 }
 
-/// Register box optimization, trimming, and native default controls in the extension.
+/// Register `optimize_box`, `trim_box`, and `box_sso_defaults`.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_optimize_box, module)?)?;
     module.add_function(wrap_pyfunction!(py_trim_box, module)?)?;

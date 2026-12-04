@@ -42,8 +42,7 @@ fn packaged_workbook_uses_the_compiled_crash_model() -> designopt_xray::Result<(
     Ok(())
 }
 
-/// An explicit monitor replaces the workbook monitor, and no override keeps the workbook value.
-/// Regression: a `--monitor` value that never reaches the configuration, or a zero ordinal that is accepted.
+/// An explicit monitor replaces the workbook monitor, no override keeps it, and a zero ordinal fails.
 #[test]
 fn monitor_option_replaces_the_workbook_monitor() -> designopt_xray::Result<()> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/XRayInputCarCrash.xlsx");

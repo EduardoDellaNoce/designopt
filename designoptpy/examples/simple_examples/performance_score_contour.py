@@ -14,7 +14,10 @@ measure ``m`` with the limits ``[2, 3]`` is ``max(2 - m, m - 3)`` divided by the
 normalization factor, the limit span 1.
 
 A call of :func:`run`, and also direct execution, prints the grid shape, the normalization
-factors, the count of good rows, the score range, and two worked examples. It records this
+factors, the count of good rows, the score range, and two worked examples. With the default
+grid, 49 of 441 rows are good (the 7-by-7 coordinates 2.05, 2.2, ..., 2.95), and the scores
+range over ``[-0.5, sqrt(2)]``. With ``"worst-case"`` scoring for both good and bad rows, the
+range is ``[-0.5, 1.0]``. The run records this
 console output in a new ``RESULTS/performance_score_contour/<timestamp>`` folder below the
 current folder and saves one figure, ``score_contour.png``: the score contours over the
 grid. Then it shows the figure and waits until its window closes. ``results_folder=None``,
@@ -105,6 +108,8 @@ def run(
 ) -> ScoreGrid:
     """Evaluate the measure grid, print the summary and two worked examples, and draw it.
 
+    A figure that fails to draw or save is closed before the error propagates.
+
     Parameters
     ----------
     grid_size : int, default=21
@@ -126,7 +131,7 @@ def run(
         Keep the figure open as a pyplot figure after the call. With ``show_figures``, the
         window opens without waiting. Without ``show_figures``, nothing is displayed until
         the caller calls ``pyplot.show()``. With ``results_folder=None`` and both options
-        False, the call draws no figure.
+        false, the call draws no figure.
 
     Returns
     -------
@@ -141,13 +146,6 @@ def run(
         Boolean.
     ValueError
         If ``grid_size`` is below 2. These checks run before the run folder is created.
-
-    Notes
-    -----
-    With the default grid, 49 of 441 rows are good (the 7-by-7 coordinates 2.05, 2.2, ...,
-    2.95), and the scores range over ``[-0.5, sqrt(2)]``. With ``"worst-case"`` for both
-    policies, the range is ``[-0.5, 1.0]``. A figure that fails to draw or save is closed
-    before the error propagates.
     """
     grid_size = validate_integer(grid_size, "grid_size", minimum=2)
     if scoring_policy is None:
@@ -279,20 +277,14 @@ def _draw_contours(axes: Axes, coordinates: FloatArray, grid: ScoreGrid) -> None
     grid : ScoreGrid
         Result whose scores are drawn.
 
-    Returns
-    -------
-    None
-        The function adds the contour lines, their labels, the colorbar, the axis labels, and
-        the title.
-
     Notes
     -----
-    ``Z[i, j]`` is the score of the row with the first measure ``c[j]`` and the second measure
-    ``c[i]``, so ``Z`` is the transposed score matrix. The score is signed (negative for good
-    rows, positive for bad rows), so it takes the signed colormap with limits symmetric about
-    zero: the zero level is grey, and equal magnitudes of both signs have equal lightness.
-    Negative levels are dashed, and the zero level is thicker; for the default policy, it
-    traces the boundary of the satisfying square.
+    The contour value ``Z[i, j]`` is the score of the row with the first measure ``c[j]`` and
+    the second measure ``c[i]``, so ``Z`` is the transposed score matrix. The score is signed
+    (negative for good rows, positive for bad rows), so it takes the signed colormap with
+    limits symmetric about zero: the zero level is grey, and equal magnitudes of both signs
+    have equal lightness. Negative levels are dashed, and the thicker zero level traces the
+    boundary of the satisfying square for the default policy.
     """
     from designoptpy.core.plotting.style import SIGNED_COLORMAP
 

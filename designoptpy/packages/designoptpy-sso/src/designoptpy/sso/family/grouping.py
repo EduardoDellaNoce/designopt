@@ -3,23 +3,70 @@
 
 """Cover product variants with groups that share one verified component design.
 
-Each grouping function below returns a cover: every variant belongs to one group, and each group
-has a witness, a design inside all of its members' regions. The functions differ in which subsets
-they test:
+A cover puts every variant in one group, and each group has a witness: a design inside the
+regions of all its members. A pattern is a set of variants, given as a Boolean row with one
+column per variant. Three functions build covers or test patterns:
 
-- :func:`clique_compatible_groups` builds a pairwise compatibility graph, then tests cliques.
-  A clique is a set of variants that are pairwise connected.
-- :func:`random_compatible_groups` samples designs and keeps the most-covering membership pattern.
-- :func:`validate_component_commonality` tests subsets level by level and reports every pattern.
+- :func:`clique_compatible_groups` tests cliques of a pairwise compatibility graph.
+- :func:`random_compatible_groups` samples designs and keeps the most-covering pattern.
+- :func:`validate_component_commonality` tests patterns level by level and reports each one.
 
-Pairwise compatibility does not prove a common design for a whole group of nonconvex regions, so
-every accepted group needs its own witness. A finite search can miss a feasible subset. No method
-therefore guarantees a largest group or a minimum cover.
+Pairwise compatibility does not prove a common design for a larger group: three regions can
+intersect in pairs and still have no common point. Every accepted group therefore needs its own
+witness. A finite search can miss a feasible pattern, so no method guarantees a largest group or
+a minimum cover.
 
-The clique and validation functions take one ``common_design`` argument: ``None`` for the default
-:func:`find_common_design`, a :class:`CommonDesignOptions` record, or a caller-supplied finder.
-Within one call, a memo stores conclusive answers, so a repeated subset query costs no new
-search. Nothing is reused across calls, so a changed problem never meets an obsolete answer.
+Common-design argument. The clique and validation functions take one ``common_design``
+argument. ``None`` selects :func:`find_common_design` with default options, a
+:class:`CommonDesignOptions` record selects :func:`find_common_design` with those options, and
+a function is a caller-supplied :class:`CommonDesignFinder`. The ``variant_score_policy`` of the
+options takes a scalar weight or one weight per product variant; each subset search uses the
+weights of its members. Within one call, a memo stores conclusive answers: a repeated subset
+query costs no new search, and a superset of a certified-infeasible subset needs no search.
+Nothing is reused across calls, so a changed problem never meets an obsolete answer.
+
+Clique grouping. The compatibility graph has one node per variant. The search tests every pair
+once. A witnessed pair gets a witnessed edge. A search miss gets an unresolved edge, because a
+miss proves no exclusion. A certified-infeasible pair gets no edge. A clique is a set of
+variants that are pairwise connected. The search then repeats two steps until no variant
+remains: it selects a witnessed clique among the remaining variants with a
+:class:`CliqueSelectionMethod`, and it removes the members. The greedy methods start from a
+greedy clique. It begins with the best-ranked seed and adds the best-ranked variant that
+connects to every member, until no variant can extend it. The rank orders variants by witnessed
+edges to the clique, then by witnessed edges and by all edges to the remaining variants, then
+by index. Every method commits a group before it groups the rest, so none proves a minimum
+group count.
+
+Random grouping. Each pass samples designs in the envelope of the proposal boxes of the
+remaining regions (see :func:`all_inclusive_bounds`) and classifies them. A sample outside the
+declared bounds of a region is not a member of that region, because it is not admissible for
+that product. The coverage of a sample is the number of regions that accept it. With a physical
+constraint function, a sample whose inequality residual exceeds the tolerance loses all
+memberships before coverage counting. This filter tests the samples level by level, from the
+highest coverage down, and stops after the first level with a passing sample: samples of lower
+levels cannot reach the maximum coverage. Among the samples of maximum coverage, the pass
+selects the most frequent pattern of accepting regions. It breaks ties by the smallest ranking
+score (see the ``sample_ranking`` argument) of the best sample of the pattern, then by
+membership of the earliest variant. The sample of that pattern with the smallest ranking score
+is the witness; the first sample breaks an equal-score tie. The pass then removes the members
+and repeats.
+
+Scores break ties before the sample order, so a deeper witness wins. When no sample lies in any
+region, the pass draws a new batch; a sample miss does not prove an empty intersection. The
+proposal boxes, usually the ``sampling_box`` of each region, keep the envelope close to the
+regions, so small regions in a large shared domain still receive samples. Membership decides
+every witness, so a region that accepts designs outside its proposal box can only receive fewer
+samples. The physical filter keeps every witness truthful when physical constraints exist,
+because the rest of the family workflow enforces the same residuals.
+
+Level validation. The validation starts with every singleton pattern. It searches each pattern
+of the current level, then grows by one variant each pattern that was not proven infeasible. A
+certified-infeasible pattern prunes all its supersets, because adding regions cannot enlarge an
+intersection. An unresolved pattern proves nothing: the validation reports it separately and
+still grows it. Pruning never removes a feasible pattern, and the work reaches ``2**n - 1``
+checks for ``n`` variants only when nothing is certified infeasible. For example, 17 regions
+with pairwise disjoint bounds need 17 singleton checks and 136 pair checks. Every larger pattern
+contains a failed pair, so the validation stops after the pairs.
 """
 
 from __future__ import annotations
@@ -76,13 +123,25 @@ type SampleRanking = Literal["worst-case", "cumulative"]
 
 
 class CliqueSelectionMethod(StrEnum):
-    """Select which compatible subsets receive common-design searches.
+    """Method that selects which cliques receive common-design searches.
 
-    REPEAT_SEARCH tests every pairwise-eligible remaining subset, largest first.
-    DEPTH_LEVEL builds one greedy clique, then replaces its last member by the next recorded
-    alternative at that depth. When a depth has no alternative left, it drops the last member.
-    PURE_BACKTRACKING tests one greedy clique, then repeatedly removes its last-added member.
-    AUTO selects one of them by the input variant count.
+    The methods trade search work for group size. Search counts are per pass, for ``n``
+    remaining variants. The module docstring defines the greedy clique.
+
+    - REPEAT_SEARCH tests every remaining subset whose pairs all keep an edge, largest first and
+      in combination order within one size, and accepts the first witnessed one. It uses no
+      seed, so it returns the largest subset that the common-design search can witness. It can
+      need ``2**n - 1`` searches.
+    - DEPTH_LEVEL tests the greedy clique and records the ranked candidates of each depth (the
+      number of members already selected). After a failed search, it replaces the last member
+      by the next candidate of its depth. When a depth has no candidate left, it drops the last
+      member. It needs at most about ``n**2`` searches.
+    - PURE_BACKTRACKING tests the greedy clique, then removes the last-added member until a
+      witness exists. It needs at most the clique size of searches.
+    - AUTO selects one of them by the variant count (see :class:`CliqueSearchOptions`).
+
+    The greedy methods keep their seed, even when a larger group without the seed exists. They
+    save searches but can return more groups.
     """
 
     AUTO = "auto"
@@ -93,31 +152,30 @@ class CliqueSelectionMethod(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class CliqueSearchOptions:
-    """Selection method, automatic thresholds, and work budget of clique grouping.
-
-    AUTO uses repeat search through eight variants, depth-level search through thirty, and pure
-    backtracking above thirty. Repeat search considers more subsets. The other modes restrict
-    candidates to a greedy clique: they save searches but can return more groups.
+    """Options of :func:`clique_compatible_groups`.
 
     Attributes
     ----------
-    method : CliqueSelectionMethod
-        Requested strategy.
+    method : CliqueSelectionMethod or str, default=CliqueSelectionMethod.AUTO
+        Clique selection method, as a member or its string value.
     auto_repeat_search_maximum_variants : int, default=8
-        Largest input variant count that AUTO assigns to repeat search.
+        Largest input variant count that AUTO assigns to REPEAT_SEARCH, at least 1.
     auto_depth_level_maximum_variants : int, default=30
-        Largest input variant count that AUTO assigns to depth-level search.
+        Largest input variant count that AUTO assigns to DEPTH_LEVEL, at least
+        ``auto_repeat_search_maximum_variants``. AUTO assigns larger counts to
+        PURE_BACKTRACKING.
     evaluation_budget : int | None, default=None
-        Maximum number of new common-design searches across the complete run. Pair, group,
+        Largest number of new common-design searches in the run, at least 0. Pair, group,
         and singleton searches count together; answers reused within the run are free. The
         check runs before each new search. ``None`` means no limit.
-    cancellation : callable | None
-        Predicate checked before each subset query and search.
+    cancellation : Callable[[], bool] | None, default=None
+        Predicate checked before each subset query and search; ``True`` stops the run.
+        ``None`` disables cancellation.
     reuse_search_misses : bool, default=False
         Whether a repeated query of a subset whose witness search missed returns the stored
-        miss of this run without a new search. Repeat search and the clique fallbacks query
-        missed pairs and subsets again in every pass. The default search is deterministic,
-        so outcomes stay identical, and the repeated searches disappear. A stochastic
+        miss of this run without a new search. Later passes can query missed pairs and
+        subsets again. The default search is deterministic, so with reuse the outcomes stay
+        identical and the repeated searches disappear. A stochastic
         ``score_optimizer`` or caller finder loses its retries and can find fewer witnesses
         (a solution-quality tradeoff). A reused miss counts in ``cache_hits`` and is free for
         ``evaluation_budget``. A miss never prunes a group.
@@ -125,10 +183,10 @@ class CliqueSearchOptions:
     Raises
     ------
     TypeError
-        cancellation is not callable or None, the budget is not an integer, or
-        ``reuse_search_misses`` is not a Boolean.
+        ``cancellation`` is not callable or None, the budget is not an integer, the method is
+        not a string, or ``reuse_search_misses`` is not a Boolean.
     ValueError
-        The method, thresholds, or budget are invalid.
+        The method name, the thresholds, or the budget are outside their domains.
     """
 
     method: CliqueSelectionMethod = CliqueSelectionMethod.AUTO
@@ -139,21 +197,7 @@ class CliqueSearchOptions:
     reuse_search_misses: bool = False
 
     def __post_init__(self) -> None:
-        """Validate the budget, the method, and the ordered automatic thresholds.
-
-        No call-time inputs.
-
-        The method reads ``evaluation_budget``, optional ``cancellation``, ``method``, and the
-        two automatic search thresholds. Budget is a nonnegative integer or None; a
-        cancellation predicate is callable when supplied. The method normalizes the method
-        enum. Thresholds are positive integers, with repeat-search threshold no larger than
-        the depth-level threshold. The limits bound search work without proving completeness.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields and convert ``method`` to a member."""
         object.__setattr__(
             self,
             "evaluation_budget",
@@ -178,10 +222,6 @@ class CliqueSearchOptions:
     def resolve(self, number_variants: int) -> CliqueSelectionMethod:
         """Return the explicit method that AUTO selects for ``number_variants`` variants.
 
-        Small problems use the exhaustive repeat search, medium problems the depth-level
-        search, and large problems pure backtracking. The number of subsets tested grows
-        fastest for the most thorough method.
-
         Parameters
         ----------
         number_variants : int
@@ -205,26 +245,28 @@ class CliqueSearchOptions:
 
 @dataclass(frozen=True, slots=True)
 class RandomGroupingOptions:
-    """Sample counts and cancellation of random maximum-coverage grouping.
+    """Options of :func:`random_compatible_groups`.
 
-    The product of ``number_samples`` and ``maximum_sampling_attempts`` bounds the sampled rows
-    of one pass, so no separate work cap is necessary.
+    The product of ``number_samples`` and ``maximum_sampling_attempts`` bounds the samples of one
+    pass, so no separate work cap is necessary.
 
     Attributes
     ----------
     number_samples : int, default=10000
-        Designs sampled per attempt.
+        Designs sampled per attempt, at least 1.
     maximum_sampling_attempts : int, default=5
-        Attempts per remaining variant set before grouping fails.
-    cancellation : callable | None
-        Predicate checked before each attempt; a stop returns a partial cover.
+        Attempts per pass, at least 1. When no attempt gives a sample inside a remaining region,
+        the grouping raises ``RuntimeError``.
+    cancellation : Callable[[], bool] | None, default=None
+        Predicate checked before each attempt; ``True`` returns a partial cover. ``None``
+        disables cancellation.
 
     Raises
     ------
     TypeError
-        cancellation is not callable or None.
+        ``cancellation`` is not callable or None.
     ValueError
-        Sample counts or attempts are invalid.
+        A count is not a positive integer.
     """
 
     number_samples: int = 10_000
@@ -232,20 +274,7 @@ class RandomGroupingOptions:
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        """Validate the cancellation predicate and the positive counts.
-
-        No call-time inputs.
-
-        The method reads optional ``cancellation``, ``number_samples``, and
-        ``maximum_sampling_attempts``. A supplied cancellation predicate is callable.
-        Both counts are positive non-Boolean integers. Valid controls permit sampling;
-        they do not prove a nonempty shared region or guarantee successful sampling.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         if self.cancellation is not None and not callable(self.cancellation):
             raise TypeError("cancellation must be callable or None")
         for name, value in (
@@ -262,12 +291,12 @@ def uniform_grouping_sampler(
     number_samples: int,
     rng: np.random.Generator,
 ) -> FloatArray:
-    """Draw independent uniform designs inside the bounds for random grouping.
+    """Draw independent uniform designs inside the bounds: the default random-grouping sampler.
 
     Parameters
     ----------
     lower_bounds, upper_bounds : FloatArray
-        Bounds of the sampling box.
+        Finite bounds of the sampling box, shape (n_variables,), with ``lower <= upper``.
     number_samples : int
         Number of designs to draw.
     rng : np.random.Generator
@@ -289,48 +318,24 @@ def clique_compatible_groups(
 ) -> CliqueGroupingResult:
     """Cover variants with verified cliques of a pairwise compatibility graph.
 
-    Steps:
-
-    1. The function searches every pair. It connects two variants by a witnessed edge (a
-       verified pair witness) or an unresolved edge (a search miss). A certified-infeasible
-       pair gets no edge.
-    2. It selects a verified group among the remaining variants with the chosen method.
-    3. It removes the group members and repeats until no variant remains.
-
-    The methods differ in the subsets that they test:
-
-    - Repeat search uses no seed. It tests the pairwise-eligible remaining subsets, largest
-      first and lexically within one size, and accepts the first witnessed one.
-    - Depth-level search builds one greedy clique and records the ordered candidates at each
-      depth. After a failed search, it replaces the last member by the next recorded
-      alternative at that depth. When a depth has no alternative left, it drops the last
-      member.
-    - Pure backtracking tests the greedy clique, then removes the last-added member until a
-      witness exists.
-
-    Every greedy clique ranks candidates by witnessed links to the clique, then by witnessed
-    and eligible degree among all remaining variants, then by index.
+    The module docstring describes the graph and the grouping steps.
+    :class:`CliqueSelectionMethod` describes the methods and their search work.
 
     Parameters
     ----------
     regions : Sequence[RegionQuery]
         One region per product variant.
-    common_design : CommonDesignOptions | CommonDesignFinder | None
-        Common-design search: ``None`` for the default, options, or a finder. The
-        ``variant_score_policy`` of the options takes a scalar weight or one weight per product
-        variant; each subset search uses the weights of its members.
-    options : CliqueSearchOptions | None
-        Method, automatic thresholds, evaluation budget, and cancellation.
+    common_design : CommonDesignOptions | CommonDesignFinder | None, default=None
+        Common-design search (see the module docstring).
+    options : CliqueSearchOptions | None, default=None
+        Method, automatic thresholds, evaluation budget, and cancellation; ``None`` selects the
+        defaults of :class:`CliqueSearchOptions`.
 
     Returns
     -------
     CliqueGroupingResult
         Cover with witnesses and bounds, diagnostics, ``stop_reason``, and the conclusive subset
-        answers of this call (``subset_results``). A complete cover reports ``"completed"``. A
-        budget stop (``"evaluation-budget"``) or cancellation (``"cancelled"``) returns a partial
-        cover that lists the unresolved variants. Cancellation also includes a cancelled search
-        through ``CommonDesignOptions.cancellation``, or a finder result with the reason
-        ``"cancelled"``.
+        answers of this call (``subset_results``).
 
     Raises
     ------
@@ -339,20 +344,6 @@ def clique_compatible_groups(
     ValueError
         Region data or a claimed witness is invalid, no singleton witness exists, or the
         weight width of the variant-score policy matches neither one nor the variant count.
-
-    Notes
-    -----
-    Edges are pairwise evidence only. For three regions whose pairwise intersections are nonempty,
-    the triple intersection can still be empty, so every accepted group is searched as a whole.
-
-    Search work of one pass for ``n`` remaining variants: pure backtracking needs at most the
-    clique size, depth-level search at most about ``n**2`` searches (every remaining variant at
-    every depth), and repeat search up to ``2**n - 1``.
-
-    In exchange, repeat search returns the largest subset that the common-design search can
-    witness. A seeded policy keeps its seed even when a larger group without the seed exists.
-    All policies commit each group before they group the rest, so none proves a minimum group
-    count.
     """
     started = perf_counter()
     settings = options or CliqueSearchOptions()
@@ -376,6 +367,8 @@ def clique_compatible_groups(
     designs: list[FloatArray] = []
     bounds: list[tuple[FloatArray, FloatArray]] = []
     stop_reason: FamilyStopReason = "completed"
+    # Pair evidence: 2 for a witnessed pair, 1 for an unresolved pair (a search miss), and 0 for a
+    # certified-infeasible pair.
     compatibility = np.zeros((len(regions), len(regions)), dtype=np.uint8)
     try:
         for first in range(len(regions)):
@@ -430,7 +423,7 @@ def _repeat_search_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.uint8],
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Return the first verified subset among pairwise-eligible subsets, largest first.
+    """Return the first witnessed clique of the remaining variants, largest first (REPEAT_SEARCH).
 
     Parameters
     ----------
@@ -439,22 +432,15 @@ def _repeat_search_clique(
     remaining : tuple[int, ...]
         Nonempty sorted indices of the variants not yet grouped.
     compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
-        Pair evidence: 2 for a witnessed pair, 1 for an unresolved pair (a search miss), and 0
-        for a certified-infeasible pair.
+        Pair evidence matrix of :func:`clique_compatible_groups`.
 
     Returns
     -------
     tuple[tuple[int, ...], CommonDesignResult]
-        The first subset with a witnessed common design, in order of decreasing size and then
-        combination order, and its result. A larger subset can still be feasible: a search
-        miss (``SEARCH_MISS``) skips it but does not prove it infeasible. If no subset is
-        witnessed, the first remaining variant alone with its unresolved result.
-
-    Notes
-    -----
-    A subset whose pairs all keep an edge is a clique of the compatibility graph. Unresolved
-    pairs keep their edge, because a search miss proves no exclusion. The policy uses no seed,
-    so it does not commit to a well-connected variant before a larger group is tested.
+        The first witnessed clique, in order of decreasing size and then combination order, and
+        its result. A larger clique that the search missed can still be feasible. If no clique
+        is witnessed, the result of :func:`_unresolved_singleton` for the first remaining
+        variant.
     """
     diagnostics = search.memo.diagnostics
     singleton_checked = False
@@ -481,11 +467,7 @@ def _ordered_candidates(
 ) -> list[int]:
     """Rank the remaining variants that can extend a clique; with no clique, rank the seeds.
 
-    The function keeps the remaining variants outside the clique that connect to every member.
-    It ranks them by witnessed links to the clique, then by witnessed degree and eligible
-    degree among all remaining variants, then by index. Every clique policy uses this one
-    ranking, with the remaining variants as the degree basis. Unresolved edges stay eligible,
-    because a search miss cannot exclude a pair.
+    The module docstring defines the rank.
 
     Parameters
     ----------
@@ -494,7 +476,7 @@ def _ordered_candidates(
     remaining : tuple[int, ...]
         Indices of the variants not yet grouped, including the clique members.
     compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
-        Pair evidence: 2 witnessed, 1 unresolved, 0 certified infeasible.
+        Pair evidence matrix of :func:`clique_compatible_groups`.
 
     Returns
     -------
@@ -523,18 +505,14 @@ def _greedy_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.uint8],
 ) -> tuple[list[int], list[list[int]]]:
-    """Build a repeatable clique of pairwise-compatible variants and record each depth's choices.
-
-    The function starts with the best-ranked seed. At each depth, it ranks the variants that
-    connect to every current member with :func:`_ordered_candidates` and adds the first one.
-    It stops when no variant can extend the clique.
+    """Build the greedy clique of the module docstring and record the candidates of each depth.
 
     Parameters
     ----------
     remaining : tuple[int, ...]
         Nonempty indices of the variants not yet grouped.
     compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
-        Pair evidence: 2 witnessed, 1 unresolved, 0 certified infeasible.
+        Pair evidence matrix of :func:`clique_compatible_groups`.
 
     Returns
     -------
@@ -564,13 +542,13 @@ def _pure_backtracking_clique(
     remaining : tuple[int, ...]
         Nonempty sorted indices of the variants not yet grouped.
     compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
-        Pair evidence: 2 witnessed, 1 unresolved, 0 certified infeasible.
+        Pair evidence matrix of :func:`clique_compatible_groups`.
 
     Returns
     -------
     tuple[tuple[int, ...], CommonDesignResult]
-        The first feasible prefix of the greedy clique and its result, or the first
-        remaining variant alone with its unresolved result.
+        The first witnessed prefix of the greedy clique and its result, or the result of
+        :func:`_unresolved_singleton` for the first remaining variant.
     """
     diagnostics = search.memo.diagnostics
     clique, _ = _greedy_clique(remaining, compatibility)
@@ -590,12 +568,7 @@ def _depth_level_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.uint8],
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Search the greedy clique, replacing its last member by recorded alternatives at its depth.
-
-    The function builds the greedy clique and keeps the ordered candidates of each depth. After
-    a failed search, it replaces the last member by the next recorded alternative at that
-    depth. When a depth has no alternative left, it drops the last member and continues at the
-    previous depth. The seed alone is the last subset.
+    """Search the greedy clique with the DEPTH_LEVEL method of :class:`CliqueSelectionMethod`.
 
     Parameters
     ----------
@@ -604,19 +577,19 @@ def _depth_level_clique(
     remaining : tuple[int, ...]
         Nonempty sorted indices of the variants not yet grouped.
     compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
-        Pair evidence: 2 witnessed, 1 unresolved, 0 certified infeasible.
+        Pair evidence matrix of :func:`clique_compatible_groups`.
 
     Returns
     -------
     tuple[tuple[int, ...], CommonDesignResult]
-        The first feasible subset and its result, or the seed alone with its unresolved result.
+        The first witnessed subset and its result, or the result of
+        :func:`_unresolved_singleton` for the seed. The seed alone is the last subset tested.
 
     Notes
     -----
-    Depth is the number of members already selected. Each failed search consumes one recorded
-    alternative or one depth. One pass therefore needs at most about ``n**2`` searches for
-    ``n`` remaining variants. Testing every seed-preserving subset of a clique of size ``k``
-    would need ``2**(k - 1)``. The alternatives at a depth connect to every member before that
+    Each failed search consumes one recorded candidate or one depth, which bounds the work by
+    about ``n**2`` searches. Testing every seed-preserving subset of a clique of size ``k``
+    would need ``2**(k - 1)``. The candidates of a depth connect to every member before that
     depth, so each tested subset is a clique of the compatibility graph.
     """
     diagnostics = search.memo.diagnostics
@@ -656,7 +629,8 @@ def _unresolved_singleton(
     -------
     tuple[tuple[int, ...], CommonDesignResult]
         ``(variant,)`` and its stored result, or an infeasible search-miss result with
-        infinite score when nothing is stored. The caller marks the variant unresolved.
+        infinite score when nothing is stored. :func:`clique_compatible_groups` then raises
+        ``ValueError``.
     """
     singleton = (variant,)
     stored = search.memo.get_common_design(singleton)
@@ -677,71 +651,49 @@ def random_compatible_groups(
 ) -> CliqueGroupingResult:
     """Cover variants by repeated random maximum-coverage sampling.
 
-    Steps:
-
-    1. The function samples designs in the envelope of the remaining regions' proposal boxes
-       (see :func:`all_inclusive_bounds`) and classifies them. A row outside a region's
-       declared bounds is not a member of that region, because it is not admissible for that
-       product.
-    2. With ``constraint_function``, it rejects a sample whose physical inequality residual
-       exceeds ``feasibility_tolerance`` or is positive infinity. Such a sample loses all
-       memberships before coverage counting. The filter tests the rows level by level, from
-       the highest coverage downward, and stops after the first level with a passing row.
-       Rows of lower levels cannot reach the maximum coverage, so they are not tested.
-    3. Among the rows inside the most regions, it chooses the most frequent membership
-       pattern. It breaks ties by the smallest ranking score of the pattern's best row, then
-       by membership of the earliest variant.
-    4. It takes that pattern's row with the smallest ranking score as the group witness. The
-       first row breaks an equal-score tie. It then removes the members and repeats.
-
-    The ranking score of a row for a pattern depends on ``sample_ranking``. With
-    ``"worst-case"``, it is the largest member-region score. With ``"cumulative"``, it is the
-    membership-signed cumulative score over the member regions (see
-    :func:`component_cumulative_score`).
-
-    An attempt in which no sample lies in any region is repeated. A sample miss does not prove an
-    empty intersection. The proposal boxes, usually ``sampling_box``, keep the envelope close to
-    the regions: small regions in a large shared domain still receive samples. Region membership
-    decides every witness, so a region that accepts designs outside its proposal box can only
-    receive fewer samples.
+    The module docstring describes each pass: sampling, the physical filter, and the choice of
+    the pattern and its witness.
 
     Parameters
     ----------
     regions : Sequence[RegionQuery]
         One region per product variant.
-    options : RandomGroupingOptions | None
-        Samples per attempt, attempts, and cancellation.
-    rng : numpy.random.Generator | int | None
+    options : RandomGroupingOptions | None, default=None
+        Samples per attempt, attempts, and cancellation; ``None`` selects the defaults of
+        :class:`RandomGroupingOptions`.
+    rng : numpy.random.Generator | int | None, default=None
         Generator passed to the sampler. ``None`` creates an unseeded generator.
         An integer seed creates a new generator through ``numpy.random.default_rng``.
-    sampler : GroupingSampler
+    sampler : GroupingSampler, default=uniform_grouping_sampler
         Function ``sampler(lower, upper, number_samples, rng, **sampler_options)`` that returns
         exactly ``number_samples`` finite design rows inside the bounds.
-    sampler_options : Mapping[str, object] | None
+    sampler_options : Mapping[str, object] | None, default=None
         Keyword arguments of ``sampler``.
     constraint_function : VariantConstraint | None, default=None
         Physical inequality residuals of one design row, called as
-        ``constraint_function(design, **constraint_options)``. Negative infinity is inactive,
-        positive infinity rejects the row, and NaN raises. A tuple raises ``TypeError``.
-        The function runs only on the rows of the coverage levels that step 2 tests, so a
-        NaN or tuple on a row of a lower level does not raise.
+        ``constraint_function(design, **constraint_options)``. A residual above
+        ``feasibility_tolerance`` rejects the row. Negative infinity is inactive, positive
+        infinity rejects the row, and NaN raises. A tuple raises ``TypeError``. The function
+        runs only on the rows of the coverage levels that the filter tests, so a NaN or tuple
+        on a row of a lower level does not raise.
     constraint_options : Mapping[str, object] | None, default=None
         Keyword arguments of ``constraint_function``.
     sample_ranking : {"worst-case", "cumulative"}, default="worst-case"
-        Score that ranks rows for the witness and for the pattern tie-break. ``"cumulative"``
-        uses the fixed default cumulative score: with the variant-score transform and unit
-        weights, the negative geometric mean of the member margins. The function takes no
-        ranking weights or scoring options.
+        Ranking score of a row for a pattern; smaller is a deeper witness. ``"worst-case"`` is
+        the largest member-region score. ``"cumulative"`` is the membership-signed cumulative
+        score over the member regions (see :func:`component_cumulative_score`) with its fixed
+        default policy: with the variant-score transform and unit weights, the negative
+        geometric mean of the member margins. The function takes no ranking weights or
+        scoring options.
     feasibility_tolerance : float, default=1e-6
-        Absolute allowance of the physical inequality residuals.
+        Finite, nonnegative absolute allowance of the physical inequality residuals.
 
     Returns
     -------
     CliqueGroupingResult
-        Cover with witnesses, common bounds, diagnostics, and ``stop_reason``.
-        ``design_point_evaluations`` counts row-region classification cells. A complete cover
-        reports ``stop_reason="completed"``. Cancellation returns a partial cover with
-        ``stop_reason="cancelled"``.
+        Cover with witnesses, common bounds, diagnostics, and ``stop_reason``, which is never
+        ``"evaluation-budget"``. ``design_point_evaluations`` counts row-region classification
+        cells.
 
     Raises
     ------
@@ -753,13 +705,6 @@ def random_compatible_groups(
         membership box.
     RuntimeError
         No sample lies in a remaining region after all attempts.
-
-    Notes
-    -----
-    The tie-break uses scores, not the sample order, so a repeated run with the same samples
-    gives the same groups, and a deeper witness wins. The physical filter keeps every witness
-    truthful when physical constraints exist: the rest of the family workflow enforces the same
-    residuals.
     """
     sample_ranking = parse_choice(
         sample_ranking, ("worst-case", "cumulative"), name="sample_ranking"
@@ -923,8 +868,7 @@ def _sample_ranking_scores(member_scores: FloatArray, sample_ranking: SampleRank
     member_scores : FloatArray, shape (n_rows, n_members)
         Region scores of the accepting regions, one row per sample, without NaN.
     sample_ranking : {"worst-case", "cumulative"}
-        ``"worst-case"`` takes the largest score of each row. ``"cumulative"`` takes the
-        variant-score aggregation of :func:`component_cumulative_score`, signed negative
+        Score rule of :func:`random_compatible_groups`. The cumulative score is signed negative
         because every listed region accepts the row.
 
     Returns
@@ -945,34 +889,27 @@ def validate_component_commonality(
 ) -> CommonalityValidationResult:
     """Test commonality patterns level by level, from singletons upward, with subset pruning.
 
-    The function starts with every singleton. It searches each pattern of the current level,
-    then grows the patterns that were not proven infeasible by one variant. Each explicit check
-    is one common-design search with one of three outcomes: a witness, a certified
-    infeasibility, or an unresolved search miss. A certified-infeasible pattern prunes all of
-    its supersets, because adding regions cannot enlarge an intersection. Pruned patterns cost
-    no check. An unresolved pattern proves nothing: it is reported separately and still grows.
-    A finite ``evaluation_budget`` stops the validation before the next explicit check and
-    reports that pattern.
+    The module docstring describes the levels and the pruning. Each explicit check is one
+    common-design search.
 
     Parameters
     ----------
     regions : Sequence[RegionQuery]
         One region per product variant.
-    common_design : CommonDesignOptions | CommonDesignFinder | None
-        Common-design search: ``None`` for the default, options, or a finder. The
-        ``variant_score_policy`` of the options takes a scalar weight or one weight per product
-        variant; each subset search uses the weights of its members.
+    common_design : CommonDesignOptions | CommonDesignFinder | None, default=None
+        Common-design search (see the module docstring).
     evaluation_budget : int | None, default=None
-        Maximum number of explicit pattern checks. Pruned patterns are free. ``None`` means
-        no limit.
+        Largest number of explicit pattern checks, at least 0. Pruned patterns are free. The
+        validation stops before the next check and reports that pattern in ``next_pattern``.
+        ``None`` means no limit.
 
     Returns
     -------
     CommonalityValidationResult
         Witnessed patterns with designs and bounds, certified-infeasible patterns, and
-        unresolved patterns. It also holds the completion status (``complete``,
-        ``stop_reason`` ``"completed"`` or ``"evaluation-budget"``, ``number_evaluations``,
-        ``number_pruned``, ``next_pattern``) and the conclusive subset answers of this call.
+        unresolved patterns. It also holds the completion status (``complete``, ``stop_reason``,
+        ``number_evaluations``, ``number_pruned``, ``next_pattern``) and the conclusive subset
+        answers of this call.
 
     Raises
     ------
@@ -982,12 +919,6 @@ def validate_component_commonality(
     ValueError
         Region data, a claimed witness, or the budget is invalid, or the weight width of the
         variant-score policy matches neither one nor the variant count.
-
-    Notes
-    -----
-    Pruning is exact: the work is ``2**n - 1`` checks only when nothing is certified infeasible.
-    For example, 17 regions with pairwise disjoint bounds need 17 singleton checks and 136 pair
-    checks; every larger pattern contains a failed pair and is pruned.
     """
     budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
     search = _SubsetSearch.start(regions, common_design)
@@ -1034,35 +965,11 @@ def validate_component_commonality(
     complete = next_pattern.shape[0] == 0
 
     def rows(values: list[NDArray[np.bool_]]) -> NDArray[np.bool_]:
-        """Stack pattern rows, or return an empty matrix with one column per variant.
-
-        Parameters
-        ----------
-        values : list of Boolean ndarray
-            Pattern row arrays with the enclosing variant width.
-
-        Returns
-        -------
-        ndarray of bool, shape (n_patterns, n_variants)
-            Vertically stacked rows. An empty list gives zero rows and the known
-            variant width, preserving the pattern-matrix shape.
-        """
+        """Stack pattern rows; an empty list gives shape ``(0, n_variants)``."""
         return np.vstack(values) if values else np.empty((0, width), dtype=np.bool_)
 
     def vectors(values: list[FloatArray]) -> FloatArray:
-        """Stack design rows, or return an empty matrix with one column per variable.
-
-        Parameters
-        ----------
-        values : list of ndarray
-            Design row arrays with the enclosing design dimension.
-
-        Returns
-        -------
-        ndarray, shape (n_rows, n_dimensions)
-            Vertically stacked rows, or an empty float64 matrix with the known design
-            width. Empty evidence remains an empty sample-major matrix.
-        """
+        """Stack design rows; an empty list gives shape ``(0, n_variables)``."""
         return np.vstack(values) if values else np.empty((0, dimension), dtype=np.float64)
 
     return CommonalityValidationResult(
@@ -1089,12 +996,11 @@ def _canonical_group_evidence(
     """Relabel groups canonically and reorder their witnesses and bounds the same way.
 
     Group indices follow discovery order; canonical labels follow the first variant of each group.
-    ``groups`` lists the labels of the covered variants in variant order.
 
     Parameters
     ----------
     groups : NDArray[np.int64], shape (n_covered,)
-        Discovery-order group index of each covered variant.
+        Discovery-order group index of each covered variant, in variant order.
     designs : list[FloatArray]
         Witness design of each discovered group.
     bounds : list[tuple[FloatArray, FloatArray]]

@@ -1,6 +1,5 @@
 //! Check the controls of the native X-Ray window with real egui frames and pointer input, without a window.
-//! Each control edits the domain records. A rejected edit leaves every record unchanged, and input
-//! edits leave the samples historical until Update Plot.
+//! A rejected edit changes no record, and an input edit leaves the samples historical until Update Plot.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -63,8 +62,6 @@ fn drag(app: &mut XRayApp, context: &egui::Context, from: Pos2, to: Pos2) {
 }
 
 /// Moving the lower handle leaves the upper bound and the upper handle in place.
-/// This protects against sliders whose range depends on the other bound: the track then changes, so
-/// the other handle moves on the screen although its value did not change.
 #[test]
 fn moving_the_lower_slider_handle_does_not_move_the_upper_handle() {
     let mut app = app_with_current_samples();
@@ -82,15 +79,13 @@ fn moving_the_lower_slider_handle_does_not_move_the_upper_handle() {
     assert_eq!((after.lower, after.upper), (before.lower, before.upper));
     let moved = app.slider_handles(0).unwrap();
     assert!(moved[0] < handles[0]);
+    // A track that depends on the other bound would move this handle on the screen.
     assert_eq!(moved[1], handles[1]);
     assert!(!app.session.projections_current());
     assert!(app.freshness_text().contains("Press Update Plot"));
 }
 
-/// One slider drag is one undo step, Undo restores the earlier box, and Redo applies the drag again.
-/// This protects against an undo history with one step per frame of a drag, which would make Undo
-/// appear to do nothing, also when the drag pauses for frames without a move, and against an Undo
-/// that leaves the samples marked as current.
+/// One slider drag, also with idle frames, is one undo step, and Undo leaves the samples historical.
 #[test]
 fn undo_reverses_one_drag_and_redo_applies_it_again() {
     let mut app = app_with_current_samples();
@@ -132,11 +127,7 @@ fn undo_reverses_one_drag_and_redo_applies_it_again() {
     assert!(!app.undo());
 }
 
-/// Visiting every tab, with a selected sample, keeps the width of the side panel on every tab.
-/// This protects against tab content wider than the panel: the resizable panel then grows, so the
-/// plots and every slider move on the screen without a user action. The plots stand right of the
-/// panel, so a plot that keeps its place on each tab, within half a point, shows that the panel
-/// kept its width there.
+/// Visiting every tab with a selected sample keeps the side panel width, so the plots and sliders stay in place.
 #[test]
 fn visiting_every_tab_keeps_the_side_panel_width() {
     let mut app = app_with_current_samples();
@@ -144,6 +135,7 @@ fn visiting_every_tab_keeps_the_side_panel_width() {
     frame(&mut app, &context, vec![]);
     frame(&mut app, &context, vec![]);
     let width = app.slider_rect(0).unwrap().width();
+    // The plots stand right of the panel, so a plot that keeps its place shows that the panel kept its width.
     let plot = app.plot_rect(0).unwrap();
     app.set_tab(Tab::ValuesFromPlot);
     frame(&mut app, &context, vec![]);
@@ -171,8 +163,6 @@ fn visiting_every_tab_keeps_the_side_panel_width() {
 }
 
 /// Frames without input keep every plot in place, with the inputs shown or hidden and in both plot sizes.
-/// This protects against a layout feedback loop: a control whose presence depends on the plot size
-/// can change the panel height, which changes the plot size again, so the plots flicker.
 #[test]
 fn frames_without_input_keep_the_plots_in_place() {
     let mut app = app_with_current_samples();
@@ -220,9 +210,7 @@ fn box_field_position(app: &XRayApp, upper: bool) -> Pos2 {
     Pos2::new(rect.left() + fraction * rect.width(), rect.top() - 14.0)
 }
 
-/// Text typed into one field applies when the user clicks a field that draws earlier in the frame.
-/// This protects against losing a value, because the earlier field takes the focus before the typed
-/// field draws.
+/// Text typed into a field applies when the user clicks a field that draws earlier in the frame.
 #[test]
 fn typed_text_applies_when_the_focus_moves_to_an_earlier_field() {
     let mut app = app_with_current_samples();
@@ -237,8 +225,7 @@ fn typed_text_applies_when_the_focus_moves_to_an_earlier_field() {
     assert_eq!(app.session.domain.config().variables[0].box_upper, 0.5);
 }
 
-/// Text typed into one field applies when the user changes the tab.
-/// This protects against a pending edit that later writes to another session.
+/// Text typed into a field applies when the user changes the tab, so no pending edit writes to another session.
 #[test]
 fn typed_text_applies_when_the_tab_changes() {
     let mut app = app_with_current_samples();
@@ -254,9 +241,7 @@ fn typed_text_applies_when_the_tab_changes() {
     assert_eq!(app.session.domain.config().variables[0].box_upper, 0.5);
 }
 
-/// Text and Enter that arrive in one frame apply the new text, and a job evaluates a typed value.
-/// This protects against committing the text of the previous frame and against a job that uses an
-/// older value than the field shows.
+/// Text and Enter in one frame apply the new text, and a job requested in that frame evaluates the typed value.
 #[test]
 fn typed_text_reaches_the_domain_with_enter_and_before_a_job() {
     let mut app = app_with_current_samples();
@@ -285,7 +270,6 @@ fn typed_text_reaches_the_domain_with_enter_and_before_a_job() {
 }
 
 /// A typed value that the domain rejects stops the job that the same frame requested.
-/// This protects against a job on an older value, with the rejection hidden by its status.
 #[test]
 fn rejected_typed_value_stops_the_requested_job() {
     let mut app = app_with_current_samples();
@@ -300,7 +284,6 @@ fn rejected_typed_value_stops_the_requested_job() {
 }
 
 /// The status field and the commands share one vertical center and stay inside the window.
-/// This protects against controls that an automatic row layout moves past the lower window edge.
 #[test]
 fn status_row_controls_are_centered_inside_the_window() {
     let mut app = app_with_current_samples();
@@ -316,7 +299,6 @@ fn status_row_controls_are_centered_inside_the_window() {
 }
 
 /// Selection refuses samples that do not describe the current inputs, says so, and works after an update.
-/// This protects against showing values of a sample that the current box and inputs did not produce.
 #[test]
 fn selection_requires_current_samples_and_reports_a_refusal() {
     let mut app = app_with_current_samples();
@@ -350,8 +332,7 @@ fn selection_requires_current_samples_and_reports_a_refusal() {
     assert!(app.session.selected().is_some());
 }
 
-/// An edit with an index outside its records reports an error and changes nothing.
-/// This protects against a panic from the public edit function.
+/// An edit with an index outside its records reports an error, changes nothing, and does not panic.
 #[test]
 fn edit_with_an_unknown_record_reports_an_error() {
     let mut app = app_with_current_samples();
@@ -383,7 +364,6 @@ fn edit_with_an_unknown_record_reports_an_error() {
 }
 
 /// A handle stops at the other handle and at the limit on its side, so the interval stays ordered.
-/// This protects against an interval with a lower bound above its upper bound.
 #[test]
 fn range_handles_stop_at_each_other_and_at_the_limits() {
     let limits = [0.0, 10.0];
@@ -402,8 +382,7 @@ fn range_handles_stop_at_each_other_and_at_the_limits() {
     );
 }
 
-/// A press near a bound line drags it outside the Values tab, and selects a sample on that tab.
-/// This protects against one gesture having two meanings, and against a selection that moves a bound.
+/// A press near a bound line drags it outside the Values tab, and selects a sample without a bound change on that tab.
 #[test]
 fn a_press_on_a_projection_drags_a_bound_or_selects_a_sample_by_tab() {
     let mut app = app_with_current_samples();
@@ -454,8 +433,7 @@ fn primary_button(pos: Pos2, pressed: bool) -> Event {
     }
 }
 
-/// Return the screen position of the box lower line on the horizontal axis of projection 0, at
-/// the plot middle, with the variable of that axis.
+/// Return the screen point of the box lower line of projection 0 at the plot middle, and the variable of that axis.
 fn lower_line_of_first_plot(app: &XRayApp) -> (Pos2, usize) {
     let plot = app.plot_rect(0).unwrap();
     let variable = app.session.projection_result().unwrap().projections[0].pair[0];
@@ -467,10 +445,7 @@ fn lower_line_of_first_plot(app: &XRayApp) -> (Pos2, usize) {
     )
 }
 
-/// A press on a box line grabs it. The line follows a move of 3 points, which is less than the
-/// 6-point click distance of egui, and the range slider of that frame already shows the new bound.
-/// This protects against a line that waits for 6 points and then jumps, and against controls that
-/// show the bound one pointer move behind the plot drag.
+/// A press on a box line grabs it, the line follows a small move, and the range slider shows the new bound in that frame.
 #[test]
 fn a_box_line_follows_a_small_move_in_the_same_frame() {
     let mut app = app_with_current_samples();
@@ -481,6 +456,7 @@ fn a_box_line_follows_a_small_move_in_the_same_frame() {
     let handle = app.slider_handles(variable).unwrap()[0];
     frame(&mut app, &context, vec![Event::PointerMoved(line)]);
     frame(&mut app, &context, vec![primary_button(line, true)]);
+    // 3 points is less than the 6-point click distance of egui, so only a grab can follow this move.
     frame(
         &mut app,
         &context,
@@ -490,10 +466,7 @@ fn a_box_line_follows_a_small_move_in_the_same_frame() {
     assert!(app.slider_handles(variable).unwrap()[0] > handle);
 }
 
-/// A narrower window moves and resizes the plots during a line drag. The line keeps following the
-/// pointer: one frame after the layout change, without a further move, the frame draws the line
-/// under the pointer, within half a point.
-/// This protects against a drag that ends, or that loses its grab, when the plots move under it.
+/// A dragged box line stays under the pointer, within half a point, when a narrower window moves the plots.
 #[test]
 fn a_box_line_keeps_following_the_pointer_when_the_plots_move() {
     let mut app = app_with_current_samples();
@@ -523,9 +496,7 @@ fn a_box_line_keeps_following_the_pointer_when_the_plots_move() {
     );
 }
 
-/// Larger plots show the chosen number of plots per row, also more than the automatic count, at
-/// which two whole rows fill the visible height.
-/// This protects against a per-row control that can only lower the automatic count of Larger plots.
+/// Larger plots show the chosen number of plots per row, also when it exceeds the automatic count.
 #[test]
 fn larger_plots_show_the_chosen_plots_per_row() {
     let mut app = app_with_current_samples();
@@ -543,10 +514,7 @@ fn larger_plots_show_the_chosen_plots_per_row() {
     assert!(top(&app, 2) > top(&app, 0));
 }
 
-/// The first edit after an update shows the notice that the samples are historical. Every plot
-/// keeps its area in that frame and later.
-/// This protects against a notice line that changes the height left for the plot grid, which makes
-/// every plot jump at the first edit after an update.
+/// The historical-samples notice at the first edit after an update changes no plot area.
 #[test]
 fn the_first_edit_after_an_update_keeps_every_plot_area() {
     let mut app = app_with_current_samples();
@@ -569,8 +537,6 @@ fn the_first_edit_after_an_update_keeps_every_plot_area() {
 }
 
 /// A press and release near a box line, without a move, leaves the bound and the samples current.
-/// This protects against a grab that moves the line to the pointer, which would change the bound by
-/// up to the grab distance and make the samples historical.
 #[test]
 fn a_press_on_a_box_line_without_a_move_changes_nothing() {
     let mut app = app_with_current_samples();
@@ -584,10 +550,7 @@ fn a_press_on_a_box_line_without_a_move_changes_nothing() {
     assert!(app.session.projections_current());
 }
 
-/// A click on a box line, followed at once by a press and a move away from that line, leaves the
-/// bound of that line unchanged.
-/// This protects against a released grab that the next press continues: the old line would then
-/// follow a pointer that never pressed it.
+/// A press and move away from a box line right after a click on it leaves the bound of that line unchanged.
 #[test]
 fn a_new_press_does_not_continue_a_released_line_grab() {
     let mut app = app_with_current_samples();
@@ -612,9 +575,7 @@ fn a_new_press_does_not_continue_a_released_line_grab() {
     );
 }
 
-/// A press on a range-slider handle grabs it, so the handle follows a move of 3 points, which is
-/// less than the 6-point click distance of egui.
-/// This protects against a slider handle that waits for 6 points and then jumps.
+/// A press on a range-slider handle grabs it, so the handle follows a small move.
 #[test]
 fn a_slider_handle_follows_a_small_move() {
     let mut app = app_with_current_samples();
@@ -625,6 +586,7 @@ fn a_slider_handle_follows_a_small_move() {
     let start = Pos2::new(handles[0], app.slider_rect(0).unwrap().top() + 10.0);
     frame(&mut app, &context, vec![Event::PointerMoved(start)]);
     frame(&mut app, &context, vec![primary_button(start, true)]);
+    // 3 points is less than the 6-point click distance of egui, so only a grab can follow this move.
     frame(
         &mut app,
         &context,
@@ -634,7 +596,6 @@ fn a_slider_handle_follows_a_small_move() {
 }
 
 /// A box bound outside its interval moves to the nearest end and reports a warning.
-/// This protects against a typed value that the box silently ignores or stores unclipped.
 #[test]
 fn box_field_clips_and_warns() {
     let mut app = app_with_current_samples();
@@ -649,7 +610,6 @@ fn box_field_clips_and_warns() {
 }
 
 /// A narrower design space keeps the box inside it, and a crossing bound keeps the accepted value.
-/// This protects against a box outside its space and against an empty interval.
 #[test]
 fn space_field_moves_an_excluded_box_bound_and_rejects_a_crossing_value() {
     let mut app = app_with_current_samples();
@@ -673,9 +633,7 @@ fn space_field_moves_an_excluded_box_bound_and_rejects_a_crossing_value() {
     assert!(app.status_text().starts_with("Error: Invalid Input"));
 }
 
-/// Invalid text changes nothing, and equal text keeps current samples current.
-/// A field reports a finished edit also when it only loses the focus. Such a report must not mark the
-/// samples as historical.
+/// Invalid text changes nothing, and equal text, also from a focus loss, keeps current samples current.
 #[test]
 fn rejected_and_unchanged_text_leave_the_samples_current() {
     let mut app = app_with_current_samples();
@@ -705,8 +663,7 @@ fn rejected_and_unchanged_text_leave_the_samples_current() {
     assert!(app.session.projections_current());
 }
 
-/// A violation color changes the display only, so current samples stay current.
-/// This protects against a color edit that forces a new model evaluation.
+/// A violation color edit changes the display only, so current samples stay current.
 #[test]
 fn color_edit_keeps_the_samples_current() {
     let mut app = app_with_current_samples();
@@ -722,8 +679,7 @@ fn color_edit_keeps_the_samples_current() {
     assert!(app.session.projections_current());
 }
 
-/// Field text round-trips exactly and does not show noise digits.
-/// This protects against a field that rounds a bound.
+/// Field text round-trips each bound exactly and shows no noise digits.
 #[test]
 fn exact_text_round_trips_without_noise_digits() {
     assert_eq!(exact_text(0.15), "0.15");
@@ -734,8 +690,7 @@ fn exact_text_round_trips_without_noise_digits() {
     }
 }
 
-/// Axis ticks lie inside the interval, and a large interval shares one power of ten.
-/// This protects against ticks outside the plot and against labels that read differently from the data.
+/// Axis ticks lie inside the interval, and the labels of a large interval share one power of ten.
 #[test]
 fn axis_ticks_stay_inside_the_interval_and_share_a_power_of_ten() {
     let ticks = axis_ticks(0.0, 1e6, 5);
@@ -751,10 +706,7 @@ fn axis_ticks_stay_inside_the_interval_and_share_a_power_of_ten() {
     assert!(axis_ticks(0.0, 1e-323, 5).values.len() <= 7);
 }
 
-/// Marks render for short scripts, an index after a one-letter name renders as a subscript, and a
-/// separating underscore stays literal.
-/// This protects against labels that lose a character, read `energy` with a subscript `b`, or turn
-/// a unit such as `m2` into a subscript.
+/// Script marks and an index after a one-letter name render as scripts, and other underscores and digits stay literal.
 #[test]
 fn labels_render_scripts_only_where_they_read_as_scripts() {
     assert_eq!(
@@ -796,10 +748,7 @@ fn labels_render_scripts_only_where_they_read_as_scripts() {
     }
 }
 
-/// The grid uses at most the requested columns, fills the panel height when every tile fits, and
-/// otherwise scrolls with usable tiles. It never drops a tile.
-/// This protects against unreadably small plots in a narrow window, and against small plots that
-/// leave most of a tall panel empty.
+/// The grid uses at most the requested columns, fills the panel height when tiles fit, otherwise scrolls, and drops no tile.
 #[test]
 fn projection_grid_follows_the_request_and_the_panel_size() {
     let grid = |width: f32, columns: usize, tiles: usize| {
@@ -814,8 +763,7 @@ fn projection_grid_follows_the_request_and_the_panel_size() {
     assert!(projection_grid(Vec2::new(0.0, 900.0), 4, 11).is_err());
 }
 
-/// The status row reports the source mode: a stored source has a row count and no model.
-/// This protects against a stored source that shows the labels of a model.
+/// The status row of a stored source shows a row count and no model labels.
 #[test]
 fn stored_source_uses_stored_labels() {
     use designopt_xray::{StoredDataOptions, XRaySampleData, compute_stored_projections};
@@ -845,9 +793,7 @@ fn stored_source_uses_stored_labels() {
     assert!(app.last_error().is_none());
 }
 
-/// With the reuse option, Update Plot after a box-bound edit of one variable keeps the shown
-/// projections that show this variable and names them in the status. Without the option, the same
-/// edit draws every pair again. This protects the default and the explicit choice of the reuse.
+/// Update Plot after a bound edit keeps the projections that show the edited variable only with the reuse option.
 #[test]
 fn update_plot_keeps_unchanged_projections_only_with_the_option() {
     let wait = |app: &mut XRayApp| {
@@ -891,9 +837,7 @@ fn update_plot_keeps_unchanged_projections_only_with_the_option() {
     ));
 }
 
-/// With the relabel option, Update Plot after a limit edit keeps the shown samples and calls no
-/// model, and a later bound edit still draws new samples. Without the option, the same limit edit
-/// draws new samples. This protects the default and the explicit choice of the faster relabel.
+/// Update Plot after a limit edit relabels the shown samples without a model call only with the relabel option.
 #[test]
 fn update_plot_relabels_after_a_limit_edit_only_with_the_option() {
     let wait = |app: &mut XRayApp| {
@@ -968,9 +912,7 @@ impl Drop for TemporaryFolder {
     }
 }
 
-/// Save writes one SVG per projection, the results table, and the session to a new folder on a
-/// separate thread, and the status field reports completion after the thread ends. This protects
-/// the content and the outcome signal of a save from the window.
+/// Save writes the projection SVGs, the results table, and the session on a separate thread and then reports completion.
 #[test]
 fn save_writes_the_bundle_on_a_separate_thread_and_reports_completion() {
     let folder = TemporaryFolder(
@@ -995,11 +937,7 @@ fn save_writes_the_bundle_on_a_separate_thread_and_reports_completion() {
     );
 }
 
-/// With `patch_relative_width` 0.1, a press 15 GUI points beside the box lower line grabs and moves it, because
-/// the grab tolerance is 0.1 times the design-space length of the variable, here 0.1 times the plot width. Without
-/// the option, the native tolerance of 6 GUI points misses the line, so the same drag changes no bound.
-/// Fixture: the demo application with current samples; the option changes only the display options.
-/// Regression: the configured hit tolerance is ignored.
+/// `patch_relative_width` sets the grab tolerance of a box line as a fraction of the design-space length of its variable.
 #[test]
 fn patch_relative_width_sets_the_bound_grab_tolerance() {
     for (width, grabs) in [(Some(0.1), true), (None, false)] {
@@ -1012,6 +950,7 @@ fn patch_relative_width_sets_the_bound_grab_tolerance() {
         frame(&mut app, &context, vec![]);
         let (line, variable) = lower_line_of_first_plot(&app);
         let plot = app.plot_rect(0).unwrap();
+        // The option tolerance is 0.1 times the variable length, here 0.1 times the plot width; the native one is 6 points.
         let distance = 15.0;
         assert!(distance > 6.0 && distance < 0.1 * plot.width());
         let before = app.session.domain.config().variables[variable].box_lower;

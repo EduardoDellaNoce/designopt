@@ -1,9 +1,37 @@
 //! The component trimming search, with optional custom rankings and a custom whole trimmer.
 //!
-//! One loop serves the plain entry point and the custom strategies, so both follow the same pass rules.
+//! One loop serves [`trim_components`](crate::components::trim_components) and
+//! [`trim_components_with_strategies`], so both follow the same pass rules.
+//!
+//! Four choices are independent. A whole trimmer replaces the trimming algorithm.
+//! A cut ranker, a component ranker, and a pass ranker replace three selection decisions inside the
+//! built-in algorithm: the best proposal within one component, the best component among their best
+//! proposals, and the best complete exclusion-order and anchor pass. A ranker does not replace the whole trimmer.
 //! Rankings compare finite vectors lexicographically. Larger values win; exact ties keep the
-//! earlier proposal, component, or pass. A measure belongs to one concrete trial only.
+//! earlier proposal, component, or pass. The order is deterministic for given geometry, evidence, controls, and generator state.
+//!
+//! Measures are lazy. The first measure read of a diagnostic builds and measures its trial geometry.
+//! Later reads of the same diagnostic reuse that observation. No measure survives a different proposal,
+//! pass, or call, so a measure belongs to one concrete trial only. The default sample-count rankers request no trial measures.
+//! Selection always applies the chosen cut again and checks the actual membership and whole-set containment.
+//! An available trial never stands in for an unavailable final application.
+//!
+//! An unavailable trial drops only its proposal, and the regions stay valid. A skipped proposal gives no
+//! completion certificate, so a dropped proposal makes the search incomplete. A rank-deficient hull trial is
+//! different. Its inside rows cannot span a full-dimensional hull, so they describe a point, a segment, or
+//! another set of zero measure. A hull region cannot represent that set, and its zero measure can never make
+//! it the best proposal. The search therefore rejects the trial as a candidate and stays complete. A
+//! degenerate failure on full-rank rows, such as a construction tolerance, is a real failure and drops its
+//! proposal. Proposal generation, evidence refresh, and the selected update keep their failures.
+//!
+//! Custom rankers and dynamic regions can observe every call, so they disable the prefix replay of
+//! anchored passes and the shared exact-proposal store. This keeps their observable call sequence.
+//! Results do not depend on these stores.
+//!
 //! Whole-trimmer callbacks do not supply authoritative membership or containment evidence.
+//! So the search checks the returned geometry itself and reclassifies the original rows without model calls.
+//! Finite sample agreement alone never proves containment. A rounded distance within a tolerance is not a proof.
+//! An unavailable proof keeps the input geometry and reports its status.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,16 +60,16 @@ use std::{
     time::Instant,
 };
 
-/// A callback failure or an explicitly unavailable geometric observation.
+/// Error of a strategy callback: a callback failure or an explicitly unavailable geometric observation.
 #[derive(Debug, Clone)]
 pub enum ComponentStrategyError {
-    /// Preserve the original shared error, including its variant and message.
+    /// A caller error. The search returns it unchanged, with its variant and message.
     Callback(DesignOptError),
-    /// Omit this geometric candidate. This cannot certify search completion.
+    /// The geometry of this candidate is unavailable. The search omits the candidate and is then incomplete.
     GeometryUnavailable(GeometryStatus),
 }
 
-/// A strategy result. Lazy geometric unavailability is separate from callback failure.
+/// Result of a strategy callback or a lazy measure read.
 pub type ComponentStrategyResult<T> = std::result::Result<T, ComponentStrategyError>;
 
 impl From<DesignOptError> for ComponentStrategyError {
@@ -71,23 +99,23 @@ impl From<RegionError> for ComponentStrategyError {
     }
 }
 
-/// Caller-reported whole-trimmer facts. None is unavailable, never zero work.
+/// Work facts that a whole trimmer reports. `None` is unavailable, never zero work.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ComponentExternalWork {
-    /// Reported complete order/anchor passes. Required when a pass cap applies.
+    /// Complete order and anchor passes. Required when `maximum_passes` is set.
     pub passes_completed: Option<usize>,
-    /// Reported region constructions.
+    /// Region constructions.
     pub candidates_evaluated: Option<usize>,
-    /// Whether the caller completed its configured search, if known.
+    /// Whether the trimmer completed its configured search. Required when `maximum_passes` is set.
     pub search_complete: Option<bool>,
     /// Additional opaque work. A missing record does not assert zero internal work.
     pub provider_work: Option<DynamicWorkEvidence>,
 }
 
-/// Counts of one trimming call. These are metadata: no count stops the search.
+/// Work counts of one trimming call. These are records: no count stops the search.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ComponentStrategyWork {
-    /// Complete native order/anchor passes.
+    /// Complete built-in order and anchor passes.
     pub passes_completed: usize,
     /// Proposal descriptions actually returned by region operations.
     pub proposals_generated: usize,
@@ -108,7 +136,7 @@ pub struct ComponentStrategyWork {
     pub containment_queries: usize,
     /// Calls to supplied cut, component, or pass rankers.
     pub ranking_calls: usize,
-    /// Internal callback work is unobserved. These counters cover coordinator operations only.
+    /// Internal work of the callbacks. The counters above cover the operations of the search only.
     pub callback_internal_work: Option<DynamicWorkEvidence>,
     /// One optional work observation per containment proof of a provider. Unreported internal work remains None.
     pub provider_operations: Vec<Option<DynamicWorkEvidence>>,
@@ -118,26 +146,29 @@ pub struct ComponentStrategyWork {
     pub unavailable: Vec<GeometryStatus>,
 }
 
-/// Exact prepared full-design evidence. Viable labels guide ranking; protected rows must survive.
+/// Prepared full-design evidence of one trimming call.
+///
+/// A viable row is acceptable and useful. Viable rows guide the ranking, and protected rows must stay inside.
 #[derive(Clone, Copy)]
 pub struct ComponentTrimmingInput<'a> {
     /// Frozen source regions in component order.
     pub regions: &'a [Region],
-    /// Complete disjoint coordinate layout.
+    /// Complete disjoint coordinate layout. A layout from `ComponentLayout::new_partial` is an input error.
     pub layout: &'a ComponentLayout,
-    /// Finite sample-major full designs.
+    /// Finite full designs, one row per sample.
     pub samples: ArrayView2<'a, f64>,
     /// Authoritative acceptability labels, one per sample.
     pub acceptable: ArrayView1<'a, bool>,
     /// Authoritative usefulness labels, one per sample.
     pub useful: ArrayView1<'a, bool>,
-    /// Exclusion-order scores. Infinite values are allowed; NaN is not.
+    /// Exclusion-order scores, one per sample. Infinite values are allowed; NaN is not.
     pub scores: ArrayView1<'a, f64>,
-    /// Extra protected rows, or no extra protection. Every true row must initially belong to the product.
+    /// Extra protected rows, or `None` for no extra protection. Every true row must initially be inside the
+    /// region product.
     pub protected: Option<ArrayView1<'a, bool>>,
 }
 
-/// Concrete nonnegative component and product measures from one lazy observation.
+/// Nonnegative component and product measures from one lazy observation.
 #[derive(Debug, Clone, Copy)]
 pub struct ComponentStrategyMeasures {
     /// Measure of the proposed component, or the product for a complete-pass diagnostic.
@@ -148,7 +179,10 @@ pub struct ComponentStrategyMeasures {
     pub weighted: f64,
 }
 
-/// Count evidence for a cut. Reading either measure requests and caches the same trial calculation.
+/// Sample counts of one cut proposal, with lazy measures.
+///
+/// The first measure read builds and measures the trial geometry; later reads reuse that observation.
+/// The product is the Cartesian product of the component regions.
 pub struct ComponentCutDiagnostic<'a> {
     /// Zero-based component index.
     pub component: usize,
@@ -179,8 +213,11 @@ pub struct ComponentCutDiagnostic<'a> {
 }
 
 impl ComponentCutDiagnostic<'_> {
-    /// Estimate retained viable volume from full-design sample rows, once per diagnostic.
-    /// Return the viable bounding-box volume times its sampled viable fraction; no geometry call is made.
+    /// Return the retained viable volume estimate, computed once per diagnostic without a geometry call.
+    ///
+    /// The estimate is the volume of the bounding box of the viable rows, times the fraction of the rows in
+    /// that box that are viable. An empty or single-point viable set has zero volume. A final overflow
+    /// gives positive infinity, and a final underflow gives zero.
     pub fn viable_volume(&mut self) -> ComponentStrategyResult<f64> {
         if self.viable_volume_cache.is_none() {
             self.viable_volume_cache = Some(crate::components::viable_box_volume(
@@ -195,21 +232,33 @@ impl ComponentCutDiagnostic<'_> {
             .map_err(ComponentStrategyError::Callback)
     }
 
-    /// Return this trial's finite nonnegative component measure; calculate it on first access only.
+    /// Return the finite nonnegative measure of the trial component. The first read measures the trial.
+    ///
+    /// # Errors
+    ///
+    /// `GeometryUnavailable` when the trial or its measure is unavailable, and `Callback` for a provider error.
     pub fn component_measure(&mut self) -> ComponentStrategyResult<f64> {
         Ok((self.load)()?.component)
     }
-    /// Return this trial's finite nonnegative product measure; reuse the first measure observation.
+    /// Return the finite nonnegative measure of the trial product, from the same observation.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::component_measure`].
     pub fn total_measure(&mut self) -> ComponentStrategyResult<f64> {
         Ok((self.load)()?.total)
     }
-    /// Return this trial's usefulness-weighted product measure; reuse the first observation.
+    /// Return the product measure times the sampled useful fraction, from the same observation.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::component_measure`].
     pub fn weighted_measure(&mut self) -> ComponentStrategyResult<f64> {
         Ok((self.load)()?.weighted)
     }
 }
 
-/// An accepted geometric cut in one complete pass. It requires no diagnostic measure.
+/// An accepted cut in one complete pass.
 #[derive(Debug, Clone)]
 pub struct ComponentPassCut {
     /// Zero-based changed component.
@@ -222,7 +271,7 @@ pub struct ComponentPassCut {
     pub cut: RegionCut,
 }
 
-/// Complete-pass sample evidence. Pass measures are also lazy and local to this concrete pass.
+/// Sample counts and geometry of one complete pass, with a lazy measure local to this pass.
 pub struct ComponentPassDiagnostic<'a> {
     /// Zero-based pass index in actual execution order.
     pub pass: usize,
@@ -247,8 +296,11 @@ pub struct ComponentPassDiagnostic<'a> {
 }
 
 impl ComponentPassDiagnostic<'_> {
-    /// Estimate retained viable volume from full-design sample rows, once per diagnostic.
-    /// Return the viable bounding-box volume times its sampled viable fraction; no geometry call is made.
+    /// Return the retained viable volume estimate, computed once per diagnostic without a geometry call.
+    ///
+    /// The estimate is the volume of the bounding box of the viable rows, times the fraction of the rows in
+    /// that box that are viable. An empty or single-point viable set has zero volume. A final overflow
+    /// gives positive infinity, and a final underflow gives zero.
     pub fn viable_volume(&mut self) -> ComponentStrategyResult<f64> {
         if self.viable_volume_cache.is_none() {
             self.viable_volume_cache = Some(crate::components::viable_box_volume(
@@ -263,20 +315,27 @@ impl ComponentPassDiagnostic<'_> {
             .map_err(ComponentStrategyError::Callback)
     }
 
-    /// Return the finite nonnegative measure of this pass's concrete region product, once per pass.
+    /// Return the finite nonnegative measure of the region product of this pass, measured once per pass.
+    ///
+    /// # Errors
+    ///
+    /// `GeometryUnavailable` when the pass geometry or its measure is unavailable, and `Callback` for a
+    /// provider error.
     pub fn total_measure(&mut self) -> ComponentStrategyResult<f64> {
         Ok((self.load)()?.total)
     }
 }
 
-/// Rank one proposal. Larger nonempty finite vectors win lexicographically.
+/// Rank one proposal with a nonempty finite vector. Larger vectors win lexicographically.
+///
+/// An empty or nonfinite vector is an input error.
 pub type ComponentCutRanker<'a> =
     dyn FnMut(&mut ComponentCutDiagnostic<'_>) -> ComponentStrategyResult<Vec<f64>> + 'a;
-/// Rank one complete pass. Exact ties preserve the earlier pass.
+/// Rank one complete pass with a nonempty finite vector. Exact ties keep the earlier pass.
 pub type ComponentPassRanker<'a> =
     dyn FnMut(&mut ComponentPassDiagnostic<'_>) -> ComponentStrategyResult<Vec<f64>> + 'a;
 
-/// Independent mutable rankings. Missing callbacks preserve the selected built-in policy.
+/// Independent custom rankings. A `None` field keeps the built-in ranking of that decision.
 #[derive(Default)]
 pub struct ComponentRankingStrategies<'a> {
     /// Rank proposals within each component.
@@ -287,26 +346,36 @@ pub struct ComponentRankingStrategies<'a> {
     pub pass: Option<&'a mut ComponentPassRanker<'a>>,
 }
 
-/// Whole-trimmer request. Orders and numerical controls are checked before callback invocation.
+/// Input of a whole trimmer. Orders and numerical controls are checked before the call.
 pub struct ComponentTrimmerRequest<'a> {
-    /// Immutable source evidence. Callbacks cannot replace authoritative labels.
+    /// Source evidence. The trimmer cannot replace its labels.
     pub input: ComponentTrimmingInput<'a>,
     /// Complete local exclusion orders, translated to full-design row indices.
     pub orders: &'a [Vec<usize>],
 }
 
-/// Geometry returned by a whole trimmer. Membership and count claims are never accepted from it.
+/// Geometry returned by a whole trimmer.
+///
+/// The search never accepts membership or count claims from it. It checks the domains, whole-set
+/// containment, and protected rows itself.
 pub struct ComponentTrimmerOutput {
-    /// One candidate per component with unchanged declared domains.
+    /// One candidate region per component, with unchanged domains.
     pub candidate_regions: Vec<Region>,
-    /// Optional reported work and completion. Mandatory native validation remains independent.
+    /// Reported work and completion. The search checks the geometry whatever this reports.
     pub work: ComponentExternalWork,
 }
 
-/// Invoke a mutable whole-trimming algorithm without a Send or Sync requirement.
+/// A custom whole-trimming algorithm. It needs neither `Send` nor `Sync`.
+///
+/// Closures with the signature of [`ComponentWholeTrimmer::trim`] implement it.
 pub trait ComponentWholeTrimmer {
     /// Return candidate geometry from prepared evidence, checked controls, and the explicit generator.
-    /// Native postvalidation proves containment and classifies samples without calling a model.
+    ///
+    /// The search then proves containment and classifies the samples without calling a model.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the algorithm. The search returns a `Callback` error unchanged.
     fn trim(
         &mut self,
         request: &ComponentTrimmerRequest<'_>,
@@ -323,7 +392,7 @@ where
         &mut dyn RngCore,
     ) -> Result<ComponentTrimmerOutput>,
 {
-    /// Invoke the caller closure with the same checked request and controls.
+    /// Call the closure with the same checked request and controls.
     fn trim(
         &mut self,
         request: &ComponentTrimmerRequest<'_>,
@@ -334,8 +403,9 @@ where
     }
 }
 
-/// Whole-trimmer controls share immutable original settings and rankers with the built-in algorithm.
-/// Read configuration through the accessor. Replacing the original configuration is not permitted.
+/// Controls of a whole trimmer: the original trim options and the rankers of the built-in algorithm.
+///
+/// Read the options through [`Self::options`]. The trimmer cannot replace them, as this example shows:
 ///
 /// ```compile_fail
 /// use designopt_sso::component_strategies::ComponentTrimmingControls;
@@ -346,20 +416,29 @@ where
 /// }
 /// ```
 pub struct ComponentTrimmingControls<'a, 'b> {
-    /// Original native trim settings, including pass, measure, and geometry controls.
+    /// Original trim options, including pass, measure, and geometry controls.
     options: &'a ComponentTrimmingOptions,
     rankings: &'a mut ComponentRankingStrategies<'b>,
     tracker: &'a mut Tracker,
 }
 
 impl ComponentTrimmingControls<'_, '_> {
-    /// Borrow the original trim settings. Callers cannot replace or widen the controls used by delegation.
+    /// Borrow the original trim options.
     pub fn options(&self) -> &ComponentTrimmingOptions {
         self.options
     }
 
-    /// Run the built-in algorithm with these same controls and rankers. Return its geometry and its known facts.
-    /// A model evaluator never runs here. Applied cuts that do not match their masks return an error.
+    /// Run the built-in algorithm with these same controls and rankers, and return its geometry and work.
+    ///
+    /// A trimmer can call this to wrap or post-process the built-in search. No model evaluator runs here.
+    /// Unavailable geometry is no error: the input regions return, and the work reports an incomplete search.
+    ///
+    /// # Errors
+    ///
+    /// - `InvalidInput` for misaligned evidence, invalid controls, or orders that are not complete
+    ///   permutations of the rejected rows.
+    /// - `Numerical` when applied cuts do not remove exactly the rows of their proposal masks.
+    /// - The callback errors of the rankers and providers, unchanged.
     pub fn run_builtin(
         &mut self,
         request: &ComponentTrimmerRequest<'_>,
@@ -392,17 +471,17 @@ impl ComponentTrimmingControls<'_, '_> {
     }
 }
 
-/// Independent whole-trimmer and ranking choices. Omitted strategies select the built-in search.
+/// Custom strategies of one trimming call. The default selects the built-in search and rankings.
 #[derive(Default)]
 pub struct ComponentTrimmingStrategies<'a> {
-    /// Replace the complete trimming algorithm, independently of ranking hooks.
+    /// Replacement of the complete trimming algorithm. It receives the rankers through its controls.
     pub trimmer: Option<&'a mut dyn ComponentWholeTrimmer>,
     /// Independent cut, component, and complete-pass rankers.
     pub rankings: ComponentRankingStrategies<'a>,
 }
 
 impl ComponentTrimmingStrategies<'_> {
-    /// Return true when a supplied callback replaces a built-in choice.
+    /// Return `true` when a supplied callback replaces a built-in choice.
     pub fn is_configured(&self) -> bool {
         self.trimmer.is_some()
             || self.rankings.cut.is_some()
@@ -411,31 +490,41 @@ impl ComponentTrimmingStrategies<'_> {
     }
 }
 
-/// Checked outcome. Unavailable initial membership can prevent all authoritative observations.
+/// Checked outcome of [`trim_components_with_strategies`].
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentStrategyOutcome {
-    /// Qualified result, or None when the initial membership or a first evidence attachment was unavailable.
+    /// Checked result, or `None` when the initial membership or the first evidence attachment of a region
+    /// was unavailable. `work.unavailable` then holds the reason.
     pub trimming: Option<ComponentTrimResult>,
-    /// Qualified final component measures. Reuse only with this unchanged returned geometry.
+    /// Final component measures, valid only for the returned regions. `None` with `trimming` `None`.
     pub component_measures: Option<Vec<MeasureEstimate>>,
-    /// Actual coordinator work and optional opaque work, even when no result was qualified.
+    /// Work of the search and of the callbacks, also when `trimming` is `None`.
     pub work: ComponentStrategyWork,
 }
 
 /// Run the component trimming search on finite prepared evidence without evaluating a design model.
 ///
-/// Validate finite full-design rows, aligned labels, scores, domains, and optional protected rows.
-/// The built-in search refreshes each region with the supplied rows first: the update adds no cut.
-/// A refresh that is unavailable, or that changes observed membership, keeps the region.
-/// Read measures only when a ranker requests them or when recording the selected output.
-/// An unavailable trial drops only its proposal, and the regions stay valid. A dropped proposal makes the search incomplete, because
-/// a skipped proposal gives no completion certificate. The status is then `GeometryUnavailable`, or `WorkLimit` for a work limit. An original callback error propagates.
-/// A rank-deficient hull trial is different: its inside rows cannot span a full-dimensional hull, so its geometry has zero measure.
-/// The search rejects it as a candidate, counts it in `rank_deficient_trials`, and stays complete. Only trials that rank
-/// a proposal are rejected this way. Proposal generation, evidence refresh, and the selected update keep their failures.
-/// Whole-trimmer output must preserve domains, prove whole-set containment, and preserve protected rows.
-/// Unknown external completion remains explicit and cannot certify convergence.
-/// A layout from `ComponentLayout::new_partial` is an input error.
+/// The built-in search first refreshes each region with the supplied rows; the update adds no cut. A
+/// refresh that is unavailable, or that changes the observed membership, keeps the region. Measures are
+/// read only when a ranker requests them or when the selected output is recorded. Dropped proposals and
+/// rejected rank-deficient trials follow the [module documentation](self). A dropped proposal gives the
+/// status `GeometryUnavailable`, or `WorkLimit` for a work limit; a rejected rank-deficient trial keeps the
+/// search complete. Whole-trimmer output whose containment proof or membership is unavailable keeps the
+/// input regions, with `GeometryUnavailable`. Unknown external completion stays explicit and cannot
+/// certify convergence. `ordering` supplies custom exclusion orders (see
+/// [`trimming_order_with`]); `None` uses `options.order`.
+///
+/// # Errors
+///
+/// - `InvalidInput` for a layout from `ComponentLayout::new_partial`, misaligned or nonfinite evidence, NaN
+///   scores, region widths that differ from the layout, invalid trim controls, and a protected row that
+///   is not initially inside the region product.
+/// - The errors of [`trimming_order_with`] for a custom `ordering`.
+/// - `InvalidInput` for whole-trimmer output with another region count, changed domains, expanded
+///   geometry, a lost protected row, or no viable row left from a set that had one; for missing or
+///   over-cap work facts under `maximum_passes`; and for a nonfinite or negative reported duration.
+/// - `Numerical` when applied cuts do not remove exactly the rows of their proposal masks.
+/// - Every callback error of a ranker, a trimmer, or a provider, unchanged.
 pub fn trim_components_with_strategies(
     input: ComponentTrimmingInput<'_>,
     options: &ComponentTrimmingOptions,
@@ -452,11 +541,9 @@ pub fn trim_components_with_strategies(
 ///
 /// With `measure_selected` false, the outcome holds no component measures and the result no `measure`,
 /// and no measure request or unavailable measure enters the work, the status, or `geometry_status`.
-/// The caller then owns the measure: the component run measures these regions later only when it needs them.
-/// The proposal box of each region is still computed here, as the measure would compute it, so the
-/// stored planar optima that later updates reuse stay the same, and so do all later boxes and draws.
-/// Output: the outcome and the nonnegative seconds that built the removal orders. The component run
-/// reports these seconds as its `trimming_order` stage and the rest of the call as its `trim` stage.
+/// The caller then owns the measure. The proposal box of each region is still computed here, as the
+/// measure would compute it, so the stored planar optima that later updates reuse stay the same, and so
+/// do all later boxes and draws. The second output is the seconds that built the removal orders.
 pub(crate) fn trim_components_measured(
     input: ComponentTrimmingInput<'_>,
     options: &ComponentTrimmingOptions,
@@ -2070,21 +2157,18 @@ type ComputedHullTrial = RegionResult<(ConvexHullRegion, RegionResult<Array1<boo
 
 /// Run the hull trials of one target on scoped threads, before the serial proposal loop takes them.
 ///
-/// Inputs: the trimming options; whether the loop skips repeated masks (true without a custom cut ranker); the
-/// prepared trials of the step; the proposals; the local target position; the member labels of all rows; the
-/// member row indices; and the local coordinates of the member rows.
-/// Output: `None` when the serial loop runs the trials itself, else one entry per proposal. An entry holds the
-/// trial of each proposal that the loop tries: it removes the target, and its mask occurs for the first time.
+/// The output is `None` when the serial loop runs the trials itself, else one entry per proposal. An entry
+/// holds the trial of each proposal that the loop tries: it removes the target, and its mask occurs for the
+/// first time (`skips_repeated_masks` is true without a custom cut ranker).
 ///
-/// Behavior: the trials run only for a fitted or pending hull without `fast_trial_membership`, with more than
-/// one worker, and with at least two trials. Step 1 (serial) selects the proposals that the serial loop tries.
-/// It stops at the first misaligned mask, where the serial loop returns its error. Step 2 (parallel) refits the
-/// hull and classifies the member rows for each selected proposal. Step 3 is the serial loop: it counts, ranks,
-/// and selects in proposal order, so every count, status, and decision is the same as without threads.
-/// Theory: the trials of one target refit the same prepared hull with the same rows, and only the retained
-/// labels differ, so they are independent. A trial whose candidate the serial loop rejects early still runs;
-/// its result is dropped, and it adds no count. A callback error of an earlier proposal can also stop the loop,
-/// and the later trials are then dropped in the same way.
+/// The trials run only for a fitted or pending hull without `fast_trial_membership`, with more than one
+/// worker, and with at least two trials. Step 1 (serial) selects the proposals that the serial loop tries.
+/// It stops at the first misaligned mask, where the serial loop returns its error. Step 2 (parallel) refits
+/// the hull and classifies the member rows for each selected proposal. Step 3 is the serial loop: it counts,
+/// ranks, and selects in proposal order, so every count, status, and decision is the same as without threads.
+/// The trials of one target refit the same prepared hull with the same rows, and only the retained labels
+/// differ, so they are independent. A trial whose candidate the serial loop rejects early, or that follows a
+/// callback error, still runs; its result is dropped, and it adds no count.
 #[allow(
     clippy::too_many_arguments,
     reason = "The step, its proposals, and its member rows are independent inputs of one trial batch."
@@ -2155,9 +2239,7 @@ fn parallel_hull_trials(
 
 /// Refit the hull of one trial and classify the member rows in it, as `Candidate::trial` and `member_labels` do.
 ///
-/// Inputs: the shared hull trials of the step, the retained labels of all rows, the planar cut, the member row
-/// indices, the local coordinates of the member rows, the row count, and the work policy.
-/// Output: the refit hull and one label per row, or the refit error. A row outside the members stays outside.
+/// The output is the refit hull and one label per row, or the refit error. A row outside the members stays outside.
 fn hull_trial(
     trials: SharedHullTrials<'_, '_>,
     retained: &Array1<bool>,
@@ -2181,8 +2263,7 @@ fn hull_trial(
 
 /// Return the membership of an updated component region among the current component members, one label per row.
 ///
-/// Inputs: the updated region, the local coordinates of all rows, the current member labels, and optionally the
-/// member row indices with their local coordinates, when the caller has already selected them.
+/// The caller can pass the member row indices with their local coordinates when it has already selected them.
 /// A row outside the current members stays outside, because the product keeps only member rows.
 /// A native hull labels each row by itself, so it classifies only the member rows and leaves the other labels false.
 /// Other regions classify every row: a provider can observe the rows of each call, and a box classifies cheaply.
@@ -2550,13 +2631,7 @@ fn summarize_measures(
 /// False keeps the failure on the unavailable path, which makes the search incomplete.
 /// When the kept rows pass the rank test, the query repeats the preliminary fit to find the merged rows.
 /// The construction counts do not include that repeated fit. The failed trial itself stays counted as an attempt.
-///
-/// Theory. Rank-deficient inside rows describe a point, a segment, or another set of zero measure.
-/// That trial geometry is well defined, but a hull region cannot represent it, and its zero measure can never
-/// make it the best proposal. Rejecting it therefore loses no candidate, and the search can remain complete.
-/// Calling it unavailable would be a false signal: in the `component_hull_4d` benchmark case, such trials kept
-/// 1 or 2 of about 100 inside rows of a 2-variable component, and seed 1 ended with the geometry-unavailable status.
-/// A degenerate failure on full-rank rows, such as a construction tolerance, is a real failure and stays unavailable.
+/// The reason for the rejection is in the [module documentation](self).
 pub(crate) fn failed_trial_is_rank_deficient(
     status: GeometryStatus,
     region: &Region,

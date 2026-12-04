@@ -11,8 +11,7 @@ use ndarray::{Array1, ArrayView1, array};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-/// Return a `ChaCha8Rng` seeded with 7 and advanced by three draws, so its state differs from
-/// every freshly seeded generator.
+/// Return a `ChaCha8Rng` seeded with 7 and advanced by three draws.
 fn advanced_generator() -> ChaCha8Rng {
     let mut rng = ChaCha8Rng::seed_from_u64(7);
     for _ in 0..3 {
@@ -27,11 +26,7 @@ fn sphere(x: ArrayView1<'_, f64>) -> Result<f64> {
 }
 
 #[test]
-/// A run records a copy of an advanced `ChaCha8Rng` before its first draw, and a new run from
-/// that copy repeats the result, for differential evolution, Pareto search, and the domain
-/// genetic algorithm.
-///
-/// Regression: the record is taken after a draw, or it does not replay the run.
+/// A run records an advanced generator before its first draw, and a run from that record repeats the result.
 fn advanced_generator_is_recorded_before_the_first_draw() {
     let bounds = DesignBox::new(array![-2.0, -2.0], array![2.0, 2.0]).unwrap();
     let population = PopulationOptions {
@@ -142,10 +137,7 @@ impl RngCore for CongruentialGenerator {
 }
 
 #[test]
-/// A generator of another type gives no state, and direct sampling of explicit points, which
-/// draws nothing, records none either.
-///
-/// Regression: an unknown or unused generator claims a replay state.
+/// A generator of another type, and direct sampling of explicit points, record no generator state.
 fn unknown_generator_and_explicit_samples_record_no_state() {
     let bounds = DesignBox::new(array![-2.0, -2.0], array![2.0, 2.0]).unwrap();
     let options = DifferentialEvolutionOptions {

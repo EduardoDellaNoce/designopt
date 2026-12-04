@@ -28,11 +28,6 @@ fn floats(value: &serde_json::Value) -> Vec<f64> {
 }
 
 /// Every case of the reference vector gives the `numpy.histogram` edges and counts.
-///
-/// Fixture: `G262-histogram-bins.json`, written with `numpy.histogram` (the automatic bin count, unit integer bins,
-/// and four equal bins, including a constant sample and values on inner edges). Expected: edges within relative
-/// `1e-12` (absolute `1e-12` at zero), counts exact, all values finite.
-/// Regression: a different edge rule, a value on an edge moved into the wrong bin, or a lost right-closed last bin.
 #[test]
 fn histogram_counts_match_numpy() {
     let vector = reference_vector("G262-histogram-bins.json");
@@ -63,12 +58,7 @@ fn histogram_counts_match_numpy() {
     }
 }
 
-/// A histogram without finite values shows a note instead of empty axes; integer bins reject fractions.
-///
-/// Fixture: the values `[NaN, inf]`, and integer bins of `[1, 2.5]`. Expected: `plotted = 0`, `skipped = 2`, the
-/// text `No finite results`, no bar; integer bins of `2.5` and `Equal(0)` are input errors; a finite sample counts
-/// its nonfinite values as skipped and draws its labeled marker in the legend.
-/// Regression: an empty axes frame, a silently rounded count, or a marker without its legend entry.
+/// A histogram without finite values shows a note, and integer bins reject fractions.
 #[test]
 fn histogram_without_finite_values_shows_a_note() {
     let plot = histogram_svg(
@@ -104,12 +94,7 @@ fn histogram_without_finite_values_shows_a_note() {
     assert_eq!(plot.svg.matches(">Median</text>").count(), 1);
 }
 
-/// Values whose bin edges coincide in floating point are an input error, not a histogram with zero-width bins.
-///
-/// Fixture: constant samples at `1e16` and `f64::MAX`, ten equal bins over `[1e16, 1e16 + 2]`, and integer bins at
-/// `2^52`. Expected: `InvalidInput` from `histogram_counts` and from `histogram_svg`; a constant sample at `2^52`
-/// and integer bins at `2^52 - 1` still give strictly increasing edges, as `numpy.histogram` does.
-/// Regression: collapsed edges and an invisible bar reported as a successful plot with `plotted = 1`.
+/// Values whose bin edges coincide in floating point are an input error.
 #[test]
 fn histogram_rejects_bins_without_distinct_edges() {
     let large = 2f64.powi(52);
@@ -135,6 +120,7 @@ fn histogram_rejects_bins_without_distinct_edges() {
         (vec![large], HistogramBins::Auto),
         (vec![large - 1.0], HistogramBins::Integers),
     ] {
+        // At 2^52 the edges are still distinct, as in `numpy.histogram`.
         let histogram = histogram_counts(&values, bins).unwrap();
         assert!(histogram.edges.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(histogram.counts, [1]);

@@ -3,9 +3,7 @@
 
 """Test Box X-Ray domain records, configuration updates, and resource limits.
 
-A Box X-Ray domain holds design variables, quantities of interest (QOIs), parameters, and plot
-options. An update validates the complete request before it changes the domain, so an invalid
-request leaves the domain and its revision unchanged.
+An invalid update leaves the domain and its revision unchanged.
 """
 
 from __future__ import annotations
@@ -36,10 +34,8 @@ from designoptpy.sso.xray import (
 
 
 def test_stored_rows_keep_named_columns_when_records_reorder() -> None:
-    """Protect numeric column bindings and plot-variable identity during record reorder.
-
-    No inputs or return value. Unequal coordinates and response columns expose a swap.
-    """
+    """Stored rows keep their named columns and plot pair when the records reorder."""
+    # Unequal coordinates and response columns expose a swap.
     source = np.array([[0.2, 0.8], [0.4, 0.6]])
     data = XRaySampleData(source, np.array([[10.0, 20.0], [30.0, 40.0]]))
     domain = XRayDomain.from_sample_data(data)
@@ -55,10 +51,7 @@ def test_stored_rows_keep_named_columns_when_records_reorder() -> None:
 
 
 def test_stored_source_rejects_mixed_model_transactionally() -> None:
-    """Protect source exclusivity before any other option in an update changes.
-
-    No inputs or return value. A failed update retains the sample source and monitor.
-    """
+    """A stored-data domain rejects a model and keeps its source, options, and revision."""
     domain = XRayDomain.from_sample_data(XRaySampleData(np.array([[1.0, 2.0]]), np.array([[3.0]])))
     revision = domain.revision
     with pytest.raises(ValueError, match="model or stored"):
@@ -73,16 +66,14 @@ def test_stored_source_rejects_mixed_model_transactionally() -> None:
 
 
 def test_stored_data_work_counts_zero_evaluations_and_empty_panels() -> None:
-    """Protect truthful variable panel counts without invoking a model or sampler.
-
-    No inputs or return value. Three design coordinates produce one empty conditional panel.
-    """
+    """A stored-data work plan counts the rows of each panel and zero evaluations."""
     data = XRaySampleData(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]), np.array([[0.0], [np.inf]]))
     domain = XRayDomain.from_sample_data(
         data,
         design_space=Box(np.zeros(3), np.ones(3)),
         solution_box=Box(np.zeros(3), np.array([0.2, 0.2, 0.2])),
     )
+    # No stored row has its first coordinate in [0.4, 0.6], so the panel ``(1, 2)`` is empty.
     domain.set_solution_box(Box(np.array([0.4, 0.0, 0.0]), np.array([0.6, 0.2, 0.2])))
     plan = domain.plan_workload()
     assert plan.source_mode == "stored"
@@ -104,10 +95,7 @@ def test_stored_data_work_counts_zero_evaluations_and_empty_panels() -> None:
 
 
 def test_stored_measure_nan_is_explicit_and_infinities_are_retained() -> None:
-    """Protect explicit missing-response errors and intentional infinity result signals.
-
-    No inputs or return value. NaN raises; positive and negative infinity remain observations.
-    """
+    """A stored NaN measure raises with its row index, and stored infinities stay observations."""
     with pytest.raises(ValueError, match="first row index 0"):
         XRaySampleData(np.array([[0.0]]), np.array([[np.nan]]))
     data = XRaySampleData(np.array([[0.0], [1.0]]), np.array([[np.inf], [-np.inf]]))
@@ -116,20 +104,7 @@ def test_stored_measure_nan_is_explicit_and_infinities_are_retained() -> None:
 
 
 def _variables() -> tuple[DesignVariable, ...]:
-    """Return two bounded design variables with distinct display metadata.
-
-    No inputs.
-
-    Returns
-    -------
-    tuple[DesignVariable, ...]
-        Two bounded design variables with distinct display metadata.
-
-    Notes
-    -----
-    The x domain is [0, 10] and the y domain is [-1, 1]. Their unequal spans expose
-    coordinate-order errors.
-    """
+    """Return two variables with unequal spans and distinct display metadata."""
     return (
         DesignVariable("x", 0, 10, 2, 8, description="first", unit="m"),
         DesignVariable("y", -1, 1, -0.5, 0.5, display_name="Y"),
@@ -137,20 +112,7 @@ def _variables() -> tuple[DesignVariable, ...]:
 
 
 def _bounded_domain() -> XRayDomain:
-    """Provide unequal bounds so that edits of one record stay observable.
-
-    No inputs.
-
-    Returns
-    -------
-    XRayDomain
-        Provide unequal bounds so that edits of one record stay observable.
-
-    Notes
-    -----
-    Unequal variable domains and two distinct quantity intervals expose accidental cross-record
-    edits.
-    """
+    """Return a domain whose unequal bounds and limits expose cross-record edits."""
     return XRayDomain(
         variables=(DesignVariable("x", 0, 10, 2, 8), DesignVariable("y", -10, 20, -2, 12)),
         quantities_of_interest=(
@@ -163,24 +125,12 @@ def _bounded_domain() -> XRayDomain:
 def _two_row_domain(
     evaluator: DesignEvaluator | Callable[..., ArrayLike | DesignEvaluation], **options: object
 ) -> XRayDomain:
-    """Build a two-row, two-variable model with one declared quantity.
+    """Build a two-variable domain with the quantity ``q <= 0.5`` and two samples per pair.
 
     Parameters
     ----------
-    evaluator : DesignEvaluator | Callable[..., ArrayLike | DesignEvaluation]
-        Raw mapping or normalized evaluator used to construct the controlled domain.
     **options : object
-        Additional XRayDomain constructor options, such as the sampler and its scoped options.
-
-    Returns
-    -------
-    XRayDomain
-        A two-row, two-variable model with one declared quantity.
-
-    Notes
-    -----
-    Both variable domains are [0, 1]; the single quantity has upper limit 0.5. Other options
-    pass directly to XRayDomain.
+        Other ``XRayDomain`` constructor options.
     """
     return XRayDomain(
         evaluator,
@@ -192,23 +142,12 @@ def _two_row_domain(
 
 
 def _constant_measure_domain(**options: object) -> XRayDomain:
-    """Build a controlled small raw-measure domain.
+    """Build a two-variable domain whose raw measure is 0.25 against the upper limit 0.5.
 
     Parameters
     ----------
     **options : object
-        Additional XRayDomain constructor options, including scoped deficit-conversion policies
-        and physical limits.
-
-    Returns
-    -------
-    XRayDomain
-        A controlled small raw-measure domain.
-
-    Notes
-    -----
-    The raw measure is always 0.25 against an upper limit 0.5. The two solution intervals are
-    [0.2, 0.8].
+        Other ``XRayDomain`` constructor options.
     """
     return XRayDomain(
         lambda samples: np.full((len(samples), 1), 0.25),
@@ -220,22 +159,7 @@ def _constant_measure_domain(**options: object) -> XRayDomain:
 
 
 def test_xray_records_survive_pickle_round_trip() -> None:
-    """Restored records equal the originals and are the classes that the public module exports.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Python pickle saves object data with references to their defining modules. This conversion
-    to saved data is serialization.
-
-    Regression: Preserve public record class identity and work-plan values through pickle.
-    """
+    """Pickled records and work plans restore equal values and their public classes."""
     variable = facade.DesignVariable("x", -1.0, 1.0, -0.25, 0.25)
     restored = pickle.loads(pickle.dumps(variable))
     assert restored == variable
@@ -248,25 +172,7 @@ def test_xray_records_survive_pickle_round_trip() -> None:
 
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
 def test_parameter_records_require_finite_values(value: float) -> None:
-    """Direct parameter records obey the same finite input and result rules as updates.
-
-    Parameters
-    ----------
-    value : float
-        Invalid parameter value: NaN, positive infinity, or negative infinity.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A parameter is a finite model input; unavailable and unbounded values do not define that
-    input.
-
-    Regression: Reject NaN and infinite parameter values during record construction.
-    """
+    """A parameter record rejects NaN and infinite values."""
     with pytest.raises(ValueError, match="design-parameter"):
         DesignParameter("p", value)
 
@@ -275,26 +181,7 @@ def test_parameter_records_require_finite_values(value: float) -> None:
     "bound, expected", [("lower", 0.0), ("upper", 1.0), ("box_lower", 0.2), ("box_upper", 0.8)]
 )
 def test_variable_scalar_buffers_cannot_change_geometry(bound: str, expected: float) -> None:
-    """Accepted zero-dimensional bounds become owning read-only Python numbers.
-
-    Parameters
-    ----------
-    bound : str
-        Record endpoint field selected by the parameterized case.
-    expected : float
-        Original finite bound value that must survive a caller-buffer edit.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Converting accepted zero-dimensional arrays to scalar values removes shared mutable storage.
-
-    Regression: Prevent mutable scalar input buffers from changing stored variable bounds.
-    """
+    """A variable record stores a copy of a zero-dimensional bound, not the caller buffer."""
     source = np.array(expected)
     values = {"lower": 0.0, "upper": 1.0, "box_lower": 0.2, "box_upper": 0.8, bound: source}
     record = DesignVariable("x", **values)
@@ -304,25 +191,7 @@ def test_variable_scalar_buffers_cannot_change_geometry(bound: str, expected: fl
 
 @pytest.mark.parametrize("bound", ["lower", "upper"])
 def test_qoi_scalar_buffers_cannot_change_requirement_limits(bound: str) -> None:
-    """Accepted scalar buffers cannot change future labels behind a read-only record.
-
-    Parameters
-    ----------
-    bound : str
-        Record endpoint field selected by the parameterized case.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Requirement records must own numerical limits because those limits determine later deficit
-    labels.
-
-    Regression: Prevent caller scalar edits from changing stored quantity limits.
-    """
+    """A quantity record stores a copy of a scalar limit, not the caller buffer."""
     source = np.array(0.5)
     record = QuantityOfInterest("q", **{bound: source})
     source[...] = 9.0
@@ -330,21 +199,7 @@ def test_qoi_scalar_buffers_cannot_change_requirement_limits(bound: str) -> None
 
 
 def test_parameter_scalar_buffers_cannot_change_parameter_values() -> None:
-    """Changing the caller's scalar buffer cannot alter the stored design parameter.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A frozen record needs an owning scalar value rather than a view into a mutable array.
-
-    Regression: Prevent caller scalar edits from changing an existing parameter record.
-    """
+    """A parameter record stores a copy of a scalar value, not the caller buffer."""
     parameter_source = np.array(2.0)
     parameter = DesignParameter("p", parameter_source)
     parameter_source[...] = 4.0
@@ -352,42 +207,14 @@ def test_parameter_scalar_buffers_cannot_change_parameter_values() -> None:
 
 
 def test_resource_limits_accept_a_raised_value_and_reject_a_nonpositive_one() -> None:
-    """A caller sets a larger limit directly; zero is not a limit and raises.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A positive cap defines admitted work; zero is not a valid configurable maximum here.
-
-    Regression: Allow explicit larger resource limits while rejecting zero limits.
-    """
+    """Resource limits accept a raised maximum and reject a zero maximum."""
     assert XRayResourceLimits(maximum_sheets=17).maximum_sheets == 17
     with pytest.raises(ValueError, match="maximum_sheets"):
         XRayResourceLimits(maximum_sheets=0)
 
 
 def test_variable_replacement_keeps_unedited_records_and_rejects_invalid_proposals() -> None:
-    """An edited record replaces only its position; an invalid mapping changes nothing.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The complete replacement is validated before committing any domain change.
-
-    Regression: Invalid variable replacements partially changing domain records or revision.
-    """
+    """A variable edit replaces only its record; an invalid replacement changes nothing."""
     domain = XRayDomain(
         variables=tuple(DesignVariable(name, 0.0, 10.0, 2.0, 8.0) for name in ("a", "b", "c"))
     )
@@ -406,21 +233,7 @@ def test_variable_replacement_keeps_unedited_records_and_rejects_invalid_proposa
 
 
 def test_solution_box_edits_keep_variable_metadata_and_reject_boxes_outside_the_space() -> None:
-    """A new solution box changes only the box bounds; an outside box changes nothing.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A solution box changes candidate bounds while the declared design-space bounds remain fixed.
-
-    Regression: Preserve variable metadata and reject solution boxes outside the design space.
-    """
+    """A box edit keeps variable metadata; a box outside the design space changes nothing."""
     domain = XRayDomain(variables=_variables())
     domain.set_solution_box([[3, -0.25], [8, 0.75]])
     assert_allclose(domain.solution_box.as_array(), [[3, -0.25], [8, 0.75]])
@@ -435,21 +248,7 @@ def test_solution_box_edits_keep_variable_metadata_and_reject_boxes_outside_the_
 
 
 def test_solution_box_copy_changes_only_the_copy() -> None:
-    """A copied box changes only the copy; malformed boxes leave the source unchanged.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Copy construction separates domain state; shape validation precedes a live-domain update.
-
-    Regression: Copied solution-box edits or malformed updates changing the source domain.
-    """
+    """A copied box changes only the copy; malformed boxes leave the source unchanged."""
     domain = _bounded_domain()
     copied = domain.with_solution_box([[3, -1], [7, 11]])
     np.testing.assert_allclose(copied.solution_box.as_array(), [[3, -1], [7, 11]])
@@ -463,21 +262,7 @@ def test_solution_box_copy_changes_only_the_copy() -> None:
 
 
 def test_invalid_solution_box_leaves_the_live_domain_unchanged() -> None:
-    """A box outside the design space fails without a new revision; a valid box commits once.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Only a fully validated box within the design space can commit a new revision.
-
-    Regression: Prevent an invalid box from changing records or advancing their revision.
-    """
+    """A box outside the design space keeps the revision; a valid box advances it."""
     domain = XRayDomain(variables=(DesignVariable("x", 0.0, 10.0, 2.0, 8.0),))
     original, revision = domain.variables, domain.revision
     with pytest.raises(ValueError, match="design space"):
@@ -491,22 +276,7 @@ def test_invalid_solution_box_leaves_the_live_domain_unchanged() -> None:
 
 
 def test_quantity_replacement_accepts_open_limits_and_rejects_reversed_limits() -> None:
-    """An infinite limit removes one side; a reversed interval rejects the whole replacement.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    An infinite endpoint removes one constraint side; a lower bound above its upper bound is
-    invalid.
-
-    Regression: Preserve open quantity limits and atomic rejection of reversed intervals.
-    """
+    """An infinite limit opens one side; a reversed interval rejects the whole replacement."""
     domain = _bounded_domain()
     quantities = list(domain.quantities_of_interest)
     quantities[1] = replace(quantities[1], lower=-np.inf)
@@ -522,21 +292,7 @@ def test_quantity_replacement_accepts_open_limits_and_rejects_reversed_limits() 
 
 
 def test_display_only_quantity_edits_keep_the_revision() -> None:
-    """Colors and labels change no deficit, so they keep computed results current.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Only changes that affect deficits require a new numerical revision.
-
-    Regression: Distinguish display edits from numerical changes when advancing revisions.
-    """
+    """Display-only quantity edits keep the revision; a limit edit advances it."""
     domain = _bounded_domain()
     revision = domain.revision
     domain.set_quantities_of_interest(
@@ -554,21 +310,7 @@ def test_display_only_quantity_edits_keep_the_revision() -> None:
 
 
 def test_workbook_style_records_normalize_names_and_metadata() -> None:
-    """Workbook variable records preserve caller names, units and box bounds.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Normalization maps workbook and Python field spellings into the same variable records.
-
-    Regression: Preserve variable aliases, default display names, units, and candidate bounds.
-    """
+    """Workbook-style variable records keep the caller names, units, and box bounds."""
     domain = XRayDomain()
     domain.set_design_variables(
         [
@@ -599,21 +341,7 @@ def test_workbook_style_records_normalize_names_and_metadata() -> None:
 
 
 def test_workbook_quantity_records_preserve_display_and_violation_metadata() -> None:
-    """Quantity aliases preserve caller metadata and default display names.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Display metadata belongs to each requirement record independently of its numerical limits.
-
-    Regression: Preserve quantity aliases, display defaults, and inactive status.
-    """
+    """Workbook-style quantity records keep display metadata, defaults, and inactive status."""
     domain = XRayDomain()
     domain.set_quantities_of_interest(
         [
@@ -635,22 +363,7 @@ def test_workbook_quantity_records_preserve_display_and_violation_metadata() -> 
 
 
 def test_workbook_parameter_records_preserve_metadata_and_replacement() -> None:
-    """Parameter aliases preserve units and descriptions; an empty replacement clears them.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Replacing values must retain supplied descriptions and units; an empty sequence clears the
-    parameter list.
-
-    Regression: Preserve parameter metadata during alias normalization, replacement, and clearing.
-    """
+    """Parameter records keep their metadata through replacement; an empty list clears them."""
     domain = XRayDomain()
     domain.set_system_parameters(
         [
@@ -684,26 +397,7 @@ def test_workbook_parameter_records_preserve_metadata_and_replacement() -> None:
 def test_projection_pairs_normalize_names_and_empty_selection(
     pairs: FloatArray | list[tuple[str, str]] | list[dict[str, list[str]]] | None,
 ) -> None:
-    """Name-based pairs retain orientation and empty selection means all combinations.
-
-    Parameters
-    ----------
-    pairs : array-like or sequence or None
-        Named/indexed projection-pair request, including the deliberately invalid forms in
-        rejection cases.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    An empty selection requests all unordered coordinate combinations; explicit pairs retain
-    their declared orientation.
-
-    Regression: Preserve named pair orientation and automatic selection for empty pair requests.
-    """
+    """Named pairs keep their orientation, and an empty selection selects all combinations."""
     domain = _bounded_domain()
     domain.set_plot_desired_pairs(pairs)
     assert domain.desired_pairs == (
@@ -725,28 +419,7 @@ def test_projection_pairs_normalize_names_and_empty_selection(
 def test_invalid_projection_pairs_do_not_replace_existing_pairs(
     pairs: str | list[str | tuple[int | str | bool, ...]], error: type[Exception]
 ) -> None:
-    """Malformed or unknown variables leave the existing projection plan usable.
-
-    Parameters
-    ----------
-    pairs : str | list[str | tuple[int | str | bool, ...]]
-        Named/indexed projection-pair request, including the deliberately invalid forms in
-        rejection cases.
-    error : type[Exception]
-        Exception class expected for the deliberately invalid input.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Pair validation resolves two distinct known variables before changing the domain's
-    selection.
-
-    Regression: Malformed, unknown, boolean, or repeated-coordinate pairs replacing a valid plan.
-    """
+    """Malformed, unknown, Boolean, or repeated-coordinate pairs keep the existing pairs."""
     domain = _bounded_domain()
     with pytest.raises(error, match="pair"):
         domain.set_plot_desired_pairs(pairs)
@@ -757,25 +430,7 @@ def test_invalid_projection_pairs_do_not_replace_existing_pairs(
 def test_pair_update_rejects_duplicate_resolved_pairs_atomically(
     duplicate: tuple[tuple[int | str, int | str], tuple[int, int]],
 ) -> None:
-    """Named and indexed copies of one pair cannot duplicate work or overwrite axes.
-
-    Parameters
-    ----------
-    duplicate : tuple[tuple[int | str, int | str], tuple[int, int]]
-        Two differently written requests that resolve to the same oriented variable pair.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Duplicate detection uses resolved coordinate indices; reversing orientation remains a
-    distinct explicit pair.
-
-    Regression: Prevent named/indexed duplicates from duplicating projection work.
-    """
+    """Named and indexed copies of one pair raise; a reversed pair stays a distinct pair."""
     domain = _two_row_domain(lambda samples: samples[:, :1])
     with pytest.raises(ValueError, match="duplicate"):
         domain.set_plot_desired_pairs(duplicate)
@@ -786,24 +441,11 @@ def test_pair_update_rejects_duplicate_resolved_pairs_atomically(
 
 
 def test_replacing_variables_discards_pairs_that_no_longer_exist() -> None:
-    """Shrinking the domain rebuilds formerly invalid projection pairs.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A one-variable domain has no two-coordinate projection and therefore plans zero sample rows.
-
-    Regression: Prevent removed variable indices from remaining in the projection plan.
-    """
+    """Removing variables discards the projection pairs that refer to them."""
     domain = _bounded_domain()
     domain.set_design_variables([DesignVariable("solo", -1, 1, 0, 0.5)])
     assert domain.desired_pairs == ()
+    # One variable has no two-coordinate projection, so the plan holds no rows.
     assert domain.plan_workload(7).sample_count == 0
 
 
@@ -826,32 +468,7 @@ def test_replacing_variables_discards_pairs_that_no_longer_exist() -> None:
 def test_invalid_configuration_is_atomic(
     option: str, value: bool | float | int | str | list[str], error: type[Exception], token: str
 ) -> None:
-    """A valid earlier option is not committed when another configured value is invalid.
-
-    Parameters
-    ----------
-    option : str
-        Configuration field selected by the parameterized case.
-    value : bool | float | int | str | list[str]
-        Deliberately invalid value for the selected option, including wrong types and invalid
-        scalar ranges.
-    error : type[Exception]
-        Exception class expected for the deliberately invalid input.
-    token : str
-        Option name expected in the validation diagnostic.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    All supplied options must pass validation before the domain updates its settings or
-    revision.
-
-    Regression: Prevent invalid option batches from partially committing earlier valid options.
-    """
+    """An invalid option raises and commits no other option of the same request."""
     domain = _bounded_domain()
     before, revision = domain.monitor, domain.revision
     with pytest.raises(error, match=token):
@@ -861,21 +478,7 @@ def test_invalid_configuration_is_atomic(
 
 
 def test_direct_option_assignment_applies_the_configure_checks() -> None:
-    """Assigning an unknown color criterion raises and keeps the stored criterion.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Attribute assignment must use the same accepted option domain as configure.
-
-    Regression: Prevent direct assignment from bypassing option validation.
-    """
+    """Direct option assignment applies the checks of ``configure``."""
     domain = _bounded_domain()
     with pytest.raises(ValueError, match="marker_colors_criterion"):
         domain.marker_colors_criterion = "bogus"
@@ -885,26 +488,7 @@ def test_direct_option_assignment_applies_the_configure_checks() -> None:
 @pytest.mark.parametrize("form", ["mapping", "pairs", "alternating"])
 @pytest.mark.parametrize("option", ["sampling_options", "optimization_options"])
 def test_every_option_input_form_owns_nested_values(form: str, option: str) -> None:
-    """Caller changes and public in-place changes cannot rewrite model inputs.
-
-    Parameters
-    ----------
-    form : str
-        Option input representation: mapping, name-value pairs, or alternating entries.
-    option : str
-        Configuration field selected by the parameterized case.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each accepted input form is normalized to an independent immutable configuration snapshot.
-
-    Regression: Prevent nested option mutation through caller storage or public access.
-    """
+    """Each option input form stores a read-only copy of the nested values."""
     source = {"nested": {"position": np.array([0.2, 0.4]), "schedule": [1, 2]}}
     value = (
         source
@@ -932,61 +516,28 @@ def test_every_option_input_form_owns_nested_values(form: str, option: str) -> N
 def test_configuration_above_the_total_sample_rule_stays_editable_and_the_request_rejects_it(
     automatic: str | None,
 ) -> None:
-    """The domain stores an automatic count above the total-sample rule; the work plan raises.
-
-    Parameters
-    ----------
-    automatic : str | None
-        Automatic sample-count spelling: None or an empty string.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    38 variables give 703 pairs. Two samples each are 1,406 rows; the automatic 3,000 samples
-    each are 2,109,000 rows, above the limit of 2,000,000. The rule belongs to the projection
-    request. Selecting fewer pairs next therefore admits the same sample setting.
-
-    Regression: Apply total-row admission at planning while allowing configuration repair.
-    """
+    """The domain stores an automatic count above the total-sample rule; the work plan raises."""
     domain = XRayDomain(
         lambda samples: samples[:, :1],
         tuple(DesignVariable(f"x{index}", 0, 1, 0, 1) for index in range(38)),
         (QuantityOfInterest("q", upper=0.5),),
         number_samples_per_plot=2,
     )
+    # 38 variables give 703 pairs, so two samples per pair give 1,406 rows.
     assert domain.plan_workload().sample_count == 1_406
     domain.configure(number_samples_per_plot=automatic)
     assert domain.number_samples_per_plot is None
+    # The automatic 3,000 samples per pair give 2,109,000 rows, above the 2,000,000 limit.
     with pytest.raises(ValueError, match="total projection samples"):
         domain.plan_workload()
+    # The rule belongs to the projection request, so fewer pairs admit the same setting.
     domain.set_plot_desired_pairs(((0, 1), (2, 3)))
     assert domain.plan_workload().sample_count == 6_000
 
 
 @pytest.mark.parametrize("automatic", [None, ""])
 def test_automatic_sample_count_plans_the_documented_default(automatic: str | None) -> None:
-    """An admitted automatic setting, None or an empty cell value, plans 3000 rows per pair.
-
-    Parameters
-    ----------
-    automatic : str | None
-        Automatic sample-count spelling: None or an empty string.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Automatic configuration stores no explicit count; planning resolves the documented default.
-
-    Regression: Preserve None and empty-cell normalization to 3000 samples per pair.
-    """
+    """An automatic sample count, ``None`` or an empty cell, plans 3,000 rows per pair."""
     domain = _bounded_domain()
     domain.configure(number_samples_per_plot=7)
     assert domain.plan_workload().sample_count == 7
@@ -996,22 +547,7 @@ def test_automatic_sample_count_plans_the_documented_default(automatic: str | No
 
 
 def test_empty_domain_requires_variables_and_evaluator_for_dependent_operations() -> None:
-    """An unconfigured domain rejects work that depends on missing definitions.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A solution box needs variables, and evaluation needs a model; resource limits require their
-    typed record.
-
-    Regression: Dependent domain operations proceeding without their required definitions.
-    """
+    """An empty domain rejects operations that need variables, an evaluator, or typed limits."""
     domain = XRayDomain()
     with pytest.raises(RuntimeError, match="variables"):
         _ = domain.solution_box
@@ -1022,46 +558,11 @@ def test_empty_domain_requires_variables_and_evaluator_for_dependent_operations(
 
 
 def test_raw_function_mapping_receives_parameters_and_masks_inactive_quantities() -> None:
-    """Pass the offset parameter and keep the declared limits; only the optimizer masks.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The mapping returns 3 and 5. Against upper limit four, division by four gives -0.25 and
-    0.25. After disabling the requirement, the raw response 102 still has the deficit
-    (102 - 4) / 4 = 24.5 in ``limit_evaluator``. The optimizer evaluator
-    ``effective_evaluator`` gives the neutral deficit negative infinity.
-
-    Regression: Keep parameters and raw margins when inactive requirements are masked.
-    """
+    """A raw mapping gets the parameters; only the optimizer evaluator masks inactive quantities."""
     calls: list[np.ndarray] = []
 
     def mapping(samples: FloatArray, parameters: FloatArray) -> FloatArray:
-        """Record the parameter vector and add its first value to the first sample coordinate.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-        parameters : ndarray of float
-            System-parameter vector whose first entry supplies the controlled response offset.
-
-        Returns
-        -------
-        ndarray of float
-            Raw response column samples[:, 0] + parameters[0], of shape (n, 1).
-
-        Notes
-        -----
-        Limit conversion records the measured margin; disabling a requirement changes optimizer
-        labels, not raw evidence.
-        """
+        """Record the parameters and return ``samples[:, 0] + parameters[0]`` as one column."""
         calls.append(parameters.copy())
         return (samples[:, 0] + parameters[0])[:, None]
 
@@ -1072,36 +573,21 @@ def test_raw_function_mapping_receives_parameters_and_masks_inactive_quantities(
         (DesignParameter("offset", 2),),
     )
     evaluation = domain.effective_evaluator().evaluate(np.array([[1.0, 0.0], [3.0, 0.0]]))
+    # The responses 3 and 5 against the upper limit 4, divided by 4, give -0.25 and 0.25.
     assert_allclose(evaluation.performance_deficit[:, 0], [-0.25, 0.25])
     assert_allclose(calls[0], [2])
 
     domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], active=False)])
+    # ``limit_evaluator`` keeps the raw margin (102 - 4) / 4 = 24.5 of the inactive quantity.
     raw = domain.limit_evaluator().evaluate(np.array([[100.0, 0.0]]))
     assert_allclose(raw.performance_deficit[0, 0], 24.5)
+    # ``effective_evaluator`` gives the inactive quantity the neutral deficit negative infinity.
     disabled = domain.effective_evaluator().evaluate(np.array([[100.0, 0.0]]))
     assert np.isneginf(disabled.performance_deficit[0, 0])
 
 
 def test_raw_mapping_conversion_policies_and_physical_limits_are_domain_owned() -> None:
-    """quantity of interest (QOI) edits rebuild raw measure conversion with the existing scoped
-    policies.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The initial upper-side margin is (0.25 - 0.5) / 2 = -0.125. Nonpositive margins divide by
-    weight four, giving -0.03125. After the upper limit becomes 0.1, the positive normalized
-    excess 0.075 multiplies by four, giving 0.3. The physical margin stays 0.75 - 1 = -0.25 with
-    unit normalization and weight.
-
-    Regression: Preserve scoped conversion weights and physical limits after quantity edits.
-    """
+    """A quantity edit keeps the scoped conversion policies and the physical limits."""
     domain = _constant_measure_domain(
         performance_deficit_options=MeasureDeficitOptions(
             normalization_factor=2.0, weight_upper_limit=4.0
@@ -1115,33 +601,19 @@ def test_raw_mapping_conversion_policies_and_physical_limits_are_domain_owned() 
         np.full((len(samples), 1), 0.75),
     )
     evaluation = domain.effective_evaluator().evaluate(np.zeros((1, 2)))
+    # The margin (0.25 - 0.5) / 2 = -0.125 is nonpositive, so it is divided by the weight 4.
     np.testing.assert_allclose(evaluation.performance_deficit, [[-0.03125]], atol=1e-12)
+    # The physical margin is 0.75 - 1 = -0.25 with unit normalization and weight.
     np.testing.assert_allclose(evaluation.physical_feasibility_deficit, [[-0.25]], atol=1e-12)
     domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], upper=0.1)])
     updated = domain.effective_evaluator().evaluate(np.zeros((1, 2)))
+    # The excess (0.25 - 0.1) / 2 = 0.075 is positive, so it is multiplied by the weight 4.
     np.testing.assert_allclose(updated.performance_deficit, [[0.3]], atol=1e-12)
     np.testing.assert_allclose(updated.physical_feasibility_deficit, [[-0.25]], atol=1e-12)
 
 
 def test_batch_size_field_checks_its_domain_and_keeps_results_current() -> None:
-    """The batch size takes positive whole numbers, and a change keeps a projection current.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    ``maximum_evaluation_batch_size`` follows the count rule of ``monitor``: a Boolean is not a
-    count (``TypeError``), ``2.5`` and ``0`` are counts of the wrong value (``ValueError``), and
-    the whole-number real ``2.0`` becomes ``2``. The option is a work setting, not a declared
-    computation input, so a change after a committed projection keeps that projection current.
-
-    Regression: a work setting makes evidence stale, or a bad value is stored.
-    """
+    """The batch size accepts only positive whole numbers, and a change keeps results current."""
     domain = _constant_measure_domain(desired_pairs=((0, 1),))
     assert domain.maximum_evaluation_batch_size == 10_000
     with pytest.raises(TypeError):
@@ -1155,5 +627,6 @@ def test_batch_size_field_checks_its_domain_and_keeps_results_current() -> None:
     assert type(domain.maximum_evaluation_batch_size) is int
     session = XRaySession(domain)
     session.evaluate_projections(rng=0)
+    # The batch size is a work setting, not a computation input, so the projection stays current.
     domain.maximum_evaluation_batch_size = 1
     assert session.is_current("projection")

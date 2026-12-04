@@ -1,6 +1,4 @@
-//! Region layers of the truss structure figure draw their slices and boxes at the movable nodes,
-//! below the trusses, count them, and reject invalid layers before drawing. No windows are
-//! created.
+//! Region layers of the truss structure figure: drawing at the movable nodes, counts, and checks.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,9 +18,7 @@ fn check_xml(plot: &SvgPlot) {
     }
 }
 
-/// Return the slice of a box region `|x_i - c_i| <= h` over the envelope `c ± 2h`, with every
-/// coordinate displayed: the classifier labels a row inside the box and scores it with the largest
-/// scaled excess, so the boundary is exact at the box faces.
+/// Return the slice of the box region `|x_i - c_i| <= h` over the envelope `c ± 2h`.
 fn box_slice(center: &[f64], half_width: f64, step_size: f64) -> CandidateSliceData {
     let dimension = center.len();
     let lower: Array1<f64> = center.iter().map(|c| c - 2.0 * half_width).collect();
@@ -86,8 +82,7 @@ impl FourBar {
     }
 }
 
-/// The 12-bar spatial truss: three movable nodes (nodes 3 to 5), pinned at nodes 0 to 2, loaded
-/// at node 6.
+/// The 12-bar spatial truss: movable nodes 3 to 5, pinned nodes 0 to 2, and the load at node 6.
 struct TwelveBar {
     nodes: Array2<f64>,
     forces: Array2<f64>,
@@ -132,16 +127,7 @@ impl TwelveBar {
 /// The initial design of the 12-bar fixture: nodes 3, 4, and 5 in node-row order.
 const TWELVE_BAR_DESIGN: [f64; 9] = [1.0, 0.0, 0.0, 1.0, 0.5, 1.0, 1.0, 1.0, 0.0];
 
-/// A layer draws its slice in one translucent group and its box outline below the member lines,
-/// counts the slice triangles and the box outline, and names itself in the count note and the
-/// legend.
-///
-/// Fixture: the 4-bar truss with the initial design `[1, 0.5]` and one purple layer at node 1: the
-/// box `[0.8, 1.2] x [0.3, 0.7]` and the 2D slice of the box region `|x - (1, 0.5)| <= 0.1` (step
-/// 0.25). Expected: the SVG parses; the group `<g opacity="0.25">` and the 2.8-pixel box outline
-/// come before the first member line (the round-capped result paths); `plotted` = 4 members + the
-/// slice triangles + 1 outline; the count note ends with `"; region layers: 1"`; the legend names
-/// the layer. Regression: lost, misplaced (above the truss), or uncounted layers.
+/// A region layer draws its slice and box below the members, counts them, and names itself.
 #[test]
 fn region_layers_draw_slices_and_boxes_below_the_truss() {
     let truss = FourBar::new();
@@ -181,12 +167,7 @@ fn region_layers_draw_slices_and_boxes_below_the_truss() {
     );
 }
 
-/// Invalid layers are input errors before drawing: a slice count that is not one per movable
-/// node, the color of good designs, and an opacity above one.
-///
-/// Fixture: the 4-bar truss (one movable node) with a valid base layer, changed once per case.
-/// Regression: unchecked layers that draw at the wrong node, give green a second meaning, or write
-/// an invalid opacity.
+/// Invalid region layers are input errors before drawing.
 #[test]
 fn region_layer_inputs_are_checked() {
     let truss = FourBar::new();
@@ -232,14 +213,7 @@ fn region_layer_inputs_are_checked() {
     );
 }
 
-/// The scene of a spatial figure holds the wall triangles and one triangle per slice face, and
-/// its only extra lines are the twelve edges of each box, so no slice adds a mesh edge.
-///
-/// Fixture: the 12-bar truss with its initial design and one neutral layer with one 3D box slice
-/// (step 0.5) and one box per movable node. Expected: triangles = 2 wall triangles + the slice
-/// faces; lines = the lines of the scene without layers + 12 × 3; the scene legend ends with the
-/// layer entry as a surface. With `show_supports` the scene is an input error. Regression: lost
-/// slice faces, a mesh-edge style that hides the truss, or a scene that silently drops supports.
+/// A spatial scene adds one triangle per slice face and only the twelve edges of each box.
 #[test]
 fn truss_structure_scene_holds_region_triangles() {
     let truss = TwelveBar::new();

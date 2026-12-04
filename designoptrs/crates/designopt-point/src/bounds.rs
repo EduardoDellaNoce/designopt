@@ -1,4 +1,4 @@
-//! Point-solver bounds permit finite intervals and outward infinite rays.
+//! Design bounds of the point solvers.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -6,10 +6,12 @@
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, ArrayView1};
 
-/// Own ordered design bounds for point optimization.
+/// Ordered design bounds for point optimization, with optional infinite endpoints.
 ///
-/// Lower endpoints may be negative infinity. Upper endpoints may be positive infinity.
-/// Designs passed to an objective remain finite. This differs from a finite sampling box.
+/// A lower endpoint may be negative infinity and an upper endpoint may be positive infinity.
+/// Equal finite endpoints fix a coordinate. The designs that a solver sends to an objective are
+/// always finite. A sampling method needs finite widths instead: use [`PointBounds::finite_box`]
+/// to get a [`DesignBox`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PointBounds {
     lower: Array1<f64>,
@@ -17,9 +19,13 @@ pub struct PointBounds {
 }
 
 impl PointBounds {
-    /// Validate matching nonempty ordered endpoint vectors and own the checked point domain.
-    /// Reject NaN, positive-infinite lower bounds, and negative-infinite upper bounds.
-    /// Equal finite endpoints fix a coordinate. Return an input error for invalid bounds.
+    /// Check and own the lower and upper endpoint vectors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] when the vectors are empty or differ in length,
+    /// when an endpoint is NaN, when a lower endpoint is positive infinity, when an upper
+    /// endpoint is negative infinity, or when a lower endpoint is greater than its upper endpoint.
     pub fn new(lower: Array1<f64>, upper: Array1<f64>) -> Result<Self> {
         if lower.is_empty() || lower.len() != upper.len() {
             return Err(DesignOptError::InvalidInput(
@@ -36,8 +42,11 @@ impl PointBounds {
         Ok(Self { lower, upper })
     }
 
-    /// Return an unrestricted domain with a positive coordinate count `dimension`.
-    /// Each coordinate has endpoints negative and positive infinity. Zero dimensions reject.
+    /// Return bounds from negative to positive infinity on each of `dimension` coordinates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] when `dimension` is zero.
     pub fn unbounded(dimension: usize) -> Result<Self> {
         Self::new(
             Array1::from_elem(dimension, f64::NEG_INFINITY),
@@ -55,19 +64,21 @@ impl PointBounds {
         &self.upper
     }
 
-    /// Return the positive number of coordinates in this domain.
+    /// Return the number of coordinates (at least one).
     pub fn dimension(&self) -> usize {
         self.lower.len()
     }
 
-    /// Return nonnegative endpoint differences. Unbounded or overflowing widths are positive infinity.
-    /// Widths describe geometry; algorithms needing finite sampling widths must use `finite_box`.
+    /// Return the nonnegative width `upper - lower` of each coordinate.
+    ///
+    /// An unbounded or overflowing width is positive infinity.
     pub fn lengths(&self) -> Array1<f64> {
         &self.upper - &self.lower
     }
 
-    /// Return whether one matching finite point lies inside every inclusive face.
-    /// A wrong coordinate count, NaN, or infinite design value returns false.
+    /// Return whether `point` is finite and lies inside the closed bounds.
+    ///
+    /// A wrong coordinate count, a NaN, or an infinite coordinate gives `false`.
     pub fn contains(&self, point: ArrayView1<'_, f64>) -> bool {
         point.len() == self.dimension()
             && point.iter().enumerate().all(|(index, value)| {
@@ -75,8 +86,14 @@ impl PointBounds {
             })
     }
 
-    /// Project one matching vector onto the closed domain and return a finite owned point.
-    /// Infinite trial values may project onto finite faces. NaN or an unbounded infinite result rejects.
+    /// Project `point` onto the closed bounds and return the finite projected point.
+    ///
+    /// An infinite coordinate projects onto a finite face when that face exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] for a wrong coordinate count or a NaN, and
+    /// [`DesignOptError::Numerical`] when a projected coordinate stays infinite.
     pub fn clip(&self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
         if point.len() != self.dimension() || point.iter().any(|value| value.is_nan()) {
             return Err(DesignOptError::InvalidInput(
@@ -97,15 +114,25 @@ impl PointBounds {
         Ok(projected)
     }
 
-    /// Convert this domain into a finite sampling box, or reject an unbounded endpoint.
-    /// Fixed coordinates remain valid. The finite core `DesignBox` contract remains unchanged.
+    /// Copy these bounds into a finite sampling box. Fixed coordinates stay fixed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`DesignBox::new`] error when an endpoint is infinite.
     pub fn finite_box(&self) -> Result<DesignBox> {
         DesignBox::new(self.lower.clone(), self.upper.clone())
     }
 
-    /// Return the largest nonnegative step from a contained point along a finite direction.
-    /// Both vectors must match the coordinate count. An unrestricted ray returns positive infinity.
-    /// Each moving coordinate limits the step at its facing bound. Scale overflowing differences first.
+    /// Return the largest step `t >= 0` such that `point + t * direction` stays inside the bounds.
+    ///
+    /// Each moving coordinate limits `t` at the face it moves toward. A ray that meets no finite
+    /// face gives positive infinity. A face difference that overflows is computed from the face,
+    /// the point, and the direction divided by a common scale.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] when `point` is not contained (see
+    /// [`PointBounds::contains`]), or when `direction` has a wrong length or a nonfinite entry.
     pub fn maximum_step(
         &self,
         point: ArrayView1<'_, f64>,
@@ -148,7 +175,7 @@ impl PointBounds {
 }
 
 impl From<&DesignBox> for PointBounds {
-    /// Copy an already checked finite sampling box into the broader point-solver domain.
+    /// Copy the endpoints of a checked finite box.
     fn from(bounds: &DesignBox) -> Self {
         Self {
             lower: bounds.lower().clone(),
@@ -158,7 +185,7 @@ impl From<&DesignBox> for PointBounds {
 }
 
 impl From<DesignBox> for PointBounds {
-    /// Convert an owned checked finite box. Both types retain their distinct numerical domains.
+    /// Convert an owned checked finite box.
     fn from(bounds: DesignBox) -> Self {
         Self::from(&bounds)
     }

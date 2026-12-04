@@ -1,4 +1,4 @@
-//! Expose native bounded derivatives, stationarity, and guarded curvature utilities.
+//! Bounded finite differences, stationarity checks, and quasi-Newton update utilities.
 
 use super::{RealArray1, RealArray2, RealArrayDyn, callback_failure, native_error};
 use designopt_core::DesignOptError;
@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::cell::RefCell;
 
-/// Extract a positive real scalar or one-dimensional coordinate control before model work.
+/// Read a coordinate control: a positive real scalar or one value per coordinate.
 pub(super) fn coordinate_control(
     value: &Bound<'_, PyAny>,
     name: &str,
@@ -33,7 +33,7 @@ pub(super) fn coordinate_control(
     Ok(control)
 }
 
-/// Copy a scalar/vector control into its corresponding Python scalar/NumPy representation.
+/// Return a coordinate control as a Python float or a NumPy vector.
 pub(super) fn control_to_python<'py>(
     py: Python<'py>,
     control: &CoordinateControl,
@@ -44,7 +44,7 @@ pub(super) fn control_to_python<'py>(
     }
 }
 
-/// Resolve omitted numerical controls to their documented native defaults.
+/// Read an optional coordinate control; None gives the scalar `default`.
 fn default_control(
     value: Option<&Bound<'_, PyAny>>,
     default: f64,
@@ -56,15 +56,15 @@ fn default_control(
     )
 }
 
-/// Differentiate a finite scalar with native bounded three-point coordinate stencils.
+/// Return the gradient of a scalar `objective` at a finite point by three-point finite differences.
 ///
-/// Objective receives an owned finite point and returns a finite real scalar.
-/// Optional PointBounds or DesignBox contains the finite point. Controls are positive scalars or vectors.
-/// The default relative step is cbrt(machine epsilon), with typical_x equal to one.
-/// Optional value_at_point reuses the known finite center value. Return a finite
-/// gradient vector; fixed coordinates contribute zero. Every probe remains
-/// bounded. Smaller steps reduce truncation error but can amplify rounding/noise.
-/// Three distinct probes must preserve their nominal offsets. No squared-step restriction applies.
+/// `objective(point)` receives a copy of a point and returns a finite real value. `bounds` is an optional
+/// PointBounds or DesignBox that holds the point; every probe stays inside it, and a fixed coordinate has a
+/// zero derivative. `relative_step` (default `cbrt(machine epsilon)`, about 6.06e-6) and `typical_x`
+/// (default 1.0) are positive scalars or one value per coordinate. `value_at_point` is the known finite
+/// objective value at the point, so that it is not evaluated again. A smaller step reduces the truncation
+/// error but amplifies rounding error and noise. The three probes of each coordinate must keep their
+/// nominal offsets.
 #[pyfunction(name = "finite_difference_gradient", signature = (objective, point, bounds=None, *, relative_step=None, typical_x=None, value_at_point=None))]
 fn py_gradient<'py>(
     py: Python<'py>,
@@ -100,12 +100,11 @@ fn py_gradient<'py>(
     Ok(result.map_err(native_error)?.into_pyarray(py))
 }
 
-/// Approximate a finite scalar Hessian with native bounded tensor-product three-point stencils.
+/// Return the symmetric Hessian of a scalar `objective` by tensor-product three-point finite differences.
 ///
-/// Inputs follow finite_difference_gradient. Return a symmetric finite square
-/// Hessian. Fixed variables contribute zero rows and columns. Native code reuses
-/// center and axial values for mixed derivatives. Work grows quadratically with
-/// free variable count. Local smoothness and representable bounded probes are required.
+/// The inputs are as for `finite_difference_gradient`. A fixed coordinate gives a zero row and column. The
+/// mixed derivatives reuse the center and axial values. The work grows with the square of the number of free
+/// coordinates. The estimate assumes a smooth objective near the point.
 #[pyfunction(name = "finite_difference_hessian", signature = (objective, point, bounds=None, *, relative_step=None, typical_x=None, value_at_point=None))]
 fn py_hessian<'py>(
     py: Python<'py>,
@@ -141,15 +140,12 @@ fn py_hessian<'py>(
     Ok(result.map_err(native_error)?.into_pyarray(py))
 }
 
-/// Copied gradient vector and square Hessian matrix returned by combined finite differences.
+/// The gradient vector and the square Hessian matrix of combined finite differences.
 type GradientHessianArrays<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>);
 
-/// Return native gradient and Hessian arrays from the same second-order probes.
+/// Return `(gradient, hessian)` of a scalar `objective` from the same probes.
 ///
-/// Inputs follow finite_difference_gradient. Return a symmetric finite square
-/// Hessian. Fixed variables contribute zero rows and columns. Native code reuses
-/// center and axial values for mixed derivatives. Work grows quadratically with
-/// free variable count. Local smoothness and representable bounded probes are required.
+/// The inputs and the Hessian are as for `finite_difference_hessian`.
 #[pyfunction(name = "finite_difference_gradient_and_hessian", signature = (objective, point, bounds=None, *, relative_step=None, typical_x=None, value_at_point=None))]
 fn py_gradient_hessian<'py>(
     py: Python<'py>,
@@ -186,13 +182,11 @@ fn py_gradient_hessian<'py>(
     Ok((gradient.into_pyarray(py), hessian.into_pyarray(py)))
 }
 
-/// Approximate native bounded vector derivatives with response rows and variable columns.
+/// Return the response-by-variable Jacobian of a vector `function` by finite differences.
 ///
-/// Function receives owned finite points and returns a fixed finite vector,
-/// including zero responses. Point lies in bounds. Relative step is positive
-/// and finite. Optional value_at_point reuses the known finite center vector.
-/// Return a finite response-by-variable Jacobian. Fixed variables contribute
-/// zero columns. Every native probe remains inside the box.
+/// `function(point)` receives a copy of a point and returns a finite vector of fixed length (it can be
+/// empty). The other inputs are as for `finite_difference_gradient`; `value_at_point` is then the known
+/// vector at the point. A fixed coordinate gives a zero column, and every probe stays inside the bounds.
 #[pyfunction(name = "finite_difference_jacobian", signature = (function, point, bounds=None, *, relative_step=None, typical_x=None, value_at_point=None))]
 fn py_jacobian<'py>(
     py: Python<'py>,
@@ -228,11 +222,11 @@ fn py_jacobian<'py>(
     Ok(result.map_err(native_error)?.into_pyarray(py))
 }
 
-/// Return stable native projected-gradient stationarity for finite matching point and gradient vectors.
+/// Return the infinity norm of the projected gradient at a point inside `bounds` (a PointBounds or DesignBox).
 ///
-/// Point lies inside PointBounds or DesignBox. Zero only outward components at exact active faces.
-/// Return the infinity norm of the remaining components, retaining full interior gradient units.
-/// A narrow interval or rounded coordinate displacement cannot create stationarity.
+/// The projection sets to zero only the components whose negative gradient direction points out of the box at
+/// a face where the point lies exactly. The other components keep their full value, so a narrow interval or a
+/// rounded coordinate cannot create a false stationarity.
 #[pyfunction(name = "projected_gradient_norm")]
 fn py_projected_norm(
     point: RealArray1,
@@ -244,14 +238,13 @@ fn py_projected_norm(
         .map_err(native_error)
 }
 
-/// Update a native finite symmetric inverse Hessian when positive secant curvature passes its guards.
+/// Return `(matrix, applied)`: the BFGS update of a symmetric inverse Hessian.
 ///
-/// Supply a square inverse_hessian and matching finite nonempty displacement and
-/// gradient-change vectors. Curvature tolerance is finite and nonnegative. Return an owned
-/// matrix and the actual application flag. A rejected numerical update returns
-/// an unchanged copy and false. Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates
-/// satisfy H_new*gradient_change=step in exact arithmetic. Positive curvature
-/// preserves positive definiteness there. Invalid input raises before arithmetic.
+/// BFGS is the Broyden-Fletcher-Goldfarb-Shanno quasi-Newton update. `inverse_hessian` is square and
+/// finite; `step` and `gradient_change` are finite, nonempty, and of matching length; `curvature_tolerance` is
+/// finite and nonnegative. The update satisfies `H_new @ gradient_change == step` in exact arithmetic, and
+/// positive curvature keeps the matrix positive definite. A skipped update returns an unchanged copy and
+/// False. Invalid input raises `ValueError`.
 #[pyfunction(name = "bfgs_inverse_update", signature = (inverse_hessian, step, gradient_change, *, curvature_tolerance=1e-12))]
 fn py_inverse_update<'py>(
     py: Python<'py>,
@@ -270,16 +263,20 @@ fn py_inverse_update<'py>(
     Ok((matrix.into_pyarray(py), applied))
 }
 
-/// Update a native inverse BFGS matrix and explain the decision in a record.
+/// Return the BFGS inverse update of `bfgs_inverse_update` and a record that explains the decision.
 ///
-/// Inputs follow bfgs_inverse_update: a finite symmetric square inverse_hessian H, finite step s and
-/// gradient_change y of the same nonzero length, and a finite nonnegative curvature_tolerance t.
-/// include_terms=True also stores the three n-by-n terms of H + second_term - third_term when the
-/// update arithmetic ran. Return the next matrix (an unchanged copy when skipped) and a record with
-/// applied, skip_reason (None, "no-change", "curvature", or "nonfinite", checked in that order),
-/// curvature s^T y, curvature_threshold t*|s||y|, first_term, second_term, and third_term.
-/// The matrix and applied flag equal those of bfgs_inverse_update bit for bit. An absent term is
-/// None, which means unavailable, not zero. Invalid input raises ValueError before arithmetic.
+/// The inputs are those of `bfgs_inverse_update`: the inverse Hessian `H`, the step `s`, the gradient change
+/// `y`, and the curvature tolerance `t`. Returns `(matrix, record)`. The matrix and `applied` equal those of
+/// `bfgs_inverse_update`; a skipped update returns an unchanged copy. The record holds:
+///
+/// - `applied` (bool) and `skip_reason`: None, "no-change", "curvature", or "nonfinite". Checks run in this
+///   order: no change, nonfinite curvature, curvature threshold, nonfinite update arithmetic.
+/// - `curvature` (`s^T y`) and `curvature_threshold` (`t * |s| * |y|`).
+/// - `first_term`, `second_term`, and `third_term`: the n-by-n terms of `H + second_term - third_term`. They
+///   are stored only with `include_terms=True` and when the update arithmetic ran; otherwise they are None,
+///   which means unavailable, not zero.
+///
+/// Invalid input raises `ValueError` before any arithmetic.
 #[pyfunction(name = "bfgs_inverse_update_with_record", signature = (inverse_hessian, step, gradient_change, *, curvature_tolerance=1e-12, include_terms=false))]
 fn py_inverse_update_with_record<'py>(
     py: Python<'py>,
@@ -319,12 +316,11 @@ fn py_inverse_update_with_record<'py>(
 
 /// Decide whether two successive objective values differ by at most a combined tolerance.
 ///
-/// Return True when |current_value - previous_value| <= absolute_tolerance + relative_tolerance *
-/// max(|current_value|, |previous_value|). Either value NaN or infinite returns False; two zeros pass.
-/// The tolerances are finite and nonnegative, else ValueError. The default absolute_tolerance 1e-6
-/// is the native objective_tolerance of the local methods; relative_tolerance=0 keeps the plain absolute
-/// test bit for bit. The relative branch divides by max(|current_value|, |previous_value|), so it cannot
-/// overflow near the float64 limit. A small change shows stagnation, not stationarity.
+/// Return True when `|current_value - previous_value| <= absolute_tolerance + relative_tolerance *
+/// max(|current_value|, |previous_value|)`. Either value NaN or infinite returns False; two zeros pass. The
+/// tolerances are finite and nonnegative; otherwise `ValueError` is raised. The default `absolute_tolerance`
+/// is the `objective_tolerance` default of the local methods. The test does not overflow near the float64
+/// limit. A small change shows stagnation, not stationarity.
 #[pyfunction(name = "objective_change_within_tolerance", signature = (previous_value, current_value, *, absolute_tolerance=LocalOptions::default().objective_tolerance, relative_tolerance=0.0), text_signature = "(previous_value, current_value, *, absolute_tolerance=1e-06, relative_tolerance=0.0)")]
 fn py_objective_change_within_tolerance(
     #[pyo3(from_py_with = super::scalars::checked_extract)] previous_value: f64,
@@ -341,10 +337,10 @@ fn py_objective_change_within_tolerance(
     .map_err(native_error)
 }
 
-/// Apply a native Powell-damped direct BFGS Hessian update.
+/// Return `(matrix, record)`: the Powell-damped BFGS update of a Hessian (not its inverse).
 ///
-/// Return an owned finite matrix and a record with skipped,damping,curvature,model_curvature.
-/// A zero step or nonpositive model curvature skips the update. Nonfinite update arithmetic raises FloatingPointError.
+/// The record holds `skipped`, `damping`, `curvature`, and `model_curvature`. A zero step or a nonpositive
+/// model curvature skips the update. A nonfinite update raises `FloatingPointError`.
 #[pyfunction(name = "damped_bfgs_hessian_update")]
 fn py_damped_update<'py>(
     py: Python<'py>,
@@ -369,10 +365,12 @@ fn py_damped_update<'py>(
     Ok((matrix.into_pyarray(py), item))
 }
 
-/// Classify a finite step using ten float64 spacings per reference coordinate.
+/// Return `(negligible, norm, tolerance)`: whether a finite step is negligible in every coordinate.
 ///
-/// Reference is one design vector or rows of designs. Return decision,norm,and one tolerance per coordinate.
-/// Empty reference rows use the spacing at zero. A large coordinate cannot hide motion in another coordinate.
+/// A step is negligible when each of its coordinates is at most ten float64 spacings of the reference.
+/// `reference` is one design vector or rows of designs; the tolerance of a coordinate uses its largest
+/// reference magnitude. `norm` is the Euclidean norm of the step. An empty reference uses the spacing at zero.
+/// Each coordinate has its own tolerance, so a large coordinate cannot hide a motion in another one.
 #[pyfunction(name = "is_negligible_step")]
 fn py_negligible_step<'py>(
     py: Python<'py>,
@@ -395,22 +393,20 @@ fn py_negligible_step<'py>(
     Ok((negligible, norm, tolerance.into_pyarray(py)))
 }
 
-/// Return the guarded native Fletcher-Reeves coefficient from matching finite nonempty gradients.
+/// Return the Fletcher-Reeves coefficient `|current|^2 / |previous|^2` of two finite, nonempty gradients.
 ///
-/// Divide squared current-gradient norm by squared previous-gradient norm.
-/// Use scaled norms without an epsilon floor. Return zero for a nonfinite ratio.
-/// Exact line searches on a quadratic make the resulting successive directions
-/// conjugate. Other nonlinear paths do not carry that guarantee.
+/// The norms are scaled, without an epsilon floor, and a nonfinite ratio gives zero. With exact line
+/// searches on a quadratic, the directions are conjugate; on other objectives this guarantee does not hold.
 #[pyfunction(name = "fletcher_reeves_coefficient")]
 fn py_fletcher_reeves(current: RealArray1, previous: RealArray1) -> PyResult<f64> {
     gradient_methods::fletcher_reeves_coefficient(current.as_array(), previous.as_array())
         .map_err(native_error)
 }
 
-/// Read optional general stencil offsets of a numerical derivative.
+/// Read optional stencil offsets of a numerical derivative.
 ///
-/// Input: None, which keeps the nominal stencil, or a real vector. The native option validation requires
-/// distinct finite integers (at least two for a first derivative, three for a Hessian) before any callback.
+/// None keeps the nominal stencil. A real vector must hold distinct finite integers (at least two for a first
+/// derivative, three for a Hessian); the option check runs before any callback.
 pub(super) fn relative_points(value: &Bound<'_, PyAny>) -> PyResult<Option<ndarray::Array1<f64>>> {
     if value.is_none() {
         Ok(None)
@@ -419,7 +415,7 @@ pub(super) fn relative_points(value: &Bound<'_, PyAny>) -> PyResult<Option<ndarr
     }
 }
 
-/// Register complete public native bounded derivative and curvature utilities.
+/// Register the finite-difference and quasi-Newton utility bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_gradient, module)?)?;
     module.add_function(wrap_pyfunction!(py_hessian, module)?)?;

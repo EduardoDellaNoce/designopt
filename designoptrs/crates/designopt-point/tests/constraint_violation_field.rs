@@ -39,12 +39,7 @@ fn limit_source(
     NonlinearConstraints::new(callback, ConstraintTolerances::uniform(1, 0, 1e-6).unwrap()).unwrap()
 }
 
-/// SQP reports the raw excess of its witness, and `None` without a verdict.
-///
-/// Minimize `x` subject to `0.5 - x <= 0` on `[0, 2]` from `1.5`: the value equals
-/// `max(0.5 - x, 0)` of `final_constraints` and is at most the tolerance `1e-6`. A budget of zero
-/// rows gives no verdict and no value. Regression: the field is missing, measured from another
-/// observation, or reported without a verdict.
+/// SQP reports the raw excess of its witness as `constraint_violation`, and `None` without a verdict.
 #[test]
 fn constrained_result_reports_the_raw_excess_of_its_witness() {
     let bounds = PointBounds::new(array![0.0], array![2.0]).unwrap();
@@ -82,14 +77,7 @@ fn constrained_result_reports_the_raw_excess_of_its_witness() {
     assert_eq!(denied.constraint_violation, None);
 }
 
-/// Pattern search, Nelder-Mead, and feasible-start recovery report the raw excess of their
-/// retained residuals.
-///
-/// The same constraint on `[0, 2]`: the constrained pattern search and the constrained
-/// Nelder-Mead give `final_constraints.violation()`, an unconstrained Nelder-Mead gives `0.0`, and
-/// recovery from the infeasible start `0` gives the violation of its final residuals. The
-/// tolerance-adjusted pattern-search `violation` stays a separate field. Regression: a field
-/// that ignores its own residual record, or a missing zero for a run without constraints.
+/// Pattern search, Nelder-Mead, and feasible-start recovery report the raw excess of their retained residuals.
 #[test]
 fn local_results_report_the_raw_excess_of_their_residuals() {
     let box_bounds = DesignBox::new(array![0.0], array![2.0]).unwrap();
@@ -147,11 +135,6 @@ fn local_results_report_the_raw_excess_of_their_residuals() {
 }
 
 /// Population and Pareto results report the raw excess of the returned point or archive.
-///
-/// Differential evolution minimizes `x0` subject to `0.5 - x0 <= 0` on `[0, 2]`: the value is
-/// the `raw_violation` of the candidate at `point`. Pareto search minimizes `(x0, 2 - x0)` under
-/// the same constraint: the value is the largest `raw_violation` of the archive rows, recomputed
-/// from their residuals. Regression: the scalar is missing, or it reads another candidate.
 #[test]
 fn population_results_report_the_raw_excess_of_their_returned_rows() {
     let bounds = DesignBox::new(array![0.0], array![2.0]).unwrap();
@@ -213,12 +196,7 @@ fn population_results_report_the_raw_excess_of_their_returned_rows() {
     assert_eq!(pareto.constraint_violation, Some(largest));
 }
 
-/// A sweep row outside the box reports its bound excess with its infeasible verdict.
-///
-/// Direct sampling with `outside_points = Sweep` evaluates `x = 2` on `[0, 1]` without
-/// constraints: the native result and the workflow envelope give `feasible == false` and the
-/// bound excess `1.0`, as DesignOptPy does. Regression: the value reads only the residuals and
-/// reports `0.0` for a design that the verdict rejects.
+/// A sweep row outside the box reports its bound excess with its infeasible verdict, as in DesignOptPy.
 #[test]
 fn sweep_row_outside_the_box_reports_its_bound_excess() {
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
@@ -247,13 +225,7 @@ fn sweep_row_outside_the_box_reports_its_bound_excess() {
     assert_eq!(native.constraint_violation, Some(1.0));
 }
 
-/// The workflow envelope copies a native value, and its own checks measure their evidence.
-///
-/// Sampling of `x = 0.4999995` under `0.5 - x <= 0` (tolerance `1e-6`) reports the native value
-/// `5e-7` (absolute tolerance `1e-12`) with `feasible == Some(true)`. A budget of zero rows gives
-/// `None`. A custom solver that returns `x = 2.5` outside `[0, 2]` is infeasible without a query,
-/// and its value is the bound excess `0.5`, a lower bound. Regression: the envelope drops the
-/// native value, or a workflow check reports a value without its evidence.
+/// The workflow envelope copies a native violation, and its own checks report the excess of their evidence.
 #[test]
 fn solve_result_reports_the_evidence_of_its_verdict() {
     let run = |solver: SolverSelection<'_>, budget: Option<usize>| -> (SolveResult, usize) {
@@ -299,15 +271,7 @@ fn solve_result_reports_the_evidence_of_its_verdict() {
     assert_eq!(calls, 0);
 }
 
-/// The envelope copies the native value of the gradient methods and of Bayesian optimization.
-///
-/// `solve` runs steepest descent, limited-memory BFGS, and trust region with their default options,
-/// and a short Bayesian optimization (three initial designs, no iteration), on `x` subject to
-/// `0.5 - x <= 0` on `[0, 2]` from `1.0`. The default merit policy adds no constraint term, so the
-/// gradient methods end infeasible at the lower bound. Each envelope keeps the verdict of its
-/// native record, reports the `constraint_violation` of that record, and has a value exactly when
-/// it has a verdict. Regression: the envelope of a variant whose record gained the field after the
-/// envelope (the gradient variants and `PointSolver::Bayesian`) drops the native value.
+/// The workflow envelope copies the native violation of the gradient methods and of Bayesian optimization.
 #[test]
 fn gradient_and_bayesian_envelopes_copy_the_native_violation() {
     let solvers = [

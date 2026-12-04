@@ -1,31 +1,4 @@
-//! Bind native Gaussian-process Bayesian optimization with Python sampling, acquisition, and model collaborators.
-//!
-//! Behavior: `bayesian_optimization` binds a Python objective, a finite `DesignBox`, and optional Python
-//! residuals to the native solver. Python can replace the sampler, the acquisition, the acquisition
-//! optimizer, the exploration schedule, the model trainer, and the stop decision. Without them the native
-//! uniform sampler, expected improvement, the native SQP acquisition search, halving, and the native
-//! Gaussian-process fit run. Fitted native models reach Python as `BayesianSurrogate` objects with `predict`
-//! and read-only fitted hyperparameters. `fit_bayesian_model` gives Python the native built-in fit, so a
-//! Python `model_trainer` can run it with the warm start of its fit context.
-//!
-//! Theory: a Python object can outlive the call that receives it, so it cannot hold a native borrow
-//! without `unsafe` code. (1) The native solver gives a custom acquisition, and the fit context of a
-//! trainer, a shared handle (`Rc`) to a model, not a borrow. The binding gives Python the caller's own object
-//! for a model that the caller's `model_trainer` returned (a Python model or a `BayesianSurrogate`), and
-//! otherwise a `BayesianSurrogate` that shares the native model. A weak registry of the trainer models of
-//! this call finds the caller's object; it compares data addresses of live models only, so a reused address
-//! of a dropped model never matches. Without a `model_trainer`, the native solver fits every model with its
-//! built-in fit, including the warm start of `warm_start_hyperparameters`. (2) The native solver lends an
-//! acquisition problem to the acquisition optimizer only for one call. A custom acquisition optimizer is
-//! therefore a generator, the request protocol of the derivative providers: it yields design vectors and
-//! receives the negative acquisition, or yields `("constraints", design)` and receives
-//! `ConstraintResiduals`, and it returns the design or the output record. The native solver then counts
-//! every request as it counts its own.
-//!
-//! Modeled feasibility (`modeled_feasibility`) records its feasibility models in
-//! `previous_feasibility_model` as a `FeasibilityModel` object. Its `probability` method gives the
-//! probability of feasibility of design rows with the models of that iteration, so a caller can redraw
-//! the exact score that the search optimized.
+//! Gaussian-process Bayesian optimization with optional Python sampling, acquisition, and model collaborators.
 
 use super::constrained::PyConstraintResiduals;
 use super::{
@@ -57,18 +30,10 @@ fn uncertainty_kind(name: &str) -> PyResult<UncertaintyKind> {
         .ok_or_else(|| PyValueError::new_err("uncertainty_kind must be response or latent"))
 }
 
-/// Read Bayesian optimization controls, keeping the native default of each omitted key.
+/// Read the `BayesianOptions` keys of an optional dictionary; an omitted key keeps the native default.
 ///
-/// Input: None or a dictionary with the `BayesianOptions` fields (`max_iterations`, `initial_evaluations`,
-/// `trial_batch_size`, `evaluate_from_batch`, `initial_exploration`, `objective_threshold`,
-/// `constraint_tolerance`, `allow_repeated_evaluations`, `use_surrogate_constraints`, `kernel`, `basis`,
-/// `rational_quadratic_alpha`, `kernel_length_scale`, `signal_variance`, `noise`, `fit_hyperparameters`,
-/// `noise_standard_deviation_lower_bound`, `hyperparameter_max_iterations`, `acquisition_max_iterations`,
-/// `max_training_samples`, `reevaluate_final_candidate`, `retain_surrogates`, `retain_trial_points`,
-/// `history_stride`, `history_limit`, `max_evaluations`, `modeled_feasibility`, `max_model_fits`,
-/// `max_acquisition_rows`, `warm_start_hyperparameters`). The call owns the run ledger, so the record has no
-/// `evaluation_ledger`. Output: the native options. Unknown keys raise
-/// `ValueError("unknown bayesian option: <name>")`; the native solver validates the values.
+/// The dictionary has no `evaluation_ledger` key, because the call owns the run ledger. An unknown key
+/// raises `ValueError`; the native solver checks the values.
 pub(super) fn bayesian_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<BayesianOptions> {
@@ -217,13 +182,11 @@ fn prediction_to_python<'py>(
     Ok(item)
 }
 
-/// Fitted native Gaussian-process model of a Bayesian optimization run, shared with its records.
+/// Fitted Gaussian-process model of a Bayesian optimization run, shared with its records.
 ///
 /// Results, iteration records, custom acquisitions, and fit contexts hold it, and `fit_bayesian_model`
-/// returns it; it has no constructor. `predict` returns the predictive mean and standard deviation of
-/// design rows. The read-only properties `length_scale`, `signal_variance`, `noise`, and
-/// `rational_quadratic_alpha` give the fitted hyperparameters in standardized units, or None when the
-/// shared model is not a native Gaussian process. The model is not thread-safe, so it stays on the
+/// returns it; it has no constructor. The hyperparameter properties are in standardized units, and are None
+/// when the shared model is not a native Gaussian process. The model is not thread-safe, so it stays on the
 /// creating Python thread.
 #[pyclass(name = "BayesianSurrogate", unsendable, module = "designoptrs")]
 pub(super) struct PyBayesianSurrogate {
@@ -240,32 +203,24 @@ impl PyBayesianSurrogate {
 #[pymethods]
 impl PyBayesianSurrogate {
     /// Return the positive fitted length scale in standardized design units, or None.
-    ///
-    /// None means that the shared model is not a native Gaussian process.
     #[getter]
     fn length_scale(&self) -> Option<f64> {
         self.process().map(GaussianProcess::length_scale)
     }
 
     /// Return the positive fitted signal variance in standardized response units, or None.
-    ///
-    /// None means that the shared model is not a native Gaussian process.
     #[getter]
     fn signal_variance(&self) -> Option<f64> {
         self.process().map(GaussianProcess::signal_variance)
     }
 
     /// Return the nonnegative fitted noise variance in standardized response units, or None.
-    ///
-    /// None means that the shared model is not a native Gaussian process.
     #[getter]
     fn noise(&self) -> Option<f64> {
         self.process().map(GaussianProcess::noise)
     }
 
-    /// Return the positive rational-quadratic shape of the model, or None.
-    ///
-    /// None means another kernel, or a shared model that is not a native Gaussian process.
+    /// Return the positive rational-quadratic shape of the model, or None for another kernel.
     #[getter]
     fn rational_quadratic_alpha(&self) -> Option<f64> {
         self.process()
@@ -293,14 +248,12 @@ impl PyBayesianSurrogate {
     }
 }
 
-/// A caller model from `model_trainer`: any Python object with `predict(points, *, uncertainty_kind)`.
+/// A model that `model_trainer` returned: any Python object with `predict(points, *, uncertainty_kind)`.
 ///
-/// `model` is the object that the trainer returned, so the registry can give that object back to Python.
-/// For a `BayesianSurrogate`, `native` holds its native model: predictions and `gaussian_process` then come
-/// from the native model without a Python call, so they are the predictions of the native model itself.
-/// For another object, `predict` calls Python, which returns a dictionary or an object with `mean` and
-/// `standard_deviation` (one value per row). The native solver checks the alignment, finiteness, and
-/// signs. The first Python exception goes into `errors`, and the solver receives a callback failure.
+/// `model` is the returned object, so the registry can give that object back to Python. For a
+/// `BayesianSurrogate`, `native` holds its native model, and predictions need no Python call. For another
+/// object, `predict` returns a dictionary or an object with `mean` and `standard_deviation` (one value per
+/// row). The first Python exception goes into `errors`, and the solver receives a callback failure.
 struct PythonSurrogate {
     model: Py<PyAny>,
     native: Option<Rc<dyn SurrogateModel>>,
@@ -355,12 +308,12 @@ impl SurrogateModel for PythonSurrogate {
 
 /// Weak registry of the models that the `model_trainer` of one call returned.
 ///
-/// Each entry keeps the caller's Python object (a Python model or a `BayesianSurrogate`), so a shared
-/// model of the caller reaches Python as that object. A model of the built-in fit needs no entry: its
-/// shared handle becomes a new `BayesianSurrogate`. The registry holds no strong reference, so it never
-/// extends the life of a model that the solver dropped. `errors` is the exception channel of the Python
-/// models of the call; a `FeasibilityModel` keeps it to re-raise the exception of a Python model after the
-/// call.
+/// The native solver passes shared handles (`Rc`), not borrows, because a Python object can outlive the
+/// call. The registry maps a handle back to the object that the trainer returned; it compares the data
+/// addresses of live models only, so the reused address of a dropped model never matches. A model of the
+/// built-in fit has no entry and becomes a new `BayesianSurrogate`. The registry holds no strong reference.
+/// `errors` is the exception channel of the Python models of the call; a `FeasibilityModel` keeps it to
+/// raise the exception of a Python model after the call.
 #[derive(Default)]
 pub(super) struct ModelRegistry {
     python: Vec<Weak<PythonSurrogate>>,
@@ -369,18 +322,15 @@ pub(super) struct ModelRegistry {
 
 /// Probability of feasibility of one modeled-feasibility iteration: one model per inequality column.
 ///
-/// Behavior: `BayesianIteration["previous_feasibility_model"]` holds it when `retain_surrogates` is true
-/// and `modeled_feasibility` is on; it has no constructor. `probability(points)` returns the probability of
-/// feasibility (PF) of design rows `(n, d)` as `n` values in `[0, 1]`. `inequality_models` holds the
-/// models in column order (the caller's `model_trainer` objects, or `BayesianSurrogate` objects of native
-/// fits), and `tolerances` the finite nonnegative column tolerances.
+/// The iteration record holds it in `previous_feasibility_model` when `retain_surrogates` and
+/// `modeled_feasibility` are on; it has no constructor. The solver computed its search score with this
+/// record, so `probability` gives that score exactly.
 ///
-/// Theory: for column `j` with latent mean `mu_j`, latent deviation `sigma_j`, and tolerance `t_j`, the
-/// column probability is `Phi((t_j - mu_j) / sigma_j)` with the standard normal distribution function
-/// `Phi`; a zero deviation gives the indicator `mu_j <= t_j`. PF is the product over the columns, which
-/// assumes conditionally independent columns. The solver computed its search score with this record, so
-/// PF redraws that score exactly; it guides a search and never certifies feasibility. The models are
-/// shared, not copied, so the object stays on the creating Python thread.
+/// For column `j` with latent mean `mu_j`, latent deviation `sigma_j`, and tolerance `t_j`, the column
+/// probability is `Phi((t_j - mu_j) / sigma_j)`, with the standard normal distribution function `Phi`; a
+/// zero deviation gives the indicator `mu_j <= t_j`. The probability of feasibility (PF) is the product over
+/// the columns, which assumes conditionally independent columns. PF guides a search and never certifies
+/// feasibility. The models are shared, not copied, so the object stays on the creating Python thread.
 #[pyclass(name = "FeasibilityModel", unsendable, module = "designoptrs")]
 pub(super) struct PyFeasibilityModel {
     inner: FeasibilityModel,
@@ -407,12 +357,10 @@ impl PyFeasibilityModel {
 impl PyFeasibilityModel {
     /// Return the probability of feasibility of each design row, values in `[0, 1]`.
     ///
-    /// `points` holds one design per row, shape (n_points, n_variables). Each column model gives its latent
-    /// prediction. Errors: `ValueError("mean and standard_deviation must be aligned finite vectors")` for a
-    /// Python model prediction with unequal mean and deviation lengths, a NaN or infinite value, or a negative
-    /// deviation; `RuntimeError("feasibility models must predict one finite mean and one finite nonnegative
-    /// deviation per row")` for aligned vectors with another length than the number of rows of `points`; and
-    /// the original exception that the `predict` call of a Python model or the read of its reply raised.
+    /// `points` holds one design per row, shape (n_points, n_variables). Raises `ValueError` when a Python
+    /// model returns unaligned, nonfinite, or negative-deviation predictions; `RuntimeError` when the
+    /// prediction length differs from the row count of `points`; and the original exception of a Python
+    /// model.
     fn probability<'py>(
         &self,
         py: Python<'py>,
@@ -427,7 +375,9 @@ impl PyFeasibilityModel {
         }
     }
 
-    /// Return the inequality models in column order: the caller's objects or `BayesianSurrogate` objects.
+    /// Return the inequality models in column order.
+    ///
+    /// Each model is the object that `model_trainer` returned, or a `BayesianSurrogate`.
     #[getter]
     fn inequality_models(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
         self.models
@@ -444,7 +394,7 @@ impl PyFeasibilityModel {
 }
 
 impl ModelRegistry {
-    /// Return the caller's Python object of a live Python model at this data address, or None.
+    /// Return the Python object of a live trainer model at this data address, or None.
     fn python_object(&self, py: Python<'_>, address: *const ()) -> Option<Py<PyAny>> {
         self.python
             .iter()
@@ -453,7 +403,7 @@ impl ModelRegistry {
             .map(|model| model.model.clone_ref(py))
     }
 
-    /// Return the Python form of a shared model: the caller's object, or a new `BayesianSurrogate`.
+    /// Return the Python form of a shared model: the trainer's object, or a new `BayesianSurrogate`.
     fn shared(&self, py: Python<'_>, model: &Rc<dyn SurrogateModel>) -> PyResult<Py<PyAny>> {
         if let Some(object) = self.python_object(py, Rc::as_ptr(model) as *const ()) {
             return Ok(object);
@@ -491,10 +441,8 @@ fn tolerances_to_python<'py>(
 
 /// Copy the fit context of one trainer call as `{"response": {"kind", "column"}, "previous"}`.
 ///
-/// `kind` is "objective", "inequality", or "equality", and `column` the zero-based constraint column (None
-/// for the objective). `previous` is None, or the Python form of the previous model of the response: the
-/// caller's own object for a model that the trainer returned (the registry finds it), otherwise a
-/// `BayesianSurrogate` of the native model.
+/// The keys are described on `bayesian_optimization`. `previous` is the Python form of the previous model,
+/// as the registry finds it.
 fn fit_context_to_python<'py>(
     py: Python<'py>,
     context: &BayesianFitContext<'_>,
@@ -612,12 +560,12 @@ fn iteration_to_python<'py>(
     Ok(item)
 }
 
-/// Copy a Bayesian optimization result with every native field; models become Python objects.
+/// Copy a Bayesian optimization result to the `BayesianOptimizationResult` dictionary.
 ///
-/// Inputs: the native result and the registry of the call (an empty registry for a `solve` phase, whose
-/// models are all native). Output: the `BayesianOptimizationResult` dictionary, with the work counters
-/// `model_fits` and `acquisition_rows`. `objective_value`, `initial_objective_value`, `feasible`, and
-/// `constraint_violation` stay None where no observation exists.
+/// Models become Python objects through `registry`; a `solve` phase passes an empty registry, because all
+/// its models are native. The dictionary has the work counters `model_fits` and `acquisition_rows`.
+/// `objective_value`, `initial_objective_value`, `feasible`, and `constraint_violation` are None where no
+/// observation exists.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &BayesianOptimizationResult,
@@ -713,7 +661,9 @@ enum AcquisitionRequest {
     Constraints(Array1<f64>),
 }
 
-/// Read one yielded request: a design vector, or `("constraints", design)`; each design is finite with `width` entries.
+/// Read one yielded request: a design vector, or `("constraints", design)`.
+///
+/// Each design is finite with `width` entries.
 fn acquisition_request(value: &Bound<'_, PyAny>, width: usize) -> PyResult<AcquisitionRequest> {
     let checked = |design: Array1<f64>| -> PyResult<Array1<f64>> {
         if design.len() != width || design.iter().any(|entry| !entry.is_finite()) {
@@ -739,11 +689,9 @@ fn acquisition_request(value: &Bound<'_, PyAny>, width: usize) -> PyResult<Acqui
 /// Read the final value of an acquisition optimizer: a design vector or an output dictionary.
 ///
 /// A dictionary needs `design` and may hold `negative_acquisition`, `converged`, `termination`,
-/// `iterations`, and `acquisition_evaluations` (None means not reported). A value that is neither a
-/// dictionary nor a real array raises `TypeError("acquisition_optimizer must return a design vector or an
-/// AcquisitionOptimizerOutput.")`; a design that is not one finite vector of the problem width raises
-/// `ValueError("acquisition_optimizer must return one finite design vector")`. The native solver checks
-/// the evidence fields and clips the design to the box.
+/// `iterations`, and `acquisition_evaluations` (None means not reported). Another value type raises
+/// `TypeError`; a design that is not one finite vector of the problem width raises `ValueError`. The native
+/// solver checks the other fields and clips the design to the box.
 fn optimizer_output(
     value: &Bound<'_, PyAny>,
     width: usize,
@@ -862,44 +810,50 @@ fn serve_acquisition_requests<'py>(
     }
 }
 
-/// Minimize an expensive objective on a finite DesignBox with native Gaussian-process Bayesian optimization.
+/// Minimize an expensive objective on a finite DesignBox with Gaussian-process Bayesian optimization.
 ///
-/// Behavior: the solver evaluates `initial_design` (zero or more rows, at most `initial_evaluations`) plus
-/// sampled rows. Each iteration then samples `trial_batch_size` starts, minimizes the negative acquisition
-/// from each start, and evaluates the best new candidates, until `max_iterations`, the objective threshold,
-/// the budget, or the stop callback ends the run. It returns the best feasible observation, or the
-/// observation minimum when none is feasible. `options` are the `BayesianOptions` keys (no
-/// `evaluation_ledger`; `max_evaluations` caps every objective and constraint row of the run).
+/// The solver evaluates `initial_design` (zero or more rows, at most `initial_evaluations`) plus sampled
+/// rows. Each iteration fits a Gaussian process to the observations, samples `trial_batch_size` starts,
+/// minimizes the negative acquisition from each start, and evaluates the best new candidates. The run ends at
+/// `max_iterations`, the objective threshold, the budget, or the stop callback. It returns the best feasible
+/// observation, or the observation minimum when none is feasible.
 ///
-/// The objective returns one finite scalar (one value per row with `vectorized=True`). `constraints`
-/// returns `ConstraintResiduals`; the residuals must be finite, so `nonfinite_policy="reject"` raises
-/// ValueError. Collaborators, all optional:
+/// Parameters: `objective(x)` returns one finite scalar (one value per row with `vectorized=True`). `bounds`
+/// is a finite `DesignBox`. `options` holds the `BayesianOptions` keys, without `evaluation_ledger`;
+/// `max_evaluations` caps every objective and constraint row of the run. `seed` (default 0) seeds the native
+/// random stream; it does not reproduce NumPy streams. `constraints(x)` returns `ConstraintResiduals`, with
+/// optional `inequality_tolerances` and `equality_tolerances`; the tolerances without `constraints` raise
+/// `ValueError`. The residuals must be finite: `nonfinite_policy` is "error" (default), and "reject" raises
+/// `ValueError`. Collaborators, all optional:
 /// - `sampling_function(lower, upper, count, seed, phase) -> rows`: `count` finite rows inside the box;
-///   `phase` is "initial" or "trial"; `seed` is a drawn native integer.
+///   `phase` is "initial" or "trial"; `seed` is a drawn native integer. Default: uniform rows in the box.
 /// - `acquisition_function`: None or "expected_improvement" (default), "probability_of_improvement", or a
 ///   callable `(points, model, current_best, exploration) -> scores` with one finite nonnegative score per
-///   row (larger is preferred). `model` is the `model_trainer` object, or a `BayesianSurrogate` of a native fit.
-///   Without `model_trainer`, the native fit runs, also with `warm_start_hyperparameters`.
+///   row (larger is preferred). `model` is the `model_trainer` object, or a `BayesianSurrogate` of a native
+///   fit. Without `model_trainer`, the native fit runs, also with `warm_start_hyperparameters`.
 /// - `acquisition_optimizer(start, bounds, constraint_tolerances) -> design | output`: returns directly, or
 ///   is a generator that yields design vectors and receives the negative acquisition, and yields
 ///   `("constraints", design)` and receives `ConstraintResiduals`. Each direct constraint request reserves
 ///   one constraint row of the budget (none in surrogate-constraint mode). The final value is a design vector
-///   or an `AcquisitionOptimizerOutput` dictionary. Default: the native SQP search, the analog of SciPy SLSQP.
+///   or an `AcquisitionOptimizerOutput` dictionary. Default: the native SQP search, the analog of SciPy
+///   SLSQP.
 /// - `exploration_update(initial, current, iteration) -> offset`: called from iteration 2 (default: halving).
 /// - `model_trainer(points, values, options, context) -> model`: called once per model fit with the newest
 ///   `max_training_samples` rows; `options` is the effective `BayesianOptions` dictionary. `context` is
 ///   `{"response": {"kind", "column"}, "previous"}`: `kind` is "objective", "inequality", or "equality",
 ///   `column` the zero-based constraint column (None for the objective), and `previous` the object that the
 ///   trainer returned at the previous fit of the same response when `warm_start_hyperparameters` is True
-///   (None at the first fit of each response, and always None without the option). The model needs a
-///   callable `predict(points, *, uncertainty_kind)` that returns `mean` and `standard_deviation` (a
-///   dictionary or an object), or is a `BayesianSurrogate`. Default: the native Gaussian-process fit;
+///   (None at the first fit of each response, and always None without the option). The model needs a callable
+///   `predict(points, *, uncertainty_kind)` that returns `mean` and `standard_deviation` (a dictionary or an
+///   object), or is a `BayesianSurrogate`. Default: the native Gaussian-process fit;
 ///   `fit_bayesian_model(points, values, options, previous=context["previous"])` reproduces it exactly.
 /// - `stop_callback(record) -> bool`: True stops the run with status "stopped".
 ///
 /// Result: `success` needs a feasible objective-threshold stop; `useful_completion` also accepts a finite
-/// feasible incumbent at the iteration limit. Actual residuals decide feasibility; surrogate predictions
-/// never certify it. The first Python exception propagates unchanged. Native seeds do not reproduce NumPy.
+/// feasible incumbent at the iteration limit. The statuses "max_model_fits" and "max_acquisition_rows" report
+/// a surrogate work budget, independent of `max_evaluations`; neither is a success or a useful completion.
+/// Evaluated residuals decide feasibility; surrogate predictions never certify it. The first Python exception
+/// propagates unchanged.
 #[pyfunction(signature = (objective, bounds, *, initial_design=None, options=None, seed=0, vectorized=false, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, sampling_function=None, acquisition_function=None, acquisition_optimizer=None, exploration_update=None, model_trainer=None, stop_callback=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1006,8 +960,8 @@ fn bayesian_optimization<'py>(
             }
         };
     // Trainer: (points, values, options, context) -> model. The returned object is registered, so the
-    // records and the next fit context give the caller's own object back; a returned BayesianSurrogate
-    // keeps its native model for predictions.
+    // records and the next fit context give that object back; a returned BayesianSurrogate keeps its
+    // native model for predictions.
     let mut trainer = |points: ArrayView2<'_, f64>,
                        values: ArrayView1<'_, f64>,
                        run: &BayesianOptions,
@@ -1055,7 +1009,7 @@ fn bayesian_optimization<'py>(
         Ok(model as Rc<dyn SurrogateModel>)
     };
     // Custom acquisition: (points, model, current_best, exploration) -> one score per row. The solver
-    // passes a shared handle, so Python receives the caller's object or a BayesianSurrogate of the handle.
+    // passes a shared handle, so Python receives the trainer's object or a BayesianSurrogate of the handle.
     let mut scores = |points: ArrayView2<'_, f64>,
                       model: &Rc<dyn SurrogateModel>,
                       current_best: f64,
@@ -1182,31 +1136,25 @@ fn bayesian_optimization<'py>(
     result_to_python(py, &result, &registry.borrow())
 }
 
-/// Fit one native Gaussian process with the model-fit policy of `bayesian_optimization`.
+/// Fit one Gaussian process with the built-in fit of `bayesian_optimization` and return a `BayesianSurrogate`.
 ///
-/// Behavior: this is the built-in model fit of `bayesian_optimization`, for the objective and for each
-/// constraint column. `points` holds finite training designs, shape (n_samples, n_variables), one design per
-/// row. `values` holds one finite response per design and is flattened to (n_samples,). `options` is None or
-/// a `BayesianOptions` dictionary; the fit reads the start values `kernel_length_scale`, `signal_variance`,
-/// `noise`, and `rational_quadratic_alpha`, the switch `fit_hyperparameters`,
-/// `noise_standard_deviation_lower_bound`, `hyperparameter_max_iterations`, and the `kernel` and `basis`
-/// families. The caller chooses the rows; the solver passes its training window. `previous` is None or the
-/// `BayesianSurrogate` of a native Gaussian process. With `previous` (a warm start), its fitted length scale,
-/// signal variance, and noise replace the start values; when both kernels are "rational_quadratic", its
-/// fitted shape also replaces the shape start. The result is a new `BayesianSurrogate`.
+/// Parameters: `points` holds finite training designs, shape (n_samples, n_variables). `values` holds one
+/// finite response per design and is flattened to (n_samples,). `options` is None or a `BayesianOptions`
+/// dictionary; the fit reads `kernel_length_scale`, `signal_variance`, `noise`, `rational_quadratic_alpha`,
+/// `fit_hyperparameters`, `noise_standard_deviation_lower_bound`, `hyperparameter_max_iterations`, `kernel`,
+/// and `basis`. `previous` is None or the `BayesianSurrogate` of a native Gaussian process. With `previous`
+/// (a warm start), its fitted length scale, signal variance, and noise replace the start values; when both
+/// kernels are "rational_quadratic", its fitted shape also replaces the shape start. A `model_trainer` that
+/// returns `fit_bayesian_model(points, values, options, previous=context["previous"])` reproduces the
+/// built-in fit exactly.
 ///
-/// A `model_trainer` that returns `fit_bayesian_model(points, values, options, previous=context["previous"])`
-/// reproduces the built-in fit exactly, with and without `warm_start_hyperparameters`.
-///
-/// Theory: the fitted values of `previous` belong to the standardized coordinates of its own training rows,
-/// and this fit standardizes with the current rows, so the start lies near, not at, the previous optimum.
-/// The likelihood search usually needs fewer evaluations, but it can stay in the basin of the previous
+/// A warm start lies near, not at, the previous optimum, because each fit standardizes with its own training
+/// rows. The likelihood search usually needs fewer evaluations, but it can stay in the basin of the previous
 /// optimum, so the model can differ from a fit with the configured starts.
 ///
-/// Errors: `TypeError("previous must be a GaussianProcess or None.")` for a `previous` that is not the
-/// `BayesianSurrogate` of a native Gaussian process (for example a caller model); `ValueError` for an
-/// unknown option key, invalid options, or invalid training data; `RuntimeError` when the starting covariance
-/// is not positive definite.
+/// Raises `TypeError` when `previous` is not the `BayesianSurrogate` of a native Gaussian process;
+/// `ValueError` for an unknown option key, invalid options, or invalid training data; `RuntimeError` when
+/// the starting covariance is not positive definite.
 #[pyfunction(signature = (points, values, options=None, *, previous=None))]
 fn fit_bayesian_model(
     points: RealArray2,
@@ -1239,7 +1187,7 @@ fn fit_bayesian_model(
     })
 }
 
-/// Register the Bayesian workflow, the public built-in fit, and their model classes.
+/// Register the Bayesian optimization bindings and their model classes.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyBayesianSurrogate>()?;
     module.add_class::<PyFeasibilityModel>()?;

@@ -18,13 +18,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde_json::Value;
 
-/// Run one domain population method on a problem.
-///
-/// Inputs: `method` selects differential evolution (0), particle swarm (1), the genetic
-/// algorithm (2), or CMA-ES (3, started at `cma_mean`); `initial` holds optional initial rows;
-/// `population` holds the shared controls (CMA-ES reads only its iteration limit and, when
-/// `cma_size` is Some, its population size); `rng` is the caller-owned generator.
-/// Output: the domain result.
+/// Run differential evolution (0), particle swarm (1), the genetic algorithm (2), or CMA-ES (3) on a domain problem.
 #[allow(clippy::too_many_arguments)]
 fn run_method(
     method: usize,
@@ -95,10 +89,7 @@ fn selection_options(selection: ConstraintSelection) -> PopulationFeasibilityOpt
 }
 
 #[test]
-/// Without constraints, both selection modes rank by the same scalar, so every method gives the
-/// same run: point, objective, counts, iteration count, and status.
-///
-/// Regression: the mode changes a run that has no constraint.
+/// Without constraints, both selection modes give the same run for every population method.
 fn scalar_merit_and_feasible_first_agree_without_constraints() {
     let bounds = DesignBox::new(array![-2.0, -2.0], array![2.0, 2.0]).unwrap();
     for method in 0..4 {
@@ -163,12 +154,7 @@ fn selection_vector() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// Run differential evolution on the problem of the selection reference vector.
-///
-/// Inputs: the vector and the feasibility options of one case. The problem is `f(x) = x` on the
-/// vector box, with the inequality `2 - x <= 0` at the vector tolerance, the four vector rows as
-/// the initial population, and the vector iteration limit. Output: the result and the number of
-/// objective and constraint callback calls.
+/// Run differential evolution on the problem of the selection reference vector and count the callback calls.
 fn run_selection_case(
     vector: &Value,
     feasibility: &PopulationFeasibilityOptions,
@@ -214,8 +200,7 @@ fn run_selection_case(
     (result, calls.get())
 }
 
-/// Return the feasibility options of one case of the selection reference vector: its constraint
-/// selection and, when the case has one, its `inequality_merit_weight` as the merit policy.
+/// Return the constraint selection and the optional merit weight of one selection reference case.
 fn vector_case_options(case: &Value) -> PopulationFeasibilityOptions {
     let selection =
         ConstraintSelection::from_name(case["constraint_selection"].as_str().unwrap()).unwrap();
@@ -227,13 +212,7 @@ fn vector_case_options(case: &Value) -> PopulationFeasibilityOptions {
 }
 
 #[test]
-/// The initial incumbent of differential evolution follows the selection mode: feasible-first
-/// returns the best feasible design, scalar-merit the lowest merit, also when it is infeasible.
-/// The cases come from the DesignOptPy reference vector. Tolerance: the point exactly, the
-/// objective and the merit with relative tolerance `1e-15`, flags and status exactly.
-///
-/// Regression: scalar-merit still ranks feasibility first, or feasible-first returns an infeasible
-/// design while a feasible one exists.
+/// The initial incumbent of differential evolution follows the selection mode, as in the DesignOptPy reference vector.
 fn initial_selection_follows_the_mode() {
     let vector = selection_vector();
     let inputs = &vector["inputs"];
@@ -278,16 +257,11 @@ fn initial_selection_follows_the_mode() {
 }
 
 #[test]
-/// Under scalar-merit, the merit terms of `PopulationFeasibilityOptions::evaluation` select the
-/// initial incumbent: an inequality merit weight of 10 makes the feasible design at 2.5 win, and a
-/// weight of 0.5 keeps the infeasible design at 0.5, whose merit is `0.5 + 0.5 * 1.5 = 1.25`.
-/// `objective_value` stays the original objective. The cases come from the DesignOptPy reference
-/// vector. Tolerance: the point exactly, the objective and the merit with relative tolerance
-/// `1e-15`, the flag and the status exactly.
-///
-/// Regression: the merit terms do not reach the ranking, or `objective_value` reports the merit.
+/// Under scalar-merit, the merit terms of the evaluation policy select the initial incumbent, and `objective_value` stays the objective.
 fn merit_terms_select_the_initial_design() {
     let vector = selection_vector();
+    // A weight of 10 makes the feasible design at 2.5 win; a weight of 0.5 keeps the infeasible
+    // design at 0.5, whose merit is `0.5 + 0.5 * 1.5 = 1.25`.
     for name in ["scalar-merit-weight-10", "scalar-merit-weight-0.5"] {
         let options = vector_case_options(&vector["inputs"]["cases"][name]);
         let expected = &vector["expected"][name];
@@ -314,11 +288,7 @@ fn merit_terms_select_the_initial_design() {
 }
 
 #[test]
-/// Feasible-first ranking reads no merit term, so a merit term under feasible-first is an input
-/// error before any callback (reference-vector case `feasible-first-with-weight`). The message
-/// names the term and suggests scalar-merit.
-///
-/// Regression: a merit term is silently ignored.
+/// A merit term under feasible-first ranking is an input error before any callback.
 fn feasible_first_rejects_merit_terms() {
     let vector = selection_vector();
     let name = "feasible-first-with-weight";
@@ -337,12 +307,7 @@ fn feasible_first_rejects_merit_terms() {
 }
 
 #[test]
-/// A merit policy that a route cannot read is an input error before any callback. Direct
-/// sampling and Pareto search rank feasible first only, so they reject a scalarizer and a merit
-/// weight, and the message names both, the scalarizer first. Scalar-merit particle swarm rejects
-/// a scalarizer, because its domain objective is already scalar.
-///
-/// Regression: a merit policy without effect is silently accepted.
+/// A merit policy that a route cannot read is an input error before any callback.
 fn merit_policies_without_effect_are_rejected() {
     let bounds = DesignBox::new(array![0.0], array![4.0]).unwrap();
     let calls = Rc::new(Cell::new(0usize));
@@ -412,11 +377,7 @@ fn merit_policies_without_effect_are_rejected() {
 }
 
 #[test]
-/// Scalar-merit rejects an option combination that it cannot apply before any callback:
-/// the objective skip in every scalar method, and the scalar-merit mode in direct sampling and
-/// Pareto search.
-///
-/// Regression: an option combination with no effect is silently accepted.
+/// Scalar-merit rejects the objective skip and the direct-sampling and Pareto routes before any callback.
 fn scalar_merit_rejects_skip_sampling_and_pareto() {
     let bounds = DesignBox::new(array![0.0], array![4.0]).unwrap();
     let calls = Rc::new(Cell::new(0usize));
@@ -502,8 +463,7 @@ fn scalar_merit_rejects_skip_sampling_and_pareto() {
     assert_eq!(calls.get(), 0, "no callback ran before a rejection");
 }
 
-/// Run differential evolution on `f(x) = x` over `[0, 4]` with the constraint `2 - x <= 0`, four
-/// initial rows near 0.5, a population tolerance of 1.0, and three generations.
+/// Run differential evolution on an infeasible start population near 0.5 that agrees within its tolerance.
 fn infeasible_agreement_run(selection: ConstraintSelection) -> FeasiblePopulationResult {
     let bounds = DesignBox::new(array![0.0], array![4.0]).unwrap();
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
@@ -536,12 +496,7 @@ fn infeasible_agreement_run(selection: ConstraintSelection) -> FeasiblePopulatio
 }
 
 #[test]
-/// Under scalar-merit, merit agreement stops an infeasible population, and the infeasible
-/// returned point makes the public status `Infeasible` without success. Feasible-first does not
-/// stop the same population on spread.
-///
-/// Regression: the feasibility gate leaks into scalar-merit, or an infeasible convergence is
-/// reported as success.
+/// A scalar-merit spread stop at an infeasible point reports `Infeasible` without success; feasible-first does not stop.
 fn scalar_merit_spread_stop_reports_an_infeasible_point() {
     let scalar = infeasible_agreement_run(ConstraintSelection::ScalarMerit);
     assert_eq!(
@@ -567,11 +522,7 @@ fn scalar_merit_spread_stop_reports_an_infeasible_point() {
 }
 
 #[test]
-/// Under scalar-merit, a spread stop succeeds when the returned point is physically feasible,
-/// although another member is infeasible. The swarm velocity bound of 0.8 keeps the particle that
-/// starts at 3.0 above 2.2 (infeasible) and the others below 1.3.
-///
-/// Regression: scalar-merit success still requires every member to be feasible.
+/// A scalar-merit spread stop succeeds at a feasible returned point, although another member is infeasible.
 fn scalar_merit_spread_stop_succeeds_at_a_feasible_point() {
     let bounds = DesignBox::new(array![0.0], array![4.0]).unwrap();
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
@@ -593,6 +544,7 @@ fn scalar_merit_spread_stop_succeeds_at_a_feasible_point() {
     let result = run_method(
         1,
         &mut problem,
+        // The velocity bound keeps the particle from 3.0 above 2.2 (infeasible) and the others below 1.3.
         Some(&array![[0.5], [0.5], [0.5], [3.0]]),
         array![0.0].view(),
         None,
@@ -614,9 +566,7 @@ fn scalar_merit_spread_stop_succeeds_at_a_feasible_point() {
     assert!(members.iter().filter(|x| x.point[0] <= 1.3).count() == 3);
 }
 
-/// Run one domain method with a convergence callback that always returns true, on a problem whose
-/// every design violates its one inequality (residual 1.0, tolerance 0).
-/// Output: the result and the number of callback calls.
+/// Run one domain method with an always-true convergence callback on a problem where every design is infeasible.
 fn always_converged_run(
     method: usize,
     feasibility: &PopulationFeasibilityOptions,
@@ -704,13 +654,7 @@ fn always_converged_run(
 }
 
 #[test]
-/// Under feasible-first with the default `ContinueSearch`, a true custom decision does not stop a
-/// population with an infeasible member, and the callback still runs after every generation.
-/// `StopWithEvidence` and scalar-merit let the same decision stop the run, without success.
-///
-/// Regression: a custom decision stops an infeasible population under the default policy (the
-/// earlier native rule), the callback stops running in every generation, or the gate leaks into
-/// `StopWithEvidence` or scalar-merit runs.
+/// Under feasible-first with `ContinueSearch`, a true custom decision waits for a feasible population; other policies stop.
 fn custom_convergence_waits_for_a_feasible_population() {
     for method in 0..4 {
         let (result, calls) =
@@ -753,22 +697,15 @@ fn custom_convergence_waits_for_a_feasible_population() {
 }
 
 #[test]
-/// Under scalar-merit, a fixed domain whose only design has an infinite merit has no finite
-/// candidate. The bounds `[0, 0]` leave one design, with objective 1 and inequality residual 0.
-/// The design is physically feasible, but the logarithmic barrier rejects the boundary, so its
-/// merit is `+inf`. Differential evolution, particle swarm, the genetic algorithm, and CMA-ES then
-/// stop with `NoFiniteCandidate` and no success, as DesignOptPy does. With the residual -0.5 the
-/// merit `1 + ln 2` is finite, and the same runs stop with a successful `FixedDomain`.
-///
-/// Regression: the fixed-domain stop qualifies the run with the finite original objective only, so
-/// a run whose only design has an infinite merit reports `Converged` with `success == true`. CMA-ES
-/// (method 3) stopped with `FixedDomain` without the fixed-domain rule of the other methods.
+/// Under scalar-merit, a fixed domain whose only design has an infinite merit stops with `NoFiniteCandidate`.
 fn scalar_merit_fixed_domain_without_a_finite_merit_finds_no_candidate() {
     let bounds = DesignBox::new(array![0.0], array![0.0]).unwrap();
     let mut feasibility = selection_options(ConstraintSelection::ScalarMerit);
     feasibility.evaluation.penalty_constant = 1.0;
     feasibility.evaluation.inequality_barrier = Some(PenaltyFunction::new(logarithmic_barrier));
     for method in 0..4 {
+        // The logarithmic barrier gives the merit `+inf` at residual 0, as in DesignOptPy,
+        // and the finite merit `1 + ln 2` at residual -0.5.
         for residual in [0.0, -0.5] {
             let mut objective = |_x: ArrayView1<'_, f64>| -> Result<f64> { Ok(1.0) };
             let mut residuals =

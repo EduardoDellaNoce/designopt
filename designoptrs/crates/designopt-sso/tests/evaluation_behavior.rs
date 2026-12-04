@@ -539,8 +539,7 @@ fn noisy_compensation_repeats_starts_without_a_final_evaluation() {
     assert_eq!(evaluator.diagnostics().unwrap().number_of_evaluations, 2);
 }
 
-/// A point that a solver only examines cannot become the selected design.
-/// Protects against selecting an interior trial that the solver itself rejected.
+/// A trial point that a solver only examines and rejects cannot become the selected design.
 #[test]
 fn solver_trial_points_do_not_become_the_selected_design() {
     let base = |samples: ArrayView2<'_, f64>| {

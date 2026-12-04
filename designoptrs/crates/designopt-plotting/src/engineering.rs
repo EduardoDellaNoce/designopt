@@ -9,12 +9,19 @@ use ndarray::ArrayView2;
 use std::fmt::Write;
 
 /// Project population objective rows onto two distinct objective columns.
-/// Optional zero-based ranks color the points. No dominance calculation or ranking is inferred.
+///
+/// Optional zero-based `ranks` color the points; the figure computes no dominance or ranking.
 /// Rank 0 (the first front) is the darkest color and is drawn last, so it stays on top. Up to
 /// eight ranks get one marker shape each and a legend with counts. With more ranks, rank 0 keeps
 /// diamonds and a legend entry, the other ranks share circles, and a color key on the right gives
-/// the rank (stepped, one block per rank, up to 24 ranks). Without ranks, all points are blue circles.
-/// Nonfinite projected pairs are omitted and counted. Other objective columns do not affect visibility.
+/// the rank (stepped, one block per rank, up to 24 ranks). Without ranks, all points are blue
+/// circles. Nonfinite projected pairs are omitted and counted; other objective columns do not
+/// affect visibility.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, objective columns that are equal
+/// or out of range, `ranks` without one rank per row, or more rows than `options.max_points`.
 pub fn population_svg(
     objectives: ArrayView2<'_, f64>,
     x_objective: usize,
@@ -144,13 +151,19 @@ fn rank_shape(rank: usize) -> Shape {
 }
 
 /// Compare matching observed and surrogate-predicted responses, with an identity reference line.
-/// Optional standard deviations draw one-standard-deviation vertical intervals.
-/// Negative finite deviations are invalid. Nonfinite required values are omitted and counted.
-/// Automatic axes share one range and one screen scale, so the identity line runs at 45 degrees.
-/// A note gives the root-mean-square error, the mean residual (prediction minus observation,
-/// the bias), and, with deviations, the share of observations within one standard deviation of
-/// the prediction (about 68 % for a calibrated Gaussian prediction).
-/// Deviations describe model output; this plot does not assert calibrated prediction probabilities.
+///
+/// Optional standard deviations draw one-standard-deviation vertical intervals. Nonfinite
+/// required values are omitted and counted. Automatic axes share one range and one screen scale,
+/// so the identity line runs at 45 degrees. A note gives the root-mean-square error, the mean
+/// residual (prediction minus observation, the bias), and, with deviations, the share of
+/// observations within one standard deviation of the prediction (about 68 % for a calibrated
+/// Gaussian prediction). Deviations describe model output; this plot does not assert calibrated
+/// prediction probabilities ([`surrogate_calibration_svg`] checks all interval widths).
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, arrays of different lengths or
+/// longer than `options.max_points`, or a negative finite standard deviation.
 pub fn surrogate_svg(
     observed: &[f64],
     predicted: &[f64],
@@ -346,13 +359,15 @@ fn surrogate_note(points: &[(f64, f64, f64)], deviations: bool, unit: Option<Str
 
 /// Draw the residual (prediction minus observation) of a surrogate against the observed response.
 ///
-/// Inputs: matching `observed` and `predicted` responses and optional nonnegative standard
-/// deviations, as in [`surrogate_svg`]. Output: one marker per finite sample at (observation,
-/// residual), with ±1 standard deviation bars, and a dotted zero line. A note gives the
-/// root-mean-square error, the mean residual, and, with deviations, the share of observations
-/// within one standard deviation. Bias shows as residuals away from zero; a trend shows as a slope; growing scatter
-/// shows heteroscedasticity. Nonfinite samples are omitted and counted.
-/// The vertical axis is symmetric about zero, so the signs compare at one scale.
+/// The inputs and the note are those of [`surrogate_svg`]. The figure draws one marker per finite
+/// sample at (observation, residual), with ±1 standard deviation bars, and a dotted zero line.
+/// Bias shows as residuals away from zero, a trend as a slope, and growing scatter as
+/// heteroscedasticity. Nonfinite samples are omitted and counted. The vertical axis is symmetric
+/// about zero, so the signs compare at one scale.
+///
+/// # Errors
+///
+/// The errors of [`surrogate_svg`].
 pub fn surrogate_residual_svg(
     observed: &[f64],
     predicted: &[f64],
@@ -482,16 +497,24 @@ pub fn surrogate_residual_svg(
 }
 
 /// Project a truss onto two coordinate columns and draw indexed members.
-/// Nodes must be finite. Each member contains two valid zero-based node indices.
-/// Optional member scalars control color; nonfinite scalars omit their members and increase `skipped`.
-/// Scalars with both signs use a diverging map centered at zero (blue negative, ochre positive);
-/// one-signed scalars use a light-to-dark blue ramp. A color key "member value" gives the scale.
-/// Optional displacement rows match the nodes. A finite scale multiplies displacement before projection.
-/// With a displacement, the undeformed members stay visible as dashed grey lines. Up to 40 nodes
-/// get node markers; denser trusses show members only.
-/// Both screen axes use one scale, so the drawn geometry keeps its shape; the figure keeps its
-/// requested size, and a wide structure gets a lower data area centered in the figure.
-/// This display uses supplied geometry. It does not perform structural analysis.
+///
+/// Each member holds two distinct zero-based node indices. Optional `member_values` color the
+/// members; a nonfinite value omits its member and counts in `skipped`. Values with both signs
+/// use a diverging map centered at zero (blue negative, ochre positive); one-signed values use a
+/// light-to-dark blue ramp. A color key named by `options.color_label` gives the scale. Optional
+/// `displacement` rows match the nodes; `deformation_scale` multiplies them before projection,
+/// and the undeformed members stay visible as dashed grey lines. Up to 40 nodes get node markers;
+/// denser trusses show members only. Both screen axes use one scale, so the drawn geometry keeps
+/// its shape; the figure keeps its requested size, and a wide structure gets a lower data area
+/// centered in the figure. The figure draws supplied geometry; it does no structural analysis.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, more nodes or members than
+/// `options.max_points`, projection axes that are equal or out of range, a nonfinite node or
+/// displacement, a nonfinite `deformation_scale`, `member_values` without one value per member,
+/// `displacement` of another shape than `nodes`, a member index that is out of range or repeats
+/// its node, or deformed coordinates that overflow.
 pub fn truss_svg(
     nodes: ArrayView2<'_, f64>,
     members: &[[usize; 2]],
@@ -707,28 +730,34 @@ fn standard_normal_quantile(p: f64) -> f64 {
 
 /// Draw the coverage calibration curve of a surrogate with Gaussian predictive uncertainty.
 ///
-/// Inputs: matching `observed` responses, `predicted` means, and nonnegative
-/// `standard_deviation` values, with at most `options.max_points` samples. Nonfinite samples are
-/// omitted and counted. `options.title` names the figure; the axis labels are fixed.
-///
-/// Output: for a nominal coverage `p`, the central interval of a Gaussian prediction is the mean
-/// ± z·σ, with z the standard normal quantile of (1 + p)/2. The blue step curve shows, for every
-/// `p` from 0 % to 100 %, the share of observations inside their own interval. It is exact: an
-/// observation with standardized residual s = |observed − predicted|/σ enters every interval
-/// from p = erf(s/√2) on, so the curve rises by 1/n at each of these values. Circles mark the
+/// Nonfinite samples are omitted and counted. `options.title` names the figure; the axis labels
+/// are fixed. For a nominal coverage `p`, the central interval of a Gaussian prediction is the
+/// mean ± z·σ, with z the standard normal quantile of (1 + p)/2. The blue step curve shows, for
+/// every `p` from 0 % to 100 %, the share of observations inside their own interval. It is exact:
+/// an observation with standardized residual s = |observed − predicted|/σ enters every interval
+/// from p = erf(s/√2) on, so the curve rises by 1/n at each of these values. Diamonds mark the
 /// curve at 50 %, 68.3 % (±1 standard deviation, the share that [`surrogate_svg`] states), and
-/// 95 %; the legend entry of the diamonds states their observed shares. The dashed grey identity line is a calibrated model; the grey band around it is the
-/// approximate pointwise sampling band of a calibrated model with this many observations (±2
-/// binomial standard errors, √(p(1 − p)/n), at each level separately). A curve below the band
-/// shows undercoverage, above it overcoverage. The curve does not name the cause: intervals that
-/// are too narrow or too wide, a bias of the mean, and non-Gaussian errors all move it; the
-/// mean residual in the note of [`surrogate_residual_svg`] separates out the bias. Both axes span 0 % to
-/// 100 % at one screen scale, so the identity line runs at 45 degrees.
+/// 95 %; the legend entry of the diamonds states their observed shares. The dashed grey identity
+/// line is a calibrated model; the grey band around it is the approximate pointwise sampling band
+/// of a calibrated model with this many independent observations (±2 binomial standard errors,
+/// √(p(1 − p)/n), at each level separately). Both axes span 0 % to 100 % at one screen scale, so
+/// the identity line runs at 45 degrees.
 ///
-/// Theory: if each observation is drawn from its Gaussian prediction, the event "inside the
-/// central p interval" has probability p for every sample, so the observed share is a binomial
-/// proportion with mean p. The curve generalizes the single "within ±1 standard deviation" share
-/// of [`surrogate_svg`] (the point p = 68.3 %) to all interval widths. The view assumes Gaussian
+/// A curve below the band shows undercoverage, above it overcoverage. The curve does not name the
+/// cause: intervals that are too narrow or too wide, a bias of the mean, and non-Gaussian errors
+/// all move it; the mean residual of [`surrogate_residual_svg`] separates out the bias.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, arrays of different lengths or
+/// longer than `options.max_points`, or a negative finite standard deviation.
+///
+/// # Notes
+///
+/// For independent observations drawn from Gaussian predictions with positive standard deviations,
+/// the event "inside the central p interval" has probability p for every sample, so the observed
+/// share is a binomial proportion with mean p. The curve generalizes the single "within ±1 standard deviation" share of
+/// [`surrogate_svg`] (the point p = 68.3 %) to all interval widths. The view assumes Gaussian
 /// predictions; a non-Gaussian predictive distribution needs its own quantiles.
 pub fn surrogate_calibration_svg(
     observed: &[f64],

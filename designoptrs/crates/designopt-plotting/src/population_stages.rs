@@ -3,32 +3,6 @@
 
 //! Stage views of population optimizers: differential evolution, genetic algorithm, and
 //! particle swarm.
-//!
-//! Behavior: a stage view replays one retained generation of a population optimizer. Differential
-//! evolution and the genetic algorithm get four panels per pair of design variables, one for each
-//! stage of a generation (donor selection, donor vectors, recombination, and survivor selection;
-//! or parent selection, crossover, mutation, and survivor selection). Particle swarm gets one
-//! panel per pair with the current and next swarm, the personal and global best positions, and
-//! the velocity arrows. One decision is traced through every panel by dark rings and links: the
-//! first target whose trial was accepted, the first couple that crossed over, or the particle with
-//! the largest velocity. [`population_stage_data`] returns the geometry of a view, and
-//! [`population_stage_svg`] draws it. `frame: None` gives the static view of the last record;
-//! `frame: Some(k)` gives frame `k` of an animation, one frame per retained record.
-//!
-//! Theory: each panel is a projection onto two design coordinates, so it hides the other
-//! coordinates. Two designs that coincide in a panel can differ elsewhere, and a binomial trial
-//! lies at its target, at its donor, or at a corner of the box they span, depending on which of
-//! the two shown coordinates came from the donor. The views draw the saved decisions of the run;
-//! they never rerun an operator, so the random draws of the run are shown as they happened.
-//! Hundreds of crossing connector lines would hide the markers, so a panel joins the designs of at
-//! most [`MAX_CONNECTED_GROUPS`] decisions, evenly spaced by index; the markers still show every
-//! design, and the title says how many decisions are joined. A converged population sits on one
-//! point and draws as one dot; a stack note counts the designs within [`STACK_TOLERANCE`] of the
-//! bound range of the most crowded point instead. The static view also zooms each variable whose
-//! designs fill at most 15 % of its axis range, so a converged population stays readable. The
-//! frames of an animation keep the bounds as limits instead, so frames stay comparable and every
-//! frame has the same size. This is the port of the stage figures of DesignOptPy
-//! (`plot_population_progress` with `stage`), with the same names, rules, and texts.
 
 mod render;
 
@@ -39,27 +13,26 @@ use crate::{Result, invalid, invalid_xml_character};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
 
 /// Largest number of coordinate pairs, one row of four panels each, that a differential-evolution
-/// or genetic-algorithm view shows without `selected_pairs` (DesignOptPy `MAX_STAGE_PAIR_ROWS`).
+/// or genetic-algorithm view shows without `selected_pairs`.
 pub const MAX_STAGE_PAIR_ROWS: usize = 3;
 
 /// Largest number of coordinate-pair panels that a particle-swarm view shows without
-/// `selected_pairs` (DesignOptPy `MAX_SWARM_PANELS`).
+/// `selected_pairs`.
 pub const MAX_SWARM_PANELS: usize = 9;
 
 /// Largest number of targets, couples, or particles whose connector lines or velocity arrows a
-/// panel draws (DesignOptPy `MAX_CONNECTED_GROUPS`). Larger counts draw an evenly spaced sample.
+/// panel draws. Larger counts draw an evenly spaced sample.
 pub const MAX_CONNECTED_GROUPS: usize = 12;
 
 /// Distance within which designs count as one stack, as a fraction of the bound range of each
-/// plotted coordinate (DesignOptPy `STACK_TOLERANCE`).
+/// plotted coordinate.
 pub const STACK_TOLERANCE: f64 = 0.005;
 
 /// Largest number of named ring groups of the highlighted decision in one panel.
 const HIGHLIGHT_NAMES: usize = 4;
 /// Display margin around the design bounds, as a fraction of each span.
 const DESIGN_MARGIN: f64 = 0.03;
-/// Display margin around observed populations, as a fraction of each span (the default axis
-/// margin of the DesignOptPy figures).
+/// Display margin around observed populations, as a fraction of each span.
 const OBSERVED_MARGIN: f64 = 0.05;
 /// Largest ratio of two design spans that still gets one screen scale in a panel.
 const EQUAL_SCALE_SPAN_RATIO: f64 = 4.0;
@@ -80,8 +53,8 @@ pub enum PopulationStage {
 }
 
 impl PopulationStage {
-    /// Return the stage name shared with DesignOptPy: `differential_evolution`,
-    /// `genetic_algorithm`, or `particle_swarm`.
+    /// Return the canonical stage name: `differential_evolution`, `genetic_algorithm`, or
+    /// `particle_swarm`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::DifferentialEvolution => "differential_evolution",
@@ -90,8 +63,9 @@ impl PopulationStage {
         }
     }
 
-    /// Return the stage that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
-    /// DesignOptPy's `auto` and `none` have no Rust stage.
+    /// Return the stage that a name selects, or `None`.
+    ///
+    /// The name matches under the choice-name rule of [`designopt_core::choice_names`].
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(
             name,
@@ -150,8 +124,7 @@ impl PopulationStage {
 /// Saved evidence of one completed generation, borrowed from the result of a run.
 ///
 /// Every array has one design per row and one column per design variable. Indices are zero-based
-/// rows of `starting_population`. The variant gives the stage of the view. The field names are
-/// those of the DesignOptPy records.
+/// rows of `starting_population`. The variant gives the stage of the view.
 #[derive(Debug, Clone)]
 pub enum PopulationStageRecord<'a> {
     /// One differential-evolution generation.
@@ -285,31 +258,35 @@ pub struct ObjectiveGrid {
 #[derive(Debug, Clone)]
 pub struct PopulationStageOptions {
     /// One axis name per design variable; empty uses `x1`, `x2`, ... (one-based, plain text).
+    /// Default: empty.
     pub variable_names: Vec<String>,
     /// True draws the bounds, widened by 3 % of each span, as axis limits, with a thin outline at
-    /// the bounds; false uses the observed populations, widened by 5 % of each span.
+    /// the bounds; false uses the observed populations, widened by 5 % of each span. Animation
+    /// frames use these limits; the static view can zoom (see [`population_stage_data`]).
+    /// Default: `true`.
     pub use_design_space_as_axis_limits: bool,
-    /// True draws grid lines at the ticks.
+    /// True draws grid lines at the ticks. Default: `true`.
     pub show_grid: bool,
     /// True draws the legends: one above each stage panel of the first pair (differential
     /// evolution, genetic algorithm) or one above the whole figure (particle swarm).
+    /// Default: `true`.
     pub include_legend: bool,
     /// Rows of the particle-swarm panel grid, positive, or `None` to derive them. Other stages
-    /// reject it.
+    /// reject `Some`. Default: `None`.
     pub number_of_rows: Option<usize>,
     /// Columns of the particle-swarm panel grid, positive, or `None` to derive them. Other stages
-    /// reject it.
+    /// reject `Some`. Default: `None`.
     pub number_of_columns: Option<usize>,
     /// Zero-based coordinate pairs `[across, up]` to show, in this order (repeats allowed), or
     /// `None` for the first pairs up to [`MAX_STAGE_PAIR_ROWS`] or [`MAX_SWARM_PANELS`]. One
     /// selected pair gives the four stages of differential evolution or the genetic algorithm a
-    /// two-by-two grid.
+    /// two-by-two grid. Default: `None`.
     pub selected_pairs: Option<Vec<[usize; 2]>>,
 }
 
 impl Default for PopulationStageOptions {
-    /// Return the DesignOptPy defaults: generated names, bound limits, grid, legends, derived
-    /// grid, and the first pairs.
+    /// Return generated names, bound limits, grid lines, legends, a derived panel grid, and the
+    /// first pairs.
     fn default() -> Self {
         Self {
             variable_names: Vec::new(),
@@ -327,8 +304,12 @@ impl PopulationStageOptions {
     /// Check the options that need no history: positive grid sizes, a nonempty `selected_pairs`
     /// with two distinct entries in each pair, and names of at most 4096 bytes of valid XML text.
     ///
-    /// Errors: `InvalidInput` that names the option. The record count, the variable count, and
-    /// the stage are checked with the history by [`population_stage_data`].
+    /// The record count, the variable count, and the stage are checked with the history by
+    /// [`population_stage_data`].
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` that names the option.
     pub fn validate(&self) -> Result<()> {
         if self.number_of_rows == Some(0) {
             return Err(invalid("number_of_rows must be positive"));
@@ -352,16 +333,15 @@ impl PopulationStageOptions {
     }
 }
 
-/// Message of an invalid pair selection, shared with DesignOptPy (without the period).
+/// Message of an invalid pair selection.
 const PAIR_MESSAGE: &str = "selected_pairs must contain distinct valid zero-based coordinate pairs";
 
 /// Check a selection of zero-based coordinate pairs, the one pair check of the crate.
 ///
 /// Inputs: the pairs and, when known, the number of design variables. Output: `Ok` when the
 /// selection is not empty and each pair holds two distinct indices below `dimension` (no range
-/// check for `None`). Otherwise the input error [`PAIR_MESSAGE`], the DesignOptPy message. An empty
-/// selection is an error, because a selection asks for at least one panel. The population stage
-/// views and the point-result dashboard call it.
+/// check for `None`). Otherwise the input error [`PAIR_MESSAGE`]. An empty selection is an error,
+/// because a selection asks for at least one panel.
 pub(crate) fn check_selected_pairs(pairs: &[[usize; 2]], dimension: Option<usize>) -> Result<()> {
     let below = |index: usize| dimension.is_none_or(|d| index < d);
     if pairs.is_empty() || pairs.iter().any(|&[a, b]| a == b || !below(a) || !below(b)) {
@@ -392,8 +372,8 @@ pub enum RingRole {
 }
 
 impl RingRole {
-    /// Return the lowercase role name of DesignOptPy: `target`, `member`, `donor`, `trial`,
-    /// `child`, `candidate`, `now`, or `next`.
+    /// Return the lowercase role name: `target`, `member`, `donor`, `trial`, `child`, `candidate`,
+    /// `now`, or `next`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Target => "target",
@@ -569,17 +549,39 @@ pub struct PopulationStageData {
     pub outside_markers: usize,
 }
 
-/// Return the geometry of one population stage view.
+/// Return the geometry of one population stage view: the numbers that [`population_stage_svg`]
+/// draws.
+///
+/// A stage view replays one retained generation of a population optimizer. Differential
+/// evolution and the genetic algorithm get four panels per pair of design variables, one per stage
+/// of a generation: donor selection, donor vectors, recombination, and survivor selection; or
+/// parent selection, crossover, mutation, and survivor selection. Particle swarm gets one panel
+/// per pair with the current and next swarm, the personal and global best positions, and the
+/// velocity arrows. Dark rings and links trace one decision through every panel: the first target
+/// whose trial was accepted, the first couple that crossed over, or the particle with the largest
+/// velocity.
+///
+/// Each panel is a projection onto two design coordinates, so it hides the other coordinates. Two
+/// designs that coincide in a panel can differ elsewhere. A binomial trial lies at its target, at
+/// its donor, or at a corner of the box they span, depending on which of the two shown
+/// coordinates came from the donor. The views draw the saved decisions of the run and never rerun
+/// an operator, so the random draws of the run are shown as they happened. Hundreds of crossing
+/// connector lines would hide the markers, so a panel joins the designs of at most
+/// [`MAX_CONNECTED_GROUPS`] decisions, evenly spaced by index; the markers still show every
+/// design, and the title says how many decisions are joined. A converged population sits on one
+/// point and draws as one dot, so a stack note counts the designs within [`STACK_TOLERANCE`] of
+/// the bound range of the most crowded point.
 ///
 /// Inputs:
 /// - `history`: bounds (at least two variables, finite, `lower <= upper`), the retained
 ///   populations, and at least one record, all of one stage. Each record has one row per member
 ///   in every array, one column per design variable, and indices below the member count.
 /// - `frame`: `Some(k)` gives frame `k` (zero-based index into `history.records`) of an
-///   animation: bound limits (or observed limits), no zoom, every legend entry in its slot
-///   (survivor counts included, absent entries with `present: false`), and the footnote.
-///   `None` gives the static view of the last record: absent marker-layer entries removed, the
-///   footnote only with a stack note, and the zoom to the designs.
+///   animation: the limits of `options`, no zoom, every legend entry in its slot (survivor counts
+///   included, absent entries with `present: false`), and the footnote. Frames keep fixed limits,
+///   so they stay comparable and have one size. `None` gives the static view of the last record:
+///   absent marker-layer entries removed, the footnote only with a stack note, and the zoom to the
+///   designs.
 /// - `contour`: objective grid of a two-variable problem, or `None`. It does not change the
 ///   geometry; the drawing uses it as background.
 /// - `options`: names, limits, grid, legends, panel grid, and pair selection.
@@ -596,20 +598,24 @@ pub struct PopulationStageData {
 /// particle swarm takes `columns = ceil(sqrt(k))` and `rows = ceil(k / columns)`, or derives the
 /// missing size from a given one.
 ///
-/// Static zoom: per variable, the 1 % to 99 % quantiles (linear interpolation) of the marker and
-/// ring positions of every panel that shows it, widened to every ring, give a central span. The
-/// variable qualifies when that span is at most 15 % of its axis range and at least `1e-5` of
-/// it; its window is the span center plus or minus 0.6 times the span. When a panel has one
-/// screen scale, the view zooms only if every shown variable qualifies, and then every window
-/// takes the largest half-width. The title gets the line `axes zoomed to the designs in <names>
-/// (not the bounds)`, with the count of markers outside the windows when there are any.
+/// Static zoom: a converged population fills a tiny part of the design space, so the static view
+/// zooms each variable whose designs fill at most 15 % of its axis range. Per variable, the 1 %
+/// to 99 % quantiles (linear interpolation) of the marker and ring positions of every panel that
+/// shows it, widened to every ring, give a central span. The quantiles keep a few far outliers
+/// from blocking the zoom. The variable qualifies when that span is at most 15 % of its axis range
+/// and at least `1e-5` of it; its window is the span center plus or minus 0.6 times the span. The
+/// zoom works per variable, not per panel, so panels that share a variable stay comparable. When a
+/// panel has one screen scale, the view zooms only if every shown variable qualifies, and then
+/// every window takes the largest half-width. The title gets the line `axes zoomed to the designs
+/// in <names> (not the bounds)`, with the count of markers outside the windows when there are any.
 ///
-/// Errors: `InvalidInput` (lowercase, before any drawing) for the options, the bounds, an empty
-/// or mixed history, misaligned arrays or masks, out-of-range indices, an invalid pair selection,
-/// grid sizes for a stage other than particle swarm, a grid that cannot hold the pairs, more than
-/// 64 panels, names of the wrong count, a contour grid of another problem dimension or with a
-/// shape that does not match its nodes, and a frame index outside the records ("frame {k} is
-/// outside the {n} frames of this view").
+/// # Errors
+///
+/// `InvalidInput`, before any drawing, for the options, the bounds, an empty or mixed history,
+/// misaligned arrays or masks, out-of-range indices, an invalid pair selection, grid sizes for a
+/// stage other than particle swarm, a grid that cannot hold the pairs, more than 64 panels, names
+/// of the wrong count, a contour grid of another problem dimension or with a shape that does not
+/// match its nodes, and a frame index outside the records.
 pub fn population_stage_data(
     history: &PopulationStageHistory<'_>,
     frame: Option<usize>,
@@ -782,8 +788,8 @@ fn all_rows(matrix: ArrayView2<'_, f64>) -> Vec<ArrayView1<'_, f64>> {
 /// over `0..count` (first and last included), in order and without repeats.
 ///
 /// Input: a count of decisions. Output: ascending indices below `count`. The positions
-/// `k (count - 1) / 11` are never exactly half-integers, so rounding to the nearest integer gives
-/// the DesignOptPy sample of `numpy.linspace` and `round`.
+/// `k (count - 1) / 11` are never exactly half-integers, so rounding to the nearest integer is
+/// unambiguous.
 fn connector_sample(count: usize) -> Vec<usize> {
     if count <= MAX_CONNECTED_GROUPS {
         return (0..count).collect();
@@ -971,7 +977,7 @@ pub(crate) fn record_title(record: &PopulationStageRecord<'_>, pair_note: &str) 
     lines
 }
 
-/// Return the marker styles of the views: base shapes and colors of the DesignOptPy roles.
+/// Return the marker styles of the views: base shapes and colors of the roles.
 mod styles {
     use super::{Fill, LayerStyle};
     use crate::frame::Shape;
@@ -1033,9 +1039,8 @@ mod styles {
         )
     }
 
-    /// Blue filled triangle of a trial vector or mutated candidate, with a white edge. The
-    /// crate's downward triangle stands for the upward triangle of DesignOptPy, because the
-    /// crate reserves the open upward triangle for missing values.
+    /// Blue filled downward triangle of a trial vector or mutated candidate, with a white edge.
+    /// The crate reserves the open upward triangle for missing values.
     pub(super) fn candidate() -> LayerStyle {
         style(
             Shape::Triangle,
@@ -1593,7 +1598,7 @@ fn record_panels<'a>(record: &PopulationStageRecord<'a>) -> Vec<PanelContent<'a>
     }
 }
 
-/// Legend of the whole particle-swarm figure: text and symbol, in DesignOptPy order.
+/// Legend of the whole particle-swarm figure: text and symbol, in legend order.
 const SWARM_LEGEND: [(&str, LegendSymbol); 9] = [
     ("current swarm", LegendSymbol::Layer(2)),
     ("next swarm", LegendSymbol::Layer(3)),
@@ -2085,9 +2090,9 @@ pub(crate) struct ZoomPanel {
 
 /// Return the marker area, in square points, of a population view with `rows` members in the
 /// initial population: 30 for up to 40 members, else `max(8, 30 sqrt(40 / rows))`, so dense
-/// populations stay readable (DesignOptPy `_marker_area`). The stage views and the generic
-/// population view share this rule; a circle of area `a` has the radius `0.5 sqrt(a)` points, or
-/// `2/3 sqrt(a)` pixels at 4/3 pixels per point.
+/// populations stay readable. The stage views and the generic population view share this rule; a
+/// circle of area `a` has the radius `0.5 sqrt(a)` points, or `2/3 sqrt(a)` pixels at 4/3 pixels
+/// per point.
 pub(crate) fn marker_area(rows: usize) -> f64 {
     if rows <= 40 {
         30.0
@@ -2096,7 +2101,7 @@ pub(crate) fn marker_area(rows: usize) -> f64 {
     }
 }
 
-/// Zoom the axes of a static population view to its designs (DesignOptPy `_zoom_to_designs`).
+/// Zoom the axes of a static population view to its designs.
 ///
 /// Inputs: the panels, the display limits of every design variable (`limits[v]`, the same in every
 /// panel that shows `v`), and the variable names. Behavior: a variable whose central designs (the
@@ -2104,14 +2109,13 @@ pub(crate) fn marker_area(rows: usize) -> f64 {
 /// NumPy linear rule, widened to keep every highlighted design) span at most 15 % of its display
 /// range and at least `1e-5` of it gets the window `center ± 0.6 ×` that span in every panel. When
 /// some panel has one screen scale, the zoom applies only when every shown variable zooms, with one
-/// common half-width (the largest); a panel with one zoomed and one full variable loses equal
-/// scaling. Markers outside a window are recorded in `outside`.
+/// common half-width (the largest), so every panel with one screen scale keeps it. Markers outside
+/// a window are recorded in `outside`.
 ///
 /// Output: the zoomed variables (ascending), the count of markers outside the windows, and the
 /// title line "axes zoomed to the designs in {sorted names} (not the bounds)", followed by ", {m}
-/// markers outside the views in total (grey triangles at the edges)" for `m > 0` and ", some
-/// panels not to scale" when a panel lost equal scaling; `None` when no variable zooms (the
-/// panels are then unchanged).
+/// markers outside the views in total (grey triangles at the edges)" for `m > 0`; `None` when no
+/// variable zooms (the panels are then unchanged).
 ///
 /// Theory: a converged population fills a tiny part of the design space, so on the full bounds
 /// every panel shows one dot. Zooming each variable, not each panel, keeps one scale per variable,

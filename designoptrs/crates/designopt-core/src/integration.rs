@@ -1,4 +1,4 @@
-//! Fixed-grid explicit Runge-Kutta integration for coupled ordinary differential equations.
+//! Fixed-grid explicit Runge-Kutta integration of ordinary differential equations.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,8 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DesignOptError, Result};
 
-/// A coefficient table for an explicit Runge-Kutta method.
-/// Stages use only earlier stage derivatives. This removes the need for an implicit equation solver.
+/// The coefficient table (Butcher tableau) of an explicit Runge-Kutta method.
+///
+/// Stage `i` evaluates the derivative at time `t + nodes[i] * h` and state
+/// `y + h * sum_j coefficients[i, j] * k_j`; the step adds `h * sum_i weights[i] * k_i`. In an explicit method,
+/// each stage uses only earlier stage derivatives, so no implicit equation must be solved.
 #[derive(Debug, Clone, Serialize)]
 pub struct RungeKuttaTableau {
     coefficients: Array2<f64>,
@@ -20,10 +23,15 @@ pub struct RungeKuttaTableau {
 }
 
 impl RungeKuttaTableau {
-    /// Construct a finite, nonempty explicit tableau from stage coefficients, final weights, and time nodes.
-    /// The square coefficient matrix must be strictly lower triangular.
-    /// Require each row sum to equal its time node and final weights to sum to one, within `1e-12`.
-    /// These checks establish consistency and explicitness. They do not establish a higher convergence order.
+    /// Check and store a tableau of `s` stages: an `s` by `s` coefficient matrix, `s` weights, and `s` nodes.
+    ///
+    /// The checks establish explicitness and consistency (first order). They do not establish a higher order.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for no stage, mismatched sizes, a nonfinite entry, a coefficient on or
+    /// above the diagonal, a row sum that differs from its node by more than `1e-12 * max(|node|, 1)`, or weights
+    /// whose sum differs from one by more than `1e-12`.
     pub fn new(
         coefficients: Array2<f64>,
         weights: Array1<f64>,
@@ -69,7 +77,7 @@ impl RungeKuttaTableau {
         })
     }
 
-    /// Return the positive number of derivative stages used in each time interval.
+    /// Return the number of stages: derivative calls per time interval.
     pub fn stages(&self) -> usize {
         self.weights.len()
     }
@@ -90,10 +98,12 @@ impl RungeKuttaTableau {
     }
 }
 
-/// Built-in explicit integration methods. Orders apply to sufficiently smooth, resolved differential equations.
+/// Built-in explicit Runge-Kutta methods. The stated orders hold for smooth equations on a fine enough grid.
+///
+/// Default: [`ForwardEuler`](Self::ForwardEuler).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RungeKuttaMethod {
-    /// First-order forward Euler. This matches the original integration default.
+    /// First-order forward Euler.
     #[default]
     #[serde(rename = "ForwardEuler")]
     ForwardEuler,
@@ -211,64 +221,70 @@ impl RungeKuttaMethod {
     }
 }
 
-/// Integration settings retain the supplied time grid without adaptive refinement.
+/// Options of [`integrate_ode_runge_kutta`]. The time grid is the caller's; no option refines it.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct IntegrationOptions {
-    /// Built-in method. Defaults to forward Euler.
+    /// Built-in method. Default: [`RungeKuttaMethod::ForwardEuler`].
     pub method: RungeKuttaMethod,
-    /// Optional custom explicit tableau. This overrides `method`.
+    /// Custom tableau, which replaces `method`. Default: `None`.
     pub tableau: Option<RungeKuttaTableau>,
-    /// Retain every evaluated stage state and derivative.
+    /// Keep every stage state and derivative in [`IntegrationResult::history`]. Default: `false`.
     pub retain_stage_history: bool,
 }
 
-/// Optional derivative-stage evidence.
+/// One evaluated stage of the integration.
 #[derive(Debug, Clone, Serialize)]
 pub struct IntegrationStage {
     /// Zero-based interval index in the supplied time grid.
     pub interval: usize,
-    /// Zero-based stage index in the selected tableau.
+    /// Zero-based stage index in the tableau.
     pub stage: usize,
     /// Physical time at the stage.
     pub time: f64,
     /// Full coupled state at the stage.
     pub state: Array1<f64>,
-    /// Validated state derivative returned by the callback.
+    /// Derivative that the callback returned.
     pub derivative: Array1<f64>,
 }
 
-/// Time rows and states of the whole requested grid, with numerical-work evidence.
+/// Result of the integration: the state at every requested time, with work counts.
 #[derive(Debug, Clone, Serialize)]
 pub struct IntegrationResult {
     /// The requested time points, including the initial time.
     pub times: Array1<f64>,
     /// State rows corresponding to `times`, with one state coordinate per column.
     pub states: Array2<f64>,
-    /// Number of derivative callback evaluations.
+    /// Number of derivative calls: `stages * (n_times - 1)`.
     pub evaluations: usize,
-    /// Number of additional model calls used to evaluate auxiliary outputs at stored points.
-    /// An output reused from the first stage of an interval needs no additional call and is not counted.
+    /// Number of extra model calls for auxiliary outputs. An output reused from the first stage of an interval
+    /// needs no extra call and is not counted.
     pub output_evaluations: usize,
-    /// Optional finite sample-major auxiliary outputs at reached times.
+    /// Auxiliary outputs, one row per requested time, when they were evaluated; otherwise `None`.
     pub outputs: Option<Array2<f64>>,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
-    /// Optional stage states and derivatives.
+    /// Every stage, with [`IntegrationOptions::retain_stage_history`]; otherwise `None`.
     pub history: Option<Vec<IntegrationStage>>,
 }
 
-/// Integrate a finite vector ordinary differential equation at strictly increasing requested times.
+/// Integrate the ordinary differential equation `y' = f(y, u, t)` over the requested times.
 ///
-/// The mutable callback receives `(state, external_input, time)` and returns a finite derivative vector.
-/// Its derivative length must equal the nonempty initial state length.
-/// Optional external inputs have one row per requested time and any number of columns.
-/// Hold each interval's starting input row constant at all internal stages. Without inputs, pass an empty vector.
-/// Return reached times and sample-major state rows. A single time returns the initial state without derivative calls.
+/// Each interval between two requested times takes one explicit Runge-Kutta step of the tableau in `options`.
+/// No error estimate adjusts the grid, so accuracy and stability depend on the spacing of the requested times.
+/// The work is exactly `stages * (n_times - 1)` derivative calls. A single time returns the initial state
+/// without a call.
 ///
-/// Each interval uses one explicit Runge-Kutta step. The full coupled state participates in every stage.
-/// No error estimate adjusts the time grid. Accuracy and stability require suitably spaced requested times.
-/// The grid length bounds the work exactly: `stages * (n_times - 1)` derivative calls.
-/// Invalid shapes and numerical failures return typed errors.
+/// Inputs: `ode` receives `(state, input, time)` and returns a finite derivative of the state length.
+/// `times` is finite and strictly increasing, and `initial_state` is finite and nonempty. `external_input`, when
+/// given, has one finite row per time and any number of columns; every stage of an interval receives the row of
+/// the interval start. Without inputs, `ode` receives an empty vector.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for invalid times, state, or inputs.
+/// - [`DesignOptError::Evaluation`] when a derivative has another length or a nonfinite value.
+/// - [`DesignOptError::Numerical`] when an interval, a stage state, or a new state is not finite.
+/// - Errors of `ode` propagate.
 pub fn integrate_ode_runge_kutta<F>(
     ode: &mut F,
     times: ArrayView1<'_, f64>,
@@ -434,8 +450,13 @@ pub struct OdeEvaluation {
 }
 
 impl OdeEvaluation {
-    /// Construct finite derivative and optional auxiliary vectors returned by a native ODE model.
-    /// The integrator separately checks the derivative length and consistent auxiliary width.
+    /// Combine a finite derivative and an optional finite auxiliary vector.
+    ///
+    /// The integrator checks the derivative length and the auxiliary width.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::Evaluation`] for a nonfinite value.
     pub fn new(derivative: Array1<f64>, output: Option<Array1<f64>>) -> Result<Self> {
         if derivative.iter().any(|value| !value.is_finite())
             || output
@@ -460,38 +481,38 @@ impl OdeEvaluation {
     }
 }
 
-/// Rule for requesting model auxiliary outputs at stored integration points.
+/// When [`integrate_ode_runge_kutta_with_outputs`] evaluates auxiliary outputs. Default: [`Auto`](Self::Auto).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AuxiliaryOutputPolicy {
-    /// Detect available outputs for multi-time requests. Single-time requests remain state-only.
+    /// With more than one time, evaluate outputs if the model returns one at the first time; otherwise return
+    /// no outputs. A single time returns no outputs.
     #[default]
     Auto,
-    /// Require auxiliary output vectors at every reached time, including a single initial time.
+    /// Require an output at every time, also for a single time.
     Required,
-    /// Skip all additional auxiliary-output model evaluations.
+    /// Evaluate no outputs and make no extra model call.
     Disabled,
 }
 
-/// Integrate a finite ODE model and optionally sample auxiliary outputs at the reached time rows.
+/// Integrate as [`integrate_ode_runge_kutta`] does, and evaluate auxiliary model outputs at the requested times.
 ///
-/// Inputs and numerical integration follow `integrate_ode_runge_kutta`.
-/// The mutable model returns `OdeEvaluation`, containing its derivative and optional auxiliary values.
-/// Output row `k` is the model output at the stored state, the exact stored time, and that time's
-/// external-input row. These input rows can differ from the values held during the preceding interval.
+/// The model returns an [`OdeEvaluation`]: the derivative and an optional auxiliary vector. Output row `k` is the
+/// model output at the stored state, the time `times[k]`, and input row `k`. That input row can differ from the
+/// row held during the preceding interval.
 ///
-/// The first Runge-Kutta stage of interval `k` evaluates the model at stored row `k`, when the first
-/// tableau node is zero (true for every built-in method) and the stage time has the bits of `times[k]`.
-/// Its output is then reused for row `k`, so no second call at that point is needed. Only the last row,
-/// and each row whose first stage evaluated a different point, need an additional model call.
-/// For `n` times and `s` stages, the model calls drop from `s*(n-1) + n` to `s*(n-1) + 1`.
-/// A deterministic model gives the same outputs either way. A stateful model sees fewer calls.
+/// The first stage of interval `k` evaluates the model at stored row `k` when the first tableau node is zero
+/// (true for every built-in method) and the stage time has the bits of `times[k]`. Its output is then reused, so
+/// only the last row and rows whose first stage evaluated another point need an extra call. For `n` times and
+/// `s` stages, the model calls drop from `s*(n-1) + n` to `s*(n-1) + 1`. A deterministic model gives the same
+/// outputs either way; a stateful model sees fewer calls.
 ///
-/// `Auto` detects outputs only for multi-time requests, following the Python default.
-/// `Required` also evaluates and validates outputs for a single initial time.
-/// Output presence and width must remain constant. Rows are validated in row order after integration,
-/// so an integration error keeps its priority. Disabled output evaluation makes no extra calls.
-/// `output_evaluations` counts only the additional output calls, separately from derivative calls.
+/// # Errors
+///
+/// - The errors of [`integrate_ode_runge_kutta`]. They take priority: the outputs are checked in row order after
+///   the integration.
+/// - [`DesignOptError::Evaluation`] when an output is missing where `output_policy` requires one, or its width
+///   changes.
 pub fn integrate_ode_runge_kutta_with_outputs<F>(
     ode: &mut F,
     times: ArrayView1<'_, f64>,

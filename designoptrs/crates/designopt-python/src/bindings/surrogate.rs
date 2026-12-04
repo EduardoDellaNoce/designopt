@@ -1,4 +1,4 @@
-//! Bind native multi-output regression without inventing unavailable uncertainty.
+//! Bind `Prediction` and `Surrogate`, the multi-output regression models.
 
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
@@ -25,7 +25,17 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::{cell::RefCell, rc::Rc};
 
-/// Copy predicted means and optional aligned standard deviations with an explicit convention.
+/// Predicted means with optional standard deviations of the same shape.
+///
+/// Parameters:
+/// - `mean` (2D array of float): finite means, one row per sample and one column per output.
+/// - `standard_deviation` (2D array of float or None): finite nonnegative deviations of the shape
+///   of `mean`. None means that no uncertainty is available; it never means zero.
+/// - `uncertainty_kind` (str or None): "latent" (the deviation of the underlying function, without
+///   observation noise), "response" (the deviation of a new observation, with the noise), or None
+///   (unknown).
+///
+/// Raises `ValueError` for invalid values, shapes, or kind names.
 #[pyclass(name = "Prediction", frozen, module = "designoptrs")]
 pub(super) struct PyPrediction {
     pub(super) inner: Prediction,
@@ -33,7 +43,7 @@ pub(super) struct PyPrediction {
 
 #[pymethods]
 impl PyPrediction {
-    /// Validate finite mean rows and optional finite nonnegative aligned standard deviations.
+    /// Check and copy the means, the deviations, and the kind.
     #[new]
     #[pyo3(signature = (mean, standard_deviation=None, uncertainty_kind=None))]
     fn new(
@@ -56,12 +66,12 @@ impl PyPrediction {
                 .map_err(|error| PyValueError::new_err(error.to_string()))?,
         })
     }
-    /// Return copied finite sample-by-output means.
+    /// The means, as a new array of shape `(samples, outputs)`.
     #[getter]
     fn mean<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.mean.to_owned().into_pyarray(py)
     }
-    /// Return copied available standard deviations, or None when unavailable.
+    /// The standard deviations, as a new array, or None when unavailable.
     #[getter]
     fn standard_deviation<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
         self.inner
@@ -69,7 +79,7 @@ impl PyPrediction {
             .as_ref()
             .map(|array| array.to_owned().into_pyarray(py))
     }
-    /// Return latent, response, or None when the uncertainty convention is unavailable.
+    /// The uncertainty convention: "latent", "response", or None when unknown.
     #[getter]
     fn uncertainty_kind(&self) -> Option<&'static str> {
         self.inner.uncertainty_kind.map(|kind| match kind {
@@ -77,7 +87,8 @@ impl PyPrediction {
             UncertaintyKind::Response => "response",
         })
     }
-    /// Return selected zero-based output columns, including repeats or an empty selection.
+    /// Return a new prediction with the zero-based output columns `indices`; repeats and an empty
+    /// selection are valid.
     fn select(
         &self,
         #[pyo3(from_py_with = super::scalars::checked_extract)] indices: Vec<usize>,
@@ -88,7 +99,7 @@ impl PyPrediction {
     }
 }
 
-/// Keep concrete models so their distinct fit evidence remains available.
+/// The concrete model families, so each keeps its own fit records.
 #[derive(Clone)]
 pub(super) enum NativeSurrogate {
     Linear(LinearSurrogate),
@@ -99,7 +110,8 @@ pub(super) enum NativeSurrogate {
     SupportVector(SupportVectorSurrogate),
     Tree(RegressionTreeSurrogate),
     Ensemble(EnsembleTreeSurrogate),
-    // Boxed, as the Gaussian and factory families are: the validation fields made it the largest variant.
+    // Boxed, as the Gaussian and factory families are: the validation fields made it the largest
+    // variant.
     Neural(Box<NeuralNetworkSurrogate>),
     Nonlinear(NonlinearSurrogate),
     Stepwise(StepwiseLinearSurrogate),
@@ -108,7 +120,7 @@ pub(super) enum NativeSurrogate {
 }
 
 impl NativeSurrogate {
-    /// Borrow the object-safe native training and prediction protocol.
+    /// Borrow the training and prediction protocol of the family.
     pub(super) fn model(&self) -> &dyn SurrogateModel {
         match self {
             Self::Linear(model) => model,
@@ -126,7 +138,7 @@ impl NativeSurrogate {
             Self::Factory(model) => model.as_ref(),
         }
     }
-    /// Borrow the native model mutably for transactional fit or append-and-refit updates.
+    /// Borrow the family mutably for a transactional fit or an append-and-refit update.
     pub(super) fn model_mut(&mut self) -> &mut dyn SurrogateModel {
         match self {
             Self::Linear(model) => model,
@@ -146,16 +158,13 @@ impl NativeSurrogate {
     }
 }
 
-/// Canonical names of `neural activation`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of the neural-network `activation`.
 const NEURAL_ACTIVATION_NAMES: &[&str] = &["tanh", "logistic", "relu", "identity"];
 
-/// Canonical names of `neural connections`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of the neural-network `connections`.
 const NEURAL_CONNECTIONS_NAMES: &[&str] = &["feed-forward", "cascade-forward"];
 
-/// Canonical names of `radial basis`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of the radial-basis `basis`.
 const RADIAL_BASIS_NAMES: &[&str] = &[
     "gaussian",
     "inverse-multiquadric",
@@ -165,12 +174,10 @@ const RADIAL_BASIS_NAMES: &[&str] = &[
     "thin-plate-spline",
 ];
 
-/// Canonical names of `radial polynomial tail`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of the radial-basis `tail`.
 const RADIAL_POLYNOMIAL_TAIL_NAMES: &[&str] = &["none", "constant", "linear"];
 
-/// Canonical names of `surrogate kind`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of the `kind` of a `Surrogate`.
 const SURROGATE_KIND_NAMES: &[&str] = &[
     "linear",
     "polynomial",
@@ -187,7 +194,7 @@ const SURROGATE_KIND_NAMES: &[&str] = &[
     "ensemble-tree",
 ];
 
-/// Construct a native family with explicit named controls and unchanged native defaults.
+/// Build the family `kind` from its `options` mapping; `Surrogate` documents the keys.
 pub(super) fn construct(
     kind: &str,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -430,7 +437,8 @@ pub(super) fn construct(
                             settings.allow_nonconvergence = checked_extract(&value)?
                         }
                         "retain_history" => settings.retain_history = checked_extract(&value)?,
-                        // Held-out share in [0, 1) for early stopping; zero (default) keeps every row for training.
+                        // Held-out share in [0, 1) for early stopping; zero (default) keeps every
+                        // row for training.
                         "validation_fraction" => {
                             settings.validation_fraction = checked_extract(&value)?
                         }
@@ -503,8 +511,9 @@ pub(super) fn construct(
                     let name: String = key.extract()?;
                     match name.as_str() {
                         "initial_parameters" => {
-                            // A list of float lists gives one start per output, in output order. One float
-                            // list: empty keeps the automatic start, a nonempty list is shared by every output.
+                            // A list of float lists gives one start per output, in output order.
+                            // One float list: empty keeps the automatic start, a nonempty list is
+                            // shared by every output.
                             settings.initial_parameters = if nested_sequence(&value)? {
                                 NonlinearInitialParameters::PerOutput(checked_extract(&value)?)
                             } else {
@@ -660,8 +669,9 @@ pub(super) fn construct(
     }
 }
 
-/// Parse the positive thread count of a native model option named `workers`. Zero is a ValueError.
-/// The threads run native fitting only. They hold no Python object.
+/// Parse the positive thread count of an option named `workers`; zero raises `ValueError`.
+///
+/// The threads run native fitting only and hold no Python object.
 pub(super) fn worker_count(
     value: &Bound<'_, PyAny>,
 ) -> PyResult<designopt_core::parallel::WorkerCount> {
@@ -669,7 +679,7 @@ pub(super) fn worker_count(
         .ok_or_else(|| PyValueError::new_err("workers must be a positive thread count"))
 }
 
-/// Parse the distinct epsilon-insensitive random-feature learner, leaving kernel ridge options unchanged.
+/// Read the options of the "random-feature-kernel" family; omitted keys keep the native defaults.
 fn random_feature_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<RandomFeatureKernelOptions> {
@@ -697,7 +707,7 @@ fn random_feature_options(
     Ok(settings)
 }
 
-/// Construct one supported factory base family from complete native estimator options.
+/// Build one base family of the regression factory from its complete native options.
 fn factory_family(
     kind: &str,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -737,8 +747,11 @@ fn factory_family(
     }
 }
 
-/// Parse automatic/default, explicit one-fit, or ordered-candidate factory policies.
-/// Candidate dictionaries contain complete native settings for the chosen family; they are not sklearn parameter aliases.
+/// Read the options of the "regression-factory" family: an automatic search, one fit, or ordered
+/// candidates.
+///
+/// A candidate mapping holds complete native options of the chosen family; the keys are not
+/// scikit-learn parameter names.
 fn regression_factory(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<NativeSurrogate> {
     let mut settings = RegressionFactoryOptions::default();
     let mut family = "regression-tree".to_owned();
@@ -801,22 +814,79 @@ fn regression_factory(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Native
     )))
 }
 
-/// Fit, predict, and update a native sample-major multi-output regression model.
+/// A trainable multi-output regression model: fit, predict, and update with rows of samples.
 ///
-/// Kind selects a native regression family. Named
-/// options retain native defaults when omitted. Nonfinite paired training rows
-/// are filtered natively. Queries must be finite. Failed fits preserve the last
-/// successful model. Missing predictive uncertainty remains None, never zero.
-/// Models stay on their creating Python thread. Callback arguments are owned copies.
+/// The fit filters out training rows with nonfinite values; queries must be finite. A failed fit or
+/// update keeps the last successful model. A family without predictive uncertainty returns None
+/// deviations, never zero. A model stays on its creating thread, and callbacks receive copies. The
+/// constructor checks the option names; the fit checks the numerical option values.
+///
+/// Parameters:
+/// - `kind` (str): the family. Default "linear". The `options` keys are the fields of the native
+///   option type of the family (designopt-surrogate), which documents their meanings and defaults;
+///   omitted keys keep the defaults, and an unknown key raises `ValueError`:
+///   - "linear" (`LinearOptions`): `include_intercept`, `ridge`, `relative_tolerance`.
+///   - "polynomial" (`PolynomialOptions`): `degree`, `maximum_terms`, `maximum_feature_bytes`,
+///     `ridge`, `relative_tolerance`.
+///   - "gaussian-process": the Gaussian-process options, including `kernel_candidates` and
+///     `basis_candidates`.
+///   - "radial-basis" (`RadialBasisOptions`): `basis` ("gaussian", "inverse-multiquadric",
+///     "multiquadric", "linear", "cubic", or "thin-plate-spline"), `tail` ("none", "constant", or
+///     "linear"), `shape`, `smoothing`, `standardize`.
+///   - "kernel-ridge" (`KernelRidgeOptions`): `alpha`, `gamma`, `degree`, `coefficient`,
+///     `standardize`, `kernel` ("linear", "radial-basis", "polynomial", or "sigmoid").
+///   - "support-vector-regression" (`SupportVectorRegressionOptions`): `c`, `epsilon`, `gamma`,
+///     `degree`, `coefficient`, `standardize`, `maximum_iterations`, `tolerance`,
+///     `allow_nonconvergence`, `retain_history`, `kernel`.
+///   - "regression-tree" (`RegressionTreeOptions`): `maximum_depth`, `minimum_samples_split`,
+///     `minimum_samples_leaf`, `maximum_features`, `minimum_impurity_decrease`, `seed`.
+///   - "neural-network" (`NeuralNetworkOptions`): `hidden_layer_sizes`, `standardize_inputs`,
+///     `standardize_outputs`, `l2_regularization`, `maximum_iterations`, `gradient_tolerance`,
+///     `loss_tolerance`, `initial_weight_scale`, `seed`, `memory`,
+///     `initialize_output_least_squares`, `allow_nonconvergence`, `retain_history`,
+///     `validation_fraction` (in [0, 1); 0 keeps every row for training), `validation_patience`,
+///     `activation` ("tanh", "logistic", "relu", or "identity"), `connections` ("feed-forward" or
+///     "cascade-forward").
+///   - "nonlinear" (`NonlinearOptions`): `initial_parameters` (one float list shared by every
+///     output, or one list per output; empty keeps the automatic start), `parameter_bounds`,
+///     `maximum_iterations`, `gradient_tolerance`, `step_tolerance`, `loss_tolerance`,
+///     `initial_damping`, `difference_step`, `retain_history`, `fit_failure_action`.
+///   - "stepwise-linear" (`StepwiseLinearOptions`): `p_enter`, `p_remove`, `retain_history`,
+///     `workers`, `upper` ("linear" or "interactions"), `screening` ("refit" or "projection").
+///   - "random-feature-kernel" (`RandomFeatureKernelOptions`): `kernel_scale`, `n_components`,
+///     `regularization`, `epsilon`, `maximum_iterations`, `tolerance`, `seed`, `retain_history`.
+///   - "regression-factory": `family` ("regression-tree", "ensemble-tree", "random-feature-kernel",
+///     "neural-network", or "svm"), `search` ("auto" or "none"), `trials`, `folds`, `seed`,
+///     `retain_history`, `search_interval`, `workers`, `estimator_options`, and `candidates`.
+///   - "ensemble-tree" (`EnsembleTreeOptions`): `trees`, `bootstrap`, `seed`, `workers`, `streams`
+///     ("shared" or "per-tree"), `tree`.
+///
+///   A `workers` option is a positive thread count; the threads run native fitting only.
+/// - `covariance` (callable or None): "gaussian-process" only. `covariance(left, right,
+///   length_scales)` takes copies of two point blocks in fitting coordinates and returns their
+///   covariance matrix.
+/// - `trend` (callable or None): "gaussian-process" only. `trend(samples)` returns one basis row
+///   per sample.
+/// - `response` (callable or None): "nonlinear" only. `response(parameters, samples)` returns one
+///   value per sample.
+/// - `jacobian` (callable or None): "nonlinear" only, with `response`. `jacobian(parameters,
+///   samples)` returns the matrix of derivatives with respect to the parameters.
+///
+/// `kernel_candidates` and `basis_candidates` of the Gaussian-process options can mix built-in
+/// names with callables of the `covariance` and `trend` forms. The callable entry at list position
+/// `k` gets the name `python_covariance_<k>` or `python_trend_<k>` in scores and provenance. A
+/// fixed `covariance` or `trend` together with a callable list of its axis raises `ValueError`.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyclass(name = "Surrogate", unsendable, module = "designoptrs")]
 pub(super) struct PySurrogate {
     pub(super) inner: NativeSurrogate,
     pub(super) errors: Rc<RefCell<Option<PyErr>>>,
 }
 
-/// Return true when the first entry of a sequence is itself a sequence: a list of start vectors.
+/// Return True when the first entry of a sequence is itself a sequence: a list of start vectors.
 ///
-/// Input: the `initial_parameters` value. Output: false for an empty sequence and for a flat list of numbers.
+/// An empty sequence and a flat list of numbers give False.
 fn nested_sequence(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     let Some(first) = value.try_iter()?.next().transpose()? else {
         return Ok(false);
@@ -824,9 +894,10 @@ fn nested_sequence(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(!first.is_instance_of::<pyo3::types::PyString>() && first.try_iter().is_ok())
 }
 
-/// Return true when a candidate list holds a Python callable, so the constructor installs it as callbacks.
+/// Return True when a candidate list holds a Python callable, so the constructor installs it as
+/// callbacks.
 ///
-/// Input: the value of `kernel_candidates` or `basis_candidates`. Output: false for None or a list of names.
+/// None and a list of names give False.
 pub(super) fn has_callable_entry(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     if value.is_none() || value.is_instance_of::<pyo3::types::PyString>() {
         return Ok(false);
@@ -839,10 +910,11 @@ pub(super) fn has_callable_entry(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(false)
 }
 
-/// Wrap a Python covariance `(left, right, length_scales) -> matrix` as a native covariance callback.
+/// Wrap a Python covariance `(left, right, length_scales) -> matrix` as a native covariance
+/// callback.
 ///
-/// The callable receives owned copies of two point blocks in fitting coordinates and the length scales, and
-/// returns the covariance matrix. The first Python exception is kept in `failures`.
+/// The callable receives copies of two point blocks in fitting coordinates and the length scales,
+/// and returns the covariance matrix. The first Python exception is kept in `failures`.
 fn python_covariance(
     callback: Py<PyAny>,
     failures: Rc<RefCell<Option<PyErr>>>,
@@ -874,8 +946,8 @@ fn python_covariance(
 
 /// Wrap a Python trend `(samples) -> basis matrix` as a native trend callback.
 ///
-/// The callable receives an owned copy of the samples in fitting coordinates and returns one basis row per sample.
-/// The first Python exception is kept in `failures`.
+/// The callable receives a copy of the samples in fitting coordinates and returns one basis row per
+/// sample. The first Python exception is kept in `failures`.
 fn python_trend(
     callback: Py<PyAny>,
     failures: Rc<RefCell<Option<PyErr>>>,
@@ -893,7 +965,8 @@ fn python_trend(
     }
 }
 
-/// Return the Gaussian candidate list of the options when one entry is a Python callable, else None.
+/// Return the Gaussian candidate list of the options when one entry is a Python callable, else
+/// None.
 fn callable_candidates<'py>(
     options: Option<&Bound<'py, PyDict>>,
     key: &str,
@@ -913,12 +986,7 @@ fn callable_candidates<'py>(
 
 #[pymethods]
 impl PySurrogate {
-    /// Construct an unfitted native family; numerical options are checked during fitting.
-    ///
-    /// `kernel_candidates` and `basis_candidates` of the gaussian-process options may mix built-in names with
-    /// Python callables of the `covariance` and `trend` forms; callable entry `k` gets the name
-    /// `python_covariance_<k>` or `python_trend_<k>` (its list position) in scores and provenance. A fixed
-    /// `covariance` or `trend` together with a callable list of its axis raises `ValueError`.
+    /// Build the family and install the Python callables.
     #[new]
     #[pyo3(signature = (kind="linear", *, options=None, covariance=None, trend=None, response=None, jacobian=None))]
     fn new(
@@ -1064,7 +1132,7 @@ impl PySurrogate {
         Ok(Self { inner, errors })
     }
 
-    /// Return the selected native family name.
+    /// The family name.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner {
@@ -1084,8 +1152,10 @@ impl PySurrogate {
         }
     }
 
-    /// Replace the fit from paired matrices and optional nonnegative row weights.
-    /// Unsupported weighted fitting returns an error; weights are never ignored.
+    /// Replace the fit with paired matrices `samples` and `measures` and optional nonnegative row
+    /// `weights`.
+    ///
+    /// A family without weighted fitting raises an error; weights are never ignored.
     #[pyo3(signature = (samples, measures, *, weights=None))]
     fn fit(
         &mut self,
@@ -1102,8 +1172,10 @@ impl PySurrogate {
         self.finish(result)
     }
 
-    /// Append paired observations and refit, preserving prior state if fitting fails.
-    /// Supplied weights cover retained-then-new rows before filtering the new rows.
+    /// Append paired observations and refit; a failed refit keeps the prior state.
+    ///
+    /// `combined_weights` covers the retained rows and then the new rows, before the new rows are
+    /// filtered.
     #[pyo3(signature = (samples, measures, *, combined_weights=None))]
     fn update(
         &mut self,
@@ -1126,8 +1198,11 @@ impl PySurrogate {
         self.finish(result)
     }
 
-    /// Predict finite query rows, optionally selecting latent uncertainty or output columns.
-    /// `uncertainty=False` returns means only and skips the deviation work where the family supports it.
+    /// Return the `Prediction` of finite query rows.
+    ///
+    /// `latent=True` requests the latent uncertainty convention. `outputs` (list of int or None)
+    /// selects zero-based output columns; repeats are valid. `uncertainty=False` returns means only
+    /// and skips the deviation work where the family supports it.
     #[pyo3(signature = (samples, *, latent=false, outputs=None, uncertainty=true))]
     fn predict(
         &self,
@@ -1149,7 +1224,7 @@ impl PySurrogate {
         })
     }
 
-    /// Fit correlated observation weights for the linear family only.
+    /// Fit with a correlated observation weight matrix (generalized least squares); "linear" only.
     fn fit_generalized(
         &mut self,
         samples: RealArray2,
@@ -1170,7 +1245,7 @@ impl PySurrogate {
         }
     }
 
-    /// Return copied accepted training data and filtering evidence, or None before fitting.
+    /// The accepted training data and the filtering record, as new arrays, or None before a fit.
     #[getter]
     fn training_data<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         self.inner
@@ -1193,7 +1268,7 @@ impl PySurrogate {
             .transpose()
     }
 
-    /// Return fitted linear or polynomial coefficients, or None for unavailable families or unfitted models.
+    /// The fitted coefficients of a "linear" or "polynomial" model, or None.
     #[getter]
     fn coefficients<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
         match &self.inner {
@@ -1204,7 +1279,7 @@ impl PySurrogate {
         .map(|array| array.to_owned().into_pyarray(py))
     }
 
-    /// Return polynomial monomial powers, or None outside a fitted polynomial model.
+    /// The monomial powers of a fitted "polynomial" model, or None.
     #[getter]
     fn exponents<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<u32>>> {
         match &self.inner {
@@ -1215,7 +1290,8 @@ impl PySurrogate {
         }
     }
 
-    /// Return fitted per-output stepwise terms, each listing zero-based coordinate indices, or None when unavailable.
+    /// The terms of each output of a fitted "stepwise-linear" model, each a list of zero-based
+    /// coordinates, or None.
     #[getter]
     fn selected_terms(&self) -> Option<Vec<Vec<Vec<usize>>>> {
         let NativeSurrogate::Stepwise(model) = &self.inner else {
@@ -1229,7 +1305,7 @@ impl PySurrogate {
         )
     }
 
-    /// Return stepwise display term names in coefficient order, or None outside a fitted stepwise model.
+    /// The display term names of a fitted "stepwise-linear" model in coefficient order, or None.
     #[getter]
     fn term_names(&self) -> Option<Vec<Vec<String>>> {
         let NativeSurrogate::Stepwise(model) = &self.inner else {
@@ -1243,7 +1319,8 @@ impl PySurrogate {
         )
     }
 
-    /// Return copied stepwise intercept/term coefficient vectors in each output's retained term order.
+    /// The intercept and term coefficients of each output of a fitted "stepwise-linear" model, or
+    /// None.
     #[getter]
     fn term_coefficients<'py>(&self, py: Python<'py>) -> Option<Vec<Bound<'py, PyArray1<f64>>>> {
         let NativeSurrogate::Stepwise(model) = &self.inner else {
@@ -1263,7 +1340,8 @@ impl PySurrogate {
         )
     }
 
-    /// Return fitted Gaussian component names and callback serialization availability, or None for another family.
+    /// The fitted Gaussian-process component names and whether the callbacks can be serialized, or
+    /// None for another family.
     #[getter]
     fn provenance<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let NativeSurrogate::Gaussian(model) = &self.inner else {
@@ -1287,7 +1365,7 @@ impl PySurrogate {
         Ok(Some(result))
     }
 
-    /// Return fitted lengths as output rows by input columns, or None before fitting.
+    /// The fitted length scales, one row per output and one column per input, or None before a fit.
     #[getter]
     fn fitted_length_scales<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
         let NativeSurrogate::Gaussian(model) = &self.inner else {
@@ -1298,7 +1376,7 @@ impl PySurrogate {
             .map(|array| array.into_pyarray(py))
     }
 
-    /// Return positive fitted signal deviations in original response units; custom covariance returns None entries.
+    /// The fitted signal deviations in response units; a custom covariance gives None entries.
     #[getter]
     fn fitted_signal_standard_deviation(&self) -> Option<Vec<Option<f64>>> {
         let NativeSurrogate::Gaussian(model) = &self.inner else {
@@ -1307,7 +1385,7 @@ impl PySurrogate {
         model.fitted_signal_standard_deviation()
     }
 
-    /// Return positive fitted noise deviations in original response units.
+    /// The fitted noise deviations in response units.
     #[getter]
     fn fitted_noise_standard_deviation<'py>(
         &self,
@@ -1321,7 +1399,7 @@ impl PySurrogate {
             .map(|array| array.into_pyarray(py))
     }
 
-    /// Return positive noise lower bounds in original response units.
+    /// The lower bounds of the noise deviations in response units.
     #[getter]
     fn fitted_noise_standard_deviation_lower_bound<'py>(
         &self,
@@ -1335,7 +1413,7 @@ impl PySurrogate {
             .map(|array| array.into_pyarray(py))
     }
 
-    /// Return positive fitted shapes for rational-quadratic outputs and None entries for other families.
+    /// The fitted rational-quadratic shapes; another kernel gives None entries.
     #[getter]
     fn fitted_rational_quadratic_alpha(&self) -> Option<Vec<Option<f64>>> {
         let NativeSurrogate::Gaussian(model) = &self.inner else {
@@ -1344,7 +1422,7 @@ impl PySurrogate {
         model.fitted_rational_quadratic_alpha()
     }
 
-    /// Return the profiled log marginal likelihood of each fitted output.
+    /// The profiled log marginal likelihood of each fitted output.
     #[getter]
     fn fitted_log_marginal_likelihood<'py>(
         &self,
@@ -1358,7 +1436,8 @@ impl PySurrogate {
             .map(|array| array.into_pyarray(py))
     }
 
-    /// Return native fit evidence, including fallback and search termination for Gaussian processes.
+    /// The fit records of the family, including the fallback and search termination of a Gaussian
+    /// process.
     #[getter]
     fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let item = PyDict::new(py);
@@ -1468,7 +1547,8 @@ impl PySurrogate {
 }
 
 impl PySurrogate {
-    /// Restore the first Python callback error, including its original instance and traceback.
+    /// Return the first Python callback error, with its original instance and traceback, before a
+    /// native error.
     pub(super) fn finish<T>(&self, result: designopt_core::Result<T>) -> PyResult<T> {
         if let Some(error) = self.errors.borrow_mut().take() {
             return Err(error);
@@ -1476,18 +1556,19 @@ impl PySurrogate {
         result.map_err(native_error)
     }
 
-    /// Wrap a fitted native family and its shared callback exception slot.
+    /// Wrap a fitted family and its shared callback error slot.
     pub(super) fn from_native(inner: NativeSurrogate, errors: Rc<RefCell<Option<PyErr>>>) -> Self {
         Self { inner, errors }
     }
 }
 
-/// Run one `predict` request of a Python model class through the native prediction protocol.
-/// Inputs: finite query rows, the latent convention flag, optional output indices (repeats allowed), and
-/// whether deviations are requested. Output: a Prediction with one column per requested output.
-/// A selection conditions only the requested outputs when the model supports it; the values keep their bits.
-/// Without uncertainty, the Prediction holds only means, and a supporting model skips its deviation work.
-/// Such a request does not raise deviation errors and does not call deviation-only callbacks.
+/// Run one prediction request on a native or Python model.
+///
+/// The request gives finite query rows, the latent flag, the optional output indices (repeats
+/// allowed), and whether deviations are requested. The result has one column per requested output.
+/// A selection conditions only the requested outputs when the model supports it; the values keep
+/// their bits. Without uncertainty, the prediction holds only means: a supporting model skips its
+/// deviation work, raises no deviation error, and calls no deviation-only callback.
 pub(super) fn requested_prediction(
     model: &dyn PredictionModel,
     samples: ArrayView2<'_, f64>,
@@ -1521,17 +1602,17 @@ pub(super) fn requested_prediction(
     }
 }
 
-/// Every method forwards to the selected native family, so its specialized work saving applies.
+/// Every method forwards to the selected family, so its specialized work saving applies.
 impl PredictionModel for NativeSurrogate {
-    /// Predict finite rows using the selected native family's protocol.
+    /// Predict finite rows with the protocol of the family.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> designopt_core::Result<Prediction> {
         self.model().predict(samples)
     }
-    /// Return the selected family's latent convention where available.
+    /// Return the latent convention of the family where available.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> designopt_core::Result<Prediction> {
         self.model().predict_latent(samples)
     }
-    /// Return the selected family's means without unused deviation work where available.
+    /// Return the means of the family without unused deviation work where available.
     fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> designopt_core::Result<Array2<f64>> {
         self.model().predict_mean(samples)
     }
@@ -1573,7 +1654,8 @@ impl PredictionModel for NativeSurrogate {
     }
 }
 impl TrainableModel for NativeSurrogate {
-    /// Forward the intact quadratic matrix to the actual native family's capability; unsupported families retain the default error.
+    /// Forward the weight matrix to the family; a family without this capability keeps the default
+    /// error.
     fn fit_generalized(
         &mut self,
         samples: ndarray::ArrayView2<'_, f64>,
@@ -1592,7 +1674,7 @@ impl TrainableModel for NativeSurrogate {
     ) -> designopt_core::Result<()> {
         self.model_mut().fit(x, y)
     }
-    /// Preserve explicit row weights at the selected native fit boundary.
+    /// Forward explicit row weights to the family.
     fn fit_weighted(
         &mut self,
         x: ArrayView2<'_, f64>,
@@ -1605,13 +1687,13 @@ impl TrainableModel for NativeSurrogate {
     fn supports_sample_weights(&self) -> bool {
         self.model().supports_sample_weights()
     }
-    /// Return native predictor-count evidence for adjusted R-squared.
+    /// Return the predictor count of the family for adjusted R-squared.
     fn n_predictors(&self) -> Option<usize> {
         self.model().n_predictors()
     }
 }
 impl SurrogateModel for NativeSurrogate {
-    /// Borrow accepted paired observations retained by the selected family.
+    /// Borrow the accepted paired observations of the family.
     fn training_data(&self) -> Option<&TrainingData> {
         self.model().training_data()
     }
@@ -1668,7 +1750,7 @@ impl SurrogateModel for NativeSurrogate {
     }
 }
 
-/// Convert finite scalar fit diagnostics and named enums without changing absent evidence.
+/// Convert scalar fit records and named choices; absent values stay None.
 pub(super) fn evidence<'py>(
     py: Python<'py>,
     value: &impl serde::Serialize,
@@ -1678,11 +1760,10 @@ pub(super) fn evidence<'py>(
     PyModule::import(py, "json")?.call_method1("loads", (json,))
 }
 
-/// Canonical names of `regression kernel`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of a regression `kernel`.
 const REGRESSION_KERNEL_NAMES: &[&str] = &["linear", "radial-basis", "polynomial", "sigmoid"];
 
-/// Parse a native regression kernel without changing kernel-specific numerical restrictions.
+/// Parse a regression kernel name.
 fn parse_regression_kernel(value: &Bound<'_, PyAny>) -> PyResult<RegressionKernel> {
     match designopt_core::choice!(value.extract::<String>()?.as_str(), REGRESSION_KERNEL_NAMES) {
         Some("linear") => Ok(RegressionKernel::Linear),
@@ -1699,7 +1780,7 @@ fn parse_regression_kernel(value: &Bound<'_, PyAny>) -> PyResult<RegressionKerne
     }
 }
 
-/// Parse the explicit numerical recovery policy.
+/// Parse the `fit_failure_action` of the nonlinear family.
 fn parse_failure_action(value: &Bound<'_, PyAny>) -> PyResult<FitFailureAction> {
     match designopt_core::choice!(value.extract::<String>()?.as_str(), ["error", "fallback"]) {
         Some("error") => Ok(FitFailureAction::Error),
@@ -1710,7 +1791,7 @@ fn parse_failure_action(value: &Bound<'_, PyAny>) -> PyResult<FitFailureAction> 
     }
 }
 
-/// Register native predictions and mutable trainable regression models.
+/// Register `Prediction` and `Surrogate`.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyPrediction>()?;
     module.add_class::<PySurrogate>()?;

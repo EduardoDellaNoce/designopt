@@ -1,7 +1,5 @@
 //! Protect the progress records that box SSO writes through the `log` facade.
-//!
-//! `log::set_logger` installs one backend for the whole test process and cannot be undone,
-//! so this file holds exactly one test. No other test of this binary sees the capture or its level.
+//! `log::set_logger` cannot be undone, so this file holds exactly one test.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,17 +47,11 @@ fn all_bad(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     )
 }
 
-/// A box run whose every batch is bad writes, for each iteration, one DEBUG count record, one WARN
-/// rollback record, and one INFO summary, and then one final warning about the missing acceptable design.
-/// Exploration rollbacks name the reduced growth rate. The records do not depend on `retain_history`.
-///
-/// Fixture: domain `[0, 1]`, initial box `[0.5, 0.5]`, 8 samples, 2 exploration iterations and 1 consolidation
-/// iteration, adaptive growth on. Every batch has no acceptable row, so every batch rolls back, and
-/// consolidation stops after its first batch.
-///
-/// Regression: lost SSO progress, a record that depends on `retain_history`, or a missing final warning.
+/// A box run with only bad batches logs counts, rollbacks, summaries, and a final warning, independent of `retain_history`.
 #[test]
 fn box_runs_write_counts_rollbacks_summaries_and_the_no_acceptable_warning() {
+    // Every batch has no acceptable row, so every batch rolls back, and consolidation stops after its first batch.
+    // Exploration rollbacks name the reduced growth rate.
     log::set_logger(&CAPTURE).unwrap();
     log::set_max_level(LevelFilter::Trace);
     let domain = DesignBox::new(array![0.0], array![1.0]).unwrap();

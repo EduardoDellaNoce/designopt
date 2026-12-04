@@ -1,4 +1,5 @@
-//! Executable review-r1 regressions. These use only the original 44-symbol API.
+//! Protect handle and scope lifetimes: borrowed keys, freed tokens, borrowed entries,
+//! and native probe panics.
 use super::*;
 
 /// A record key borrowed from the consumed item is copied before the item is released.

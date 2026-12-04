@@ -1,15 +1,14 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Compute Box X-Ray projections and optimizations, and retain them in a session.
+"""Box X-Ray computation, and the session that retains its results.
 
-A session separates computation from acceptance. ``compute_projections`` and
-``compute_optimization`` work on a copy of the domain and return a complete result record.
-``commit_result`` accepts that record only when the domain inputs did not change in the
-meantime. ``evaluate_projections`` and ``optimize`` do both steps. The application uses
-the two steps separately, so that a background worker never changes the live session.
-Stored-data sessions filter and relabel their observations instead of sampling or calling a
-model. Their optimization trims only the stored evidence and never grows the box.
+The :mod:`designoptpy.sso.xray` module docstring explains the projections, the labels, the
+separation of computation and acceptance, sample reuse, relabeling, and the stored-data mode.
+
+The evaluator of a model projection is ``XRayDomain.limit_evaluator``, called in bounded row
+batches. The first batch fixes the numeric array layout: the names, column widths, and data
+types of the numeric arrays of the evaluator. Every later batch must have the same layout.
 """
 
 from __future__ import annotations
@@ -84,23 +83,18 @@ from .models import (
 def _box_options_from_mapping(configured: Mapping[str, object], *, stored: bool) -> BoxSsoOptions:
     """Build box optimization options from a name-value mapping with box batch-table names.
 
-    The X-Ray workbook reader and :meth:`XRaySession._selected_optimization_options` both call
-    this function, so a workbook cell is checked with the same rule that later builds the
-    options of the optimization.
-
     Parameters
     ----------
     configured : Mapping[str, object]
-        Option names and values, for example from the ``optimization_options`` workbook cell.
-        The names are box batch-table columns: the init fields of :class:`BoxSsoOptions` and
-        ``<field>_options``. The values follow the batch-table cell rules of
-        :func:`designoptpy.sso.batch._options_from_table`: whole numbers become integers,
-        one-row or one-column matrices become vectors, ``[]`` sets ``None``, and ``Inf`` on a
-        work cap means no limit.
+        Option names and values. The names are box batch-table columns: the init fields of
+        :class:`BoxSsoOptions` and ``<field>_options``. The values follow the batch-table cell rules
+        of :func:`designoptpy.sso.batch._options_from_table`: whole numbers become integers, one-row
+        or one-column matrices become vectors, ``[]`` sets None, and ``Inf`` on a work cap means no
+        limit.
     stored : bool
-        True for a stored-data source. The options then start from reduced trimming passes and
-        a 200-pass cap, which a mapping value can replace, for example with ``[]`` or ``Inf``
-        for no pass cap. False starts from the ``BoxSsoOptions`` defaults.
+        True starts from the stored-data defaults of ``XRayDomain.optimization_options``. A mapping
+        value can replace them, for example ``[]`` or ``Inf`` for no pass cap. False starts from the
+        ``BoxSsoOptions`` defaults.
 
     Returns
     -------
@@ -113,11 +107,6 @@ def _box_options_from_mapping(configured: Mapping[str, object], *, stored: bool)
         If a name is not a box batch-table column, or a value is invalid.
     TypeError
         If a value has the wrong type for its option.
-
-    Notes
-    -----
-    The stored-source defaults keep a stored search short: each trimming pass evaluates only
-    the stored rows again, and the cap bounds the passes of one trimming call.
     """
     from .batch import _build_options, _options_from_table
 
@@ -132,28 +121,17 @@ def _box_options_from_mapping(configured: Mapping[str, object], *, stored: bool)
 
 
 def _raise_if_optimization_cancelled(cancel_requested: Callable[[], bool] | None) -> None:
-    """Raise XRayEvaluationCancelledError when an optimization cancellation is requested.
-
-    Parameters
-    ----------
-    cancel_requested : Callable[[], bool] | None
-        Function without arguments, or ``None`` for no cancellation.
-
-    Raises
-    ------
-    XRayEvaluationCancelledError
-        If ``cancel_requested`` returns True.
-    """
+    """Raise XRayEvaluationCancelledError when ``cancel_requested`` is given and returns True."""
     if cancel_requested is not None and cancel_requested():
         raise XRayEvaluationCancelledError("Box X-Ray optimization was cancelled")
 
 
 @dataclass(frozen=True, slots=True)
 class _CancellableEvaluator:
-    """Check a cancellation function before each evaluator batch of an optimization.
+    """Evaluator wrapper that checks a cancellation function before each optimization batch.
 
-    The optimizer calls ``evaluate`` once per sample batch. The check runs before the wrapped
-    evaluator, so a cancelled optimization stops before its next model batch.
+    The check runs before the wrapped evaluator, so a cancelled optimization stops before its next
+    model batch. The domain keeps its own evaluator, so its configuration capture does not change.
 
     Attributes
     ----------
@@ -161,11 +139,6 @@ class _CancellableEvaluator:
         Evaluator of the optimization, such as :meth:`XRayDomain.effective_evaluator`.
     cancel_requested : Callable[[], bool]
         Function without arguments. True raises :class:`XRayEvaluationCancelledError`.
-
-    Notes
-    -----
-    The wrapper exists only during one call of :meth:`XRaySession.compute_optimization`. The
-    domain keeps its own evaluator, so the configuration capture of the domain is unchanged.
     """
 
     evaluator: Evaluator
@@ -197,6 +170,8 @@ class _CancellableEvaluator:
 def transposed_projection(projection: ProjectionPanel) -> ProjectionPanel:
     """Return a projection with its two axes swapped and the same samples.
 
+    The result is a valid projection of the reversed pair (see :mod:`designoptpy.sso.xray`).
+
     Parameters
     ----------
     projection : ProjectionEvaluation or StoredProjectionEvaluation
@@ -205,17 +180,10 @@ def transposed_projection(projection: ProjectionPanel) -> ProjectionPanel:
     Returns
     -------
     ProjectionEvaluation or StoredProjectionEvaluation
-        Projection of the pair ``(b, a)``, of the same kind: the same sample rows, labels,
-        scores, and measures. Samples that hold only the two shown coordinates swap their
-        columns. A stored panel keeps its source row indices and its shared rows.
-
-    Notes
-    -----
-    A projection of ``(a, b)`` samples ``a`` and ``b`` over the design space and the other
-    coordinates inside the solution box; a projection of ``(b, a)`` samples the same
-    distribution. The transposed projection is therefore a valid projection of ``(b, a)``.
-    A stored panel of ``(a, b)`` selects the same rows as a panel of ``(b, a)``, because the
-    row bounds do not depend on the order of the pair.
+        Projection of ``(b, a)``, of the same kind, with the same sample rows, labels, scores, and
+        measures. Samples that hold only the two shown coordinates swap their columns. A stored
+        panel keeps its source row indices and its shared rows, because the row bounds do not depend
+        on the order of the pair.
     """
     first, second = projection.dimensions
     if isinstance(projection, StoredProjectionEvaluation):
@@ -230,21 +198,19 @@ def transposed_projection(projection: ProjectionPanel) -> ProjectionPanel:
 class XRayReuseSource(ImmutableArrayRecord):
     """Name the earlier model run that drew some copied pairs of a projection result.
 
-    With ``XRayDomain.reuse_unchanged_projections``, a computation copies a retained pair
-    whose sampling box did not change, instead of drawing and evaluating it again. The copied
-    pair keeps the samples, the model output, and the labels of the run that drew it. This
-    record names that run.
+    A copied pair (see ``XRayDomain.reuse_unchanged_projections``) keeps the samples, the model
+    output, and the labels of the run that drew it.
 
     Attributes
     ----------
     pairs : tuple[tuple[int, int], ...]
-        Pairs of the result whose samples that run drew, in result pair order. A pair that
-        takes the transposed samples of such a pair is listed too.
+        Pairs of the result whose samples that run drew, in result pair order. A pair that takes the
+        transposed samples of such a pair is listed too.
     initial_rng_state : Mapping[str, object]
         State of the generator of that run before its first draw.
     producing_configuration : ConfigurationCapture
-        Declared domain and model inputs of that run. Its bounds can differ from those of the
-        result; every other declared input matched the inputs of the result.
+        Declared inputs of that run. Its bounds can differ from those of the result; every other
+        declared input equals the inputs of the result.
     """
 
     pairs: tuple[tuple[int, int], ...]
@@ -256,27 +222,24 @@ class XRayReuseSource(ImmutableArrayRecord):
 class XRayRelabelRecord(ImmutableArrayRecord):
     """State that a projection result labels the samples of an earlier model run again.
 
-    :meth:`XRaySession.compute_relabeled_projections` writes this record. The samples, the
-    raw measures, and the physical feasibility deficits of the result come from the model run;
-    the labels, scores, markers, and, for ``"labels_and_limits"``, the performance deficits come
-    from the relabel.
+    The samples, the raw measures, and the physical feasibility deficits come from the model run.
+    The labels, the scores, the markers, and, for ``"labels_and_limits"``, the performance deficits
+    come from the relabel.
 
     Attributes
     ----------
     scope : {"labels", "labels_and_limits"}
-        ``"labels"``: the performance deficits of the model run are labeled again with the
-        current activation, requirement space, and marker criterion. ``"labels_and_limits"``:
-        the retained raw performance measures are first converted again with the current
-        quantity limits, by this relabel or by an earlier relabel of the same chain. A later
-        activation-only relabel keeps this scope, because its deficits are no longer those of
-        the model run.
+        ``"labels"``: the performance deficits of the model run are labeled again with the current
+        activation, requirement space, and marker criterion. ``"labels_and_limits"``: the retained
+        raw performance measures are first converted again with the current quantity limits, by this
+        relabel or by an earlier relabel of the same chain. A later activation-only relabel keeps
+        this scope, because its deficits are not those of the model run.
     initial_rng_state : Mapping[str, object]
-        State of the relabel generator before its first draw. Only the ``"random"`` marker
-        criterion uses it: its marker stream derives from this state
-        (:func:`designoptpy.sso._projection.marker_generator`).
+        State of the relabel generator before its first draw. Only the ``"random"`` marker criterion
+        uses it (see ``XRayDomain.marker_colors_criterion``).
     model_configuration : ConfigurationCapture
-        Declared inputs of the model run that drew and evaluated the samples. It differs from
-        the producing inputs of the result only in the quantity limits and activation.
+        Declared inputs of the model run that drew and evaluated the samples. They differ from the
+        producing inputs of the result only in the quantity limits and activation.
     """
 
     scope: Literal["labels", "labels_and_limits"]
@@ -286,58 +249,47 @@ class XRayRelabelRecord(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class XRayProjectionResult(ImmutableArrayRecord):
-    """Store complete projection results and the inputs that produced them.
-
-    The recorded inputs, the initial generator state, and the configuration identifiers
-    describe how the results arose. This description is provenance.
+    """Complete projection results and the inputs that produced them.
 
     Attributes
     ----------
     projections : tuple[ProjectionEvaluation | StoredProjectionEvaluation, ...]
-        One record per pair, in pair order. Each record holds the samples, labels, scores,
-        violated requirement indices, model rejections, the raw normalized deficits, the
-        quantity activation mask in ``performance_active``, and the evaluator metadata in
-        ``evaluation_metadata``. The metadata holds the raw measures and the other named
-        numeric arrays; the ``*_measure`` fields stay None so that the measures are
-        stored once. A model source gives :class:`ProjectionEvaluation` records, which own
-        their rows. A stored source gives :class:`StoredProjectionEvaluation` records: each
-        holds the indices of its rows into one shared :class:`StoredRowsEvaluation`, so the
-        result stores each observation once.
+        One record per pair, in pair order. Each record holds the samples, labels, scores, violated
+        requirement indices, model rejections, raw deficits, the activation mask in
+        ``performance_active``, and the evaluator metadata in ``evaluation_metadata``. The metadata
+        holds the raw measures and the other named numeric arrays; the ``*_measure`` fields stay
+        None, so that the measures are stored once. A model source gives
+        :class:`ProjectionEvaluation` records, which own their rows. A stored source gives
+        :class:`StoredProjectionEvaluation` records, which hold the indices of their rows into one
+        shared :class:`StoredRowsEvaluation`, so that the result stores each observation once.
     work_plan : XRayWorkPlan
-        Counted work admitted before sampling, completed with the numeric array layout
-        of the first evaluator batch and the retained numeric bytes. Stored sessions report
-        zero evaluator rows and the actual row count of each panel.
+        Work admitted before sampling, completed with the numeric array layout and the retained
+        numeric bytes. A stored-data plan reports zero evaluator rows and the row count of each
+        panel.
     domain_identity, domain_revision : str, int
         Identity and revision of the producing domain.
     initial_rng_state : Mapping[str, object]
-        State of the generator before its first draw. The marker stream of the random
-        marker criterion derives from this state
-        (:func:`designoptpy.sso._projection.marker_generator`). Stored sessions use it only
-        when random marker selection is enabled. A relabeled result keeps the state of its
-        model run; ``relabel`` holds the state of the relabel generator.
+        State of the generator before its first draw. The marker stream of the ``"random"`` marker
+        criterion derives from it. With ``evaluation_options``, it repeats the computation.
     evaluation_options : Mapping[str, object]
-        Resolved sample count, batch size, requirement space, and marker color criterion
-        (``"worst"`` or ``"random"``) of this computation. A model computation also records
-        ``batch_across_pairs``, which decides whether evaluator batches span pairs. A relabeled
-        result keeps the sample count, the batch size, and ``batch_across_pairs`` of its model
-        run and states the requirement space and criterion of its labels.
+        Resolved options of the computation. A model computation records ``number_samples``,
+        ``maximum_evaluation_batch_size``, ``requirement_space``, ``marker_colors_criterion``
+        (``"worst"`` or ``"random"``), and ``batch_across_pairs``. A stored-data computation records
+        ``source_mode``, ``requirement_space``, and ``marker_colors_criterion``.
     producing_configuration : ConfigurationCapture
-        Declared domain and model inputs. Undeclared collaborator state stays unverifiable.
+        Declared domain and model inputs.
     producing_quantities : tuple[QuantityOfInterest, ...]
         Quantity records of the producing inputs: the limits and the activation of the labels.
     reused : tuple[XRayReuseSource, ...], default=()
         Empty when this computation drew every pair, directly or through its transposed pair.
-        Otherwise one entry per earlier model run whose draws the result copies, in the order
-        of their first pair (``XRayDomain.reuse_unchanged_projections``). ``initial_rng_state``,
-        the evaluation counts of ``work_plan``, and the sampler calls then describe only the
-        pairs that this computation drew. A seeded result with copied pairs differs from a
-        full recomputation with the same seed.
+        Otherwise one entry per earlier model run whose draws the result copies, in the order of
+        their first pair. ``initial_rng_state``, the evaluation counts of ``work_plan``, and the
+        sampler calls then describe only the pairs that this computation drew.
     relabel : XRayRelabelRecord or None, default=None
-        None for a computation that drew or selected its rows. A record when
-        :meth:`XRaySession.compute_relabeled_projections` labeled the samples of an earlier
-        model run again. ``initial_rng_state``, ``work_plan``, and the sample count and batch
-        size and ``batch_across_pairs`` of ``evaluation_options`` then describe that model
-        run, not the relabel.
+        None for a computation that drew or selected its rows. A record for a result of
+        :meth:`XRaySession.compute_relabeled_projections`. ``initial_rng_state``, ``work_plan``, and
+        the sample count, batch size, and ``batch_across_pairs`` of ``evaluation_options`` then
+        describe the model run, not the relabel.
     """
 
     projections: tuple[ProjectionPanel, ...]
@@ -354,16 +306,16 @@ class XRayProjectionResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class XRayOptimizationResult(ImmutableArrayRecord):
-    """Store a complete optimization and the solution box that it proposes.
+    """Complete optimization and the solution box that it proposes.
 
     Attributes
     ----------
     optimization : BoxOptimizationResult | XRayStoredBoxResult
-        Completed model-based search or trimming of stored evidence without model work.
+        Completed model-based search, or trimming of stored evidence without model work.
     solution_box : Box
-        Proposed solution box; ``commit_result`` installs it in the domain.
+        Proposed solution box; :meth:`XRaySession.commit_result` installs it in the domain.
     work_plan : XRayOptimizationWorkPlan
-        Scheduled work recorded before the optimizer started.
+        Scheduled work, recorded before the optimizer started.
     domain_identity, domain_revision : str, int
         Identity and revision of the producing domain.
     producing_configuration : ConfigurationCapture
@@ -386,19 +338,14 @@ def _inputs_match_except_bounds(domain: XRayDomain, result: XRayProjectionResult
     domain : XRayDomain
         Domain with the current inputs. It does not change.
     result : XRayProjectionResult
-        Result with at least one projection, whose first record holds the bounds of its rows.
+        Result with at least one projection; its first record holds the bounds of its rows.
 
     Returns
     -------
     bool
-        True when a copy of ``domain`` with the design-space and solution-box bounds of
-        ``result`` has the producing inputs of ``result``. False after any other declared
-        input edit, and after a variable is renamed, added, removed, or reordered.
-
-    Notes
-    -----
-    The comparison uses declared input values, so hidden model state stays unverifiable, as
-    in every freshness check.
+        True when a copy of ``domain`` with the design-space and solution-box bounds of ``result``
+        has the producing inputs of ``result``. False after any other declared input edit, and after
+        a variable is renamed, added, removed, or reordered.
     """
     space, box = result.projections[0].design_space, result.projections[0].solution_box
     variables = domain.variables
@@ -435,27 +382,18 @@ def _unchanged_projections(
     retained : XRayProjectionResult or None
         Retained projection result of the session, or None.
     evaluation_options : Mapping[str, object]
-        Resolved sample count, batch size, requirement space, marker criterion, and
-        ``batch_across_pairs`` of the computation. A retained run with another value of any of
-        them is not copied, so each copied pair comes from a run with these options.
+        Resolved evaluation options of the computation. A retained run with another value of any of
+        them is not copied.
 
     Returns
     -------
     dict[tuple[int, int], ProjectionEvaluation]
-        The retained projection of each pair whose sampling box equals the current sampling
-        box of that pair. Empty when no retained model result of this domain exists, when it
-        is relabeled, when an evaluation option differs, when no bound changed, or when
-        another declared input changed. A relabeled result describes two runs, so it is not
-        copied, and a copied pair always names the one run that drew and labeled it.
-
-    Notes
-    -----
-    A pair samples its two coordinates over the design space and the others inside the
-    solution box (:func:`designoptpy.sso._projection.projection_box`). A solution-box edit of
-    variable ``k`` therefore leaves the sampling box of each pair that shows ``k`` unchanged.
-    Such a retained draw is a valid draw of the current inputs when the model responses do not
-    depend on the bounds. Without a bound edit, the caller draws new samples, so a plot update
-    without an edit still refreshes every pair.
+        The retained projection of each pair whose sampling box
+        (:func:`designoptpy.sso._projection.projection_box`) equals its current sampling box. Empty
+        when no retained model result of this domain exists, when it is relabeled, when an
+        evaluation option differs, when no bound changed, or when another declared input changed. A
+        relabeled result describes two runs, so it is not copied: a copied pair always names the one
+        run that drew and labeled it.
     """
     if (
         retained is None
@@ -503,12 +441,17 @@ def _evaluate_across_pairs(
     admit_arrays: Callable[[Mapping[str, tuple[int, np.dtype[Any]]]], None],
     cancel_requested: Callable[[], bool] | None,
 ) -> dict[tuple[int, int], ProjectionPairEvaluation]:
-    """Sample all pairs, evaluate their rows in batches that span pairs, label each pair.
+    """Sample all pairs, evaluate their rows in batches that span pairs, and label each pair.
+
+    The samples are drawn from ``rng`` in pair order, and each pair is labeled by itself, with its
+    ``"random"`` markers drawn from ``marker_rng`` in pair order. The samples and the markers are
+    therefore those of the loop over pairs. A batch holds rows of several pairs, so the deficits of
+    a row must not depend on the other rows of its batch.
 
     Parameters
     ----------
     evaluator : Evaluator
-        Row-independent evaluator of the session, such as :meth:`XRayDomain.limit_evaluator`.
+        Row-independent evaluator, such as :meth:`XRayDomain.limit_evaluator`.
     pairs : Sequence[tuple[int, int]]
         Pairs that need new samples, in pair order.
     number_samples : int
@@ -516,49 +459,41 @@ def _evaluate_across_pairs(
     rng : numpy.random.Generator
         Generator of the samples. Sampling advances it.
     solution_box, design_space : Box
-        Bounds of the projection boxes (:func:`designoptpy.sso._projection.projection_box`).
+        Bounds of the projection boxes.
     marker_rng : numpy.random.Generator
-        Marker stream of the computation
-        (:func:`designoptpy.sso._projection.marker_generator`). Only the ``"random"`` marker
-        criterion draws from it.
+        Marker stream of the computation. Only the ``"random"`` marker criterion draws from it.
     batch_size : int
         Positive maximum number of rows of one evaluator call.
-    sampling_method, sampling_options
-        Custom sampler and its keywords, or ``None`` for uniform sampling.
+    sampling_method : Callable[..., object] | None
+        Custom sampler, or None for uniform sampling.
+    sampling_options : Mapping[str, object]
+        Keyword arguments of the sampler.
     requirement_space : RequirementSpace
         Rule that combines the labels.
     performance_active : numpy.ndarray of bool or None
-        Activation mask of the performance columns, or ``None`` for all columns.
+        Activation mask of the performance columns, or None for all columns.
     marker_colors_criterion : {"worst", "random"}
         Rule of the marker requirement of each bad row.
-    admit_arrays : callable
-        Schema admission function of the session, called once per batch.
-    cancel_requested : callable or None
+    admit_arrays : Callable[[Mapping[str, tuple[int, numpy.dtype]]], None]
+        Array-layout admission function of the session, called once per batch.
+    cancel_requested : Callable[[], bool] | None
         Cancellation function, checked before each batch.
 
     Returns
     -------
     dict[tuple[int, int], ProjectionPairEvaluation]
-        The rows, deficits, and labels of each pair, as :func:`evaluate_projection_pair`
-        gives them. The metadata of a pair is a dictionary
-        (:func:`designoptpy.sso._projection.select_evaluation_rows`): read-only copies of its
-        rows of the known numeric arrays, ``source_row_indices`` (its rows in the combined
-        evaluation), and ``source_evaluation_metadata``, one
-        :class:`~designoptpy.sso._projection.SharedEvaluationMetadata` record with a read-only
-        snapshot of the complete evaluator metadata of every batch. Every pair holds the same
-        record. Empty without pairs.
+        The rows, deficits, and labels of each pair, as :func:`evaluate_projection_pair` gives them.
+        The metadata of a pair is a dictionary
+        (:func:`designoptpy.sso._projection.select_evaluation_rows`): read-only copies of its rows
+        of the known numeric arrays, ``source_row_indices`` (its rows in the combined evaluation),
+        and ``source_evaluation_metadata``. The last is one
+        :class:`~designoptpy.sso._projection.SharedEvaluationMetadata` record, shared by every pair,
+        with a read-only snapshot of the complete evaluator metadata. Empty without pairs.
 
     Notes
     -----
-    The samples of each pair are drawn in pair order from ``rng``, as the per-pair loop draws
-    them, so the samples are the same. Each pair is then labeled by itself, as in the
-    per-pair loop. The ``"random"`` criterion draws its markers from ``marker_rng`` in pair
-    order, so the markers also equal those of the per-pair loop. A batch holds rows of
-    several pairs, so the deficits of a row must not depend on the other rows of its batch.
-
-    The evaluator metadata is borrowed from the evaluator, which can change its arrays
-    later. The shared record copies the supported containers and arrays once, so a later
-    change of an evaluator buffer does not change the retained evidence, and the retained
+    The evaluator can change its metadata arrays later. The shared record copies them once, so a
+    later change of an evaluator buffer does not change the retained evidence, and the retained
     metadata grows with the evaluated rows, not with the pairs times the rows.
     """
     if not pairs:
@@ -610,15 +545,15 @@ def _reuse_sources(
     retained : XRayProjectionResult
         Result from which the new result copies pairs.
     copied : Sequence of (pair, drawn pair)
-        Each copied pair of the new result, in pair order, with the pair of ``retained``
-        whose draw it holds: the pair itself, or its transpose for a transposed copy.
+        Each copied pair of the new result, in pair order, with the pair of ``retained`` whose draw
+        it holds: the pair itself, or its transpose for a transposed copy.
 
     Returns
     -------
     tuple[XRayReuseSource, ...]
         One entry per run, in the order of its first pair. A pair that ``retained`` drew names
-        ``retained``. A pair that ``retained`` copied itself keeps the run that drew it, so a
-        chain of bound edits still names the run of every copied draw.
+        ``retained``. A pair that ``retained`` copied itself keeps the run that drew it, so a chain
+        of bound edits still names the run of every copied draw.
     """
     groups: dict[int, tuple[list[tuple[int, int]], XRayReuseSource | XRayProjectionResult]] = {}
     for pair, drawn in copied:
@@ -636,38 +571,30 @@ def _reuse_sources(
 class XRaySession:
     """Retain the accepted projection and optimization results of one domain.
 
-    Committing means checking that a result belongs to the current domain inputs and then
-    storing the complete result. A rejected result changes nothing, so a background
-    computation can never leave a partial update.
-
-    Sessions use identity equality and hashing, because a session is a changeable owner of
-    results, not a value. A registry can therefore key a session by a weak reference, a
-    reference that does not keep the session alive. The application uses such a registry to
-    find the background worker of each session.
+    A commit checks that a result belongs to the current domain inputs and then stores the
+    complete result (see :mod:`designoptpy.sso.xray`). A session is bound to the source mode of
+    its domain, model or stored data, until :meth:`reset_for_new_domain`. Sessions use identity
+    equality and hashing, because a session is a changeable owner of results, not a value; a
+    registry can key a session by a weak reference.
 
     Attributes
     ----------
     domain : XRayDomain
         Validated domain configuration.
-    save_directory : Path | None
-        Preferred export directory, or ``None``. It survives a domain reset.
-    projection_result : XRayProjectionResult | None
-        Accepted projection result, or ``None``.
-    optimization_result : XRayOptimizationResult | None
-        Accepted optimization result, or ``None``.
-    optimization_configuration : ConfigurationCapture | None
-        Domain inputs captured after the accepted optimization installed its box. The
-        optimization stays current while the inputs match this capture.
-    selected_values : FloatArray | None
-        Design selected from the retained projections, or ``None``.
-    selected_quantities : dict[str, object]
-        Raw measures and deficits of that selected sample row.
-
-    Notes
-    -----
-    A new projection result clears the selection, because a selection belongs to one
-    retained sample set. ``is_current`` and ``result_configuration_status`` report whether
-    retained results still belong to the current inputs.
+    save_directory : Path | None, default=None
+        Preferred export directory. It survives a domain reset.
+    projection_result : XRayProjectionResult | None, default=None
+        Accepted projection result.
+    optimization_result : XRayOptimizationResult | None, default=None
+        Accepted optimization result.
+    optimization_configuration : ConfigurationCapture | None, default=None
+        Domain inputs captured after the accepted optimization installed its box. The optimization
+        stays current while the inputs match this capture.
+    selected_values : FloatArray | None, default=None
+        Design selected from the retained projections. A new projection result clears the selection,
+        because a selection belongs to one retained sample set.
+    selected_quantities : dict[str, object], default={}
+        Raw measures and deficits of the selected sample row.
     """
 
     domain: XRayDomain
@@ -680,72 +607,63 @@ class XRaySession:
     _stored_source: bool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Bind this session to its initial source mode.
-
-        No call-time inputs or return value. A model session and a stored-data session
-        have different computation contracts. A new domain reset can change that mode.
-        """
+        """Bind this session to the source mode of its initial domain."""
         self._stored_source = self.domain.sample_data is not None
 
     @property
     def source_mode(self) -> Literal["model", "stored"]:
         """Return the source mode to which this session is bound.
 
-        No call-time inputs. The value is ``"model"`` or ``"stored"``. It changes only
-        when the session explicitly resets for a new domain. A new window can therefore detect
-        a source change even after its previous domain object was edited.
+        The mode changes only at :meth:`reset_for_new_domain`, so a caller can detect a source
+        change even after the domain object was edited.
+
+        Returns
+        -------
+        {"model", "stored"}
         """
         return "stored" if self._stored_source else "model"
 
     @property
     def projections(self) -> tuple[ProjectionPanel, ...]:
-        """Return the accepted projections in pair order, or an empty tuple.
-
-        No call-time inputs.
+        """Return the accepted projections in pair order.
 
         Returns
         -------
         tuple[ProjectionEvaluation | StoredProjectionEvaluation, ...]
-            Accepted pair projections in requested pair order. The tuple is empty when
-            no projection result is retained. A stored-data session holds
+            Empty when no projection result is retained. A stored-data session holds
             :class:`StoredProjectionEvaluation` records.
         """
         return () if self.projection_result is None else self.projection_result.projections
 
     @property
     def optimization(self) -> BoxOptimizationResult | XRayStoredBoxResult | None:
-        """Return the accepted optimization, or ``None``.
-
-        No call-time inputs.
+        """Return the accepted optimization, or None.
 
         Returns
         -------
         BoxOptimizationResult, XRayStoredBoxResult, or None
-            Accepted optimization result, or None when no optimization is retained.
-            Presence does not itself imply convergence; inspect the result status.
+            None when no optimization is retained. Presence does not imply convergence; the result
+            status states it.
         """
         return None if self.optimization_result is None else self.optimization_result.optimization
 
     def bind_domain(self, domain: XRayDomain) -> None:
         """Bind ``domain``; clear the results when it is a different domain.
 
-        A copy of the same domain (equal identity) keeps the results, whose freshness the
-        session then checks against the copy.
+        A copy of the same domain (equal identity) keeps the results, whose freshness the session
+        then checks against the copy.
 
         Parameters
         ----------
         domain : XRayDomain
-            Domain that the session uses for later computations and freshness checks.
-
-        Returns
-        -------
-        None
-            No return value.
+            Domain for later computations and freshness checks.
 
         Raises
         ------
         TypeError
             If ``domain`` is not an ``XRayDomain``.
+        ValueError
+            If a copy of the same domain has another source mode.
         """
         if not isinstance(domain, XRayDomain):
             raise TypeError("domain must be XRayDomain")
@@ -758,18 +676,13 @@ class XRaySession:
     def reset_for_new_domain(self, domain: XRayDomain | None = None) -> None:
         """Clear all results and the selection, keep the save directory, and bind ``domain``.
 
-        Results of an earlier model cannot describe replacement inputs.
+        The session takes the source mode of the bound domain.
 
         Parameters
         ----------
-        domain : XRayDomain | None, optional
-            Replacement domain. ``None`` keeps the current domain and clears only the results
-            and the selection.
-
-        Returns
-        -------
-        None
-            No return value.
+        domain : XRayDomain | None, default=None
+            Replacement domain. None keeps the current domain and clears only the results and the
+            selection.
         """
         if domain is not None:
             self.domain = domain
@@ -780,34 +693,15 @@ class XRaySession:
         self.selected_quantities.clear()
 
     def _require_source_mode(self, domain: XRayDomain) -> None:
-        """Reject a source-mode change before this session computes or binds inputs.
-
-        Parameters
-        ----------
-        domain : XRayDomain
-            Proposed domain of the existing session.
-
-        Returns
-        -------
-        None
-            No return value. A changed mode raises ValueError; a new/reset session can
-            use that mode.
-        """
+        """Raise ValueError when ``domain`` has another source mode than this session."""
         if (domain.sample_data is not None) != self._stored_source:
             raise ValueError("an X-Ray session keeps its source mode; open or reset the session")
 
     def discard_optimization(self) -> None:
         """Remove the accepted optimization; keep the solution box and the projections.
 
-        No call-time inputs.
-
-        A later combined archive can then include current projections without obsolete
-        optimization evidence.
-
-        Returns
-        -------
-        None
-            No return value.
+        A later combined archive can then include current projections without obsolete optimization
+        evidence.
         """
         self.optimization_result = None
         self.optimization_configuration = None
@@ -823,32 +717,10 @@ class XRaySession:
         progress_callback: Callable[[int, int], None] | None = None,
         pairs: Sequence[tuple[int, int]] | None = None,
     ) -> tuple[ProjectionPanel, ...]:
-        """Compute the configured projections, commit them, and return them.
+        """Compute the projections, commit them, and return them.
 
-        An error or a cancellation keeps the previous results.
-
-        Parameters
-        ----------
-        number_samples : int | None
-            Samples per pair. ``None`` uses the domain setting and then 3,000.
-            Stored sessions require None and use every eligible stored row.
-        maximum_evaluation_batch_size : int | None, default=None
-            Positive maximum number of rows of one evaluator call. ``None`` uses the
-            domain's ``maximum_evaluation_batch_size`` (default 10,000). An integer replaces
-            the domain value for this call only.
-        requirement_space : RequirementSpace
-            Rule that combines performance and physical feasibility labels.
-        rng : numpy.random.Generator | int | None
-            Sampling generator, an integer seed for ``numpy.random.default_rng``, or ``None``
-            for an unseeded generator.
-        cancel_requested : callable, optional
-            Zero-argument cancellation function, as in :meth:`compute_projections`.
-        progress_callback : callable, optional
-            Called as ``progress_callback(completed_pairs, total_pairs)`` after each pair.
-        pairs : Sequence[tuple[int, int]] | None, default=None
-            Ordered pairs to compute, validated as ``desired_pairs`` are. ``None`` uses
-            ``desired_pairs``. Other pairs, such as every ordered pair of a matrix view,
-            leave the configuration unchanged, so the result stays current with it.
+        The keyword arguments are those of :meth:`compute_projections`. An error or a cancellation
+        keeps the previous results.
 
         Returns
         -------
@@ -857,13 +729,9 @@ class XRaySession:
 
         Raises
         ------
-        XRayEvaluationCancelledError
-            If ``cancel_requested`` returns True.
-        TypeError
-            If a count has a wrong type.
-        ValueError
-            If a count is not positive, the pairs times the samples per pair exceed
-            2,000,000, or the result is stale when it is computed or committed.
+        XRayEvaluationCancelledError, TypeError, ValueError
+            As in :meth:`compute_projections`. ``ValueError`` also when the result is stale at the
+            commit.
         """
         result = self.compute_projections(
             number_samples=number_samples,
@@ -888,103 +756,65 @@ class XRaySession:
         progress_callback: Callable[[int, int], None] | None = None,
         pairs: Sequence[tuple[int, int]] | None = None,
     ) -> XRayProjectionResult:
-        """Compute the configured projections without changing the session.
+        """Compute the projections on a domain snapshot without changing the session.
+
+        :mod:`designoptpy.sso.xray` describes the sampling, the labels, and the reuse rules. A
+        declared input that changes during the computation makes the result stale, and the method
+        rejects it.
 
         Parameters
         ----------
-        number_samples : int | None
-            Samples per pair. ``None`` uses the domain setting and then 3,000.
-            Stored sessions require None and use every eligible stored row.
+        number_samples : int | None, default=None
+            Samples per pair, at least 1. None uses ``XRayDomain.number_samples_per_plot``. Stored
+            sessions require None and use every eligible stored row.
         maximum_evaluation_batch_size : int | None, default=None
-            Positive maximum number of rows of one evaluator call. ``None`` uses the
-            domain's ``maximum_evaluation_batch_size`` (default 10,000). An integer replaces
-            the domain value for this call only. ``evaluation_options`` of a model result
-            records the effective value. Stored sessions check the value and run no batch.
-        requirement_space : RequirementSpace
-            Rule that combines performance and physical feasibility labels.
-        rng : numpy.random.Generator | int | None
-            Sampling generator. ``None`` creates an unseeded generator.
-            An integer seed creates a new generator through ``numpy.random.default_rng``.
-        cancel_requested : callable, optional
-            Zero-argument function checked before and after each pair and before each
+            Largest number of rows of one evaluator call, for this call only. None uses
+            ``XRayDomain.maximum_evaluation_batch_size``. Stored sessions check the value and run no
+            batch.
+        requirement_space : RequirementSpace, default=RequirementSpace.OMEGA_2
+            Rule that combines the performance and physical feasibility labels.
+        rng : numpy.random.Generator | int | None, default=None
+            Sampling generator, an integer seed for ``numpy.random.default_rng``, or None for an
+            unseeded generator. The marker stream of the ``"random"`` marker criterion derives from
+            its initial state without advancing it.
+        cancel_requested : Callable[[], bool] | None, default=None
+            Function without arguments, checked before and after each pair and before each evaluator
             batch. True raises :class:`XRayEvaluationCancelledError`.
-        progress_callback : callable, optional
-            Called as ``progress_callback(completed_pairs, total_pairs)`` after each pair.
+        progress_callback : Callable[[int, int], None] | None, default=None
+            Called as ``progress_callback(completed_pairs, total_pairs)`` after each pair. With
+            ``batch_across_pairs``, the evaluated pairs complete after the last batch.
         pairs : Sequence[tuple[int, int]] | None, default=None
-            Ordered pairs to compute, validated as ``desired_pairs`` are. ``None`` uses
-            ``desired_pairs``. Other pairs, such as every ordered pair of a matrix view,
-            leave the configuration unchanged, so the result stays current with it.
+            Ordered pairs, validated as ``desired_pairs`` are. None uses ``desired_pairs``. Other
+            pairs, such as every ordered pair of a matrix view, leave the configuration unchanged,
+            so the result stays current with it.
 
         Returns
         -------
         XRayProjectionResult
-            Complete projections bound to the producing inputs.
+            Complete projections bound to the producing inputs. With
+            ``reuse_unchanged_projections``, ``reused`` names the copied pairs and the runs that
+            drew them, and ``work_plan.copied_pair_count`` counts them.
 
         Raises
         ------
+        XRayEvaluationCancelledError
+            If ``cancel_requested`` returns True.
+        TypeError
+            If a count has a wrong type.
         ValueError
-            If the pairs times the samples per pair exceed 2,000,000, before any sample is
-            drawn, or if a declared input changes during the computation.
+            If a count is not positive; the pairs times the samples per pair exceed the cap of
+            :meth:`XRayWorkPlan.validate`, before any sample is drawn; the numeric array layout
+            changes between batches or differs from that of the copied pairs; or a declared input
+            changes during the computation.
 
         Notes
         -----
-        Each pair samples its two coordinates over the design space and the other
-        coordinates inside the solution box, as
-        :func:`designoptpy.sso.plotting.evaluate_selective_projection` does. The
-        evaluator is :meth:`XRayDomain.limit_evaluator`, which applies the declared limits of
-        every quantity. The evaluator runs in bounded row batches. The first batch fixes the
-        numeric array layout, which the work plan records with the retained numeric
-        bytes; every later batch must have the same layout. Each row
-        gets a performance label, a physical feasibility label, a model-rejection flag,
-        and the one-based index of the violated requirement that colors it. The domain's
-        ``marker_colors_criterion`` selects that index: ``"worst"`` takes the largest
-        deficit, and ``"random"`` draws one violated requirement from a marker stream that
-        derives from the initial state of ``rng``
-        (:func:`designoptpy.sso._projection.marker_generator`). The marker draws do not
-        advance ``rng``, so the samples do not depend on the criterion. ``None`` computes with
-        ``"worst"``. The result records the criterion and ``batch_across_pairs`` in
-        ``evaluation_options``, so the recorded options and the initial generator state
-        repeat the computation.
-
-        Quantity activation is a labeling decision, not a model result. The records keep the
-        raw deficits, so an inactive quantity keeps its finite margin for inspection and
-        export. The activation mask decides the labels, the scores, and the violation
-        indices. A positive-infinity deficit stays a model rejection in every column, and
-        every physical deficit always decides feasibility.
-
-        The computation uses a copy of the domain. A declared input that changes during the
-        computation makes the result stale, and this method rejects it.
-
-        With ``reuse_transposed_pair_samples``, a pair ``(b, a)`` after a pair ``(a, b)``
-        gets the samples of ``(a, b)`` with the axes swapped (see
-        :func:`transposed_projection`). Both pairs sample their two coordinates over the
-        design space and the others inside the box, so the samples have the same
-        distribution; the reuse saves the model evaluations of the second pair.
-
-        With ``reuse_unchanged_projections``, the computation reads the retained
-        ``projection_result`` of this session. When at least one bound changed since that
-        result, every declared input other than the bounds matches its producing input, and the
-        resolved evaluation options are equal, each retained pair whose sampling box
-        (:func:`designoptpy.sso._projection.projection_box`) equals its current sampling box is
-        copied with the current bounds. Such a pair calls neither the sampler nor the model and
-        draws nothing from ``rng``, so the later pairs take other values of the stream than in a
-        full run. ``reused`` of the result names the copied pairs and the runs that drew them,
-        and ``work_plan.copied_pair_count`` counts them. The copy is valid only when the model
-        responses do not depend on the bounds; turning the option on declares this. Without a
-        bound edit, every pair draws new samples.
-
-        With ``batch_across_pairs``, the pairs that need new samples are drawn first, in pair
-        order, evaluated in batches that span pairs, and then labeled pair by pair (see
-        :func:`_evaluate_across_pairs`). The cancellation check still runs before each batch,
-        transposed and copied pairs keep their rules, and the progress callback reports the
-        pairs after the last batch, when they are labeled.
-
-        A stored session converts its direct measures once with the current limits and
-        labels every observation once, in one :class:`StoredRowsEvaluation`. Each panel then
-        selects the rows inside the same coordinate bounds used by a sampled panel. The panel,
-        a :class:`StoredProjectionEvaluation`, keeps only the zero-based indices of these rows,
-        ``source_row_indices``, so the result stores each observation once. Panel sizes can
-        differ and can be zero. No model or sampler runs in this mode.
+        With ``reuse_unchanged_projections``, the method reads the retained ``projection_result``.
+        It copies a retained pair, with the current bounds, when at least one bound changed since
+        that result, every other declared input matches, the evaluation options are equal, and the
+        sampling box of the pair did not change. Such a pair calls neither the sampler nor the
+        model. Without a bound edit, every pair draws new samples, so a plot update refreshes every
+        pair.
         """
         self._require_source_mode(self.domain)
         domain = self.domain.snapshot()
@@ -1074,21 +904,19 @@ class XRaySession:
         def admit_arrays(schema: Mapping[str, tuple[int, np.dtype[Any]]]) -> None:
             """Record the first numeric array layout and require it in every later batch.
 
-            The work plan stores the layout and the retained numeric bytes, the bytes per
-            row of the layout times the total sample rows.
+            The work plan then stores the layout and the retained numeric bytes: the bytes per row
+            of the layout times the total sample rows.
 
             Parameters
             ----------
             schema : Mapping[str, tuple[int, numpy.dtype]]
-                Numeric array names mapped to column widths and element dtypes. Every
-                evaluator batch must report the same names, widths, and dtypes.
+                Numeric array names mapped to column widths and element data types.
 
-            Returns
-            -------
-            None
-                No return value. The function saves the first layout and its planned retained
-                bytes. It raises ValueError when a later batch changes the schema, or when the
-                first layout differs from the layout of the copied pairs.
+            Raises
+            ------
+            ValueError
+                If a later batch changes the schema, or the first layout differs from the layout of
+                the copied pairs.
             """
             nonlocal work_plan, array_schema
             if array_schema is not None:
@@ -1234,36 +1062,26 @@ class XRaySession:
         progress_callback: Callable[[int, int], None] | None,
         pairs: Sequence[tuple[int, int]] | None = None,
     ) -> XRayProjectionResult:
-        """Classify stored rows once and select the rows of each projection.
+        """Label the stored rows once and select the rows of each projection.
+
+        The arguments after ``producing_configuration`` are those of :meth:`compute_projections`,
+        with these differences: ``number_samples`` must be None, ``maximum_evaluation_batch_size``
+        is only validated, and ``rng`` is used only for the marker stream of the ``"random"`` marker
+        criterion. A transposed pair selects the same rows.
 
         Parameters
         ----------
         domain : XRayDomain
             Independent domain snapshot with stored observations.
         producing_configuration : ConfigurationCapture
-            Declared inputs before classification.
-        number_samples : None
-            Stored rows determine panel sizes. A supplied count raises ValueError.
-        maximum_evaluation_batch_size : int
-            Validated for the shared interface; no evaluator batch runs.
-        requirement_space : RequirementSpace
-            Rule combining requirement labels.
-        rng : numpy.random.Generator, int, or None
-            Source of the marker stream of a random marker criterion
-            (:func:`designoptpy.sso._projection.marker_generator`). The random criterion
-            draws from that stream, which derives from ``rng`` without advancing it.
-        cancel_requested, progress_callback : callable or None
-            Cooperative cancellation and completed-pair notifications.
-        pairs : Sequence[tuple[int, int]] | None, default=None
-            Ordered pairs to select, or ``None`` for ``desired_pairs``. Selection is
-            symmetric, so a transposed pair selects the same rows.
+            Declared inputs before the labeling.
 
         Returns
         -------
         XRayProjectionResult
-            One :class:`StoredProjectionEvaluation` per pair, with the source row indices of
-            the panel into one shared :class:`StoredRowsEvaluation`, and zero evaluator work.
-            Panel sizes can differ and can be zero. No model or sampler runs.
+            One :class:`StoredProjectionEvaluation` per pair, with the source row indices of the
+            panel into one shared :class:`StoredRowsEvaluation`, and zero evaluator work. Panel
+            sizes can differ and can be zero.
         """
         plan = domain.plan_workload(number_samples, pairs)
         _positive_integer(maximum_evaluation_batch_size, "maximum_evaluation_batch_size")
@@ -1357,61 +1175,40 @@ class XRaySession:
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
         rng: np.random.Generator | int | None = None,
     ) -> XRayProjectionResult:
-        """Label the retained model samples again for the current limits and activation.
+        """Label the retained model samples again for the current quantity limits and activation.
 
-        The method calls neither the sampler nor the model, and it does not change the
-        session; :meth:`commit_result` accepts the result. It keeps the samples, the raw
-        measures, and the physical feasibility deficits of the retained projections. After an
-        activation edit only, it labels the retained performance deficits again with the current
-        activation mask. After a quantity-limit edit, it first converts the retained raw
-        performance measures with the current limits, as a new evaluation of the same rows
-        does. The labels, scores, and markers then follow the current activation, the
-        requirement space, and the marker criterion of the domain.
+        The method calls neither the sampler nor the model, and it does not change the session;
+        :meth:`commit_result` accepts the result. After an activation edit only, it labels the
+        retained performance deficits again. After a quantity-limit edit, it first converts the
+        retained raw performance measures with the current limits (see
+        :mod:`designoptpy.sso.xray`). The labels, scores, and markers then follow the current
+        activation, the requirement space, and the marker criterion of the domain. A relabel keeps
+        the earlier samples; a new computation draws new samples.
 
         Parameters
         ----------
         requirement_space : RequirementSpace, default=RequirementSpace.OMEGA_2
-            Rule that combines performance and physical feasibility labels.
-        rng : numpy.random.Generator | int | None
-            Source of the marker stream of the ``"random"`` marker criterion only
-            (:func:`designoptpy.sso._projection.marker_generator`), an integer seed for
-            ``numpy.random.default_rng``, or ``None`` for an unseeded generator. The random
-            criterion draws from that stream, which derives from ``rng`` without advancing it.
+            Rule that combines the performance and physical feasibility labels.
+        rng : numpy.random.Generator | int | None, default=None
+            Generator, integer seed, or None for an unseeded generator. Only the ``"random"`` marker
+            criterion uses it: it draws new markers from the derived marker stream, one value for
+            each bad row of each panel, in panel order.
 
         Returns
         -------
         XRayProjectionResult
-            The retained samples with new labels, bound to the current inputs. ``relabel``
-            names the scope, the relabel generator state, and the inputs of the model run.
-            ``initial_rng_state``, ``work_plan``, and the sample count, the batch size, and
-            ``batch_across_pairs`` of ``evaluation_options`` describe that model run.
+            The retained samples with new labels, bound to the current inputs. ``relabel`` names the
+            scope, the relabel generator state, and the inputs of the model run. A relabel of a
+            relabeled result names the same model run.
 
         Raises
         ------
         ValueError
-            If the session has a stored source or no retained projections of this domain, if
-            the retained projections copy pairs of earlier runs, or if a declared input other
-            than the quantity limits and activation changed since the model run. Also after a
-            limit edit when the evaluator converts its own limits (it has an ``evaluate``
-            method) or when a retained projection holds no raw performance measures.
-
-        Notes
-        -----
-        A model response is a function of the design and the declared model inputs. The
-        quantity limits and the activation enter only the conversion from measures to deficits
-        and the labels, so the relabeled result equals the labels of a new evaluation of the
-        same rows. The conversion uses no other row (``normalize_with_measure=False``), so a
-        row gets the same deficit in any batch. A positive-infinity measure stays a rejection.
-        A callable that reads the limits or the activation through hidden state is undeclared
-        and stays unverifiable, as in every freshness check. Update Plot draws new samples; a
-        relabel keeps the earlier samples and their generator state. The ``"random"`` marker
-        criterion draws new markers from the marker stream that derives from ``rng``
-        (:func:`designoptpy.sso._projection.marker_generator`), one value for each bad row of
-        each panel, in panel order.
-
-        A relabel of a relabeled result names the same model run. Once a relabel of the chain
-        converted the deficits, the scope stays ``"labels_and_limits"``, also after a later
-        activation edit only, because the retained deficits then come from that conversion.
+            If the session has a stored source or no retained projections of this domain, if the
+            retained projections copy pairs of earlier runs, or if a declared input other than the
+            quantity limits and activation changed since the model run. Also after a limit edit when
+            the evaluator converts its own limits (it has an ``evaluate`` method) or a retained
+            projection holds no raw performance measures.
         """
         self._require_source_mode(self.domain)
         domain = self.domain.snapshot()
@@ -1548,25 +1345,22 @@ class XRaySession:
 
         Parameters
         ----------
-        options : BoxSsoOptions | None
-            Optimization options. ``None`` uses the domain's ``optimization_options``.
-        rng : numpy.random.Generator | int | None
-            Generator of the optimizer samples.
-            An integer seed creates a new generator through ``numpy.random.default_rng``.
+        options : BoxSsoOptions | None, default=None
+            Optimization options. None uses ``XRayDomain.optimization_options``.
+        rng : numpy.random.Generator | int | None, default=None
+            Generator of the optimizer samples, an integer seed for ``numpy.random.default_rng``, or
+            None for an unseeded generator.
 
         Returns
         -------
         BoxOptimizationResult or XRayStoredBoxResult
-            Model-based candidate and trace, or stored-row candidate with actual row counts
-            and trimming diagnostics.
+            Model-based candidate and trace, or stored-row candidate with actual row counts and
+            trimming diagnostics.
 
-        Notes
-        -----
-        The optimizer grows and trims a box from sampled requirement evidence. Its box is
-        neither a best design nor a proof that every design in the box is acceptable.
-        A stored session instead shrinks the valid-row extent without model calls. Its
-        default reduced search uses at most 200 passes. An explicit BoxSsoOptions overrides
-        those defaults. Unsampled gaps remain untested.
+        Raises
+        ------
+        TypeError, ValueError
+            As in :meth:`compute_optimization` and :meth:`commit_result`.
         """
         result = self.compute_optimization(options=options, rng=rng)
         self.commit_result(result)
@@ -1579,43 +1373,40 @@ class XRaySession:
         rng: np.random.Generator | int | None = None,
         cancel_requested: Callable[[], bool] | None = None,
     ) -> XRayOptimizationResult:
-        """Optimize the solution box of a domain copy without changing the session.
+        """Optimize the solution box of a domain snapshot without changing the session.
 
         The method records the work plan and runs :func:`designoptpy.sso.box.optimize_box` on
-        the active requirements of :meth:`XRayDomain.effective_evaluator`. It then checks that
-        the proposed box lies inside the design space. A declared input that changes during the
-        optimization rejects the result.
-        Stored sessions instead trim the extent of valid observations with no model work.
+        :meth:`XRayDomain.effective_evaluator`. A stored-data session instead trims the extent of
+        the valid observations with no model work. The method then checks that the proposed box lies
+        inside the design space.
 
         Parameters
         ----------
-        options : BoxSsoOptions | None
-            Optimization options. ``None`` uses the domain's ``optimization_options`` and
-            then the ``BoxSsoOptions`` defaults.
-        rng : numpy.random.Generator | int | None
-            Generator of the optimizer samples, an integer seed for
-            ``numpy.random.default_rng``, or ``None`` for an unseeded generator.
-        cancel_requested : callable, optional
-            Zero-argument cancellation function, as in :meth:`compute_projections`. It is
-            checked before the optimization, before each evaluator batch of a model
-            optimization, and after the optimizer returns. True raises
-            :class:`XRayEvaluationCancelledError`. A request during the trimming or the final
-            steps of one iteration therefore takes effect at the next batch or at the end.
+        options : BoxSsoOptions | None, default=None
+            Optimization options. None uses ``XRayDomain.optimization_options``.
+        rng : numpy.random.Generator | int | None, default=None
+            Generator of the optimizer samples, an integer seed for ``numpy.random.default_rng``, or
+            None for an unseeded generator.
+        cancel_requested : Callable[[], bool] | None, default=None
+            Function without arguments, checked before the optimization, before each evaluator batch
+            of a model optimization, and after the optimizer returns. True raises
+            :class:`XRayEvaluationCancelledError`. A request during the trimming or the final steps
+            of one iteration takes effect at the next batch or at the end.
 
         Returns
         -------
         XRayOptimizationResult
-            Optimization, proposed solution box, work plan, and the producing domain
-            identity, revision, and configuration capture.
+            Optimization, proposed solution box, work plan, and the producing domain identity,
+            revision, and configuration capture.
 
         Raises
         ------
         TypeError
-            If ``options`` is neither ``BoxSsoOptions`` nor ``None``.
+            If ``options`` is neither ``BoxSsoOptions`` nor None.
         ValueError
-            If the proposed box leaves the design space, or a declared input changed during
-            the optimization. Stored sessions also reject a request with no valid observation
-            inside the design space, before changing the session or box.
+            If the options are invalid, the proposed box leaves the design space, or a declared
+            input changed during the optimization. A stored-data session also raises it when no
+            valid observation lies inside the design space.
         XRayEvaluationCancelledError
             If ``cancel_requested`` returns True at one of its checks.
         """
@@ -1657,30 +1448,24 @@ class XRaySession:
     def commit_result(self, result: XRayProjectionResult | XRayOptimizationResult) -> None:
         """Accept a complete result when it still belongs to the current domain inputs.
 
+        All checks run before the first change. A projection result replaces the retained
+        projections and clears the selection. An optimization result installs its box and then
+        captures the inputs again; its freshness compares against that capture. Call this method on
+        the thread that owns the session; it uses no lock.
+
         Parameters
         ----------
         result : XRayProjectionResult | XRayOptimizationResult
-            Complete result from :meth:`compute_projections` or :meth:`compute_optimization`.
-
-        Returns
-        -------
-        None
-            No return value.
+            Complete result of :meth:`compute_projections`, :meth:`compute_relabeled_projections`,
+            or :meth:`compute_optimization`.
 
         Raises
         ------
         TypeError
-            If ``result`` is not an X-Ray engine result.
+            If ``result`` is not an X-Ray result.
         ValueError
-            If the domain identity, its revision, or a declared input differs from the
-            producing inputs.
-
-        Notes
-        -----
-        All checks run before the first change. A projection result replaces the retained
-        projections and clears the selection. An optimization result installs its box and
-        then captures the inputs again; its freshness compares against that capture.
-        Call this method on the thread that owns the session; it creates no lock.
+            If the domain identity, its revision, or a declared input differs from the producing
+            inputs.
         """
         if not isinstance(result, (XRayProjectionResult, XRayOptimizationResult)):
             raise TypeError("result must be an XRay engine result")
@@ -1705,16 +1490,15 @@ class XRaySession:
     def restore_projection_result(self, result: XRayProjectionResult) -> None:
         """Show an earlier projection result of this domain again, current or not.
 
+        Unlike :meth:`commit_result`, the method accepts a result whose inputs differ from the
+        current inputs, because it shows evidence that the session already held. :meth:`is_current`
+        then reports whether the result is current. The selection is cleared, as after a commit.
+
         Parameters
         ----------
         result : XRayProjectionResult
-            Result that this domain produced earlier, for example the projections of the
-            normal view after a matrix view.
-
-        Returns
-        -------
-        None
-            No return value. The selection is cleared, as after a commit.
+            Result that this domain produced earlier, for example the projections of the normal view
+            after a matrix view.
 
         Raises
         ------
@@ -1722,13 +1506,6 @@ class XRaySession:
             If ``result`` is not a projection result.
         ValueError
             If ``result`` belongs to another domain.
-
-        Notes
-        -----
-        Unlike :meth:`commit_result`, the method accepts a result whose inputs differ from
-        the current inputs, because it shows evidence that the session already held.
-        :meth:`result_configuration_status` and :meth:`is_current` then report whether the
-        result is current, so no stale result is presented as current.
         """
         if not isinstance(result, XRayProjectionResult):
             raise TypeError("result must be an XRayProjectionResult")
@@ -1743,31 +1520,27 @@ class XRaySession:
     ) -> XRayProjectionResult | None:
         """Return the projections of a result for other pairs, without new samples.
 
+        A pair present in ``result`` keeps its projection. With ``reuse_transposed_pair_samples``, a
+        missing pair whose transpose is present gets the transposed projection. The work plan counts
+        the new pairs and keeps the samples per pair, the array layout, and the source mode.
+        ``reused`` keeps the run of each copied pair of the new arrangement, and of each pair that
+        takes the transposed samples of such a pair. No model runs, so the arrangement is as current
+        as ``result``.
+
         Parameters
         ----------
         result : XRayProjectionResult
             Result of this domain.
         pairs : Sequence[tuple[int, int]]
-            Ordered pairs of the new arrangement, validated as ``desired_pairs`` are. An
-            empty sequence gives a result without projections, as in
-            :meth:`compute_projections`.
+            Ordered pairs of the new arrangement, validated as ``desired_pairs`` are. An empty
+            sequence gives a result without projections.
 
         Returns
         -------
         XRayProjectionResult or None
-            A result with one projection per pair, in pair order, and the provenance of
-            ``result``. ``None`` when a pair has no projection in ``result``: neither the
-            pair itself nor, with ``reuse_transposed_pair_samples``, its transpose.
-
-        Notes
-        -----
-        A pair present in ``result`` keeps its projection. With
-        ``reuse_transposed_pair_samples``, a missing pair whose transpose is present gets the
-        transposed projection, as a computation would give it. The work plan counts the new
-        pairs and keeps the sample count per pair, the array layout, and the source mode.
-        ``reused`` keeps the earlier run of each copied pair of the new arrangement, and of each
-        pair that takes the transposed samples of such a pair.
-        No model runs, so the arrangement is as current as ``result``.
+            A result with one projection per pair, in pair order, and the provenance of ``result``.
+            None when ``result`` has no projection for a pair: neither the pair itself nor, with
+            ``reuse_transposed_pair_samples``, its transpose.
         """
         # An empty request holds no pairs, as in compute_projections.
         normalized = _normalize_pairs(tuple(pairs), self.domain.variables) if pairs else ()
@@ -1839,26 +1612,22 @@ class XRaySession:
 
         Parameters
         ----------
-        kind : {"projection", "optimization"}
+        kind : {"projection", "optimization"}, default="projection"
             Result group to check.
         current : ConfigurationCapture or None, default=None
-            Capture of ``self.domain`` from
-            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
-            last input change. None captures the inputs now. See
-            :meth:`result_configuration_status`.
+            Capture of the current inputs, as in :meth:`result_configuration_status`. None captures
+            the inputs now.
 
         Returns
         -------
         bool
-            False when no result is retained, the domain identity differs, or a declared
-            input value changed. Undeclared collaborator state cannot make it False.
+            False when no result is retained, the domain identity differs, or a declared input value
+            changed. Undeclared collaborator state cannot make it False.
 
-        Notes
-        -----
-        A projection result records its producing identity and inputs. The capture after an
-        accepted optimization holds the inputs after the box change. The check compares input
-        values, not the revision count, so inputs that return to their earlier values make the
-        result current again.
+        Raises
+        ------
+        ValueError
+            If ``kind`` is not ``"projection"`` or ``"optimization"``.
         """
         if kind == "projection":
             result = self.projection_result
@@ -1878,29 +1647,28 @@ class XRaySession:
 
         Parameters
         ----------
-        kind : {"projection", "optimization"}
+        kind : {"projection", "optimization"}, default="projection"
             Result group to compare.
         current : ConfigurationCapture or None, default=None
             Capture of ``self.domain`` from
-            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
-            last input change. None captures the inputs now. A caller that checks several
-            results in one event without an input change between the checks passes one
-            capture to each check, so the domain is captured once. A capture of another
-            domain, or one taken before an edit, gives a wrong status.
+            :func:`designoptpy.core.configuration.capture_configuration`, taken after the last input
+            change. None captures the inputs now. To check several results in one event without an
+            input change between the checks, pass one capture to each check, so that the domain is
+            captured once. A capture of another domain, or one taken before an edit, gives a wrong
+            status.
 
         Returns
         -------
         dict[str, bool | str]
-            Known input changes, matching flags, verification confidence, and whether a
-            producing record exists. See
-            :func:`designoptpy.core.configuration.configuration_status`.
+            Known input changes, matching flags, verification confidence, and whether a producing
+            record exists. See :func:`designoptpy.core.configuration.configuration_status`. Without
+            a producing record, the status is ``"unavailable_producing_inputs"``, and the method
+            captures nothing.
 
-        Notes
-        -----
-        An undeclared model reference stays unverifiable. A declared model coefficient
-        edit counts as a change; a counter that the model does not declare does not.
-        Without a producing record the status is ``"unavailable_producing_inputs"`` for
-        every current input, so the method then captures nothing.
+        Raises
+        ------
+        ValueError
+            If ``kind`` is not ``"projection"`` or ``"optimization"``.
         """
         if kind == "projection":
             producing = (
@@ -1922,28 +1690,21 @@ class XRaySession:
     def projection_rows_current(self) -> bool:
         """Return whether each retained projection row still holds its current values.
 
-        No call-time inputs.
-
         Returns
         -------
         bool
             True when a projection result is retained and every declared input except the
             design-space and solution-box bounds matches its producing input. False without a
-            retained projection, after any other input edit, and after a variable is renamed,
-            added, removed, or reordered.
+            retained projection, after any other input edit, and after a variable is renamed, added,
+            removed, or reordered.
 
         Notes
         -----
-        A bound decides where a projection draws its samples, or which stored rows a panel
-        shows. A bound does not enter the model response, the deficits, or the class of a row.
-        After a bound edit, each retained row therefore still holds the values that the current
-        inputs give for its design. The projections as a whole are historical, because the new
-        bounds draw other samples; :meth:`result_configuration_status` reports this. Inspection
-        of one row needs only this weaker condition.
-
-        The check installs the bounds of the retained rows on a copy of the current domain and
-        compares the copy with the producing inputs. Like :meth:`is_current`, it compares
-        declared input values, so hidden model state remains unverifiable.
+        A bound decides where a projection draws its samples, or which stored rows a panel shows. A
+        bound does not enter the model response, the deficits, or the class of a row. After a bound
+        edit, each retained row therefore still holds the values that the current inputs give for
+        its design, although the projections as a whole are not current (:meth:`is_current`).
+        Inspection of one row needs only this weaker condition.
         """
         result = self.projection_result
         if result is None or not result.projections:
@@ -1956,34 +1717,34 @@ class XRaySession:
     ) -> XRayOptimizationWorkPlan:
         """Count the scheduled work of one box optimization before it starts.
 
+        The plan is a diagnostic record: no row or memory limit rejects the optimization, and the
+        evaluation caps of the optimizer decide its evaluation-limit status. The plan states no hard
+        deadline, because an in-process worker cannot stop evaluator code.
+
         Parameters
         ----------
-        options : BoxSsoOptions | None
-            Explicit options, or ``None`` for the domain options and then the defaults.
+        options : BoxSsoOptions | None, default=None
+            Explicit options. None uses ``XRayDomain.optimization_options``.
 
         Returns
         -------
         XRayOptimizationWorkPlan
-            Iteration limits, evaluator rows, and largest batch of both phases. Stored-data
-            trimming has no stochastic phases or evaluator batches and reports zero counts.
+            Iteration limits, evaluator rows, and largest batch of both phases. Stored-data trimming
+            has no stochastic phases or evaluator batches and reports zero counts.
 
         Raises
         ------
         TypeError
-            If ``options`` is neither ``BoxSsoOptions`` nor ``None``.
+            If ``options`` is neither ``BoxSsoOptions`` nor None.
         ValueError
             If the options are invalid, for example inconsistent phase iteration limits.
 
         Notes
         -----
-        A phase schedule shorter than its iteration count repeats its last entry. The
-        evaluation caps bound the scheduled rows: exploration rows by the exploration and
-        total caps, consolidation rows by the consolidation cap and the rest of the total cap.
-        The planned row count is an upper bound, because whole-batch admission can leave part
-        of a cap unused. The plan is a diagnostic record: no row or memory limit rejects the
-        optimization, and the optimizer's own evaluation caps report the evaluation-limit
-        status. The plan reports no enforced hard deadline: an in-process worker cannot stop
-        evaluator code.
+        A phase schedule shorter than its iteration count repeats its last entry. The evaluation
+        caps bound the scheduled rows: exploration rows by the exploration and total caps,
+        consolidation rows by the consolidation cap and the rest of the total cap. The row count is
+        an upper bound, because whole-batch admission can leave part of a cap unused.
         """
         selected = self._selected_optimization_options(options)
         if self.domain.sample_data is not None:
@@ -1991,22 +1752,7 @@ class XRaySession:
         exploration, consolidation = selected.phase_iterations()
 
         def phase_estimate(phase: OptimizationPhase, iterations: int) -> tuple[int, int]:
-            """Return the evaluator rows and the largest batch of one phase.
-
-            Parameters
-            ----------
-            phase : OptimizationPhase
-                Exploration or consolidation schedule to inspect.
-            iterations : int
-                Nonnegative requested iteration count.
-
-            Returns
-            -------
-            tuple[int, int]
-                Planned evaluator-row total and largest batch. Zero iterations returns
-                (0, 0). A short schedule repeats its last count for the remaining iterations;
-                the result is an upper work estimate, not measured completed work.
-            """
+            """Return the evaluator rows and the largest batch of one phase."""
             if iterations == 0:
                 return 0, 0
             schedule = (
@@ -2048,28 +1794,26 @@ class XRaySession:
         )
 
     def _selected_optimization_options(self, options: BoxSsoOptions | None) -> BoxSsoOptions:
-        """Return explicit options, else the domain options, else the defaults.
+        """Return explicit options, else the options of ``XRayDomain.optimization_options``.
 
-        The planner and the optimizer use this one rule, so they see the same options.
+        The planner and the optimizer use this one rule, so that they see the same options.
 
         Parameters
         ----------
         options : BoxSsoOptions | None
-            Explicit options, or ``None`` to use the domain options.
+            Explicit options, or None to use the domain options.
 
         Returns
         -------
         BoxSsoOptions
-            ``options`` when given. Otherwise the domain ``BoxSsoOptions``, the domain
-            mapping with batch-table names (the ``BoxSsoOptions`` field names and
-            ``<field>_options``) built by :func:`_box_options_from_mapping`, or the defaults.
-            Stored searches use reduced passes and a 200-pass cap when no explicit typed
-            options set another policy. Mapping values replace these stored defaults.
+            ``options`` when given. Otherwise the domain ``BoxSsoOptions``, the options that
+            :func:`_box_options_from_mapping` builds from a domain mapping, or the defaults that
+            ``XRayDomain.optimization_options`` states for None.
 
         Raises
         ------
         TypeError
-            If ``options`` is neither ``BoxSsoOptions`` nor ``None``.
+            If ``options`` is neither ``BoxSsoOptions`` nor None.
         """
         if options is not None:
             if not isinstance(options, BoxSsoOptions):
@@ -2091,14 +1835,9 @@ class XRaySession:
 
         Parameters
         ----------
-        include_optimization : bool
-            True for a combined archive, which also needs a current optimization. False
-            for a projection table.
-
-        Returns
-        -------
-        None
-            No return value.
+        include_optimization : bool, default=True
+            True for a combined archive, which also needs a current optimization. False for a
+            projection table.
 
         Raises
         ------
@@ -2114,31 +1853,27 @@ class XRaySession:
         compressed: bool = True,
         current: ConfigurationCapture | None = None,
     ) -> Path:
-        """Write the bounds, the current results, and the session record to an archive.
+        """Write the bounds, the current results, and the session record to a NumPy (NPZ) archive.
 
-        The archive is a NumPy (NPZ) file, compressed by default. Destination and freshness
-        checks run before writing. The file is written beside the destination and then
-        renamed, so a failure leaves the destination absent.
+        The destination and freshness checks run before writing. The file is written beside the
+        destination and then renamed, so a failure leaves the destination absent.
 
         Parameters
         ----------
         filename : str | Path
             Destination of the new archive. It must not exist.
         compressed : bool, default=True
-            True compresses every member with deflate. False stores the members without
-            compression: the write is faster and the file is larger, with identical array
-            values. ``numpy.load`` reads both forms. Uniformly sampled coordinates and
-            continuous responses compress little: for 200,000 rows of 5 variables and 3
-            quantities, the file grows from 18.3 MB to 26.3 MB, and the write takes 0.05 s
-            instead of 1.0 s.
+            True compresses every member with deflate. False stores the members without compression:
+            the write is faster and the file is larger, with identical array values. ``numpy.load``
+            reads both forms. Uniformly sampled coordinates and continuous responses compress
+            little: for 200,000 rows of 5 variables and 3 quantities, the file grows from 18.3 MB to
+            26.3 MB, and the write takes 0.05 s instead of 1.0 s.
         current : ConfigurationCapture or None, default=None
-            Capture of ``self.domain`` from
-            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
-            last input change, as in :meth:`is_current`. The freshness check and the session
-            record compare it. None captures the inputs now. A writer on another thread passes
-            the capture that the owner thread took when it checked the export. The writer then
-            reads no evaluator or sampler configuration, which a domain snapshot can share
-            with the live domain.
+            Capture of the current inputs, as in :meth:`result_configuration_status`. The freshness
+            check and the session record compare it. None captures the inputs now. A writer on
+            another thread passes the capture that the owner thread took when it checked the export.
+            The writer then reads no evaluator or sampler configuration, which a domain snapshot can
+            share with the live domain.
 
         Returns
         -------
@@ -2161,23 +1896,17 @@ class XRaySession:
     ) -> Path:
         """Write one comma-separated values (CSV) row per sample of the current projections.
 
-        Columns are the design values, the raw measures, the deficits, and the labels.
-        A heading that starts with a spreadsheet formula character gets an apostrophe.
-        The table is written to a temporary file and then renamed, so a failure leaves no
-        partial table.
+        The columns are the design values, the raw measures, the deficits, and the labels. A heading
+        that starts with a spreadsheet formula character gets an apostrophe. The table is written to
+        a temporary file and then renamed, so a failure leaves no partial table.
 
         Parameters
         ----------
         filename : str | Path
             Destination of the new table. It must not exist.
         current : ConfigurationCapture or None, default=None
-            Capture of ``self.domain`` from
-            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
-            last input change, as in :meth:`is_current`. The freshness check compares it.
-            None captures the inputs now. A writer on another thread passes the capture that
-            the owner thread took when it checked the export. The writer then reads no
-            evaluator or sampler configuration, which a domain snapshot can share with the
-            live domain.
+            Capture of the current inputs for the freshness check, as in :meth:`export_npz`. None
+            captures the inputs now.
 
         Returns
         -------
@@ -2200,37 +1929,35 @@ class XRaySession:
     ) -> Path:
         """Write the rows of the current projections as an Excel results workbook (XLSX).
 
-        The sheet ``Results`` holds a header row and one row per projection sample, panel by
-        panel in the order of the retained projections. Its columns are ``projection`` (the
-        zero-based panel index), ``x_variable`` and ``y_variable`` (the names of the panel
-        axes), and then the columns of :meth:`export_results_table`: one per design variable,
-        ``measure_<q>`` per quantity when raw measures are retained, ``deficit_<q>`` per
-        quantity (the raw normalized deficit, before activation), ``classification``
-        (``Rejected``, else ``PhysicallyInfeasible``, else ``Valid`` for a good row, else
-        ``Bad``), ``is_good_performance``, ``is_physically_feasible``, ``is_valid``, and
-        ``model_rejected`` (blank without a rejection mask). A heading equal to an earlier one
-        after case folding gets the suffix ``_1``, ``_2``, and so on, the three leading columns
-        included. After 1,048,575 data rows, the rows continue on ``Results 2``,
-        ``Results 3``, and so on, each with the header row. The last sheet ``Columns`` holds
-        ``column``, ``kind`` (``projection``, ``axis``, ``design``, ``measure``, ``deficit``,
-        or ``label``), ``source`` (the name before the suffix), ``index`` (the zero-based
-        variable or quantity index), and ``unit`` of every ``Results`` column.
+        The sheet ``Results`` holds a header row and one row per projection sample, panel by panel
+        in the order of the retained projections. Its columns are ``projection`` (the zero-based
+        panel index), ``x_variable`` and ``y_variable`` (the names of the panel axes), and then the
+        columns of :meth:`export_results_table`: one per design variable, ``measure_<q>`` per
+        quantity when raw measures are retained, ``deficit_<q>`` per quantity (the raw deficit,
+        before activation), ``classification`` (``Rejected``, else ``PhysicallyInfeasible``, else
+        ``Valid`` for a good row, else ``Bad``), ``is_good_performance``,
+        ``is_physically_feasible``, ``is_valid``, and ``model_rejected`` (blank without a rejection
+        mask). A heading equal to an earlier one after case folding gets the suffix ``_1``, ``_2``,
+        and so on, the three leading columns included. After 1,048,575 data rows, the rows continue
+        on ``Results 2``, ``Results 3``, and so on, each with the header row. The last sheet
+        ``Columns`` holds ``column``, ``kind`` (``projection``, ``axis``, ``design``, ``measure``,
+        ``deficit``, or ``label``), ``source`` (the name before the suffix), ``index`` (the
+        zero-based variable or quantity index), and ``unit`` of every ``Results`` column.
 
         A finite number is a numeric cell, a nonfinite number the text ``inf``, ``-inf``, or
         ``nan``, and an unavailable value a blank cell. A name or unit that starts with a
-        spreadsheet formula character, after leading spaces, gets an apostrophe, as in the
-        CSV table. Every name and unit is a text cell, also a name such as ``#N/A`` that
-        equals an Excel error value. The workbook is written to a temporary file and then
-        renamed, so a failure leaves no partial workbook. No row or byte limit rejects the
-        export.
+        spreadsheet formula character, after leading spaces, gets an apostrophe, as in the CSV
+        table. Every name and unit is a text cell, also a name such as ``#N/A`` that equals an Excel
+        error value. The workbook is written to a temporary file and then renamed, so a failure
+        leaves no partial workbook. No row or byte limit rejects the export.
 
         Parameters
         ----------
         filename : str | Path
             Destination of the new workbook. It must not exist.
         current : ConfigurationCapture or None, default=None
-            Capture of ``self.domain`` for the freshness check, as in
-            :meth:`export_results_table`. None captures the inputs now.
+            Capture of the current inputs for the freshness check, as in :meth:`export_npz`. None
+            captures the inputs now.
 
         Returns
         -------
@@ -2246,43 +1973,38 @@ class XRaySession:
         FileExistsError
             If the destination exists. An export never replaces earlier evidence.
         ValueError
-            If the projections are stale, the table is wider than 16,384 columns (the Excel
-            grid), or a name or unit holds a control character other than tab, line feed, or
-            carriage return, which an XLSX text cell cannot store, or has more than 32,767
-            characters after the apostrophe rule, the length limit of an XLSX text cell.
+            If the projections are stale, the table is wider than 16,384 columns (the Excel grid),
+            or a name or unit holds a control character other than tab, line feed, or carriage
+            return, which an XLSX text cell cannot store, or has more than 32,767 characters after
+            the apostrophe rule, the length limit of an XLSX text cell.
 
         Notes
         -----
-        Theory: an XLSX numeric cell cannot hold infinity or NaN, so these values are texts
-        that a reader can tell from a blank cell. OpenPyXL writes a text that starts with
-        ``=`` as a formula, so the apostrophe rule is also needed for the workbook to keep a
-        name as text. Cost: writing takes about 0.2 ms per row with OpenPyXL, about 20 times
-        the CSV table, so prefer :meth:`export_results_table` for very large projections.
+        An XLSX numeric cell cannot hold infinity or NaN, so these values are texts that a reader
+        can tell from a blank cell. OpenPyXL writes a text that starts with ``=`` as a formula, so
+        the apostrophe rule also keeps a name as text. Writing takes about 0.2 ms per row with
+        OpenPyXL, about 20 times the CSV table, so prefer :meth:`export_results_table` for very
+        large projections.
         """
         return _export_results_workbook(self, filename, current=current)
 
     def session_record(self, *, current: ConfigurationCapture | None = None) -> dict[str, object]:
-        """Return a portable record of the inputs, results, and their freshness.
+        """Return a portable record of the inputs, the results, and their freshness.
 
-        The record is compatible with strict JavaScript Object Notation (JSON). Tags
-        distinguish unavailable values from NaN and infinity. Callable references are
-        names only; they cannot reproduce hidden state.
+        The record is compatible with strict JavaScript Object Notation (JSON). Tags distinguish
+        unavailable values from NaN and infinity. Callable references are names only; they cannot
+        reproduce hidden state.
 
         Parameters
         ----------
         current : ConfigurationCapture or None, default=None
-            Capture of ``self.domain`` from
-            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
-            last input change, as in :meth:`is_current`. The freshness entries compare it.
-            None captures the inputs now. A writer on another thread passes the capture that
-            the owner thread took when it checked the export. The writer then reads no
-            evaluator or sampler configuration, which a domain snapshot can share with the
-            live domain.
+            Capture of the current inputs for the freshness entries, as in :meth:`export_npz`. None
+            captures the inputs now.
 
         Returns
         -------
         dict[str, object]
-            JSON-compatible record of the domain inputs, the retained results, and their
-            freshness status.
+            JSON-compatible record of the domain inputs, the retained results, and their freshness
+            status.
         """
         return _session_record(self, current=current)

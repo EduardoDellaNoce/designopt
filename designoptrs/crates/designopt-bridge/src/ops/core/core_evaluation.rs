@@ -13,7 +13,7 @@ struct GridState {
     metadata: Option<Value>,
 }
 
-/// Register core data objects and real numerical handlers with the Python argument order.
+/// Register the core data objects and their numerical handlers.
 pub(super) fn register(registry: &mut Registry) {
     add_class(
         registry,

@@ -21,16 +21,12 @@ fn reference_value(value: &Value) -> f64 {
     }
 }
 
-/// `format_general(value, precision)` writes the text of Python `'%.*g' % (precision, value)` for every case
-/// of the reference file. The comparison is exact string equality; the file holds no tolerance.
-///
-/// Regression: a record text that differs from DesignOptPy, a wrong exponent form (`e6` instead of `e+06`),
-/// a lost negative zero, a rounding that chose the notation before rounding (`999.5` at 3 digits), or a
-/// formatter panic for a precision above 65535.
+/// `format_general(value, precision)` writes exactly the text of Python `'%.*g' % (precision, value)`.
 #[test]
 fn general_format_matches_the_reference_texts() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors/G014-format-general.json");
+    // The cases include the exponent form `e+06`, negative zero, `999.5` at 3 digits, and a precision above 65535.
     let text = std::fs::read_to_string(&path).unwrap();
     let document: Value = serde_json::from_str(&text).unwrap();
     let cases = document["cases"].as_array().unwrap();

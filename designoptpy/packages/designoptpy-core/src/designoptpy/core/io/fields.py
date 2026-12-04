@@ -1,11 +1,24 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Select, rename, and flatten mapping fields without executing their values.
+"""Select, rename, and flatten mapping fields without evaluating their values.
 
-The functions return references to selected values. They apply explicit policies when a
-field is missing or two fields share a destination name. Separating field selection from
-value evaluation prevents supplied functions from running during configuration extraction.
+A configuration mapping can hold functions or other callable objects. Field extraction only
+moves references: it never calls a value, so no supplied function runs while a
+configuration is assembled. The result is a shallow copy: a new dictionary whose values are
+the same Python objects as in the source. A change to a mutable value is therefore visible
+through both the source and the result.
+
+Fields are resolved in a fixed order: explicit fields, then prefixed fields, then the fields
+of nested mappings. Explicit policies decide what happens when a field is missing or when two
+fields resolve to one destination name. The collision policies apply in resolution order, so
+with ``'warning'`` or ``'overwrite'`` the kept value can depend on the mapping order.
+
+Examples
+--------
+>>> source = {"x_width": 2.0, "x_height": 3.0, "solver": {"tolerance": 1e-6}}
+>>> extract_fields(source, [], field_markers=["x_"], nested_fields=["solver"])
+{'width': 2.0, 'height': 3.0, 'tolerance': 1e-06}
 """
 
 from __future__ import annotations
@@ -28,70 +41,57 @@ def extract_fields(
     collision: str = "error",
     defaults: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    """Copy references to selected field values under explicit missing and collision policies.
+    """Copy references to selected fields under explicit missing-field and collision policies.
 
-    The source is a dictionary-like mapping of field names to values. A reference retains the
-    same Python object instead of making an independent copy. Selection and renaming change
-    field names without evaluating their values.
-
-    Explicit field selection is case-sensitive. Prefix and nested-field selection are
-    case-insensitive. Nested dictionary-like mappings are flattened one level. ``rename``
-    applies to explicit selection; prefix removal applies only to prefix selection. Defaults
-    fill missing explicitly selected fields before the missing policy is applied. Values,
-    including functions or callable objects and nested objects, are retained as references to
-    the same Python objects and never invoked.
-
-    The result is a new dictionary, but its selected values keep their original references. This
-    is a shallow copy of the selected fields. Changing a mutable value, one that allows in-place
-    changes, can therefore affect both the source and result.
+    Explicit selection is case-sensitive. Prefix selection and nested-field names are
+    case-insensitive. A nested mapping is flattened one level. ``rename`` applies only to
+    explicit fields; prefix removal applies only to prefixed fields.
 
     Parameters
     ----------
     source : mapping of str to object
-        Source dictionary-like mapping. Keys must be nonempty strings.
-    desired_fields : sequence of str or None
-        Explicit fields to copy, or all source fields when omitted.
-    rename : mapping of str to str or None
-        Destination name for each explicitly selected source field.
-    field_markers, nested_fields : sequence of str
-        Optional prefixes and names of mappings to flatten.
-    remove_field_markers : bool
-        Remove matched prefixes unless doing so leaves an empty name.
-    missing : {'warning', 'error', 'ignore'}
-        Response to missing explicit or nested fields.
-    collision : {'error', 'warning', 'overwrite'}
-        Response to destination collisions. Warning retains the last value.
-    defaults : mapping of str to object or None
-        Fallback values for missing explicit fields; functions and callable objects remain
-        unevaluated values.
+        Source mapping. Keys must be nonempty strings.
+    desired_fields : sequence of str or None, default=None
+        Explicit fields to copy. None selects every source field.
+    rename : mapping of str to str or None, default=None
+        Destination name of each explicitly selected source field. None renames nothing.
+    field_markers : sequence of str, default=()
+        Prefixes. Every source field whose name starts with a prefix is selected.
+    nested_fields : sequence of str, default=()
+        Names of source fields that hold mappings. Their items are copied one level up.
+    remove_field_markers : bool, default=True
+        Remove the matched prefix from the destination name, unless that leaves an empty name.
+    missing : {'warning', 'error', 'ignore'}, default='warning'
+        Response to an absent explicit or nested field. No policy adds a placeholder.
+    collision : {'error', 'warning', 'overwrite'}, default='error'
+        Response when a destination name is already taken. 'warning' and 'overwrite' keep the
+        last value.
+    defaults : mapping of str to object or None, default=None
+        Values for absent explicit fields, applied before the ``missing`` policy. None gives no
+        defaults.
 
     Returns
     -------
-    dict
-        Selected fields in resolution order.
+    dict of str to object
+        Selected fields in resolution order (see the module docstring).
 
     Raises
     ------
     TypeError
-        If source, rename, defaults, name sequences, or a selected nested mapping has an
-        unsupported type, or a policy is not a string.
+        If ``source``, ``rename``, ``defaults``, a name sequence, or a selected nested field has
+        an unsupported type, a name sequence is a single string, a policy is not a string, or
+        ``remove_field_markers`` is not a Boolean.
     ValueError
-        If names or policies are invalid, a nested name is ambiguous, or collision="error"
-        encounters an occupied destination.
+        If a name is not a nonempty string, a policy is unknown, a nested name matches more
+        than one source field, or ``collision='error'`` meets a taken destination.
     KeyError
-        If missing="error" encounters an absent requested field.
+        If ``missing='error'`` meets an absent field.
 
     Warns
     -----
     UserWarning
-        If missing="warning" meets an absent field, or collision="warning" meets an occupied
+        If ``missing='warning'`` meets an absent field, or ``collision='warning'`` meets a taken
         destination.
-
-    Notes
-    -----
-    Resolve explicit fields first, then matching prefixes, then nested fields. This order makes
-    collision handling deterministic. Warning and overwrite policies retain the last selected
-    value.
     """
     if not isinstance(source, Mapping):
         raise TypeError("source must be a mapping")
@@ -139,19 +139,7 @@ def extract_fields(
 
 
 def _names(values: Sequence[str], name: str) -> tuple[str, ...]:
-    """Validate an ordered collection of field names and reject a single string.
-
-    Parameters
-    ----------
-    values : sequence of str
-        Candidate field names.
-    name : str
-        Argument name used in errors.
-
-    Returns
-    -------
-    tuple of str
-        The names in their supplied order.
+    """Validate a sequence of field names; reject a single string, which would select characters.
 
     Raises
     ------
@@ -159,11 +147,6 @@ def _names(values: Sequence[str], name: str) -> tuple[str, ...]:
         If ``values`` is a string or not a sequence.
     ValueError
         If a name is not a nonempty string.
-
-    Notes
-    -----
-    A string is one field name here; treating it as a sequence would incorrectly select
-    individual characters.
     """
     if isinstance(values, str) or not isinstance(values, Sequence):
         raise TypeError(f"{name} must be a sequence of field names")
@@ -174,38 +157,17 @@ def _names(values: Sequence[str], name: str) -> tuple[str, ...]:
 
 
 def _put(output: dict[str, object], name: str, value: object, policy: str) -> None:
-    """Store one field and apply the configured policy when the destination already exists.
-
-    Parameters
-    ----------
-    output : dict
-        Result dictionary, changed in place.
-    name : str
-        Destination field name.
-    value : object
-        Value stored by reference.
-    policy : {"error", "warning", "overwrite"}
-        Collision response: reject the collision, warn and replace, or replace silently.
-
-    Returns
-    -------
-    None
-        Update ``output`` in place with the selected value. No independent value copy is made.
+    """Store one field reference in ``output`` and apply the collision policy to a taken name.
 
     Raises
     ------
     ValueError
-        If the destination exists and ``policy`` is ``"error"``.
+        If the name is taken and ``policy`` is ``"error"``.
 
     Warns
     -----
     UserWarning
-        If the destination exists and ``policy`` is ``"warning"``.
-
-    Notes
-    -----
-    One shared decision keeps explicit, prefixed, and nested selection consistent when they
-    resolve to the same name.
+        If the name is taken and ``policy`` is ``"warning"``.
     """
     if name in output:
         if policy == "error":
@@ -216,19 +178,7 @@ def _put(output: dict[str, object], name: str, value: object, policy: str) -> No
 
 
 def _missing(name: str, policy: str) -> None:
-    """Apply the configured policy when a selected source field is absent.
-
-    Parameters
-    ----------
-    name : str
-        Name of the absent field.
-    policy : {"error", "warning", "ignore"}
-        Missing-field response: raise, warn, or retain no field silently.
-
-    Returns
-    -------
-    None
-        Leave the result without the missing field, unless the selected policy raises.
+    """Apply the missing-field policy to an absent field.
 
     Raises
     ------
@@ -239,11 +189,6 @@ def _missing(name: str, policy: str) -> None:
     -----
     UserWarning
         If ``policy`` is ``"warning"``.
-
-    Notes
-    -----
-    A shared missing-field policy applies equally to explicit selection and requested nested
-    mappings. No policy adds a placeholder value for the absent field.
     """
     if policy == "error":
         raise KeyError(name)

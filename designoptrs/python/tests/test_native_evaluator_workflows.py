@@ -99,12 +99,7 @@ class NativeEvaluatorBehavior(unittest.TestCase):
         self.assertEqual(components["trimming"]["order"], "score-ascending-then-descending")
 
     def test_box_and_component_runs_reject_physical_scoring_keys(self) -> None:
-        """Protect the PSF-02 follow-up: box and component runs keep no physical score.
-
-        The physical scoring policy, the physical weights, and the physical scorers would change no output,
-        so they are not options. Each such key raises ValueError before any model call, without an alias,
-        and the default records do not list it.
-        """
+        """Box and component runs reject physical scoring keys before any model call."""
         calls: list[int] = []
 
         def counted_model(samples: FloatArray) -> DesignEvaluation:
@@ -117,6 +112,7 @@ class NativeEvaluatorBehavior(unittest.TestCase):
             del weights
             return np.zeros(len(deficits))
 
+        # Physical scoring would change no output of these runs, so its keys are not options.
         bounds = DesignBox([0.0], [1.0])
         run: BoxSsoOptions = {"number_samples": 2, "maximum_iterations": 1}
         for key, value in (("physical_scoring", {"good": "worst-case"}), ("physical_weights", 1.0)):
@@ -135,11 +131,7 @@ class NativeEvaluatorBehavior(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_multifidelity_metadata_keeps_both_member_objects(self) -> None:
-        """Protect the multi-fidelity evaluation metadata record.
-
-        A multi-fidelity evaluation reports the performance selection and the metadata objects of both fidelity
-        calls by identity. Regression: the native record reads as None, or a member object is copied.
-        """
+        """A multi-fidelity evaluation keeps the performance selection and both metadata objects by identity."""
         low_tag = ["low"]
         high_tag = {"high": 1}
 
@@ -163,13 +155,7 @@ class NativeEvaluatorBehavior(unittest.TestCase):
         self.assertIs(metadata["high_fidelity_evaluation_metadata"], high_tag)
 
     def test_batched_starts_keep_row_metadata_through_the_callback(self) -> None:
-        """Protect start_batch_row_metadata and the metadata of compensation base records.
-
-        One base call evaluates both starts. The callback receives the call metadata and the zero-based row and
-        returns the metadata of that start, which the selected start keeps. Without the callback a batched start
-        has no metadata. A verified optimizer proposal keeps its base metadata in the retained base record.
-        Regression: batched starts lose the base metadata, or base records omit evaluation_metadata.
-        """
+        """Batched starts keep the row metadata from start_batch_row_metadata, and base records keep their metadata."""
         calls: list[int] = []
 
         def base(samples: FloatArray) -> DesignEvaluation:
@@ -195,12 +181,14 @@ class NativeEvaluatorBehavior(unittest.TestCase):
                 NativeEvaluator.leaf(base), [True, False], [0.0], [1.0], options=options,
                 start_batch_row_metadata=callback)
             evaluator([[0.25]])
+            # One base call evaluates both starts.
             self.assertEqual(calls, [2])
             diagnostics = cast(CompensationDiagnostics, evaluator.diagnostics)
             row = diagnostics["samples"][0]
             selected = row["selected_evaluation"]
             assert selected is not None
             if callback is None:
+                # Without the callback, a batched start has no metadata.
                 self.assertIsNone(selected.metadata)
             else:
                 self.assertEqual(selected.metadata, ({"call": 0}, 1))
@@ -311,12 +299,7 @@ class NativeEvaluatorBehavior(unittest.TestCase):
             self.fail("the original nested callback error was not raised")
 
     def test_component_and_batch_runs_call_native_evaluators_like_python_callables(self) -> None:
-        """Protect the native evaluator shortcut of optimize_components and run_box_batch.
-
-        A component run of a NativeEvaluator gives the result of the same evaluator behind a Python call, and a
-        batch run raises the original exception of a failing native leaf. Regression: the native call changed the
-        rows, the termination or the region, or replaced the original leaf exception.
-        """
+        """Component and batch runs give the same results for a NativeEvaluator and keep its original leaf exception."""
         domain = DesignBox([0.0], [1.0])
         layout = ComponentLayout([[0]], 1)
         regions = initialize_component_regions(domain, domain, layout)

@@ -1,4 +1,4 @@
-//! Core behavior qualification candidates. Root runs these after applying all family sources.
+//! Behavior of the core operations through the bridge: volumes, conversions, derivatives, and callbacks.
 
 use designopt_bridge::{
     BridgeResult, CallScope, CallbackCell, ErrorKind, HostCallback, HostFailure, Registry, Value,
@@ -131,7 +131,7 @@ impl HostCallback for Failing {
 }
 struct Twice;
 impl HostCallback for Twice {
-    /// Request the native model twice. The first failure must suppress the second host invocation.
+    /// Request the native model twice; the first failure must suppress the second host call.
     fn call(&self, args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let points = &args.as_list().map_err(|e| HostFailure::new(e.message))?[1];
         assert!(scope.request("model", points).is_err());
@@ -222,7 +222,7 @@ impl HostCallback for Reenter {
     }
 }
 
-/// Evaluators retain their native object lock during callbacks. Reentry fails without blocking or corrupting the outer call.
+/// Reentry into an evaluator during its callback reports Busy and keeps the outer result.
 #[test]
 fn mapping_reentry_reports_busy_and_preserves_the_outer_result() -> BridgeResult<()> {
     let registry = Registry::standard();
@@ -275,7 +275,7 @@ fn args_of(positional: Vec<Value>) -> Value {
     args(positional, vec![])
 }
 
-/// Protect the plain ODE reply form: a record reply gives the same states and outputs as the object reply.
+/// A record ODE reply gives the same states and outputs as the object reply.
 #[test]
 fn record_ode_replies_match_object_replies() -> BridgeResult<()> {
     let registry = Registry::standard();
@@ -303,7 +303,7 @@ fn record_ode_replies_match_object_replies() -> BridgeResult<()> {
     Ok(())
 }
 
-/// Linear host model `y = 2 x` on one coordinate. It counts its calls and records the rows of each call.
+/// Linear host model `y = 2 x` on one coordinate that counts its calls and the rows of each call.
 struct Linear {
     calls: Rc<Cell<usize>>,
     rows: Rc<std::cell::RefCell<Vec<usize>>>,
@@ -319,11 +319,7 @@ impl HostCallback for Linear {
     }
 }
 
-/// Stencil options take the renamed step flag and the row controls; the old flag name fails.
-///
-/// Regression: the bridge reads `relative_step` again, or drops `evaluation_batch_size` or
-/// `max_evaluations`, so C, C++, and Julia callers get a different spelling or other model calls than
-/// the native options and Python.
+/// Stencil options take `use_relative_step_size` and the row controls, and reject `relative_step`.
 #[test]
 fn stencil_options_take_the_step_flag_and_the_row_controls() -> BridgeResult<()> {
     let registry = Registry::standard();
@@ -380,10 +376,7 @@ fn stencil_options_take_the_step_flag_and_the_row_controls() -> BridgeResult<()>
     Ok(())
 }
 
-/// Position conversion keeps the query shape and reports an unavailable position as None.
-///
-/// Regression: the bridge turns a full position outside the subset into a number (for example 0)
-/// instead of None, or flattens a one-dimensional query into a matrix.
+/// Position conversion keeps the query shape and reports a position outside the subset as None.
 #[test]
 fn index_base_conversion_reports_unavailable_positions_as_none() -> BridgeResult<()> {
     let mask = Value::BoolArray {
@@ -415,10 +408,7 @@ fn index_base_conversion_reports_unavailable_positions_as_none() -> BridgeResult
     Ok(())
 }
 
-/// The base terms come back as one record with the three target masks.
-///
-/// Regression: the bridge returns the older list of four matrices and drops `has_nominal`,
-/// `has_lower`, and `has_upper`, so a host cannot tell an undefined target from a zero term.
+/// Base terms return one record with the `has_nominal`, `has_lower`, and `has_upper` target masks.
 #[test]
 fn objective_base_terms_return_the_record_with_target_masks() -> BridgeResult<()> {
     let options = Value::Record(vec![
@@ -445,18 +435,12 @@ fn objective_base_terms_return_the_record_with_target_masks() -> BridgeResult<()
     Ok(())
 }
 
-/// A metric name in another ASCII letter case or with `_` selects the same native metric.
-///
-/// Fixture: two rows `(0, 0)` and `(3, 4)`; the squared Euclidean distance is 25. The bridge
-/// matches choice names under the choice-name rule of `designopt_core::choice_names`, so
-/// `SqEuclidean` names `sqeuclidean`; a name with a space names nothing and fails as an input error.
-///
-/// Regression: the bridge compared choice names exactly, so C, C++, and Julia callers failed on a
-/// spelling that DesignOptPy accepts.
+/// Metric names accept another ASCII letter case and reject an inserted space.
 #[test]
 fn metric_names_match_under_the_choice_name_rule() -> BridgeResult<()> {
     let registry = Registry::standard();
     let first = array(&[1, 2], &[0.0, 0.0]);
+    // The rows (0, 0) and (3, 4) have the squared Euclidean distance 25.
     let second = array(&[1, 2], &[3.0, 4.0]);
     let distance = |metric: &str| {
         registry.call(
@@ -468,6 +452,7 @@ fn metric_names_match_under_the_choice_name_rule() -> BridgeResult<()> {
         )
     };
     let canonical = distance("sqeuclidean")?.value;
+    // The choice-name rule of `designopt_core::choice_names` maps `SqEuclidean` to `sqeuclidean`.
     let variant = distance("SqEuclidean")?.value;
     assert_eq!(variant.as_real_array()?, canonical.as_real_array()?);
     assert_eq!(canonical.as_real_array()?.1, &[25.0][..]);

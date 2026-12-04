@@ -1,7 +1,4 @@
 //! Repeated exact corner measures and corner comparisons give the results of a fresh calculation.
-//!
-//! They protect against a reused exact measure or reused boundary faces that survive a change of the
-//! envelope or the cuts, and against a reuse that drops the cell cap or the reported partition work.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -62,8 +59,7 @@ fn repeated_exact_measures_equal_fresh_measures() {
     }
 }
 
-/// A repeated corner comparison gives the same change and the same partition work as the first one,
-/// and a comparison of a changed region equals the comparison of a fresh copy.
+/// A repeated corner comparison repeats its change and partition work, and a changed region compares as a fresh copy.
 #[test]
 fn repeated_corner_comparisons_keep_faces_and_work() {
     let policy = GeometryWorkPolicy::default();

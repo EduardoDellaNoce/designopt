@@ -1,4 +1,4 @@
-//! Behavioral checks for native two-ray boundary sampling and regional chord exploration.
+//! Native two-ray boundary sampling and regional chord exploration.
 
 use designopt_core::DesignBox;
 use designopt_surrogate::*;
@@ -50,12 +50,11 @@ impl SurrogateModel for CoordinateModel {
     }
 }
 
-/// Protects the actual work counts: two rays from one start row predict that start once for both directions.
-/// The rays use one training row, or two training rows with equal coordinates (two different start indices).
-/// The shared start query is the first positive history entry, and the traced rows add up to the reported rows.
+/// Limit rays find bounded crossings, and two rays from one start predict that start once for both directions.
 #[test]
 fn limit_rays_find_bounded_crossings_and_count_actual_predictor_rows() {
     // The second and the fourth training rows are the two in-target starts. Both lie at 0.5.
+    // The rays use one training row, or two training rows with equal coordinates.
     for start_indices in [vec![0, 0], vec![0, 1]] {
         let model = CoordinateModel::new(&[0.0, 0.5, 1.0, 0.5]);
         let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -103,6 +102,7 @@ fn limit_rays_find_bounded_crossings_and_count_actual_predictor_rows() {
         let rays = result.diagnostics.rays.unwrap();
         let positive = rays.positive.history.unwrap();
         let negative = rays.negative.history.unwrap();
+        // The shared start query is the first positive history entry.
         assert_eq!(positive[0].phase, SamplingRayPhase::Initial);
         assert_eq!(positive[0].ray_indices, vec![0], "{start_indices:?}");
         assert!(
@@ -127,8 +127,7 @@ fn limit_rays_find_bounded_crossings_and_count_actual_predictor_rows() {
     }
 }
 
-/// Protects the decided default ray counts: an omitted count requests `default_ray_count` rays from the start
-/// selector, and the whole call predicts at most one default random pool of rows.
+/// An omitted ray count requests `default_ray_count` rays and predicts at most one default random pool of rows.
 #[test]
 fn omitted_ray_counts_use_the_prediction_budget_defaults() {
     let model = CoordinateModel::new(&[0.0, 0.5, 1.0]);
@@ -533,7 +532,7 @@ fn regional_maximin_uses_the_requested_core_distance_and_rejects_unbounded_sampl
     ));
 }
 
-/// Overflow must not create false fallback ties. Configured infinite limits retain their distinct mathematical meaning.
+/// Finite regional margin overflow is an error, not a false fallback tie, while configured infinite limits stay usable.
 #[test]
 fn finite_regional_margin_overflow_errors_while_configured_infinite_limits_remain_usable() {
     let mut model = CoordinateModel::new(&[0.5]);

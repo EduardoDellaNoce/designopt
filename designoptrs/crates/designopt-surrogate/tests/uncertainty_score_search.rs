@@ -1,4 +1,4 @@
-//! Protect the evidence, the measure choice, the weights, and the custom scorers of the uncertainty score search.
+//! Uncertainty score search: evidence, measure choice, weights, and custom scorers.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -96,15 +96,7 @@ fn assert_relative(actual: &[f64], expected: &[f64], rtol: f64, context: &str) {
     }
 }
 
-/// The search reports the checked ranks, the error band ends, the score strata, the batch layout, and the
-/// generator state before the first draw, with the DesignOptPy values of
-/// `tests/data/reference-vectors/G203-score-search-evidence.json` (budget 5 and no budget). The worked example uses a
-/// deterministic sampler and the training-derived region. Indices, labels, and counts compare exactly; deficits,
-/// scores, the threshold, the nearest error score, and the strata with `rtol = 1e-12`; the predicted measures with
-/// the absolute tolerance `1e-12`, because the prediction at `x = 0` is a rounding residue near zero.
-/// A replay from `initial_rng_state` with the default uniform sampler draws the same candidates.
-///
-/// Regression: the search must report the error band ends, the coverage strata, and the random state needed for replay.
+/// The search reports the DesignOptPy ranks, error band ends, strata, and batch layout, and a replayable generator state.
 #[test]
 fn score_search_reports_strata_nearest_error_and_generator_state() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -168,6 +160,7 @@ fn score_search_reports_strata_nearest_error_and_generator_state() {
         let predicted = matrix(&expected["predicted_measures"]);
         assert_eq!(result.predicted_measures.dim(), predicted.dim(), "{name}");
         for (a, e) in result.predicted_measures.iter().zip(&predicted) {
+            // An absolute tolerance, because the prediction at `x = 0` is a rounding residue near zero.
             assert!(
                 (a - e).abs() <= 1e-12,
                 "{name}: predicted measure {a} against {e}"
@@ -297,21 +290,18 @@ fn score_search_reports_strata_nearest_error_and_generator_state() {
         )
         .unwrap()
     };
+    // A replay from `initial_rng_state` with the default uniform sampler draws the same candidates.
     let first = run(&mut ChaCha8Rng::seed_from_u64(3));
     let replay = run(&mut first.initial_rng_state.clone().unwrap());
     assert_eq!(replay.candidate_designs, first.candidate_designs);
 }
 
-/// A full mapping evaluator returns both measure groups and `u32` metadata. With `measure_choice` set to
-/// `PhysicalFeasibility`, each batch record keeps both groups and its metadata, `evaluated_measures` is the physical
-/// feasibility group, and the labels follow that group: the performance group violates every requirement, but no
-/// error is observed.
-///
-/// Regression: the search must compare the selected measure group and keep the complete evaluation of each batch.
+/// A full mapping search labels the selected measure group and keeps both groups and the metadata of each batch.
 #[test]
 fn full_mapping_search_keeps_both_groups_metadata_and_the_selected_measures() {
     let model = identity_model();
     let mut calls = 0_u32;
+    // The performance group violates every requirement, so a label of the wrong group shows as an error.
     let evaluate = |samples: ArrayView2<'_, f64>| -> Result<LearningEvaluation<u32>> {
         calls += 1;
         LearningEvaluation::new(
@@ -362,11 +352,7 @@ fn full_mapping_search_keeps_both_groups_metadata_and_the_selected_measures() {
     }
 }
 
-/// A custom good scorer that returns `-10` per row gives every predicted good row the score `-10`, and a score
-/// weight of 2 doubles the evaluated score of a violating row. Neither changes a predicted or evaluated label, and
-/// the result records the custom scorer and the weight.
-///
-/// Regression: custom scorers and weights must rank the candidates without changing the requirement labels.
+/// Custom scorers and score weights change the scores but not the requirement labels, and the result records them.
 #[test]
 fn custom_scorer_and_weights_change_scores_but_not_labels() {
     let model = identity_model();

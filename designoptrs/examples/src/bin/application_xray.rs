@@ -1,4 +1,12 @@
 //! Inspect native two-variable sections of a five-variable constant-force crash model.
+//!
+//! A five-variable design space cannot be drawn at once. X-Ray samples two chosen coordinates on a plane
+//! and the hidden coordinates inside the solution box, then marks each sample as good or bad. The lesson
+//! draws a force/force and a force/mass section of the crash model of [`designopt_examples::crash_measures`],
+//! which uses SI units and constant force absorption, with no time history or occupant dynamics. A
+//! projection mixes hidden values: a good-looking location does not make every hidden combination good.
+//! The run prints the sample counts and acceptance counts of each section.
+//!
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_xray -- --diagnostics`.
 //!
 //! A plain run saves `Console Output.txt` into a new run folder
@@ -22,9 +30,7 @@ use designopt_xray::{
 const USAGE: &str =
     "Inspect native two-variable sections of a five-variable constant-force crash model.";
 
-/// Sample two chosen force/force and force/mass sections, with hidden coordinates sampled in the solution box.
-/// The model uses SI units and constant force absorption. It has no time history or occupant dynamics.
-/// Print actual work and acceptance counts. A saved run exports native SVG, CSV, and a portable JSON session.
+/// Sample the two sections, print the work and acceptance counts, and export the X-Ray bundle of a saved run.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),

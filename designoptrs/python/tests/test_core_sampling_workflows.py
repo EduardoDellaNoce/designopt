@@ -167,18 +167,15 @@ class CoreSamplingWorkflows(unittest.TestCase):
         self.assertIsNone(zero["latin_batches"])
 
     def test_need_sized_uniform_batches_keep_the_samples_with_fewer_proposals(self) -> None:
-        """Protect the adaptive_batch_size option: same samples as the default, fewer labeled rows, Latin rejected.
-
-        About 90 percent of the box passes the criterion. The default labels a second batch of 100 rows to find the
-        last missing rows. The option sizes that batch by the missing rows. Both keep the first accepted rows of one
-        uniform proposal stream, so the samples are equal.
-        """
+        """adaptive_batch_size keeps the default samples with fewer proposals and rejects Latin hypercube sampling."""
         bounds = DesignBox([0.0], [1.0])
 
         def below(rows: FloatArray) -> BoolArray:
             """Accept each row with a coordinate below 0.9, independently of the other rows."""
             return rows[:, 0] < 0.9
 
+        # About 90 percent of the box passes, so the default labels a second batch of 100 rows.
+        # The option sizes that batch by the missing rows; both keep the same uniform stream.
         default = sample_box_region(bounds, 100, criterion=below, seed=4)["sampling"]
         adaptive = sample_box_region(bounds, 100, criterion=below, options={"adaptive_batch_size": True}, seed=4)["sampling"]
         np.testing.assert_array_equal(default["samples"], adaptive["samples"])
@@ -188,14 +185,7 @@ class CoreSamplingWorkflows(unittest.TestCase):
             sample_box_region(bounds, 3, criterion=below, method="latin-hypercube", options={"adaptive_batch_size": True})
 
     def test_pooled_thinning_metric_is_invariant_to_coordinate_units(self) -> None:
-        """Protect the pooled form of thinning_distance_metric in sample_hit_and_run.
-
-        The chain runs in unit coordinates, so one seed gives the same states in [0, 1]^2 and [0, 1000] x [0, 1].
-        Pooled standardized distance divides each coordinate by its pooled spread, so the selections agree after
-        scaling. A fixed coordinate has zero pooled variance and raises ValueError, and a pooled record with a
-        supplied variance raises ValueError. Regression: the binding reads the record as a supplied metric, which
-        rejects the source key or selects by plain Euclidean distance.
-        """
+        """The pooled thinning distance metric of sample_hit_and_run selects the same states in any coordinate units."""
 
         def accept(rows: FloatArray) -> BoolArray:
             """Accept every copied row."""
@@ -203,10 +193,13 @@ class CoreSamplingWorkflows(unittest.TestCase):
 
         options = {"burn_in_steps": 20, "thinning_steps": 5, "thinning_normalize_dimensions": False,
                    "thinning_distance_metric": {"source": "pooled", "metric": "seuclidean"}}
+        # The chain runs in unit coordinates, so one seed gives the same states in both boxes.
+        # Pooled standardization divides each coordinate by its spread, so the selections agree.
         unit = sample_hit_and_run(DesignBox([0.0, 0.0], [1.0, 1.0]), 12, accept, options=options, seed=7)
         wide = sample_hit_and_run(DesignBox([0.0, 0.0], [1000.0, 1.0]), 12, accept, options=options, seed=7)
         np.testing.assert_allclose(wide["samples"] / [1000.0, 1.0], unit["samples"], rtol=0.0, atol=1e-9)
         with self.assertRaises(ValueError):
+            # A fixed coordinate has zero pooled variance.
             sample_hit_and_run(DesignBox([0.0, 2.0], [1.0, 2.0]), 3, accept, options=options, seed=7)
         with self.assertRaisesRegex(ValueError, "pooled metrics require only source and metric"):
             sample_hit_and_run(DesignBox([0.0], [1.0]), 2, accept, options={

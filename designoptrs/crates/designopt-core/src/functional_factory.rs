@@ -1,4 +1,4 @@
-//! Caller-owned interpolation factories construct mutable functional variables without changing native interpolation defaults.
+//! Functional mappings with caller-supplied interpolation curves.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,14 +12,19 @@ use crate::{
     MappingResponse, Result,
 };
 
-/// A boxed mutable real-array interpolation function, with an optional borrowed lifetime and no thread-safety restriction.
-/// Query and output shapes, extrapolation, and nonfinite query values follow the caller's interpolation rule.
-/// This representation supplies no numerical guarantees beyond the curve's own `Result` contract.
+/// A boxed, mutable interpolation curve over real arrays, which can borrow data for `'curve`.
+///
+/// The curve defines its own query and output shapes, extrapolation, and handling of nonfinite queries.
+/// It need not be `Send` or `Sync`.
 pub type FunctionalCurve<'curve> =
     Box<dyn for<'query> FnMut(ArrayViewD<'query, f64>) -> Result<ArrayD<f64>> + 'curve>;
 
-/// Reconstruct caller-defined mutable curves from free and prescribed support values, then evaluate a mutable system model.
-/// Factory parameters can be captured by its closure. Curve types can be concrete closures or boxed `FunctionalCurve` values.
+/// A functional mapping whose curves come from a caller-supplied interpolation factory.
+///
+/// For each design row, the factory builds one curve per [`FunctionalVariable`] from the free and fixed
+/// support values. The model `M` then evaluates the system with these curves. Create it with
+/// [`ContinuousVariableMapping::with_interpolator_factory`]. The curve type `C` can be a concrete closure or a
+/// boxed [`FunctionalCurve`]. Capture factory parameters in the factory closure.
 pub struct ContinuousVariableMappingWithFactory<M, F, C> {
     mapping: M,
     factory: F,
@@ -33,10 +38,15 @@ where
     F: for<'a, 'b> FnMut(ArrayView1<'a, f64>, ArrayView1<'b, f64>) -> Result<C>,
     C: for<'a> FnMut(ArrayViewD<'a, f64>) -> Result<ArrayD<f64>>,
 {
-    /// Construct a functional adapter from one or more validated variables and a mutable interpolation factory.
-    /// Each factory call receives sorted finite support locations and their aligned finite values.
-    /// Its returned curve owns any data it needs after that call. The model and factory can borrow caller state.
-    /// No callback requires `Send`, `Sync`, or a static lifetime.
+    /// Combine a model, at least one variable, and an interpolation factory.
+    ///
+    /// Each factory call receives sorted finite support locations and their aligned finite values. The curve
+    /// that it returns must own any data that it needs after the call. The model and the factory can borrow
+    /// caller state. No callback must be `Send`, `Sync`, or `'static`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for an empty variable list or a design width that overflows `usize`.
     pub fn new(mapping: M, variables: Vec<FunctionalVariable>, factory: F) -> Result<Self> {
         if variables.is_empty() {
             return Err(DesignOptError::InvalidInput(
@@ -60,15 +70,21 @@ where
         })
     }
 
-    /// Return the finite design row width required by the remaining free interpolation nodes.
+    /// Return the design row width: the total count of free interpolation nodes.
     pub fn n_discrete_values(&self) -> usize {
         self.dimension
     }
 
-    /// Build one mutable custom curve per variable for each finite dimension-matching input row.
-    /// Fixed values replace coincident free values according to the validated variable configuration.
-    /// Empty sample batches make no factory calls. All-fixed designs accept zero input columns.
-    /// Factory errors propagate unchanged; no native interpolation fallback replaces a failed caller rule.
+    /// Build one curve per variable for each design row: `result[row][variable]`.
+    ///
+    /// Fixed values replace coincident free values, as configured on each variable. An empty batch makes no
+    /// factory call. A design with only fixed nodes takes zero input columns.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a nonfinite value or a row width other than
+    /// [`n_discrete_values`](Self::n_discrete_values). Factory errors propagate unchanged; no native
+    /// interpolation replaces a failed factory.
     pub fn build_functions(&mut self, samples: ArrayView2<'_, f64>) -> Result<Vec<Vec<C>>> {
         if samples.ncols() != self.dimension || samples.iter().any(|value| !value.is_finite()) {
             return Err(DesignOptError::InvalidInput(
@@ -92,7 +108,7 @@ where
         Ok(result)
     }
 
-    /// Return the original model and mutable interpolation factory, consuming the adapter and its node configuration.
+    /// Return the model and the factory. The variables are dropped.
     pub fn into_parts(self) -> (M, F) {
         (self.mapping, self.factory)
     }
@@ -118,9 +134,14 @@ where
 }
 
 impl<M> ContinuousVariableMapping<M> {
-    /// Select a caller-owned interpolation factory while preserving the original model and validated nodal configuration.
-    /// Factory arguments replace the native method and extrapolation settings; capture those choices in the callback when needed.
-    /// The resulting mutable model receives mutable vectors of caller-defined real-array curves.
+    /// Replace the native interpolation with a caller-supplied factory. The model and the variables stay.
+    ///
+    /// The factory replaces the native interpolation method and extrapolation settings; capture such choices in
+    /// the factory closure. The model then receives `&mut [Vec<C>]`: one curve per variable for each design row.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ContinuousVariableMappingWithFactory::new`].
     pub fn with_interpolator_factory<F, C>(
         self,
         factory: F,

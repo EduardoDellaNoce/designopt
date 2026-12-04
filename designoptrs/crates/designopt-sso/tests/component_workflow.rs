@@ -196,8 +196,7 @@ fn half_square() -> Region {
     Region::Planar(PlanarRegion::from_box(bounds.clone(), bounds, vec![cut]).unwrap())
 }
 
-/// An exhausted sampler stops the run with `work-limit`, charges the attempted work, and keeps the regions.
-/// Regression: the sampling error ended the run, so the caller lost the accepted regions and the counts.
+/// An exhausted sampler stops the run with `work-limit`, charges the attempted work, and keeps the accepted regions.
 #[test]
 fn exhausted_sampler_stops_with_work_limit_and_keeps_the_regions() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -235,8 +234,7 @@ fn exhausted_sampler_stops_with_work_limit_and_keeps_the_regions() {
     );
 }
 
-/// The batch cap counts per component, so a later component does not inherit the batches of an earlier one.
-/// Regression: the cap was shared, so later components exhausted earlier.
+/// The sampler batch cap counts per component, so a later component does not inherit the batches of an earlier one.
 #[test]
 fn sampler_batch_cap_counts_per_component() {
     let regions = vec![half_square(), half_square()];
@@ -257,7 +255,6 @@ fn sampler_batch_cap_counts_per_component() {
 }
 
 /// A trimmed region without an available measure keeps the last accepted regions, and the run continues with an incomplete trim.
-/// Regression: the unavailable measure ended the run and lost its evaluated work.
 #[test]
 fn unavailable_trim_measure_keeps_the_accepted_regions() {
     let (domain, layout, regions) =

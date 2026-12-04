@@ -98,12 +98,7 @@ class NativeStoredXRayBehavior(unittest.TestCase):
         self.assertEqual(session.domain.configuration_json, before)
 
     def test_stored_trim_strategies_replace_the_builtin_measure_order_and_trimmer(self) -> None:
-        """Protect the `measure`, `ordering`, and `trimmer` keywords of both stored trims.
-
-        Each callable is called and its reply reaches the result: the custom measure gives the selected measure, the
-        custom order reaches the custom trimmer, and the trimmer box becomes the candidate box. A value that is not
-        callable raises TypeError, and a strategy exception is raised unchanged.
-        """
+        """The `measure`, `ordering`, and `trimmer` callables of both stored trims replace the built-in steps."""
         domain = stored_trim_domain()
         measured: list[float | None] = []
 
@@ -153,11 +148,7 @@ class NativeStoredXRayBehavior(unittest.TestCase):
         self.assertIs(raised.exception, failure)
 
     def test_results_workbook_holds_the_current_projections(self) -> None:
-        """Protect `results_workbook` and `export_results_workbook` of a session.
-
-        Without current projections the call raises RuntimeError. After a commit, the bytes are an XLSX archive with
-        the `Results` and `Columns` sheets, the export writes the same bytes, and an existing destination raises OSError.
-        """
+        """`results_workbook` and `export_results_workbook` hold the current projections and need a commit."""
         session = XRaySession(stored_trim_domain())
         with self.assertRaises(RuntimeError):
             session.results_workbook()

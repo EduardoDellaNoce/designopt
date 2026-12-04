@@ -1,4 +1,4 @@
-//! Typed callable and surrogate mappings preserve unavailable groups and opaque metadata through native source precedence.
+//! Callable and surrogate mappings that keep absent measure groups and Python metadata.
 
 use super::callback_surrogate::ModelTemplate;
 use super::mapping::PyMappingResponse;
@@ -17,14 +17,16 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
 use std::{cell::RefCell, rc::Rc};
 
-/// Own checked optional response groups and opaque metadata without collapsing unavailable and available empty groups.
+/// The response of a mapping: optional performance and physical feasibility groups and optional metadata.
+///
+/// An absent group (None) differs from a present group with zero columns.
 #[pyclass(name = "MappingResult", frozen, module = "designoptrs")]
 struct PyMappingResult {
     inner: MappingResult<Py<PyAny>>,
 }
 
 impl PyMappingResult {
-    /// Copy numerical groups and clone only the opaque Python metadata handle for one native callback result.
+    /// Copy the numerical groups and share the Python metadata object.
     fn copied(&self, py: Python<'_>) -> Result<MappingResult<Py<PyAny>>> {
         MappingResult::new(
             self.inner.n_samples(),
@@ -37,7 +39,10 @@ impl PyMappingResult {
 
 #[pymethods]
 impl PyMappingResult {
-    /// Copy optional sample-major groups without NaN and retain metadata identity; signed infinity and zero columns are valid.
+    /// Create a result for `n_samples` designs.
+    ///
+    /// Each group has one row per design and no NaN. It can hold signed infinity or have zero columns.
+    /// `metadata` is kept as the same object.
     #[new]
     #[pyo3(signature=(n_samples, performance=None, physical_feasibility=None, metadata=None))]
     fn new(
@@ -56,7 +61,7 @@ impl PyMappingResult {
             .map_err(native_error)?,
         })
     }
-    /// Support generic opaque metadata typing with one runtime class.
+    /// Return the class itself, so that `MappingResult[T]` works as a type annotation.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -64,31 +69,31 @@ impl PyMappingResult {
     ) -> Py<PyAny> {
         class.clone().into_any().unbind()
     }
-    /// Return the declared row count, including when both groups are unavailable.
+    /// Return the number of designs, also when both groups are absent.
     #[getter]
     fn n_samples(&self) -> usize {
         self.inner.n_samples()
     }
-    /// Return a copied performance matrix, or None when unavailable.
+    /// Return a copy of the performance measures, or None when the group is absent.
     #[getter]
     fn performance<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
         self.inner
             .performance()
             .map(|value| value.to_owned().into_pyarray(py))
     }
-    /// Return copied physical measures, including available zero-column groups, or None when unavailable.
+    /// Return a copy of the physical feasibility measures, or None when the group is absent.
     #[getter]
     fn physical_feasibility<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
         self.inner
             .physical_feasibility()
             .map(|value| value.to_owned().into_pyarray(py))
     }
-    /// Return opaque metadata by identity, or None when absent.
+    /// Return the metadata object itself, or None.
     #[getter]
     fn metadata(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.inner.metadata().map(|value| value.clone_ref(py))
     }
-    /// Explicitly bridge unavailable groups to zero-column MappingResponse groups while preserving this original record and metadata.
+    /// Return a `MappingResponse` in which an absent group has zero columns; this result does not change.
     fn to_response(&self, py: Python<'_>) -> PyResult<PyMappingResponse> {
         let (inner, _) = self
             .copied(py)
@@ -99,7 +104,7 @@ impl PyMappingResult {
     }
 }
 
-/// Own real feasibility measures and opaque auxiliary output for a separate native callable-mapping source.
+/// The output of a separate physical feasibility function: real measure rows and optional metadata.
 #[pyclass(name = "MeasureOutput", frozen, module = "designoptrs")]
 struct PyMeasureOutput {
     values: Array2<f64>,
@@ -108,7 +113,9 @@ struct PyMeasureOutput {
 
 #[pymethods]
 impl PyMeasureOutput {
-    /// Copy real measure rows and retain metadata identity; the native consuming adapter checks row alignment and excludes NaN.
+    /// Create an output from real measure rows and an optional metadata object.
+    ///
+    /// `CallableMapping` checks the row count and rejects NaN when it uses the output.
     #[new]
     #[pyo3(signature=(values, metadata=None))]
     fn new(values: RealArray2, metadata: Option<Py<PyAny>>) -> Self {
@@ -117,7 +124,7 @@ impl PyMeasureOutput {
             metadata,
         }
     }
-    /// Support generic opaque metadata typing with one runtime class.
+    /// Return the class itself, so that `MeasureOutput[T]` works as a type annotation.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -125,19 +132,19 @@ impl PyMeasureOutput {
     ) -> Py<PyAny> {
         class.clone().into_any().unbind()
     }
-    /// Return copied real measure rows; signed infinity retains callable rejection signals.
+    /// Return a copy of the measure rows; +inf marks a design that the function rejects.
     #[getter]
     fn values<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.values.to_owned().into_pyarray(py)
     }
-    /// Return opaque callback metadata by identity, or None when absent.
+    /// Return the metadata object itself, or None.
     #[getter]
     fn metadata(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.metadata.as_ref().map(|value| value.clone_ref(py))
     }
 }
 
-/// Own explicit predicted means and their typed opaque model output without dynamic attribute reflection.
+/// The output of a custom predictor: the predicted means and the model output object.
 #[pyclass(name = "MappingPrediction", frozen, module = "designoptrs")]
 struct PyMappingPrediction {
     values: Array2<f64>,
@@ -146,7 +153,9 @@ struct PyMappingPrediction {
 
 #[pymethods]
 impl PyMappingPrediction {
-    /// Copy sample-major predicted means and retain explicit model output identity; native consumption checks finite aligned rows.
+    /// Create a prediction from the predicted means (one row per design) and a model output object.
+    ///
+    /// `SurrogateMapping` checks that the means are finite and have one row per design.
     #[new]
     fn new(values: RealArray2, output: Py<PyAny>) -> Self {
         Self {
@@ -154,17 +163,17 @@ impl PyMappingPrediction {
             output,
         }
     }
-    /// Support generic opaque model-output typing with one runtime class.
+    /// Return the class itself, so that `MappingPrediction[T]` works as a type annotation.
     #[classmethod]
     fn __class_getitem__(class: &Bound<'_, PyType>, _output_type: &Bound<'_, PyAny>) -> Py<PyAny> {
         class.clone().into_any().unbind()
     }
-    /// Return an independent predicted-mean matrix.
+    /// Return a copy of the predicted means.
     #[getter]
     fn values<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.values.to_owned().into_pyarray(py)
     }
-    /// Return the explicit opaque model output by identity.
+    /// Return the model output object itself.
     #[getter]
     fn output(&self, py: Python<'_>) -> Py<PyAny> {
         self.output.clone_ref(py)
@@ -176,7 +185,7 @@ type SystemFunction =
 type Predictor =
     Box<dyn for<'sample> FnMut(ArrayView2<'sample, f64>) -> Result<MappingPrediction<Py<PyAny>>>>;
 
-/// Copy native optional groups into a Python record and preserve the supplied opaque metadata representation.
+/// Copy a native mapping result into a `MappingResult` with the given metadata object.
 fn result_record<M>(
     record: &MappingResult<M>,
     metadata: Option<Py<PyAny>>,
@@ -192,7 +201,7 @@ fn result_record<M>(
     })
 }
 
-/// Restore the original callback failure before converting native validation and numerical errors.
+/// Raise the first Python callback exception unchanged; otherwise convert the native error.
 fn finish<T>(errors: &RefCell<Option<PyErr>>, result: Result<T>) -> PyResult<T> {
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
@@ -200,7 +209,10 @@ fn finish<T>(errors: &RefCell<Option<PyErr>>, result: Result<T>) -> PyResult<T> 
     result.map_err(native_error)
 }
 
-/// Preserve original system metadata directly or create the native separate-source combined output record.
+/// Return the system metadata, or a dict that also holds the metadata of the physical feasibility function.
+///
+/// The dict has the keys `system_function_metadata` and `physical_feasibility_function_metadata`. It is used
+/// when a separate function supplied the physical feasibility group.
 fn callable_metadata<F>(
     py: Python<'_>,
     record: &CallableMappingResponseMetadata<Py<PyAny>, F>,
@@ -234,7 +246,12 @@ enum CallableInner {
     Separate(CallableMapping<'static, SystemFunction, Py<PyAny>, Py<PyAny>>),
 }
 
-/// Compose native callable source precedence, defaults, and metadata while keeping Python callbacks thread-affine.
+/// A mapping from a Python system function, with an optional separate physical feasibility source.
+///
+/// The physical feasibility group comes from the first available source: the group of the system result (also
+/// with zero columns), then `feasibility_function`, then the `default_feasibility` row repeated for each
+/// design. A source with lower precedence is not used. Use the object only on the Python thread that created
+/// it.
 #[pyclass(name = "CallableMapping", unsendable, module = "designoptrs")]
 struct PyCallableMapping {
     inner: CallableInner,
@@ -243,8 +260,11 @@ struct PyCallableMapping {
 
 #[pymethods]
 impl PyCallableMapping {
-    /// Store a strict MappingResult-returning system callback and optional MeasureOutput-returning feasibility callback.
-    /// System feasibility overrides separate logic even with zero columns. A used default row excludes NaN and permits signed infinity.
+    /// Create the mapping from a system function and optional physical feasibility sources.
+    ///
+    /// `system_function(designs)` returns a `MappingResult`, and `feasibility_function(designs)` returns a
+    /// `MeasureOutput`. The `default_feasibility` row can hold signed infinity but no NaN. Raises `TypeError`
+    /// when a supplied function is not callable.
     #[new]
     #[pyo3(signature=(system_function, *, feasibility_function=None, default_feasibility=None))]
     fn new(
@@ -302,7 +322,7 @@ impl PyCallableMapping {
         };
         Ok(Self { inner, errors })
     }
-    /// Support generic system/feasibility metadata typing with one runtime class.
+    /// Return the class itself, so that `CallableMapping[S, F]` works as a type annotation.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -310,7 +330,7 @@ impl PyCallableMapping {
     ) -> Py<PyAny> {
         class.clone().into_any().unbind()
     }
-    /// Evaluate finite sample-major designs natively and retain unavailable-versus-empty groups in a typed response record.
+    /// Return the `MappingResult` of finite design rows; an absent group stays None.
     fn response(&mut self, py: Python<'_>, samples: RealArray2) -> PyResult<PyMappingResult> {
         self.errors.borrow_mut().take();
         match &mut self.inner {
@@ -332,7 +352,9 @@ impl PyCallableMapping {
             }
         }
     }
-    /// Explicitly bridge native responses to MappingResponse, converting unavailable groups to zero columns and retaining bridge metadata.
+    /// Return the `MappingResponse` of finite design rows and keep its metadata in `last_output`.
+    ///
+    /// An absent group has zero columns.
     fn __call__(&mut self, samples: RealArray2) -> PyResult<PyMappingResponse> {
         self.errors.borrow_mut().take();
         let result = match &mut self.inner {
@@ -343,7 +365,7 @@ impl PyCallableMapping {
             inner: finish(&self.errors, result)?,
         })
     }
-    /// Return opaque metadata from the last successful bridge call; explicit response calls leave this evidence unchanged.
+    /// Return the metadata of the last successful call of the object, or None; `response` does not change it.
     #[getter]
     fn last_output(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         match &self.inner {
@@ -357,7 +379,7 @@ impl PyCallableMapping {
                 .transpose(),
         }
     }
-    /// Move out the latest bridge metadata, preserving opaque marker identity, and clear that retained evidence.
+    /// Return the metadata of the last call of the object and clear it.
     fn take_output(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         match &mut self.inner {
             CallableInner::System(inner) => inner
@@ -374,10 +396,12 @@ impl PyCallableMapping {
     }
 }
 
-/// Adapt a native-or-callback surrogate or a strict explicit MappingPrediction-returning predictor, preserving original callback errors.
-/// With `mean_only`, a model predictor returns only its means, and the retained Prediction has no deviations.
+/// Adapt a `Surrogate`, a `CallbackSurrogate`, or a callable that returns a `MappingPrediction` as a predictor.
+///
+/// With `mean_only`, a model predictor returns only its means, and the kept `Prediction` has no deviations.
 /// A model that supports mean-only prediction then skips its deviation work, for example the Gaussian-process
-/// variance solve. A callable predictor returns its own MappingPrediction, so `mean_only` rejects it.
+/// variance solve. A callable returns its own `MappingPrediction`, so `mean_only` with a callable raises
+/// `ValueError`. Another object raises `TypeError`.
 fn predictor(
     py: Python<'_>,
     value: Py<PyAny>,
@@ -436,7 +460,9 @@ fn predictor(
     }))
 }
 
-/// Preserve missing model evidence and opaque output identity in a complete native surrogate metadata record.
+/// Return the surrogate metadata dict: the prediction metadata and the skipped-design masks of each group.
+///
+/// The entries of an absent group are None.
 fn surrogate_metadata<P, F>(
     py: Python<'_>,
     record: &SurrogateMappingMetadata<P, F>,
@@ -482,7 +508,11 @@ enum SurrogateInner {
     Both(SurrogateMapping<'static, Py<PyAny>, Py<PyAny>>),
 }
 
-/// Compose trusted native prediction/default channels and retain per-model outputs and skipped-design masks.
+/// A mapping whose measure groups come from surrogate predictions or default rows.
+///
+/// A model of a group takes precedence over its default row. An optional trusted range skips the designs
+/// outside it before prediction; their measure rows are +inf. Use the object only on the Python thread that
+/// created it.
 #[pyclass(name = "SurrogateMapping", unsendable, module = "designoptrs")]
 struct PySurrogateMapping {
     inner: SurrogateInner,
@@ -491,13 +521,14 @@ struct PySurrogateMapping {
 
 #[pymethods]
 impl PySurrogateMapping {
-    /// Store optional native/callback models or strict predictor callbacks, with independent optional repeated finite default rows.
-    /// A present predictor overrides its default. Empty defaults leave groups unavailable. Admitted predicted means must be finite.
-    /// Each optional two-row trusted range screens designs before prediction. Skipped measure rows receive positive infinity.
-    /// `mean_only=True` makes model predictors return means only; the retained Predictions then have no deviations.
-    /// `performance_measure_index` and `feasibility_measure_index` select zero-based prediction columns, in order
-    /// (None keeps every column). A trusted range or an index without the model of its group raises ValueError
-    /// at construction, as in DesignOptPy.
+    /// Create the mapping from optional models and optional finite default rows.
+    ///
+    /// Each model is a `Surrogate`, a `CallbackSurrogate`, or a callable that returns a `MappingPrediction`.
+    /// An omitted or empty default leaves its group absent. The predicted means must be finite. A trusted range
+    /// is a two-row matrix of lower and upper bounds. `mean_only=True` (default False) makes the model
+    /// predictors return means only. `performance_measure_index` and `feasibility_measure_index` select
+    /// zero-based prediction columns, in order (None keeps every column). A trusted range or an index without
+    /// the model of its group raises `ValueError`.
     #[new]
     #[pyo3(signature=(*, performance_model=None, feasibility_model=None, default_performance=None, default_feasibility=None, performance_trusted_range=None, feasibility_trusted_range=None, mean_only=false, performance_measure_index=None, feasibility_measure_index=None))]
     #[allow(clippy::too_many_arguments)]
@@ -555,12 +586,12 @@ impl PySurrogateMapping {
         .map_err(native_error)?;
         Ok(Self { inner, errors })
     }
-    /// Support generic per-model output typing with one runtime class.
+    /// Return the class itself, so that `SurrogateMapping[P, F]` works as a type annotation.
     #[classmethod]
     fn __class_getitem__(class: &Bound<'_, PyType>, _output_types: &Bound<'_, PyAny>) -> Py<PyAny> {
         class.clone().into_any().unbind()
     }
-    /// Evaluate native prediction/default channels for finite designs and preserve optional groups and complete per-model metadata.
+    /// Return the `MappingResult` of finite design rows; its metadata is the surrogate metadata dict.
     fn response(&mut self, py: Python<'_>, samples: RealArray2) -> PyResult<PyMappingResult> {
         self.errors.borrow_mut().take();
         match &mut self.inner {
@@ -627,7 +658,7 @@ impl PySurrogateMapping {
             }
         }
     }
-    /// Explicitly bridge native mean groups to MappingResponse and retain per-model output metadata from this successful call.
+    /// Return the `MappingResponse` of finite design rows and keep its metadata in `last_output`.
     fn __call__(&mut self, samples: RealArray2) -> PyResult<PyMappingResponse> {
         self.errors.borrow_mut().take();
         let result = match &mut self.inner {
@@ -640,7 +671,7 @@ impl PySurrogateMapping {
             inner: finish(&self.errors, result)?,
         })
     }
-    /// Return the latest successful bridge model-output record, or None before any bridge call.
+    /// Return the metadata of the last successful call of the object, or None before the first call.
     #[getter]
     fn last_output(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         match &self.inner {
@@ -673,7 +704,7 @@ impl PySurrogateMapping {
                 .transpose(),
         }
     }
-    /// Move out the latest bridge metadata and clear retained model-output evidence.
+    /// Return the metadata of the last call of the object and clear it.
     fn take_output(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         match &mut self.inner {
             SurrogateInner::Neither(inner) => inner
@@ -711,7 +742,7 @@ impl PySurrogateMapping {
     }
 }
 
-/// Register complete typed mapping records and native callable/prediction facade classes.
+/// Register the typed mapping bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyMappingResult>()?;
     module.add_class::<PyMeasureOutput>()?;

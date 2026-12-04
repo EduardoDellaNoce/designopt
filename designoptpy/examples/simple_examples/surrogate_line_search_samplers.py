@@ -52,7 +52,12 @@ upper limit, then one for the lower limit. With novel proposals the run evaluate
 
 A call of :func:`run`, and also direct execution, prints the problem, the two direct proposals
 with their predicted and true responses, the selected designs of each top-down round, and the
-evaluation count. It records this console output in a new
+evaluation count. The surrogate is exact for this response, so the predicted response of each
+proposal equals its true response to rounding error. A limit proposal lies within the
+normalized cutoff of a limit: at most ``0.1 * (0.8 - 0.2) = 0.06`` from 0.2 or 0.8 in response
+units. A direct call that finds no candidate returns an empty proposal, and the lesson prints
+``no novel design``; with repeated designs allowed this does not occur. The run records the
+console output in a new
 ``RESULTS/surrogate_line_search_samplers/<timestamp>`` folder below the current folder.
 ``results_folder=None``, or the script option ``--no-save``, writes no file. The lesson draws no
 figure. A learner can draw the progress of the returned training record with
@@ -110,18 +115,7 @@ def response(designs: FloatArray) -> FloatArray:
 
 
 def _design_text(design: FloatArray) -> str:
-    """Return one design as ``[x1, x2]`` with three decimals.
-
-    Parameters
-    ----------
-    design : ndarray of shape (2,)
-        One design.
-
-    Returns
-    -------
-    str
-        For example ``"[-0.123, 0.785]"``.
-    """
+    """Return one design as ``[x1, x2]`` with three decimals, for example ``"[-0.123, 0.785]"``."""
     return "[" + ", ".join(f"{value:.3f}" for value in design) + "]"
 
 
@@ -161,21 +155,17 @@ def run(
 ) -> LineSearchSamplersResult:
     """Fit the quadratic surrogate, call both line-search samplers, and train top-down with one.
 
-    The function draws 12 training designs with ``generator.uniform(-1, 1, size=(12, 2))`` and
-    fits :class:`designoptpy.surrogate.PolynomialSurrogate` of degree 2. It calls
-    :func:`designoptpy.surrogate.sample_limit_line_search` and
-    :func:`designoptpy.surrogate.sample_exploration_line_search` on measure 0 with the limits 0.2
-    and 0.8. Then it runs :func:`designoptpy.surrogate.train_top_down_mapping` with the model
-    type ``"point-prediction"``, a degree-2 polynomial model factory, 12 initial evaluations,
-    3 rounds, and the limit line-search sampler. Every sampler call, also inside the trainer,
-    uses ``ray_count`` rays. The trainer continues the random stream of the direct calls.
+    One generator draws the 12 training designs first, with
+    ``generator.uniform(-1, 1, size=(12, 2))``. The direct sampler calls and then the trainer
+    continue its stream. The trainer fits the same degree-2 polynomial surrogate, with the
+    model type ``"point-prediction"``.
 
     Parameters
     ----------
     ray_count : int, default=200
-        Number of rays (start and direction pairs) of each sampler call, an integer of at
-        least 1. More rays give more candidate points for the maximin choice; the work grows
-        in proportion.
+        Number of rays (start and direction pairs) of each sampler call, also inside the
+        trainer, an integer of at least 1. More rays give more candidate points for the
+        maximin choice; the work grows in proportion.
     rng : numpy.random.Generator, int, or None, default=6
         Source of the random generator of the training designs, the samplers, and the
         trainer, converted once by ``numpy.random.default_rng``. An integer seed gives a
@@ -199,14 +189,6 @@ def run(
     ValueError
         If ``ray_count`` is less than 1, or if ``rng`` is a negative integer seed. The checks
         run before the run folder is created, so an invalid input writes no file.
-
-    Notes
-    -----
-    The surrogate is exact for this response, so the predicted response of each proposal
-    equals its true response to rounding error. A limit proposal lies within the normalized
-    cutoff of a limit: at most ``0.1 * (0.8 - 0.2) = 0.06`` from 0.2 or 0.8 in response
-    units. A direct call that finds no candidate returns an empty proposal, and the lesson
-    prints ``no novel design``; with repeated designs allowed this does not occur.
     """
     ray_count = validate_integer(ray_count, "ray_count", minimum=1)
     generator = np.random.default_rng(rng)

@@ -16,38 +16,38 @@ use designopt_core::DesignBox;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 
-/// Evidence and proposal options of a bounding-box region. Planar, corner, and hull regions keep their evidence
-/// options in `PlanarRegionOptions`, `CornerRegionOptions`, and `HullRegionOptions`.
-/// The derived `Default` gives `keep_defining_rows_only = false` and `sampling_box_slack = 0`.
+/// Evidence and proposal options of a [`BoundingBoxRegion`].
+///
+/// Planar, corner, and hull regions have their own options: [`PlanarRegionOptions`](crate::PlanarRegionOptions),
+/// [`CornerRegionOptions`](crate::CornerRegionOptions), and [`HullRegionOptions`](crate::HullRegionOptions).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BoxRegionOptions {
-    /// Keep only the evidence rows that define the box record after a full update. Default false keeps every row.
+    /// Keep only the evidence rows that define the box after a full update. Default: `false` (keep every row).
     ///
-    /// Behavior. False: a full update (`Region::apply_trimming` or `Region::apply_trimmings`, also through their
-    /// trial forms with `trial` false) keeps every merged row, so the evidence grows by the new rows of each
-    /// update. True: after the box of a full update is fitted, the evidence keeps only the first inside row at
-    /// the smallest and the largest value of each coordinate, which give the box faces, and the shape rows,
-    /// which are the nearest supports on both sides of each face. That is at most `6 * d` rows for `d`
-    /// coordinates. The rows keep their sorted order and their labels. The box, its membership, its measure,
-    /// and its shape rows of that update stay the same. The option acts on full updates only: `fit` and
-    /// `with_evidence` replace the evidence, growth adds the two grown corners, and a trial keeps no evidence.
+    /// A full update is `Region::apply_trimming` or `Region::apply_trimmings`, also their trial forms with
+    /// `trial` false. With `false`, the evidence grows by the new rows of each update. With `true`, the
+    /// evidence keeps only the first inside row at the smallest and the largest value of each coordinate
+    /// (the box faces) and the shape rows (the nearest supports on both sides of each face). That is at
+    /// most `6 * d` rows for `d` coordinates, in sorted order with their labels. The box, its membership,
+    /// its measure, and its shape rows of that update stay the same. `fit` and `with_evidence` replace
+    /// the evidence, growth adds the two grown corners, and a trial keeps no evidence.
     ///
-    /// Theory. The box of a mixed-label update is the box of its new inside rows: the earlier inside rows are
-    /// first restricted to that box, so they cannot move a face. The box of an all-inside update is the box of
-    /// the earlier face rows and the new rows, and the option keeps those face rows. The earlier rows that the
-    /// option drops can therefore matter only when a new row repeats a kept face row with an outside label:
-    /// then the next earlier row at that face can be gone.
+    /// The dropped rows rarely matter. A mixed-label update restricts the earlier inside rows to the box
+    /// of its new inside rows, so they cannot move a face. An all-inside update fits the kept face rows
+    /// and the new rows. A dropped row matters only when a new row repeats a kept face row with an
+    /// outside label: the next earlier row at that face is then gone.
     ///
-    /// Tradeoff (solution quality). The cost of a full update no longer grows with the iteration count: the merge,
-    /// the box fit, and the shape search see about `6 * d` earlier rows instead of all earlier rows. In the repeated-row
-    /// case above, a later box can be smaller, or a later update can report `Degenerate` geometry where the full
-    /// evidence still holds an inside row. The stored diagnostics change: `definition`, `active_design`, and the
-    /// evidence rows that seed hit-and-run sampling hold fewer rows.
+    /// Tradeoff (solution quality): with `true`, the cost of a full update does not grow with the
+    /// iteration count, because the merge, the fit, and the shape search see about `6 * d` earlier rows.
+    /// In the repeated-row case above, a later box can be smaller, or a later update can report
+    /// `Degenerate` geometry where the full evidence still holds an inside row. `definition`,
+    /// `active_design`, and the evidence rows that seed hit-and-run sampling hold fewer rows.
     pub keep_defining_rows_only: bool,
-    /// Fraction in `[0, 1]` that widens the proposal box (`sampling_box`) toward the relaxed evidence box. Default 0.
+    /// Fraction in `[0, 1]` that widens the proposal box (`sampling_box`) toward the relaxed evidence box.
+    /// Default: `0` (the fitted box).
     ///
-    /// Behavior. The proposal box has the endpoints `fitted * (1 - s) + relaxed * s` for each coordinate, with
-    /// `s` this slack. Zero gives the fitted box, as before. With definition evidence, `relaxed` is the relaxed
+    /// The proposal box has the endpoints `fitted * (1 - s) + relaxed * s` for each coordinate, with
+    /// `s` this slack. With definition evidence, `relaxed` is the relaxed
     /// evidence box (each face reaches the nearest outside row whose other coordinates lie inside the inside-row box,
     /// or the data extremum without such a row), clipped to the domain and enlarged to contain the fitted box.
     /// Without definition evidence, `relaxed` is the domain. A region without a fitted box proposes in the domain
@@ -61,16 +61,30 @@ pub struct BoxRegionOptions {
 }
 
 impl BoxRegionOptions {
-    /// Require `sampling_box_slack` in `[0, 1]`. A NaN slack is rejected.
+    /// Check the options.
     ///
-    /// Output: `Ok`, or `InvalidInput("sampling_box_slack must lie in [0, 1]")`.
+    /// # Errors
+    ///
+    /// `InvalidInput` when `sampling_box_slack` is outside `[0, 1]` or NaN.
     pub fn validate(&self) -> RegionResult<()> {
         validate_sampling_box_slack(self.sampling_box_slack)
     }
 }
 
 /// An inclusive candidate box inside a positive-width outer domain.
-/// Stored labels describe evidence; coordinate extrema of selected rows define fitted membership.
+///
+/// The box is the coordinate range of the rows labeled inside. [`fit`](Self::fit) fits it to new
+/// evidence, and [`with_evidence`](Self::with_evidence) relabels new evidence and keeps the box.
+/// A labeled update (`Region::apply_trimming` and its trial forms) merges the new rows with the
+/// earlier evidence: the last label at each coordinate wins (both signs of zero count as equal), and
+/// the unique rows are sorted lexicographically before the fit. Only the labels define the box; the
+/// plane descriptions of an update do not. An update without remaining inside evidence returns
+/// [`GeometryStatus::Degenerate`](crate::GeometryStatus::Degenerate).
+///
+/// A mixed-label update first fits the box of its new inside rows, then restricts the earlier inside
+/// rows to that box. The earlier rows therefore cannot move a face, and the new rows alone decide the
+/// box. All-inside and outside-only updates skip the restriction, because the earlier inside rows still
+/// define faces there.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoundingBoxRegion {
     bounds: DesignBox,
@@ -92,6 +106,10 @@ pub struct BoundingBoxRegion {
 
 impl BoundingBoxRegion {
     /// Use the complete positive-width domain as candidate geometry, without evidence.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a domain coordinate has zero width or a nonfinite bound.
     pub fn new(bounds: DesignBox) -> RegionResult<Self> {
         validate_domain(&bounds)?;
         Ok(Self {
@@ -112,9 +130,11 @@ impl BoundingBoxRegion {
 
     /// Replace the evidence and proposal options. The box and its current evidence stay the same.
     ///
-    /// Input: options with `sampling_box_slack` in `[0, 1]`. Output: the region with these options.
-    /// `keep_defining_rows_only` acts at the next full update; `sampling_box_slack` sets the proposal box at once
-    /// (see `BoxRegionOptions`). Errors: `InvalidInput` for a slack outside `[0, 1]` or NaN, before any work.
+    /// `keep_defining_rows_only` acts at the next full update; `sampling_box_slack` sets the proposal box at once.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`BoxRegionOptions::validate`], before any work.
     pub fn with_options(mut self, options: BoxRegionOptions) -> RegionResult<Self> {
         options.validate()?;
         self.options = options;
@@ -165,6 +185,12 @@ impl BoundingBoxRegion {
     }
 
     /// Initialize an inclusive candidate box contained in `bounds`. Fixed seed coordinates are valid.
+    ///
+    /// The corners of `candidate` become the evidence, labeled inside.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid domain, or when `candidate` has another dimension or is not inside `bounds`.
     pub fn from_box(bounds: DesignBox, candidate: DesignBox) -> RegionResult<Self> {
         validate_contained(&bounds, &candidate)?;
         let evidence = candidate.as_array();
@@ -180,10 +206,15 @@ impl BoundingBoxRegion {
         .with_evidence(evidence.view())
     }
 
-    /// Fit the tight box of rows labeled inside and retain all finite sample evidence.
-    /// Require finite aligned rows, at least one inside row, and inside rows within `bounds`.
-    /// This is a new fit. It neither merges nor deduplicates supplied evidence.
-    /// Shape rows are the nearest projected supports on each side of each fitted face.
+    /// Fit the tight box of the rows labeled inside and keep all rows as evidence.
+    ///
+    /// This is a new fit. It neither merges nor deduplicates the rows. Shape rows are the nearest
+    /// projected supports on each side of each fitted face.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid domain, nonfinite rows, a label count that differs from the row
+    /// count, no inside row, or an inside row outside `bounds`.
     pub fn fit(
         bounds: DesignBox,
         samples: ArrayView2<'_, f64>,
@@ -213,10 +244,14 @@ impl BoundingBoxRegion {
         &self.candidate
     }
 
-    /// Replace retained evidence with finite rows labeled by current inclusive box membership.
-    /// Preserve the candidate geometry. This refresh does not merge, deduplicate, or refit rows.
-    /// Membership uses coordinate comparisons only. Unused violation scores cannot fail the refresh.
-    /// A positive `sampling_box_slack` recomputes the proposal box from the new evidence.
+    /// Replace the evidence with finite rows labeled by the current box. The box stays the same.
+    ///
+    /// This refresh does not merge, deduplicate, or refit rows. A positive `sampling_box_slack`
+    /// recomputes the proposal box from the new evidence.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for rows of another dimension or with nonfinite values.
     pub fn with_evidence(mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Self> {
         validate_points(samples, self.bounds.dimension())?;
         let labels = self.candidate.contains(samples)?;
@@ -225,20 +260,19 @@ impl BoundingBoxRegion {
         self.with_proposal_box()
     }
 
-    /// Return exact trial membership for a provable mixed-label update, otherwise `None`.
+    /// Return the exact trial membership of a mixed-label update without a merge or a fit, or `None`.
     ///
-    /// `samples` contains finite local rows. `retained` supplies one inside label per row.
-    /// A returned Boolean vector has one entry per supplied row. Membership includes the faces.
-    /// Nonmixed labels and conflicting duplicate face rows return `None` for a full-update fallback.
-    /// Invalid dimensions, nonfinite coordinates, or mixed inside rows outside the domain return errors.
+    /// `samples` holds the new rows and `retained` one inside label per row. `Some` holds one label
+    /// per row, faces included, from one coordinate-comparison pass. A mixed-label update restricts
+    /// the earlier inside rows to the box of its new inside rows, so the new rows alone decide the box.
+    /// `None` means that the caller must build the full trial: for labels that are not mixed, and when
+    /// an outside duplicate of a face row can remove a face support. That fallback changes cost only.
+    /// Negative and positive zero count as the same coordinate.
     ///
-    /// A mixed update restricts old inside evidence to the fresh inside box.
-    /// Old rows therefore cannot extend its faces. New inside rows attain those faces unless
-    /// an outside duplicate overrides a face row. The shortcut conservatively rejects every such conflict.
-    /// Coordinate equality treats negative and positive zero as the same point.
+    /// # Errors
     ///
-    /// This method performs one membership-only pass over the supplied rows when it returns `Some`.
-    /// It performs no scored classification or provider calls.
+    /// `InvalidInput` for rows of another dimension, nonfinite coordinates, a label count that differs
+    /// from the row count, or mixed-label inside rows outside the domain.
     pub fn trial_membership(
         &self,
         samples: ArrayView2<'_, f64>,

@@ -19,11 +19,7 @@ fn number(value: &Value) -> f64 {
         })
 }
 
-/// `non_dominated_runs` reproduces every case of `G040-non-dominated-front.json`: distinct costs, a
-/// cost tie, a measure tie, an exact duplicate (both tied runs are kept, in case order, after the
-/// cheaper run), and a NaN measure (left out). Indices compare exactly.
-///
-/// Regression: a wrong non-dominated set, or only the first of two exactly tied runs kept.
+/// `non_dominated_runs` matches every case of `G040-non-dominated-front.json`, ties included.
 #[test]
 fn non_dominated_runs_match_the_reference_vector() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

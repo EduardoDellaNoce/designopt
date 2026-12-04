@@ -10,11 +10,8 @@ use std::rc::Rc;
 
 /// Keep native data and a C-compatible byte view for Boolean arrays.
 ///
-/// Handles share one value tree through a reference count (`Rc`). A clone of a handle, or a
-/// copy taken for a native call, then costs O(1) instead of a deep copy of all arrays.
-/// A mutation first makes the tree unique (`Rc::make_mut`). It copies the tree only when
-/// another handle or call still shares it. This mechanism is copy-on-write, so every handle
-/// keeps value semantics. The `Rc` stays on the owner thread, as the handle store does.
+/// The tree is shared copy-on-write (see the [module documentation](super)) through an `Rc`.
+/// A mutation calls `Rc::make_mut`. The `Rc` stays on the owner thread, as the handle store does.
 #[derive(Clone)]
 pub(crate) struct StoredValue {
     value: Rc<Value>,

@@ -1,15 +1,28 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Store read-only trimming proposal settings and validate proposal inputs.
+"""Settings of trimming proposals and the checks of proposal inputs.
 
-Region objects store these settings. The planar and corner region modules use them to construct
-sample-based cut proposals. Each proposal returns one geometry description and one removal-mask
-column. Rows identify affected samples.
-Component coordinators rank the resulting candidates.
-A proposal need not remove its target or preserve every preferred keep row.
-Inspect target removal and preferred-row loss before selecting a cut.
-The proposal functions validate their keyword settings by constructing these records.
+Trimming cuts one sample, the target row, out of a candidate region. A trimming proposal
+is one candidate cut and its removal mask: the Boolean column that marks the sample rows that the
+cut removes. A region proposes several cuts for one target. Component trimming ranks the
+proposals and applies the selected ones.
+
+Preferred keep rows are the samples that a cut should retain. They guide the cut placement, but
+they are not a guarantee. A proposal need not remove its target, and it can remove keep rows.
+Inspect both in the removal mask before selecting a cut.
+
+The anchor of each cut starts at the target. It then moves toward the nearest allowed evidence
+on the retained side, and at most up to that evidence. The trimming slack is the fraction of
+this displacement that the anchor does not move: zero moves the full distance, and one leaves
+the anchor at the target. The cut boundary belongs to the region, so slack one retains the
+target. Variable normalization divides each coordinate by a sample span, so that equal
+fractions of each variable range have equal weight.
+
+:class:`PlanarTrimmingOptions` configures planar cuts, and :class:`CornerTrimmingOptions`
+configures corner cuts. :func:`~designoptpy.sso.regions.planar.planar_trimming_candidates` and
+:func:`~designoptpy.sso.regions.corner.corner_removal_candidates` describe how each cut is built
+and how many candidates each mode examines.
 """
 
 from __future__ import annotations
@@ -29,50 +42,51 @@ from .base import _binary_labels
 
 @dataclass(frozen=True, slots=True)
 class PlanarTrimmingOptions:
-    """Validated settings used by planar, box, and hull removal proposals.
+    """Settings of planar trimming proposals.
 
-    These settings choose reference rows and displacement limits.
-    Each reference direction can define a different retained half-space.
-    The keep labels supply preferred evidence, not a guarantee that every row survives.
-    Inspect the returned removal masks before selecting a proposal.
+    Planar, bounding-box, and convex-hull regions store this record and pass it to
+    :func:`~designoptpy.sso.regions.planar.planar_trimming_candidates`.
 
     Parameters
     ----------
-    reference_designs : str
-        ``all`` uses every row except the target, including nonkeep rows.
-        ``keep`` uses preferred keep rows, the default. ``boundary`` and
-        ``boundary-center`` use kept coordinate extrema. ``center`` uses only
-        their centroid. Every mode appends that centroid, so the two boundary
-        spellings currently select the same references.
-        See :func:`~designoptpy.sso.regions.planar.planar_trimming_candidates`
-        for candidate-count bounds.
-    trimming_slack : float
-        Fraction in [0, 1], default 0.5. Zero reaches the nearest allowed
-        retained-side projection; 0.5 uses half that displacement; one leaves
-        the anchor at the target, which the inclusive plane retains.
-    consider_only_keep_in_slack : bool
-        If true, only preferred keep rows limit displacement, default true.
-        If false, other rows, including the target, can prevent its removal.
-    normalize_variables : bool
-        If true, scale by kept-row spans, default true. Equal fractions of
-        nonzero variable ranges then have equal weight. A zero span uses
-        physical scale one. This can change normals and selected geometry.
-    tolerance : float | None
-        Nonnegative proposal tolerance in normalized projection units. Rows whose projection
-        beyond the target plane is at most this value may limit the anchor displacement.
-        None selects the pairwise rounding allowance of the planar membership test. The
-        tolerance selects references only; it does not move anchors or change removal masks,
-        which replay the membership test of the region.
-    maximum_candidates : int | None
-        Optional cap on the candidate count of one proposal call, default ``None`` (no cap).
-        The count is the number of reference rows that ``reference_designs`` selects, plus
-        one for the keep centroid, before equal normals merge: ``n - 1`` for ``all``, the keep
-        count for ``keep``, the distinct kept rows at a coordinate minimum or maximum for the
-        boundary modes, and zero for ``center``. A call without a keep row returns zero
-        proposals before the check. A count above the cap raises
-        :class:`~designoptpy.sso.geometry_policy.GeometryUnavailableError` with status
-        ``work-limit`` before any distance work. Zero is valid and rejects every call that
-        reaches the check. Component trimming records the error as an incomplete search.
+    reference_designs : str, default="keep"
+        Rows that set the cut normals. The centroid of the keep rows is always added.
+        ``"all"``: every row except the target, keep rows or not. ``"keep"``: the keep rows.
+        ``"boundary"`` and ``"boundary-center"``: one keep row at each coordinate minimum and
+        maximum; the two modes select the same references. ``"center"``: only the centroid.
+        Tradeoff: more references cost more work and can find a better cut.
+        :func:`~designoptpy.sso.regions.planar.planar_trimming_candidates` gives the candidate
+        count of each mode.
+    trimming_slack : float, default=0.5
+        Fraction in [0, 1] of the anchor displacement that is not applied.
+    consider_only_keep_in_slack : bool, default=True
+        True: only keep rows limit the anchor displacement. False: every retained-side row
+        limits it, so the target itself can prevent its removal.
+    normalize_variables : bool, default=True
+        True divides each coordinate by the span of the keep rows; a zero span uses one.
+        This can change the normals and the selected cut.
+    tolerance : float | None, default=None
+        Finite and nonnegative, in normalized projection units. A row whose projection beyond
+        the target plane is at most this value can limit the anchor displacement. None selects
+        the pairwise rounding allowance of the planar membership test. The tolerance selects
+        the limiting rows, so it can change the anchors and the removal masks. The removal
+        masks replay the membership test of the region on the resulting cuts.
+    maximum_candidates : int | None, default=None
+        Largest candidate count of one proposal call, at least 0. None sets no cap. The count
+        is the number of references plus one for the centroid, before equal normals merge. A
+        larger count raises :class:`~designoptpy.sso.geometry_policy.GeometryUnavailableError`
+        with status ``work-limit`` before any distance work. A call without a keep row returns
+        zero proposals before the check. Component trimming records the error as an
+        incomplete search.
+
+    Raises
+    ------
+    TypeError
+        ``reference_designs`` is not text, a switch is not a Boolean, or
+        ``maximum_candidates`` is neither None nor an integer (a Boolean is not an integer).
+    ValueError
+        ``reference_designs`` is unknown, ``trimming_slack`` is outside [0, 1], ``tolerance``
+        is negative or not finite, or ``maximum_candidates`` is negative.
     """
 
     reference_designs: str = "keep"
@@ -83,31 +97,7 @@ class PlanarTrimmingOptions:
     maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
-        """Normalize the reference selector and reject invalid proposal settings.
-
-        No call-time inputs.
-
-        The method reads ``reference_designs``, ``trimming_slack``, Boolean proposal flags,
-        optional tolerance, and the optional candidate cap. It normalizes the selector to a
-        documented reference mode. Slack lies in [0, 1], a supplied tolerance is finite and
-        nonnegative, and a supplied cap is a nonnegative integer. These settings select
-        proposals; construction does not evaluate their retained-region measures.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        TypeError
-            ``reference_designs`` is not text, a switch is not Boolean, or
-            ``maximum_candidates`` is neither ``None`` nor an integer (a Boolean is not an
-            integer).
-        ValueError
-            The selector is unknown, the slack is outside ``[0, 1]``, the tolerance is
-            negative or not finite, or ``maximum_candidates`` is negative.
-        """
+        """Validate the fields; the class docstring states their domains."""
         mode = parse_choice(
             self.reference_designs,
             ("all", "keep", "boundary", "boundary-center", "center"),
@@ -129,45 +119,49 @@ class PlanarTrimmingOptions:
 
 @dataclass(frozen=True, slots=True)
 class CornerTrimmingOptions:
-    """Validated settings used by corner-removal proposals.
+    """Settings of corner trimming proposals.
 
-    These settings choose corner directions and displacement limits.
-    An orthant extends from an anchor in one selected direction on every coordinate axis.
-    The centroid is the coordinate-wise mean of the kept samples.
+    Corner-removal regions store this record and pass it to
+    :func:`~designoptpy.sso.regions.corner.corner_removal_candidates`. A corner cut removes an
+    open orthant: the set that extends from the anchor in one selected direction on every
+    coordinate axis. An orientation is the choice of these directions.
 
     Parameters
     ----------
-    corners_to_test : str
-        ``all`` tests ``2**dimension`` orientations, the default. ``away`` tests
-        one orientation selected from the target and kept centroid. The cheaper
-        restricted search can miss an alternative with less preferred-row loss.
-    trimming_slack : float
-        Fraction in [0, 1], default 0.5. Zero reaches each allowed limiting face
-        or sample bound; 0.5 uses half that displacement; one leaves the anchor
-        at the target, which the open corner retains.
-    consider_only_keep_in_slack : bool
-        If true, only preferred keep rows limit displacement, default true.
-        If false, other rows, including the target, can prevent its removal.
-    normalize_variables : bool
-        If true, scale by all supplied spans, default true. Equal fractions of
-        nonzero variable ranges then have equal weight when selecting limiting
-        faces. A zero span uses working scale one. Geometry can change.
+    corners_to_test : str, default="all"
+        ``"all"`` tests all ``2**dimension`` orientations. ``"away"`` tests one orientation,
+        away from the centroid of the keep rows. Tradeoff: ``"away"`` is cheaper, but it can
+        miss an orientation with less keep-row loss.
+        :func:`~designoptpy.sso.regions.corner.corner_removal_candidates` compares the modes.
+    trimming_slack : float, default=0.5
+        Fraction in [0, 1] of the anchor displacement that is not applied.
+    consider_only_keep_in_slack : bool, default=True
+        True: only keep rows limit the anchor displacement. False: every row outside the open
+        orthant limits it too, so the target itself can prevent its removal.
+    normalize_variables : bool, default=True
+        True divides each coordinate by the span of all supplied rows; a zero span uses one.
+        This can change the limiting faces and the selected cut.
     use_vectorized_operations : bool, default=False
-        If False, loop over the coordinates and keep a running maximum of the
-        sample-by-corner distances, so no temporary array has a coordinate axis.
-        If True, use sample-by-corner-by-coordinate temporary arrays.
-        Both give the same masks and cuts and retain sample-by-corner distances and removal
-        masks. The direct :func:`~designoptpy.sso.regions.corner.corner_removal_candidates`
-        helper has the same default.
-    maximum_candidates : int | None
-        Optional cap on the orientation count of one proposal call, default ``None`` (no
-        cap). The count is ``2**dimension`` for ``all`` and one for ``away``. A call without a
-        keep row returns zero proposals before the check. A count above the cap raises
+        False loops over the coordinates and keeps a running maximum of the sample-by-corner
+        distances. True builds sample-by-corner-by-coordinate temporary arrays, so its memory
+        grows with the dimension too. Both give the same masks and cuts.
+    maximum_candidates : int | None, default=None
+        Largest orientation count of one proposal call, at least 0. None sets no cap. The
+        count is ``2**dimension`` for ``"all"`` and one for ``"away"``. A larger count raises
         :class:`~designoptpy.sso.geometry_policy.GeometryUnavailableError` with status
-        ``work-limit`` before the orientation table is built, so an exponential enumeration
-        can be refused before allocation. Zero is valid and rejects every call that reaches
-        the check. For example, a cap of 1024 permits the complete search through ten
-        coordinates. Component trimming records the error as an incomplete search.
+        ``work-limit`` before the orientation table is built, so an exponential search is
+        refused before allocation. For example, 1024 permits ``"all"`` through ten
+        coordinates. A call without a keep row returns zero proposals before the check.
+        Component trimming records the error as an incomplete search.
+
+    Raises
+    ------
+    TypeError
+        ``corners_to_test`` is not text, a switch is not a Boolean, or ``maximum_candidates``
+        is neither None nor an integer (a Boolean is not an integer).
+    ValueError
+        ``corners_to_test`` is unknown, ``trimming_slack`` is outside [0, 1], or
+        ``maximum_candidates`` is negative.
     """
 
     corners_to_test: str = "all"
@@ -178,30 +172,7 @@ class CornerTrimmingOptions:
     maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
-        """Normalize the corner selector and reject invalid proposal settings.
-
-        No call-time inputs.
-
-        The method reads ``corners_to_test``, ``trimming_slack``, Boolean proposal flags, and
-        the optional orientation cap. It normalizes the selector to all or away. Slack lies in
-        [0, 1], and a supplied cap is a nonnegative integer. The controls define which corner
-        cuts to consider without changing membership evidence.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        TypeError
-            ``corners_to_test`` is not text, a switch is not Boolean, or
-            ``maximum_candidates`` is neither ``None`` nor an integer (a Boolean is not an
-            integer).
-        ValueError
-            The selector is unknown, the slack is outside ``[0, 1]``, or
-            ``maximum_candidates`` is negative.
-        """
+        """Validate the fields; the class docstring states their domains."""
         mode = parse_choice(self.corners_to_test, ("all", "away"), name="corners_to_test")
         object.__setattr__(self, "corners_to_test", mode)
         _validate_slack(self.trimming_slack)
@@ -216,25 +187,14 @@ class CornerTrimmingOptions:
 
 
 def _validate_candidate_cap(options: PlanarTrimmingOptions | CornerTrimmingOptions) -> None:
-    """Check the optional proposal candidate cap and store it as a built-in integer.
-
-    Parameters
-    ----------
-    options : PlanarTrimmingOptions or CornerTrimmingOptions
-        Record whose ``maximum_candidates`` field is checked and normalized in place.
-
-    Returns
-    -------
-    None
-        No return value.
+    """Check ``maximum_candidates`` and store it as a built-in integer.
 
     Raises
     ------
     TypeError
-        ``maximum_candidates`` is neither ``None`` nor a Python or NumPy integer. A Boolean is
-        not an integer.
+        The cap is neither None nor a Python or NumPy integer. A Boolean is not an integer.
     ValueError
-        ``maximum_candidates`` is a negative integer.
+        The cap is negative.
     """
     if options.maximum_candidates is not None:
         object.__setattr__(
@@ -245,36 +205,29 @@ def _validate_candidate_cap(options: PlanarTrimmingOptions | CornerTrimmingOptio
 
 
 def _check_candidate_count(count: int, maximum_candidates: int | None, work: str) -> None:
-    """Refuse a proposal call whose enumeration exceeds the optional candidate cap.
+    """Refuse a proposal call whose candidate count exceeds the optional cap.
 
     Parameters
     ----------
     count : int
-        Nonnegative number of candidates (planar references) or orientations (corners) that
-        the call would examine.
-    maximum_candidates : int or None
-        Validated nonnegative cap, or ``None`` for no cap.
+        Nonnegative number of planar candidates or corner orientations that the call examines.
+    maximum_candidates : int | None
+        Validated nonnegative cap, or None for no cap.
     work : str
-        Start of the error message that names the count, such as
-        ``"planar trimming needs 4 candidates"`` or ``"corner trimming needs 2**3 orientations"``.
-        The caller formats the count, so an exponential count can use power notation. The
-        message ends with the cap, such as ``", above maximum_candidates=3"``.
-
-    Returns
-    -------
-    None
-        No return value.
+        Start of the error message, which names the count, such as
+        ``"corner trimming needs 2**3 orientations"``. The caller formats the count, so an
+        exponential count can use power notation.
 
     Raises
     ------
     GeometryUnavailableError
-        ``count`` exceeds ``maximum_candidates`` (status ``work-limit``). This is a work limit,
-        not a :class:`~designoptpy.sso.regions.base.TrimmingGeometryUnavailableError`.
+        ``count`` exceeds ``maximum_candidates`` (status ``work-limit``). This is a work
+        limit, not a :class:`~designoptpy.sso.regions.base.TrimmingGeometryUnavailableError`.
 
     Notes
     -----
     Python refuses the decimal text of an integer above its digit limit (4300 digits by
-    default) with a ``ValueError``. A cap that large is named by its bit length instead, so
+    default) with a ``ValueError``. The message then names such a cap by its bit length, so
     every cap failure gives the work-limit error.
     """
     if maximum_candidates is not None and count > maximum_candidates:
@@ -288,23 +241,12 @@ def _check_candidate_count(count: int, maximum_candidates: int | None, work: str
 
 
 def _validate_slack(value: float) -> None:
-    """Require a finite real interpolation fraction in the closed unit interval.
-
-    Parameters
-    ----------
-    value : float
-        Trimming slack. Zero moves the cut fully toward the nearest allowed kept-side limit,
-        and one leaves the cut at the removed target; see ``trimming_slack`` in the options.
-
-    Returns
-    -------
-    None
-        No return value.
+    """Require a trimming slack in [0, 1].
 
     Raises
     ------
     ValueError
-        If ``value`` is a Boolean, not finite, or outside ``[0, 1]``.
+        ``value`` is a Boolean, not finite, or outside [0, 1].
     """
     if isinstance(value, bool) or not np.isfinite(value) or not 0 <= value <= 1:
         raise ValueError("trimming_slack must lie in [0, 1]")
@@ -322,12 +264,12 @@ def _proposal_inputs(
     remove_index : int
         Zero-based index of the target row.
     is_keep : array_like
-        One binary entry per row. All entries may be false; the proposal functions then
+        One binary entry per row. All entries can be false; the proposal functions then
         return zero proposals.
 
     Returns
     -------
-    tuple of numpy.ndarray and numpy.ndarray
+    tuple[FloatArray, BoolArray]
         The ``float64`` sample matrix and the Boolean keep mask.
 
     Raises

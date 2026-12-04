@@ -1,5 +1,4 @@
-//! Public kernel ridge behavior proposed for the component's integration-test folder.
-//! These tests require only the published model traits and finite, small numerical fixtures.
+//! Kernel ridge solutions, numerical rank, and refit failures.
 
 use designopt_surrogate::{
     KernelRidgeOptions, KernelRidgeSurrogate, PredictionModel, RegressionKernel, Result,
@@ -7,8 +6,7 @@ use designopt_surrogate::{
 };
 use ndarray::{Array2, arr1, arr2};
 
-/// Positive regularization solves the stated weighted equation for two active rows and a zero-weight row.
-/// A closed two-by-two solve supplies independent means for two responses and four finite query rows.
+/// Weighted radial kernel ridge with a zero-weight row matches the regularized equation.
 #[test]
 fn radial_weighted_means_match_the_regularized_equation() -> Result<()> {
     let samples = arr2(&[[-1.0], [1.0], [3.0]]);
@@ -28,6 +26,7 @@ fn radial_weighted_means_match_the_regularized_equation() -> Result<()> {
         Some(&weights)
     );
     let means = model.predict(queries.view())?.mean;
+    // A closed two-by-two solve of the two active rows supplies independent means.
     let cross = 2.0 * (-1.0_f64).exp();
     let determinant = 1.5 * 4.5 - cross * cross;
     let a_infinity = 4.5 + cross;
@@ -55,12 +54,12 @@ fn radial_weighted_means_match_the_regularized_equation() -> Result<()> {
     Ok(())
 }
 
-/// Duplicate rows keep the original singular-value cutoff: unresolved directions remain rank deficient.
-/// Three identical finite coordinates have one kernel direction at zero or tiny alpha and three at alpha=1e-8.
+/// Duplicate radial rows keep the singular-value cutoff, so unresolved directions stay rank deficient.
 #[test]
 fn duplicate_radial_rows_keep_the_numerical_rank_cutoff() -> Result<()> {
     let samples = Array2::zeros((3, 1));
     let responses = arr2(&[[1.0], [2.0], [-1.0]]);
+    // Three identical rows have one kernel direction at zero or tiny alpha, and three at alpha 1e-8.
     for (alpha, expected_rank) in [(0.0, 1), (f64::EPSILON, 1), (1.0e-8, 3)] {
         let mut model = KernelRidgeSurrogate::new(KernelRidgeOptions {
             alpha,
@@ -73,9 +72,7 @@ fn duplicate_radial_rows_keep_the_numerical_rank_cutoff() -> Result<()> {
     Ok(())
 }
 
-/// Protects the truthful rank of the checked Cholesky route of linear and polynomial kernels.
-/// A well-conditioned system reports full rank and matches the closed-form two-by-two solve.
-/// A linear kernel of rank one with a negligible alpha keeps the SVD rank one, so no certificate claims rank three.
+/// Linear and polynomial kernel ridge report a truthful rank and match the closed-form regularized solution.
 #[test]
 fn linear_and_polynomial_kernel_ridge_keep_the_regularized_solution_and_rank() -> Result<()> {
     let samples = arr2(&[[1.0], [2.0]]);
@@ -113,6 +110,7 @@ fn linear_and_polynomial_kernel_ridge_keep_the_regularized_solution_and_rank() -
         let mean = model.predict(arr2(&[[query]]).view())?.mean[[0, 0]];
         assert!((mean - expected).abs() <= 1e-12 * (1.0 + expected.abs()));
     }
+    // A rank-one linear kernel with a negligible alpha keeps the SVD rank one, so no certificate claims rank three.
     let mut rank_one = KernelRidgeSurrogate::new(KernelRidgeOptions {
         kernel: RegressionKernel::Linear,
         alpha: 1.0e-30,
@@ -127,8 +125,7 @@ fn linear_and_polynomial_kernel_ridge_keep_the_regularized_solution_and_rank() -
     Ok(())
 }
 
-/// An invalid replacement fit preserves the last accepted data, rank, and prediction bits.
-/// Both fits use finite two-column responses; the replacement fails because alpha is negative.
+/// An invalid replacement fit keeps the last accepted data, rank, and prediction bits.
 #[test]
 fn rejected_kernel_ridge_refit_keeps_the_accepted_model() -> Result<()> {
     let samples = arr2(&[[-1.0], [0.0], [1.0]]);
@@ -143,6 +140,7 @@ fn rejected_kernel_ridge_refit_keeps_the_accepted_model() -> Result<()> {
     let before = model.predict(queries.view())?.mean;
     let data = model.training_data().cloned();
     let rank = model.numerical_rank;
+    // A negative alpha makes the replacement fit fail.
     model.options.alpha = -1.0;
     assert!(model.fit(samples.view(), responses.view()).is_err());
     assert_eq!(model.training_data(), data.as_ref());

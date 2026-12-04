@@ -1,11 +1,11 @@
-//! Target Gaussian-process behavior: original units, covariance profiling, independent selection, and fitted recovery.
+//! Gaussian-process fits: original units, covariance profiling, per-output selection, and fitted recovery.
 
 use designopt_surrogate::*;
 use nalgebra::DMatrix;
 use ndarray::{Array2, ArrayView1, ArrayView2, array};
 use std::{cell::Cell, rc::Rc};
 
-/// Fixed single-family settings isolate conditioning from intentional default family-search work.
+/// Return fixed single-family options that isolate conditioning from the default family search.
 fn fixed_options() -> GaussianProcessOptions {
     GaussianProcessOptions {
         kernel_candidates: None,
@@ -83,7 +83,7 @@ fn profiled_trend_matches_generalized_least_squares_and_rank_deficient_basis() {
     assert!((diagnostic.basis_coefficients[0] - diagnostic.basis_coefficients[1]).abs() < 1e-12);
 }
 
-/// Noise floors belong to each response's units. A one-row fit identifies no covariance settings and never calls an optimizer.
+/// Noise floors apply in the units of each response, and a one-row fit calls no optimizer.
 #[test]
 fn per_output_noise_floors_and_one_row_data_starts_are_visible() {
     let pattern = array![0.0, 1.0, 0.0, -1.0, 0.0];
@@ -128,7 +128,7 @@ fn per_output_noise_floors_and_one_row_data_starts_are_visible() {
     );
 }
 
-/// Family choice and attempted-fit counts are independent per response. The budget reserves one all-data fit per output.
+/// Each response has its own family choice and fit budget, and the budget reserves one all-data fit per output.
 #[test]
 fn output_families_and_search_budgets_are_independent() {
     let mut options = fixed_options();
@@ -189,7 +189,7 @@ fn output_families_and_search_budgets_are_independent() {
     );
 }
 
-/// Recovery is another fitted pipeline invocation. Failed recovery preserves the previous model and both causes.
+/// Default recovery refits only the failed output, and a failed refit keeps the previous model and both causes.
 #[test]
 fn default_recovery_refits_only_failed_output_and_failed_refit_is_transactional() {
     let calls = Rc::new(Cell::new(0));
@@ -235,7 +235,7 @@ fn default_recovery_refits_only_failed_output_and_failed_refit_is_transactional(
     assert_eq!(model.training_data().unwrap(), &data);
 }
 
-/// Self-covariance symmetry uses the matrix magnitude before noise. Large and tiny matrices get different absolute tolerances.
+/// The symmetry tolerance of a custom self-covariance scales with the matrix magnitude before noise.
 #[test]
 fn custom_covariance_symmetry_tolerance_scales_before_noise() {
     for (matrix, valid) in [
@@ -308,7 +308,7 @@ fn analytic_profiled_gradient_matches_independent_central_differences() {
         .unwrap();
 }
 
-/// All-failed scoring keeps the first family. Failed fold attempts remain counted, while the all-data fit can succeed.
+/// When every family score fails, the first family gets the all-data fit, and the failed fold attempts stay counted.
 #[test]
 fn all_failed_family_scores_retain_first_pair_for_final_fit() {
     let mut options = fixed_options();
@@ -354,7 +354,7 @@ fn all_failed_family_scores_retain_first_pair_for_final_fit() {
     assert!(!diagnostic.used_fallback);
 }
 
-/// A lower objective cannot rescue nonconvergence. A line-search stop needs independently checked start improvement.
+/// Only converged starts win, and a line-search stop counts only with a checked improvement over its start.
 #[test]
 fn only_eligible_converged_starts_win_and_line_search_stops_require_improvement() {
     let mut options = fixed_options();
@@ -410,7 +410,7 @@ fn only_eligible_converged_starts_win_and_line_search_stops_require_improvement(
     assert!((stopped.fitted_length_scales().unwrap()[[0, 0]] - 100.0).abs() < 1e-12);
 }
 
-/// Configured recovery refits its own trend and covariance in original units, while preserving primary family evidence.
+/// Configured recovery refits its own trend and covariance in original units and keeps the primary family evidence.
 #[test]
 fn configured_recovery_uses_its_own_basis_and_original_unit_covariance() {
     let mut options = fixed_options();

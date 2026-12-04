@@ -1,14 +1,18 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Draw one-, two-, and three-dimensional box views.
+"""Draw boxes in one, two, or three dimensions, and their intervals per variable.
 
-Functions accept ``Box`` objects or two-row arrays with lower and upper bound rows.
-Dimension indices are zero based. Functions update supplied axes and return the created graphics
-objects.
-They do not display or close figures. Box vertices and intervals define the displayed geometry.
-:func:`plot_component_boxes` splits a box by a component layout and draws each component box in
-its own coordinates, one panel per component or all on one axes.
+The functions accept a ``Box`` or a two-row array with the lower bounds first. Dimension
+indices are zero based. The functions draw into axes that the caller supplies and return the
+Matplotlib artists (the lines, patches, collections, and texts) that they create. They do not
+create, display, or close figures.
+
+A component solution space is a Cartesian product of component regions: each component, a
+group of design variables, can take any value in its own region, whatever values the other
+components take. Its box is therefore the product of the component boxes, and
+:func:`plot_component_boxes` can show each component in its own variables, without a slice
+through the others.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ from designoptpy.sso.regions.layout import ComponentLayout
 
 
 def _box_array(box: object) -> np.ndarray:
-    """Coerce a box to a finite ``(2, dimension)`` bound array.
+    """Return a box as a finite ``(2, dimension)`` bound array.
 
     Parameters
     ----------
@@ -83,35 +87,36 @@ def plot_box(
     dimensions: tuple[int, ...] | None = None,
     **kwargs: object,
 ) -> tuple[Artist, ...]:
-    """Plot a closed box or a selected one-to-three-dimensional projection.
+    """Plot a box, or its projection onto one to three selected coordinates.
 
-    Matplotlib calls plotted lines, patches, and collections Artist objects.
+    One coordinate gives a horizontal line, two give a rectangle, and three give the six faces
+    of a cuboid.
 
     Parameters
     ----------
     axes : Axes
-        Matplotlib axes supplied by the caller. The function draws into these axes.
-    box : object
-        Lower and upper bounds for each design coordinate.
-    color : str | None
-        A Matplotlib color for the edges and the fill. ``None`` selects the blue of the Paul
+        Axes to draw into.
+    box : Box or array_like of shape (2, n_variables)
+        Finite ordered bounds, the lower row first.
+    color : str | None, default=None
+        Matplotlib color of the edges and the fill. ``None`` selects the blue of the Paul
         Tol palette, the color of a computed result in the DesignOptPy figures.
-    alpha : float
-        Matplotlib opacity in the inclusive range ``[0, 1]``.
-    line_width : float
-        Matplotlib line width in points.
-    dimensions : tuple[int, ...] | None
-        Unique zero-based box coordinates to project. ``None`` selects the
+    alpha : float, default=0.0
+        Fill opacity in ``[0, 1]``; zero draws outlines only.
+    line_width : float, default=2.0
+        Positive finite line width in points.
+    dimensions : tuple[int, ...] | None, default=None
+        Unique zero-based box coordinates to show, one to three. ``None`` selects the
         first one to three coordinates.
     **kwargs : object
-        Matplotlib line, patch, or collection properties. These override the
-        generated color, opacity, and line-width defaults; ``y_value`` sets the
-        vertical coordinate of a one-dimensional box, default 0.
+        Matplotlib line, patch, or collection properties. They override the color, opacity,
+        and line-width defaults. ``y_value`` (default 0) sets the vertical coordinate of a
+        one-coordinate box.
 
     Returns
     -------
     tuple[Artist, ...]
-        Artists created for the selected one-, two-, or three-dimensional box view.
+        The created line, rectangle, or face collection.
 
     Raises
     ------
@@ -212,10 +217,9 @@ def plot_component_boxes(
     """Plot the box of each component in that component's own coordinates.
 
     A component is a group of design variables, such as the thickness and the modulus of
-    one truss element, or the coordinates of one movable node. ``layout`` names the design
-    variables of each component. The function draws the interval product of each component
-    with :func:`plot_box`: one panel per component (tiles), or all components on one axes
-    (overlay).
+    one truss element, or the coordinates of one movable node (see the module docstring).
+    The function draws each component box with :func:`plot_box`: one panel per component
+    (tiles), or all components on one axes (overlay). The caller labels the axes.
 
     Parameters
     ----------
@@ -261,14 +265,8 @@ def plot_component_boxes(
 
     Notes
     -----
-    A component solution space is a Cartesian product of component regions: each component
-    may take any value in its own region, whatever the other components take. Its box is
-    therefore the product of the component boxes, and each component can be shown in its own
-    variables without a slice through the others. The caller labels the axes, sets the
-    titles, and creates the figure; the function draws only the boxes.
-
-    An overlay needs components of one count, two or three, because the boxes share the
-    axes; one-coordinate boxes would all lie on one line.
+    An overlay needs components of one coordinate count, two or three, because the boxes
+    share the axes; one-coordinate boxes would all lie on one line.
     """
     values = _box_array(box)
     if not isinstance(layout, ComponentLayout):
@@ -362,89 +360,81 @@ def plot_intervals(
     design_intervals_options: dict[str, Any] | None = None,
     **kwargs: object,
 ) -> tuple[Artist, ...]:
-    """Plot design intervals and their design-space ranges.
+    """Plot the interval of each design variable of one or several boxes.
 
-    The single-box view can normalize each variable independently, draw the design-space range
-    as a light grey bar and the interval as a blue bar on top of it, connect both interval
-    boundaries, and annotate all four values (design-space bounds left of the bar in grey,
-    interval bounds below and above the ends of the blue bar). The vertical axis names its
-    quantity; when every variable has the same design-space bounds, its label gives them once
-    instead of a label at every bar. The multi-box view draws
-    several boxes on shared axes as a compact comparison: per variable, one thin bar per box
-    from its lower to its upper bound, side by side, in the color and end marker of that box.
-    With ``domain``, a
-    light band behind each group shows the design-space range. ``domain`` is shorthand for
-    both design-space bounds.
-    A corridor is the pair of lines connecting lower and upper bounds across variables.
-    These lines show how interval endpoints vary between variables. They do not add shaded area.
+    One box gives the single-box view. Each variable gets a light grey bar for its design-space
+    range, a blue bar for its interval on top, and the four bound values as text: the
+    design-space bounds left of the bar, the interval bounds below and above the blue bar.
+    When every variable has the same design-space bounds, the vertical axis shows them once.
+    Several boxes give the multi-box view, a compact comparison: per variable, one thin bar
+    per box, side by side, in the color and end marker of that box. With ``domain``, a light
+    band behind each group shows the design-space range.
 
     Parameters
     ----------
     axes : Axes
-        Matplotlib axes supplied by the caller. The function draws into these axes.
+        Axes to draw into.
     boxes : Sequence[object] | object
         One box, as a ``Box`` or a two-row lower/upper array, or a nonempty sequence of
-        boxes aligned with the corresponding variants or runs. Every box needs finite
-        ordered bounds.
-    domain : object | None
-        Outer design-space box or a two-row array of lower and upper bounds.
-    labels : Sequence[str] | None
-        Legend labels, one per box, in the multi-box view. A single box
-        labels its variables with ``variable_labels`` instead.
-    normalize : bool
-        Whether to scale displayed bounds by their design-space span.
-    design_space_lower_bound : object | None
-        Lower bound, broadcast according to the documented data shape.
-    design_space_upper_bound : object | None
-        Upper bound, broadcast according to the documented data shape.
-    variable_labels : Sequence[str] | None
-        Axis labels, one per variable, in the single-box view.
-    label_options : dict[str, Any] | None
-        Matplotlib keyword options applied to interval labels.
+        boxes, for example one per variant or run. Every box needs finite ordered bounds.
+    domain : object | None, default=None
+        Design-space box, or a two-row array of its lower and upper bounds.
+    labels : Sequence[str] | None, default=None
+        Legend labels, one per box, in the multi-box view only.
+    normalize : bool, default=True
+        Whether to show each variable as a fraction of a reference range, ``(value - lower) /
+        (upper - lower)``, so that variables of different units share one axis. The reference
+        is the design space in the single-box view. In the multi-box view it is ``domain``, or
+        without it the range of all boxes.
+    design_space_lower_bound, design_space_upper_bound : float, array_like, or None, default=None
+        Design-space bounds of the single-box view: a scalar for every variable, or one value
+        per variable. ``None`` takes the bound of ``domain``, or without it the interval bound.
+    variable_labels : Sequence[str] | None, default=None
+        Tick labels, one per variable, in the single-box view. ``None`` writes ``x_1``,
+        ``x_2``, and so on.
+    label_options : dict[str, Any] | None, default=None
+        Matplotlib text properties of the tick labels of the single-box view.
     text_formatting : str | None, default=None
-        Numeric ``%`` format string for the value annotations, such as ``"%.1f"``. ``None``
-        gives every value of the figure the same number of decimals, so that the largest
-        magnitude has three significant digits, and writes a true minus sign.
-    text_options : dict[str, Any] | None
-        Matplotlib keyword options applied to interval annotations.
+        ``%`` format string of the value texts, such as ``"%.1f"``. ``None`` gives every value
+        of the figure the same number of decimals, so that the largest magnitude has three
+        significant digits, and writes a true minus sign.
+    text_options : dict[str, Any] | None, default=None
+        Matplotlib text properties of the value texts. They override the position and color
+        defaults.
     plot_corridor : bool, default=False
-        Whether to draw lines connecting the lower and upper interval endpoints across
-        variables in the single-box view. Off by default: lines that join the variables
-        suggest a relation between them, as in the multi-box view, which draws none.
-    line_options : dict[str, Any] | None
-        Matplotlib keyword options for the plotted lines.
-    corridor_options : dict[str, Any] | None
-        Matplotlib line properties applied to both connecting corridor boundaries.
-    design_space_options : dict[str, Any] | None
-        Style options for the outer design-space interval.
-    design_intervals_options : dict[str, Any] | None
-        Style options for the retained design intervals.
+        Whether to draw a corridor in the single-box view: two dashed lines that join the
+        lower and the upper interval bounds across variables. Off by default, because lines
+        that join the variables suggest a relation between them.
+    line_options : dict[str, Any] | None, default=None
+        Matplotlib line properties of every line of the single-box view.
+    corridor_options : dict[str, Any] | None, default=None
+        Matplotlib line properties of both corridor lines.
+    design_space_options : dict[str, Any] | None, default=None
+        Matplotlib line properties of the design-space bars.
+    design_intervals_options : dict[str, Any] | None, default=None
+        Matplotlib line properties of the interval bars.
     **kwargs : object
-        Common Matplotlib line properties. In the single-box view they
-        override ``line_options`` and are themselves overridden by the
-        corridor, design-space, or design-interval-specific options.
+        Matplotlib line properties of every bar. In the single-box view they override
+        ``line_options`` and are overridden by the corridor, design-space, and interval
+        options. In the multi-box view, ``color`` replaces the color of every box.
 
     Returns
     -------
     tuple[Artist, ...]
-        Interval, corridor, design-space, and annotation artists in creation order. In the
-        multi-box view: the design-space bands (with ``domain``), then one bar per box and
-        variable.
+        Created artists in creation order. Single-box view: the corridor lines, then per
+        variable the two bars and their value texts. Multi-box view: the design-space bands
+        (with ``domain``), then one bar per box and variable.
 
     Raises
     ------
     ValueError
-        If ``boxes`` is neither one valid box nor a nonempty sequence of valid boxes, or if
-        the boxes and ``domain`` differ in dimension. An invalid input draws nothing.
+        If ``boxes`` is neither one valid box nor a nonempty sequence of valid boxes, the boxes
+        and ``domain`` differ in dimension, ``labels`` is given for one box, a design-space
+        bound is invalid or does not contain the interval, or ``variable_labels`` has the wrong
+        length. An invalid input draws nothing.
     TypeError
-        If ``boxes`` contains values that cannot be read as numbers.
-
-    Notes
-    -----
-    In the single-box view, normalization maps each value to ``(value - lower) / (upper - lower)``.
-    Each interval then shows a fraction of its own design-space span, independent of variable units.
-    Connecting lines compare endpoints across variables; they do not imply a physical relation
-    between those coordinates.
+        If ``boxes`` contains values that cannot be read as numbers, or ``text_formatting`` is
+        neither ``None`` nor text.
     """
 
     try:
@@ -580,10 +570,7 @@ def _plot_single_interval_box(
     design_intervals_options: dict[str, Any] | None,
     extra_line_options: dict[str, Any],
 ) -> tuple[Artist, ...]:
-    """Render the single-box interval view of :func:`plot_intervals`.
-
-    Each variable gets one vertical line for its design-space range and one for its interval.
-    With ``normalize``, each variable is scaled to ``[0, 1]`` over its design-space range.
+    """Draw the single-box view of :func:`plot_intervals`.
 
     Parameters
     ----------
@@ -640,19 +627,7 @@ def _plot_single_interval_box(
     decimals = 2 if largest == 0.0 else int(max(0.0, 2.0 - np.floor(np.log10(largest))))
 
     def value_text(value: float) -> str:
-        """Return the annotation text of one value.
-
-        Parameters
-        ----------
-        value : float
-            Finite bound value.
-
-        Returns
-        -------
-        str
-            The value formatted with ``text_formatting``, or with the shared decimals as
-            mathematical text when ``text_formatting`` is ``None``.
-        """
+        """Return the text of one bound value, as mathematical text without a format."""
         if text_formatting is not None:
             return text_formatting % value
         text = f"{value:.{decimals}f}"
@@ -817,8 +792,9 @@ def _distinct_tick_texts(ticks: np.ndarray) -> list[str]:
     are all different and whose rounding error is below a thousandth of the smallest tick
     step win. Ticks that need more decimals (for example steps of 1e-11), or whose step is
     below the resolution of fixed decimals at their magnitude, get general texts with the
-    fewest significant digits that keep them different (for example 1e-11, 2e-11). A general
-    format with a fixed six significant digits wrote 1000000.2 and 1000000.8 both as 1e+06.
+    fewest significant digits that keep them different (for example 1e-11, 2e-11). A fixed
+    count of significant digits is not enough: with six, 1000000.2 and 1000000.8 both read
+    1e+06.
     """
     values = [float(tick) + 0.0 for tick in ticks]
     steps = np.diff(np.asarray(values, dtype=float))
@@ -841,10 +817,7 @@ def _interval_bound(
     dimension: int,
     name: str,
 ) -> np.ndarray:
-    """Replicate a scalar or validate one design-space bound.
-
-    A scalar bound is explicitly repeated for every design coordinate. This is scalar replication.
-    Supplied vectors must already have the required length.
+    """Return one design-space bound as a vector; a scalar applies to every variable.
 
     Parameters
     ----------

@@ -158,13 +158,11 @@ fn component_table_configuration_preserves_phase_options_and_rejects_invalid_inp
     Ok(())
 }
 
-/// Translate one table of option names into both Rust option records. Column names are exact; enumerated values
-/// follow the choice-name rule, so `OMEGA1` names `Omega1` and `omega 1` names nothing.
-/// Regression: a column name matched in another letter case, an enumerated value near miss accepted, or a cap ignored `Inf`,
-/// or `growth_adaptation` `[]` failed instead of selecting the default policy of both readers,
-/// or padding `[]` fell back to a fixed scalar padding limit instead of meaning no limit.
+/// One table of option names prepares both workflows with exact column names, choice-name values, `Inf` caps, and `[]` defaults.
 #[test]
 fn option_name_columns_prepare_both_workflows() -> Result<()> {
+    // `OMEGA1` names `Omega1` under the choice-name rule, and `omega 1` names nothing.
+    // `growth_adaptation` `[]` selects the default policy, and padding `[]` means no limit.
     let table = |column: &str, value: BatchOptionValue| {
         BatchCase::new(
             "case",
@@ -272,8 +270,7 @@ fn option_name_columns_prepare_both_workflows() -> Result<()> {
     Ok(())
 }
 
-/// Protects the `number_samples` schedule meaning of DesignOptPy in both workflows.
-/// Regression: a vector failed, a fixed component `sample_schedule` hid a case scalar, or `{}` cleared a box schedule.
+/// A `number_samples` vector schedules the phases without their own schedule in both workflows, and `{}` keeps a box schedule.
 #[test]
 fn number_samples_vector_is_the_schedule_of_phases_without_their_own() -> Result<()> {
     use designopt_sso::components::ComponentCountSchedule;
@@ -354,8 +351,7 @@ fn number_samples_vector_is_the_schedule_of_phases_without_their_own() -> Result
     Ok(())
 }
 
-/// Protects the shared cap rules of `candidate_sampler_options` and `maximum_sampler_evaluations`.
-/// Regression: `Inf` silently removed the batch cap in DesignOptRs only, and a zero cap ran until the first sampler call.
+/// `candidate_sampler_options` and `maximum_sampler_evaluations` follow the shared rules for `Inf` and zero caps.
 #[test]
 fn candidate_sampler_caps_follow_the_shared_rules() -> Result<()> {
     let text = |value: &str| BatchOptionValue::Text(value.to_owned());
@@ -412,12 +408,7 @@ fn candidate_sampler_caps_follow_the_shared_rules() -> Result<()> {
     Ok(())
 }
 
-/// Protects the order-independent table rules: save groups, the `shape_type` override, and name checks on blank cells.
-/// Regression: a Rust field shared by several save columns took the value of the last sorted column,
-/// a phase shape column overrode `shape_type`, and a misspelled column with only blank cells passed silently.
-/// Regression: a type column turned shape rows back on that the fixed options removed.
-/// Regression: a true `save_evaluation_metadata` cell failed, although Rust records keep the evaluator metadata.
-/// A shape type follows the choice-name rule, so the near miss `simple shape` fails.
+/// Save groups, the `shape_type` override, and the name checks of blank cells follow the table rules in any column order.
 #[test]
 fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -573,6 +564,7 @@ fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
         ("save_sampling_box_after_trim", flag(true)),
         ("save_candidate_box_before_trim", flag(false)),
         ("trimming_slack", BatchOptionValue::Number(0.1)),
+        // A shape type follows the choice-name rule, so the near miss `simple shape` fails.
         ("shape_type", text("simple shape")),
         (
             "candidate_sampler_options",
@@ -615,8 +607,6 @@ fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
 }
 
 /// The `growth_adaptation_options` cell sets the minimum growth exponent of the volume policies in both workflows.
-///
-/// Regression: the shared column is unknown, an unknown key passes, or the exponent reaches the linear policy.
 #[test]
 fn growth_adaptation_options_cell_sets_the_minimum_exponent() -> Result<()> {
     let text = |value: &str| BatchOptionValue::Text(value.to_owned());
@@ -669,9 +659,7 @@ fn growth_adaptation_options_cell_sets_the_minimum_exponent() -> Result<()> {
     Ok(())
 }
 
-/// The component column `defer_leanness_updates` sets the leanness update mode; a blank cell keeps the default.
-///
-/// Regression: the shared column is unknown in component tables.
+/// The component column `defer_leanness_updates` sets the leanness update mode, and a blank cell keeps the default.
 #[test]
 fn defer_leanness_updates_column_sets_the_component_option() -> Result<()> {
     let case = |value: BatchOptionValue| {
@@ -772,8 +760,7 @@ fn assert_vector_cases(
     }
 }
 
-/// Write the OpenDocument archive of one G332 vector case: `mimetype` first and stored, then the other members with
-/// deflate. A `null` member text writes no member.
+/// Write the OpenDocument archive of one G332 vector case, with `mimetype` first and stored.
 fn write_opendocument_case(path: &std::path::Path, case: &serde_json::Value) {
     use std::io::Write;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -797,11 +784,7 @@ fn write_opendocument_case(path: &std::path::Path, case: &serde_json::Value) {
     std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
 }
 
-/// The `batch-table` case of `G332-opendocument-readers.json` read from an `.ods` file gives the cases of
-/// DesignOptPy: the first sheet in document order, a blank reference as `None`, `100` as the number `100.0`, and a
-/// blank cell as `Blank`; the second sheet is not read. The `batch-error-cell` case, with one error result
-/// (`calcext:value-type="error"`) in an option cell, returns `InvalidInput`. Comparison: exact.
-/// Regression: an `.ods` batch table is rejected, or an error result reads as option text.
+/// An `.ods` batch table reads as in DesignOptPy, and an error result in an option cell is `InvalidInput`.
 #[test]
 fn opendocument_batch_tables_follow_the_python_reference_vector()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -835,16 +818,12 @@ fn invalid_input_message<T: std::fmt::Debug>(result: Result<T>) -> String {
     }
 }
 
-/// Every case of `G044-delimited-batch-tables.json` reads as DesignOptPy reads it: the comma of `.csv`, the tab of
-/// `.tsv`, the detected delimiter of `.txt` and `.dat` (the most frequent of tab, semicolon, comma, and vertical
-/// bar outside double quotes, ties in that order, after a byte order mark), and an explicit `delimiter`. An error
-/// case returns `InvalidInput`. Fixture: each case text written byte for byte to `table<suffix>`. Comparison:
-/// identifiers, references (`""` is `None`), and option values exactly.
-/// Regression: the Rust suffix rule or detection differs from DesignOptPy, so a `.tsv`, `.txt`, or `.dat` table is
-/// rejected or a semicolon table is split at commas.
+/// Delimited batch tables of every suffix, and an explicit `delimiter`, read as DesignOptPy reads them.
 #[test]
 fn text_batch_tables_follow_the_python_reference_vectors()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // `.txt` and `.dat` detect the most frequent of tab, semicolon, comma, and vertical bar outside double
+    // quotes, ties in that order, after a byte order mark.
     let directory = TableDirectory::new()?;
     let vector = reference_vector("G044-delimited-batch-tables.json");
     for case in vector["cases"].as_array().unwrap() {
@@ -868,10 +847,7 @@ fn text_batch_tables_follow_the_python_reference_vectors()
     Ok(())
 }
 
-/// An explicit `delimiter` reads a semicolon `.csv` table, and every conflict between the delimiter sources is an
-/// input error with its shared text: `delimiter` with an `.xlsx` path, a non-default `csv.delimiter`, an invalid
-/// `delimiter` byte, and `delimiter` for `write_batch_cases`, which then creates no file.
-/// Regression: two delimiter sources conflict silently, or the writer ignores the field.
+/// An explicit `delimiter` reads a semicolon `.csv`, and every conflict between delimiter sources is an input error.
 #[test]
 fn explicit_delimiter_is_checked_and_csv_delimiter_must_stay_comma()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -927,9 +903,7 @@ fn explicit_delimiter_is_checked_and_csv_delimiter_must_stay_comma()
     Ok(())
 }
 
-/// A legacy `.xls` or binary `.xlsb` path, also with an explicit delimiter, fails with the message of DesignOptPy
-/// that names the conversion to `.xlsx`, before any file access.
-/// Regression: a legacy workbook fails with an unclear message, or the delimiter message hides the format error.
+/// A legacy `.xls` or binary `.xlsb` path fails before file access with the DesignOptPy message that names `.xlsx`.
 #[test]
 fn unsupported_batch_formats_name_the_conversion() {
     let message = "batch tables must be delimited text (.csv, .tsv, .txt, .dat) or workbooks \
@@ -951,12 +925,11 @@ fn unsupported_batch_formats_name_the_conversion() {
     }
 }
 
-/// An `.xlsx` table copied to `.xltx` and `.xltm` names reads as the same cases, because the Excel templates use
-/// the archive format of `.xlsx` and `.xlsm`. Fixture: a two-case table written by `write_batch_cases`.
-/// Regression: the suffix rule rejects a template workbook.
+/// An `.xlsx` table copied to `.xltx` and `.xltm` names reads as the same cases.
 #[test]
 fn workbook_template_suffixes_read_as_workbooks()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // Excel templates use the archive format of `.xlsx` and `.xlsm`.
     let directory = TableDirectory::new()?;
     let cases = vec![
         BatchCase::new(

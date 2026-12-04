@@ -3,23 +3,26 @@
 
 """Write Box X-Ray session results to files and to a portable session record.
 
-The ``XRaySession`` export methods call these functions. A projection table is a
-comma-separated values (CSV) file with one row per sample. A results workbook is an Excel
-workbook (XLSX) with the same rows and a sheet that describes each column. An archive is a
-compressed NumPy (NPZ) file with the bounds, the projection arrays, the optimization
-diagnostics, and the session record. Converting values to such a file representation is
-serialization.
+The ``XRaySession`` export methods call these functions. Three file formats exist:
 
-Notes
------
-Every export first rejects stale results. No row or byte limit rejects an export; a request
-larger than the available memory or disk raises ``MemoryError`` or ``OSError``. An
-export never replaces an existing file: an existing destination raises ``FileExistsError``
-before anything is written. The export then writes a temporary file beside the destination
-and renames it, so a failure leaves the destination absent. The existence check and the
-rename are separate steps; a file that another program creates between them is replaced.
-The session record tags unavailable values separately from NaN and infinity, because strict
-JavaScript Object Notation (JSON) has neither.
+- A projection table is a comma-separated values (CSV) file with one row per sample.
+- A results workbook is an Excel workbook (XLSX) with the same rows and a sheet that describes
+  each column.
+- An archive is a NumPy archive (NPZ) with the bounds, the projection arrays, the optimization
+  diagnostics, and the session record.
+
+Every export first rejects stale results: results that no longer describe the current inputs.
+An export never replaces an existing file, because an export file is one result unit and a
+replacement would discard earlier evidence without notice. An existing destination raises
+``FileExistsError`` before anything is written. The export then writes a temporary file beside
+the destination and renames it, so a failure leaves the destination absent. The existence check
+and the rename are separate steps; a file that another program creates between them is
+replaced. No row or byte limit rejects an export; a request larger than the available memory or
+disk raises ``MemoryError`` or ``OSError``.
+
+The session record is strict JavaScript Object Notation (JSON) data, which has neither NaN nor
+infinity. It therefore tags unavailable values separately from NaN and infinity
+(:func:`_portable_value`).
 """
 
 from __future__ import annotations
@@ -80,40 +83,32 @@ def _session_record(
 ) -> dict[str, object]:
     """Return the inputs, results, and freshness of a session as portable values.
 
+    The record is provenance: it states how the results arose. Callable references record names
+    only, so they cannot reproduce hidden state.
+
     Parameters
     ----------
     session : XRaySession
         Session to describe.
     current : ConfigurationCapture or None, default=None
-        Capture of ``session.domain`` that the freshness entries compare, as in
+        Capture of ``session.domain`` that every freshness entry compares, as in
         :meth:`XRaySession.result_configuration_status`. None captures the inputs now.
 
     Returns
     -------
     dict[str, object]
-        Strict-JSON record with schema ``"designoptpy.xray.session.v3"``. Status fields are
-        ``"current"``, ``"stale"``, or ``"unavailable"``. Version 3 archives write the
-        evaluation of stored observations once and each stored panel as its source row
-        indices; see :func:`_export_npz`.
-
-    Notes
-    -----
-    A result is current when ``session.is_current`` accepts it, stale otherwise, and
-    unavailable when absent. ``projection_reused`` lists the pairs that the retained
-    projections copy from earlier model runs, with the generator state and the producing
-    inputs of each such run; it is empty when the computation drew every pair.
-    ``projection_relabel`` is unavailable for a computation that drew or selected its rows. For
-    a relabeled result it holds the scope, the relabel generator state, and the inputs of the
-    model run; ``projection_initial_rng_state``, ``projection_work_plan``, and the sample count,
-    the batch size, and ``batch_across_pairs`` of ``projection_effective_options`` then
-    describe that model run.
-    ``source_workbook`` holds the path, size, modification time, and digest of the workbook
-    that the domain was read from, or ``{"state": "unavailable"}``.
-    The producing configuration records how the results arose
-    (provenance). Callable references record names only and cannot reproduce hidden state.
-    The application worker cannot stop evaluator code, so no hard deadline is enforced.
-    All four freshness entries compare one capture of the current inputs, because the record
-    changes no input while it is built.
+        Strict-JSON record with schema ``"designoptpy.xray.session.v3"`` (archive layout: see
+        :func:`_export_npz`). A status field is ``"current"`` when ``session.is_current`` accepts
+        the result, ``"stale"`` otherwise, and ``"unavailable"`` without a result.
+        ``projection_reused`` lists the pairs that the kept projections copy from earlier model
+        runs, with the generator state and the producing inputs of each run; it is empty when the
+        computation drew every pair. ``projection_relabel`` is unavailable for a computation that
+        drew or selected its rows. For a relabeled result, it holds the scope, the relabel
+        generator state, and the inputs of the model run; ``projection_initial_rng_state``,
+        ``projection_work_plan``, and the sample count, batch size, and ``batch_across_pairs`` of
+        ``projection_effective_options`` then describe that model run. ``source_workbook`` holds
+        the identity of the workbook that the domain was read from, or
+        ``{"state": "unavailable"}``.
     """
     domain = session.domain
     projection = session.projection_result
@@ -228,22 +223,12 @@ def _session_record(
 
 
 def _mapping_auxiliary_output(projection: ProjectionPanel) -> object | None:
-    """Return the bottom-up mapping output of one projection, per batch when it has several.
+    """Return the ``response_metadata`` entry of one projection, or None when it is absent.
 
-    Parameters
-    ----------
-    projection : ProjectionEvaluation or StoredProjectionEvaluation
-        Projection whose evaluator metadata is read.
-
-    Returns
-    -------
-    object | None
-        The ``response_metadata`` entry of a one-batch projection, or ``None`` when it
-        is absent. A projection evaluated in several batches stores the metadata of each
-        batch in ``batch_metadata``; it returns a tuple with the entry of each batch, in
-        batch order. A projection of batches that span pairs (``batch_across_pairs``) reads
-        the read-only snapshot of the combined metadata in its ``source_evaluation_metadata``
-        record, so it returns the entries of every batch of that evaluation.
+    A projection evaluated in several batches returns a tuple with the entry of each batch, in
+    batch order. A projection of batches that span pairs (``batch_across_pairs``) reads the shared
+    metadata in its ``source_evaluation_metadata`` record, so it returns the entries of every batch
+    of that evaluation.
     """
 
     def entry(metadata: object, name: str) -> object | None:
@@ -271,31 +256,30 @@ def _portable_value(
 ) -> object:
     """Convert a value to bounded strict-JSON data with tagged special values.
 
-    Mappings become objects, sequences and arrays become lists, and dataclass records
-    become objects of their public fields. ``None`` becomes ``{"state": "unavailable"}``,
-    NaN and infinity become ``{"state": "nonfinite", ...}``, and other objects become
-    ``{"state": "unverifiable", ...}``; nothing is reconstructed.
+    Mappings become objects, sequences and arrays become lists, and data-class records become
+    objects of their public fields. Nothing is reconstructed from the result.
 
     Parameters
     ----------
     value : object
         Value to convert.
-    _budget : dict[str, int] | None, optional
-        Shared remaining-visit counter of one conversion; ``None`` starts a new budget.
-    _depth : int, optional
+    _budget : dict[str, int] or None, default=None
+        Shared remaining-visit counter of one conversion. None starts a new budget.
+    _depth : int, default=0
         Nesting depth of ``value``.
 
     Returns
     -------
     object
-        Strict-JSON value: a mapping, list, text, Boolean, integer, finite float, or a tagged
-        ``{"state": ...}`` object.
+        A mapping, list, text, bool, integer, finite float, or a tagged object:
+        ``{"state": "unavailable"}`` for None, ``{"state": "nonfinite", ...}`` for NaN and
+        infinity, ``{"state": "unverifiable", ...}`` for another object, and
+        ``{"state": "omitted_resource_limit", ...}`` beyond a limit.
 
     Notes
     -----
-    A shared budget of 4,096 visited values and a depth limit of 16 bound the traversal.
-    Containers above 1,024 entries and text above 4,096 characters become
-    ``{"state": "omitted_resource_limit", ...}``.
+    A shared budget of 4,096 visited values and a depth limit of 16 bound the traversal. Containers
+    above 1,024 entries and text above 4,096 characters are omitted.
     """
     budget = {"remaining": 4096} if _budget is None else _budget
     budget["remaining"] -= 1
@@ -340,18 +324,13 @@ def _portable_value(
 
 
 def _callback_record(callback: object | None) -> dict[str, object]:
-    """Return the module and qualified name of a callable, marking its state unverifiable.
-
-    Parameters
-    ----------
-    callback : object | None
-        Configured function or object, or ``None``.
+    """Return the module and qualified name of a callable, with its hidden state unverifiable.
 
     Returns
     -------
     dict[str, object]
-        ``{"module", "name", "hidden_state": "unverifiable"}``, or
-        ``{"state": "unavailable"}`` for ``None``.
+        ``{"module", "name", "hidden_state": "unverifiable"}``, or ``{"state": "unavailable"}``
+        for None.
     """
     if callback is None:
         return {"state": "unavailable"}
@@ -375,15 +354,14 @@ def _export_npz(
     ----------
     session : XRaySession
         Session whose current results the archive stores.
-    filename : str | Path
+    filename : str or Path
         Destination of the new archive. It must not exist.
     compressed : bool, default=True
-        True compresses every member with deflate (``numpy.savez_compressed``). False stores
-        the members without compression (``numpy.savez``); see
-        :meth:`XRaySession.export_npz`.
+        True compresses every member with deflate (``numpy.savez_compressed``). False stores the
+        members without compression (``numpy.savez``); see :meth:`XRaySession.export_npz`.
     current : ConfigurationCapture or None, default=None
-        Capture of ``session.domain`` for the freshness check and the session record; see
-        :meth:`XRaySession.export_npz`. None captures the inputs now.
+        Capture of ``session.domain`` for the freshness check and the session record. None
+        captures the inputs now.
 
     Returns
     -------
@@ -393,25 +371,22 @@ def _export_npz(
     Raises
     ------
     FileExistsError
-        If the destination exists.
+        The destination exists.
     TypeError
-        If an archive member has an object data type.
+        An archive member has an object data type. NumPy would store it with pickle, so the
+        rejection lets a reader load the archive with ``allow_pickle=False``.
     ValueError
-        If a retained result is stale.
+        A kept result is stale.
 
     Notes
     -----
-    Check the destination and freshness; collect the arrays; reject object-dtype members,
-    which NumPy would store with pickle; then write a temporary sibling file and rename it.
-    The temporary file is always removed. An existing destination raises ``FileExistsError``
-    before writing. A reader can therefore load the archive with ``allow_pickle=False``.
-
-    A model panel writes its arrays as ``projection_<index>_<name>`` members. A stored source
-    writes its observations once: ``stored_design_samples`` and the raw measures, and, with
-    retained projections, the shared labels, scores, markers, rejections, deficits, and
-    normalization factors as ``stored_<name>`` members. Each stored panel writes only
-    ``projection_<index>_dimensions`` and ``projection_<index>_source_row_indices``; its rows
-    are these rows of the ``stored_<name>`` members. This layout is session schema version 3.
+    This member layout is session schema version 3. A model panel writes its arrays as
+    ``projection_<index>_<name>`` members. A stored source writes its observations once:
+    ``stored_design_samples`` and the raw measures, and, with kept projections, the shared labels,
+    scores, markers, rejections, deficits, and normalization factors as ``stored_<name>`` members.
+    Each stored panel writes only ``projection_<index>_dimensions`` and
+    ``projection_<index>_source_row_indices``; its rows are these rows of the ``stored_<name>``
+    members.
     """
     path = Path(filename)
     _require_new_destination(path)
@@ -484,21 +459,11 @@ def _export_npz(
 def _shared_stored_rows(projections: tuple[ProjectionPanel, ...]) -> StoredRowsEvaluation | None:
     """Return the one shared evaluation of the stored panels, or None without stored panels.
 
-    Parameters
-    ----------
-    projections : tuple of ProjectionEvaluation or StoredProjectionEvaluation
-        Retained projections of one result.
-
-    Returns
-    -------
-    StoredRowsEvaluation or None
-        The ``rows`` record that every stored panel holds, or None when no panel is stored.
-
     Raises
     ------
     ValueError
-        If two stored panels hold different ``rows`` records. One result labels its
-        observations once, so its panels share one record.
+        Two stored panels hold different ``rows`` records. One result labels its observations once,
+        so its panels share one record.
     """
     shared = {
         id(item.rows): item.rows
@@ -511,23 +476,12 @@ def _shared_stored_rows(projections: tuple[ProjectionPanel, ...]) -> StoredRowsE
 
 
 def _stored_rows_arrays(rows: StoredRowsEvaluation) -> dict[str, object]:
-    """Return the archive members of the shared evaluation of stored observations.
+    """Return the ``stored_<name>`` archive members of the shared evaluation of stored observations.
 
-    Parameters
-    ----------
-    rows : StoredRowsEvaluation
-        Shared evaluation of a current stored-data projection result.
-
-    Returns
-    -------
-    dict[str, object]
-        ``stored_<name>`` members with one row per observation: the score, the labels, the
-        marker requirement, the rejection flags, the deficits, and the normalization factors.
-
-    Notes
-    -----
-    The raw measures are not written again. The result is current, so its measures equal the
-    ``stored_performance_measures`` and ``stored_physical_measures`` members of the domain.
+    The members have one row per observation: the score, the labels, the marker requirement, the
+    rejection flags, the deficits, and the normalization factors. The raw measures are not written
+    again: the result is current, so they equal the ``stored_performance_measures`` and
+    ``stored_physical_measures`` members of the domain.
     """
     arrays: dict[str, object] = {
         "stored_score": rows.score,
@@ -546,27 +500,18 @@ def _stored_rows_arrays(rows: StoredRowsEvaluation) -> dict[str, object]:
 
 
 def _optimization_arrays(session: XRaySession) -> dict[str, object]:
-    """Return the archive arrays of the accepted optimization.
+    """Return the archive members of the accepted optimization; empty without one.
 
-    The arrays include the candidate box, the iteration count, the effective options (what the
-    run executed, not the request), the completion, the work plan, the generator state, and the
-    per-iteration diagnostics.
-
-    Parameters
-    ----------
-    session : XRaySession
-        Session with an optional accepted optimization.
-
-    Returns
-    -------
-    dict[str, object]
-        Archive member names and values; empty without an accepted optimization.
+    The members hold the candidate box, the iteration count, the effective options (what the run
+    executed, not the request), the completion, the work plan, the generator state, and the
+    per-iteration diagnostics. A stored-data result writes only the candidate box and the
+    completion.
 
     Notes
     -----
-    A diagnostic that is unavailable in some iterations is stored as floats with NaN plus
-    a separate ``*_available`` mask. NaN alone cannot distinguish absence from a computed
-    NaN.
+    A diagnostic that is unavailable in some iterations is stored as floats with NaN plus a
+    separate ``<name>_available`` mask, because NaN alone cannot distinguish absence from a
+    computed NaN.
     """
     optimization = session.optimization
     if optimization is None:
@@ -629,18 +574,13 @@ def _optimization_arrays(session: XRaySession) -> dict[str, object]:
 
 
 def _optimization_completion(session: XRaySession) -> object:
-    """Return the optimization outcome fields: everything except inputs, box, and trace.
-
-    Parameters
-    ----------
-    session : XRaySession
-        Session with an optional accepted optimization.
+    """Return the optimization outcome fields: every field except the inputs, box, and trace.
 
     Returns
     -------
     object
-        Portable mapping of the outcome fields, such as the stopping reason and the work
-        counts, or ``{"state": "unavailable"}`` without an optimization.
+        Portable mapping of the outcome fields, such as the stopping reason and the work counts, or
+        ``{"state": "unavailable"}`` without an optimization.
     """
     result = session.optimization
     if result is None:
@@ -665,13 +605,16 @@ def _optimization_completion(session: XRaySession) -> object:
 def _export_results_table(
     session: XRaySession, filename: str | Path, *, current: ConfigurationCapture | None = None
 ) -> Path:
-    """Write the current projections as a comma-separated values (CSV) table.
+    """Write the current projections as a CSV table in UTF-8 encoding.
+
+    Blocks of at most 8,192 rows stream from the kept arrays to the temporary file, so no
+    output-sized copy exists in memory.
 
     Parameters
     ----------
     session : XRaySession
         Session whose current projections the table stores.
-    filename : str | Path
+    filename : str or Path
         Destination of the new table. It must not exist.
     current : ConfigurationCapture or None, default=None
         Capture of ``session.domain`` for the freshness check; see
@@ -685,21 +628,11 @@ def _export_results_table(
     Raises
     ------
     RuntimeError
-        If no projections were evaluated.
+        No projections were evaluated.
     FileExistsError
-        If the destination exists.
+        The destination exists.
     ValueError
-        If the projections are stale.
-
-    Notes
-    -----
-    Check freshness and the destination. Then format one block of rows at a time, encode it
-    as UTF-8 (Unicode Transformation Format, 8-bit), and append it to a temporary sibling file.
-    A failure removes the temporary file, so no partial table is published. Otherwise rename
-    the complete file to the destination.
-
-    Blocks of at most 8,192 rows stream from the retained arrays, so no output-sized copy
-    exists in memory.
+        The projections are stale.
     """
     if not session.projections:
         raise RuntimeError(
@@ -726,13 +659,17 @@ def _export_results_table(
 def _export_results_workbook(
     session: XRaySession, filename: str | Path, *, current: ConfigurationCapture | None = None
 ) -> Path:
-    """Write the current projections as an Excel results workbook (XLSX).
+    """Write the current projections as an XLSX results workbook.
+
+    All checks run before anything is written. The rows stream from the kept arrays into a
+    write-only OpenPyXL workbook. A sheet that is full continues in a new sheet with the same
+    header.
 
     Parameters
     ----------
     session : XRaySession
         Session whose current projections the workbook stores.
-    filename : str | Path
+    filename : str or Path
         Destination of the new workbook. It must not exist.
     current : ConfigurationCapture or None, default=None
         Capture of ``session.domain`` for the freshness check; see
@@ -746,22 +683,20 @@ def _export_results_workbook(
     Raises
     ------
     ImportError
-        If OpenPyXL is not installed.
+        OpenPyXL is not installed.
     RuntimeError
-        If no projections were evaluated.
+        No projections were evaluated.
     FileExistsError
-        If the destination exists.
+        The destination exists.
     ValueError
-        If the projections are stale, the table is wider than 16,384 columns, or a name or
-        unit holds a control character or has more than 32,767 characters in its cell.
+        The projections are stale, the table is wider than 16,384 columns, or a heading, source,
+        unit, or variable name holds a control character or has more than 32,767 characters in its
+        cell.
 
     Notes
     -----
-    The checks run before anything is written. The rows stream from the retained arrays
-    into a write-only OpenPyXL workbook, which is saved to a temporary sibling file and then
-    renamed to the destination, so a failure publishes no partial workbook. Every name and
-    unit is an explicit text cell: OpenPyXL infers the cell type of a plain string and would
-    write a name such as ``#N/A`` as an error value.
+    Every name and unit is an explicit text cell. OpenPyXL infers the cell type of a plain string,
+    so it would write a name such as ``#N/A`` as an error value.
     """
     try:
         from openpyxl import Workbook
@@ -809,24 +744,9 @@ def _export_results_workbook(
             )
 
     def text_cell(sheet: object, text: str) -> object:
-        """Return a new write-only cell that holds ``text`` as text.
+        """Return a new write-only cell of type ``s`` (text) that holds ``text``.
 
-        Parameters
-        ----------
-        sheet : object
-            Write-only OpenPyXL worksheet that receives the cell.
-        text : str
-            Name or unit after the apostrophe rule.
-
-        Returns
-        -------
-        object
-            OpenPyXL cell of type ``s`` (text), never a formula or an error value.
-
-        Notes
-        -----
-        OpenPyXL writes an appended cell and then reuses it for the next value of the row,
-        so each row needs new cells.
+        OpenPyXL reuses an appended cell for the next value of the row, so each row needs new cells.
         """
         cell = WriteOnlyCell(sheet, value=text)
         cell.data_type = "s"
@@ -881,21 +801,9 @@ def _export_results_workbook(
 def _workbook_cell(value: object) -> object:
     """Return one table value in its results-workbook cell form.
 
-    Parameters
-    ----------
-    value : object
-        A value of :func:`_iter_csv_blocks`: a float, a Boolean, a fixed text, or ``None``.
-
-    Returns
-    -------
-    object
-        A finite float unchanged, a nonfinite float as the text ``inf``, ``-inf``, or
-        ``nan``, and every other value unchanged; ``None`` is a blank cell.
-
-    Notes
-    -----
-    An XLSX numeric cell cannot hold infinity or NaN, so these values become fixed texts that
-    a reader can tell apart from a blank cell.
+    A nonfinite float becomes the text ``inf``, ``-inf``, or ``nan``, because an XLSX numeric cell
+    cannot hold it; a reader can tell these texts apart from a blank cell. Every other value, also
+    None (a blank cell), is returned unchanged.
     """
     if isinstance(value, float) and not math.isfinite(value):
         return "nan" if math.isnan(value) else ("inf" if value > 0 else "-inf")
@@ -903,45 +811,15 @@ def _workbook_cell(value: object) -> object:
 
 
 def _require_new_destination(path: Path) -> None:
-    """Raise FileExistsError when the export destination exists.
-
-    Parameters
-    ----------
-    path : Path
-        Validated export destination.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Raises
-    ------
-    FileExistsError
-        If ``path`` exists.
-
-    Notes
-    -----
-    An export file is one result unit. Replacing an existing file would discard earlier
-    evidence without notice, so the caller must choose a new name or remove the old file.
-    """
+    """Raise FileExistsError when the export destination exists (see the module docstring)."""
     if path.exists():
         raise FileExistsError(f"Box X-Ray export destination already exists: {path}")
 
 
 def _projection_row_count(session: XRaySession) -> int:
-    """Return the number of retained projection sample rows.
+    """Return the number of kept projection sample rows.
 
-    Parameters
-    ----------
-    session : XRaySession
-        Session with zero or more retained pair projections.
-
-    Returns
-    -------
-    int
-        Sum of projection sample-row counts. Rows repeated across pairs count once
-        for each retained projection; an empty session contributes zero.
+    A row repeated across pairs counts once for each kept projection; an empty session gives zero.
     """
     return sum(
         int(projection.source_row_indices.size)
@@ -957,30 +835,23 @@ def _validate_export_freshness(
     include_optimization: bool = True,
     current: ConfigurationCapture | None = None,
 ) -> None:
-    """Reject an export whose retained results no longer describe the current inputs.
-
-    A projection table ignores the optimization; a combined archive also needs a current
-    optimization when one is retained.
+    """Reject an export whose kept results no longer describe the current inputs.
 
     Parameters
     ----------
     session : XRaySession
         Session to export.
     include_optimization : bool, default=True
-        True for a combined archive.
+        True also checks a kept optimization, as a combined archive needs. False checks the
+        projections only.
     current : ConfigurationCapture or None, default=None
         Capture of ``session.domain`` that both checks compare, as in
         :meth:`XRaySession.is_current`. None lets each check capture the inputs.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Raises
     ------
     ValueError
-        If a retained result that the export includes is stale.
+        A kept result that the export includes is stale.
     """
     if session.projections and not session.is_current("projection", current=current):
         raise ValueError("stale projection results: refresh before export")
@@ -994,7 +865,7 @@ def _validate_export_freshness(
 
 @dataclass(frozen=True, slots=True)
 class _TableColumn:
-    """Describe one column of a results table before the uniqueness suffix.
+    """One column of a results table before the uniqueness suffix.
 
     Attributes
     ----------
@@ -1003,11 +874,11 @@ class _TableColumn:
     kind : str
         ``projection``, ``axis``, ``design``, ``measure``, ``deficit``, or ``label``.
     source : str
-        The variable name, the quantity name or ``performance_<index>``, or the reserved
-        heading of a projection, axis, or label column.
-    index : int | None, default=None
+        The variable name, the quantity name or ``performance_<index>``, or the reserved heading
+        of a projection, axis, or label column.
+    index : int or None, default=None
         Zero-based variable or quantity index of a design, measure, or deficit column.
-    unit : str | None, default=None
+    unit : str or None, default=None
         Variable unit of a design column, or quantity unit of a measure column.
     """
 
@@ -1019,18 +890,7 @@ class _TableColumn:
 
 
 def _csv_header(session: XRaySession) -> list[str]:
-    """Return unique table headings aligned with the retained array widths.
-
-    Parameters
-    ----------
-    session : XRaySession
-        Session with the retained projections.
-
-    Returns
-    -------
-    list[str]
-        Variable, measure, deficit, and label headings in column order, after the suffix
-        rule of :func:`_unique_headers`.
+    """Return the unique table headings, in column order, aligned with the kept array widths.
 
     Raises
     ------
@@ -1043,16 +903,8 @@ def _csv_header(session: XRaySession) -> list[str]:
 def _unique_headers(names: Sequence[str]) -> list[str]:
     """Return the headings with a numeric suffix on every repeat.
 
-    Parameters
-    ----------
-    names : Sequence[str]
-        Headings in column order.
-
-    Returns
-    -------
-    list[str]
-        The headings in order. A heading equal to an earlier output heading after Unicode
-        case folding gets the first free suffix ``_1``, ``_2``, and so on.
+    A heading equal to an earlier output heading after Unicode case folding gets the first free
+    suffix ``_1``, ``_2``, and so on.
     """
     used: set[str] = set()
     output: list[str] = []
@@ -1068,29 +920,17 @@ def _unique_headers(names: Sequence[str]) -> list[str]:
 
 
 def _table_columns(session: XRaySession) -> list[_TableColumn]:
-    """Return the variable, measure, deficit, and label columns of the results table.
+    """Return the design, measure, deficit, and label columns of the results table, in table order.
 
-    Parameters
-    ----------
-    session : XRaySession
-        Session with the retained projections.
-
-    Returns
-    -------
-    list[_TableColumn]
-        Columns in table order, aligned with the retained array widths.
+    Deficit columns use the quantity names. Without quantity names, and for deficit columns beyond
+    the named quantities, the names are ``performance_<index>``. Measure columns exist only when the
+    projections keep raw performance measures.
 
     Raises
     ------
     ValueError
-        If the deficit or raw-measure widths differ between projections, or there are more
-        quantity names than deficit columns.
-
-    Notes
-    -----
-    Deficit columns use the quantity names. Without quantity names, and for deficit columns
-    beyond the named quantities, the columns are ``performance_<index>``. Measure columns
-    exist only when the projections retain raw performance measures.
+        The deficit or raw-measure widths differ between projections, or there are more quantity
+        names than deficit columns.
     """
     variables = session.domain.variables
     quantities = session.domain.quantities_of_interest
@@ -1154,35 +994,34 @@ def _table_columns(session: XRaySession) -> list[_TableColumn]:
 def _iter_csv_blocks(
     session: XRaySession, block_rows: int = 8192
 ) -> Iterator[tuple[int, list[list[object]]]]:
-    """Yield the table rows of the retained samples in blocks: design, measures, deficits, labels.
+    """Yield the table rows of the kept samples in blocks: design, measures, deficits, labels.
 
     Parameters
     ----------
     session : XRaySession
-        Session with the retained projections.
+        Session with the kept projections.
     block_rows : int, default=8192
-        Positive largest number of rows of one block.
+        Largest number of rows of one block, at least 1.
 
     Yields
     ------
     tuple[int, list[list[object]]]
-        The zero-based index of the retained projection and the rows of one block, each
-        aligned with :func:`_csv_header`. Values are Python floats, Booleans, and texts.
-        ``model_rejected`` is ``None`` when the projection has no rejection mask.
+        The zero-based index of the kept projection and the rows of one block, each aligned with
+        :func:`_csv_header`. Values are Python floats, bools, and texts. ``model_rejected`` is None
+        when the projection has no rejection mask. The class is ``Rejected``, else
+        ``PhysicallyInfeasible``, else ``Valid`` for a good row, else ``Bad``.
 
     Raises
     ------
     ValueError
-        If deficits or raw measures do not align with the projection rows.
+        Deficits or raw measures do not align with the projection rows.
 
     Notes
     -----
-    Each block converts its slice of every array with one ``tolist`` call, so the cost per
-    row is the text formatting, not one NumPy call per value. The class follows this
-    precedence: ``Rejected``, then ``PhysicallyInfeasible``, then ``Valid`` for a good row,
-    and ``Bad`` otherwise. A stored panel is read once with
-    :meth:`StoredProjectionEvaluation.as_projection_evaluation`, because each of its
-    properties selects a new copy of its rows.
+    Each block converts its slice of every array with one ``tolist`` call, so the cost per row is
+    the text formatting, not one NumPy call per value. A stored panel is read once with
+    :meth:`StoredProjectionEvaluation.as_projection_evaluation`, because each of its properties
+    selects a new copy of its rows.
     """
     for panel_index, panel in enumerate(session.projections):
         projection = (
@@ -1238,21 +1077,8 @@ def _iter_csv_blocks(
 def _metadata_value(projection: ProjectionPanel, name: str) -> object | None:
     """Return one named entry of the evaluator metadata, or None when it is absent.
 
-    The metadata can be a mapping or an object with attributes. None keeps an absent
-    value distinct from a numeric value such as zero.
-
-    Parameters
-    ----------
-    projection : ProjectionEvaluation or StoredProjectionEvaluation
-        Projection whose evaluator metadata is read.
-    name : str
-        Channel name.
-
-    Returns
-    -------
-    object | None
-        The named value, or ``None`` when it is absent. A stored panel selects only the
-        requested array, not every metadata array.
+    The metadata can be a mapping or an object with attributes. A stored panel selects only the
+    requested array, not every metadata array.
     """
     if isinstance(projection, StoredProjectionEvaluation):
         if name == "source_row_indices":
@@ -1266,26 +1092,14 @@ def _metadata_value(projection: ProjectionPanel, name: str) -> object | None:
 
 
 def _metadata_matrix(projection: ProjectionPanel, name: str) -> np.ndarray:
-    """Return a numeric metadata array as a row-aligned float matrix.
+    """Return a numeric metadata array as a float matrix with one row per projection sample.
 
     An absent array gives shape ``(rows, 0)``: no columns, and no invented values.
-
-    Parameters
-    ----------
-    projection : ProjectionEvaluation or StoredProjectionEvaluation
-        Projection whose evaluator metadata is read.
-    name : str
-        Channel name.
-
-    Returns
-    -------
-    numpy.ndarray, shape (rows, n_columns)
-        The array as floats, or an empty-column matrix.
 
     Raises
     ------
     ValueError
-        If the array is not a matrix with one row per projection sample.
+        The array is not a matrix with one row per projection sample.
     """
     rows = (
         projection.source_row_indices.size
@@ -1304,18 +1118,8 @@ def _metadata_matrix(projection: ProjectionPanel, name: str) -> np.ndarray:
 def _spreadsheet_safe_text(value: str) -> str:
     """Prefix an apostrophe when the text, after leading spaces, starts a spreadsheet formula.
 
-    Spreadsheet programs then show the heading as text and do not evaluate it.
-
-    Parameters
-    ----------
-    value : str
-        Heading text.
-
-    Returns
-    -------
-    str
-        ``value``, prefixed with ``'`` when it starts with ``=``, ``+``, ``-``, ``@``, a
-        tab, or a line break after leading spaces.
+    A formula start is ``=``, ``+``, ``-``, ``@``, a tab, or a line break. Spreadsheet programs then
+    show the heading as text and do not evaluate it.
     """
     candidate = value.lstrip(" ")
     return f"'{value}" if candidate.startswith(_SPREADSHEET_FORMULA_PREFIXES) else value

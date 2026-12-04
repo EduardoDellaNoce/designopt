@@ -3,19 +3,19 @@
 
 """Run a command in its own process tree and kill the whole tree when the caller is done.
 
-The test runner and the check runners start pytest, Nox, and static checkers through
-``owned_process``. When the ``with`` block ends, every process that the command started is
-killed. This happens after a normal exit, after an error such as a timeout, and after
-cancellation with Ctrl+C (``KeyboardInterrupt``). Processes that outlive the command's main
-process are also killed, so a check cannot leave work running after it reports.
+A process tree is a process and all processes that it starts, directly or indirectly. The
+runners start pytest, Nox, and the static checkers through :func:`owned_process`. When the
+``with`` block ends, every process of the tree is killed: after a normal exit, after an
+error such as a timeout, and after cancellation with Ctrl+C (``KeyboardInterrupt``).
+Processes that outlive the main process of the command are also killed, so a check cannot
+leave work running after it reports.
 
-A process tree is a process and all processes that it starts, directly or indirectly.
-On Windows, a job object holds the tree: Windows puts each child of a job member into the
+On Windows, a job object holds the tree. Windows puts each child of a job member into the
 same job, and terminating the job terminates every member. The job also has the
-kill-on-close limit, so Windows kills the tree if the runner itself exits abnormally.
-On Portable Operating System Interface (POSIX) systems, the command starts a new session.
-Its children inherit the session's process group, and one signal to the group kills them.
-A descendant that deliberately leaves the group or job is outside this cleanup.
+kill-on-close limit, so Windows kills the tree if the runner itself exits abnormally. On
+Portable Operating System Interface (POSIX) systems, the command starts a new session. Its
+children inherit the process group of the session, and one signal to the group kills them.
+A descendant that deliberately leaves the group or the job is outside this cleanup.
 """
 
 from __future__ import annotations
@@ -109,22 +109,25 @@ def owned_process(
 ) -> Iterator[subprocess.Popen[bytes]]:
     """Start ``command`` in a new process tree and kill the tree when the block exits.
 
+    The kill is immediate: the processes get no request to stop first. It also kills
+    descendants whose parent already exited.
+
     Parameters
     ----------
     command : sequence of str
         Executable and arguments.
     cwd : pathlib.Path
-        Working directory of the command.
+        Working folder of the command.
     env : mapping of str to str
         Complete environment of the command.
-    stdout : file object, int, or None, optional
+    stdout : file object, int, or None, default=None
         Destination of the combined standard output and standard error streams, such as a
-        log file or ``subprocess.PIPE``. ``None`` uses the caller's streams.
+        log file or ``subprocess.PIPE``. None uses the streams of the caller.
 
     Yields
     ------
     subprocess.Popen
-        The started process. On Windows it is a small bootstrap process whose exit status
+        The started process. On Windows, it is a small bootstrap process whose exit status
         is the exit status of ``command``, or 127 when ``command`` cannot start.
 
     Raises
@@ -132,16 +135,9 @@ def owned_process(
     OSError
         If the process cannot start (POSIX) or cannot join its Windows job.
     TimeoutError
-        If a member of the Windows job has not exited five seconds after termination.
-        ``TimeoutError`` is a subclass of ``OSError``; it reports a cleanup failure, not a
+        If a member of the Windows job has not exited 5 seconds after the termination.
+        ``TimeoutError`` is a subclass of ``OSError``, but it reports a cleanup failure, not a
         command that could not start, so callers must handle it first.
-
-    Notes
-    -----
-    Cleanup runs when the block exits for any reason, so callers get one guarantee for
-    success, failure, timeout, and cancellation. It kills members that are still running,
-    including descendants whose parent already exited. The kill is immediate: owned
-    processes get no request to stop first.
     """
     if sys.platform != "win32":
         process = subprocess.Popen(
@@ -200,17 +196,7 @@ def owned_process(
 
 
 def _kernel32() -> ctypes.WinDLL:
-    """Return the Windows kernel library with the argument types of the job functions.
-
-    No inputs.
-
-    Returns
-    -------
-    ctypes.WinDLL
-        Windows kernel library with ctypes argument and result types configured for job
-        operations.
-        This helper requires Windows.
-    """
+    """Return the Windows kernel library with the argument and result types of the job functions."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     handle, dword = wintypes.HANDLE, wintypes.DWORD
     for name, arguments, result in (
@@ -235,25 +221,26 @@ def _kernel32() -> ctypes.WinDLL:
 def _terminate_job(kernel: ctypes.WinDLL, job: int) -> None:
     """Kill every member of the job and wait until each member has exited.
 
-    ``TerminateJobObject`` returns before the members have exited, and the job accounting
-    can report no active member before a process has fully exited. A process that has not
-    exited can still lock files, so the caller could not yet remove its temporary folders.
-    Therefore open a handle to each listed member before the termination and wait until each
-    handle reports the exit. Then wait until the accounting reports no active member; this
+    ``TerminateJobObject`` returns before the members have exited, and the job accounting can
+    report no active member before a process has fully exited. A process that has not exited
+    can still lock files, so the caller could not yet remove its temporary folders. Thus the
+    function opens a handle to each listed member before the termination and waits until each
+    handle reports the exit. It then waits until the accounting reports no active member. This
     covers members that joined after the list was read or did not fit in it.
 
     Parameters
     ----------
     kernel : ctypes.WinDLL
-        Windows kernel library configured by _kernel32.
+        Windows kernel library from :func:`_kernel32`.
     job : int
-        Open Windows job handle owned by the caller. This helper does not close the job
-        handle.
+        Open job handle. The caller owns it and closes it.
 
-    Returns
-    -------
-    None
-        No return value.
+    Raises
+    ------
+    TimeoutError
+        If a member has not exited ``_CLEANUP_SECONDS`` after the termination.
+    OSError
+        If the job accounting cannot be read.
     """
     members = _ProcessIds()
     # The list holds the first members even when the job has more than the record can hold.

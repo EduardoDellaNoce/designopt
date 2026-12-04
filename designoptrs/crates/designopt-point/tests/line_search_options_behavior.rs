@@ -91,6 +91,7 @@ fn retention_case(case: usize, retain_history: bool) -> Result<ScalarLineSearchR
             forward.view(),
             3.0,
             None,
+            // The trial at step 1 has value 0, above the Armijo threshold -29, so the search rejects it.
             Some(-100.0),
             &BacktrackingOptions {
                 max_iterations: 1,
@@ -120,8 +121,7 @@ fn retention_case(case: usize, retain_history: bool) -> Result<ScalarLineSearchR
     }
 }
 
-/// Protect against a golden-section search that calls the objective again at a sampled step.
-/// A decreasing line ends at its maximum step, which the bracketing already sampled.
+/// Golden section does not evaluate the maximum step twice on a decreasing line.
 #[test]
 fn golden_section_does_not_evaluate_a_sampled_step_twice() -> Result<()> {
     let steps = RefCell::new(Vec::new());
@@ -153,7 +153,7 @@ fn golden_section_does_not_evaluate_a_sampled_step_twice() -> Result<()> {
     Ok(())
 }
 
-/// Protect against three-point sectioning that loses the bracketed minimum.
+/// Bracket-middle sectioning finds the bracketed minimum.
 #[test]
 fn bracket_middle_sectioning_finds_the_bracketed_minimum() -> Result<()> {
     for target in [0.3, 2.0, 4.6] {
@@ -181,7 +181,7 @@ fn bracket_middle_sectioning_finds_the_bracketed_minimum() -> Result<()> {
     Ok(())
 }
 
-/// Protect against a line slope estimate that still differences the full gradient.
+/// The line slope estimate uses two probes along the direction instead of the full gradient.
 #[test]
 fn line_slope_estimate_uses_two_probes_along_the_direction() -> Result<()> {
     let calls = RefCell::new(0);
@@ -215,8 +215,7 @@ fn line_slope_estimate_uses_two_probes_along_the_direction() -> Result<()> {
     Ok(())
 }
 
-/// Protect against adaptive first trials that lose convergence or keep the long bracketing.
-/// Steps near 5e-5 need many halvings from the fixed first trial 1.
+/// Adaptive first trials save bracketing rows and still converge on steps near `5e-5`.
 #[test]
 fn adaptive_first_trials_save_bracketing_rows_and_still_converge() -> Result<()> {
     let bounds = PointBounds::unbounded(2)?;
@@ -266,19 +265,7 @@ fn adaptive_first_trials_save_bracketing_rows_and_still_converge() -> Result<()>
     Ok(())
 }
 
-/// The history switch changes only the records; decisions, counts, and trial evidence stay.
-///
-/// Fixtures on `(x - 1)^2` from `0` along `+1` with maximum step `3`: golden section and backtracking
-/// (without a directional derivative: start, two central probes, one trial, so 4 calls) both accept
-/// step `1`. Rejected cases: golden section on the flat objective `1` (last rejected trial: the
-/// quadratic-interpolation record); backtracking with slope `-100` and one trial (the trial at step `1`
-/// has value `0`, above the Armijo threshold `-29`); backtracking along `-1` (no descent, no trial, no
-/// trial records); a zero-length golden line (the start record at step `0`). Each case runs with and
-/// without retained history. Steps, flags, counts, and trial records compare bit for bit. With history,
-/// the decisive trial is the last record.
-///
-/// Regression: retention changes decisions, counts, or evidence, or the trial evidence exists only in
-/// retained records.
+/// The line-search history switch changes only the records; decisions, counts, and trial evidence stay.
 #[test]
 fn line_search_history_switch_keeps_step_counts_and_trials() -> Result<()> {
     for case in 0..6 {
@@ -350,20 +337,7 @@ fn line_search_history_switch_keeps_step_counts_and_trials() -> Result<()> {
     Ok(())
 }
 
-/// An evaluator search returns the decomposition record of its accepted design.
-///
-/// Fixture: `(x - 1)^2` with the inactive inequality `x - 3 <= 0` (tolerance `1e-6`) and the default
-/// policy, from `0` along `+1` with maximum step `2`. Golden section and backtracking accept a step near
-/// `1`; the record holds the accepted point, the merit of the accepted trial, and the inequality
-/// `x - 3` within `1e-12`. The evaluator calls the constraints once per objective row, and the search
-/// counts equal the evaluator rows. Backtracking needs 4 calls. Barrier fixture: `x - 0.5 <= 0` with
-/// `penalty_constant = 0.5` and the logarithmic barrier; the first golden trials meet `+inf` merits, which
-/// stay `+inf` in the records, the search still accepts a step in `(0, 0.5)`, and its record has a finite
-/// merit. A central probe across the barrier boundary (backtracking from `0.5 - 1e-12` along `-1`) is an
-/// `Evaluation` error.
-///
-/// Regression: no accepted response record, a record of another design, an infinite trial merit that
-/// ends an evaluator search with an error, or a probe at an infinite merit that gives a finite slope.
+/// An evaluator search returns the record of its accepted design, and a probe at an infinite merit is an error.
 #[test]
 fn evaluator_search_keeps_the_accepted_evaluation() -> Result<()> {
     for backtracking in [false, true] {
@@ -479,16 +453,6 @@ fn evaluator_search_keeps_the_accepted_evaluation() -> Result<()> {
 }
 
 /// A rejected trial merit fails the acceptance test of an evaluator search at any objective magnitude.
-///
-/// Fixture: `f(x) = 1e120 - 1e119 x` with `x - 0.5 <= 0` (tolerance `1e-6`), `penalty_constant = 0.5`,
-/// and the logarithmic barrier, from `0` along `+1` with maximum step `1`. The merit is `+inf` at
-/// `x >= 0.5` and above `9.5e119` inside. Backtracking gets the directional derivative `-1e119`. Both
-/// searches reject the trials at `x >= 0.5`, which keep the merit `+inf` in their records, and accept a
-/// step below `0.5` with a finite merit: the DesignOptPy steps `0.707^2 = 0.499849` (backtracking) and
-/// `0.4827790731256835` (golden section), within `1e-12`.
-///
-/// Regression: a finite stand-in for a rejected merit that ranks below a larger finite objective, so a
-/// search accepts a design outside the barrier interior.
 #[test]
 fn rejected_trial_merits_fail_acceptance_at_any_objective_magnitude() -> Result<()> {
     for backtracking in [false, true] {
@@ -527,6 +491,7 @@ fn rejected_trial_merits_fail_acceptance_at_any_objective_magnitude() -> Result<
             )?
         };
         let (label, expected) = if backtracking {
+            // DesignOptPy accepts these steps below `0.5`, where the merit is finite.
             ("backtracking", 0.707 * 0.707)
         } else {
             ("golden", 0.482_779_073_125_683_5)

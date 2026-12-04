@@ -1,6 +1,4 @@
 //! Finite-sample evidence for surrogate requirement-classification errors.
-//!
-//! The observed-error threshold bounds checked errors only. No finite validation sample certifies unchecked designs.
 
 use crate::validation::validate_prediction_width;
 use crate::{
@@ -16,38 +14,66 @@ use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::{Rng, RngCore};
 use rand_chacha::ChaCha8Rng;
 
-/// Whether a finite validation sample contained a classification disagreement.
+/// Whether the checked rows of a validation contained a classification error.
+///
+/// An error is a checked row whose evaluated label differs from its predicted label. Both statuses describe the
+/// checked rows only; no finite validation sample certifies an unchecked design.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UncertaintyValidationStatus {
+    /// At least one checked row was misclassified. The result threshold is the largest absolute predicted score
+    /// of an error.
     ObservedErrors,
+    /// Every checked row was classified correctly, and the threshold is `None`. This is absent error evidence,
+    /// not a guarantee of zero error.
     NoErrorsObserved,
 }
 
-/// Checked classification errors and their absolute predicted-score envelope.
+/// Classification errors of [`validate_uncertainty_threshold`] and their absolute predicted-score envelope.
+///
+/// Each array has one entry or row per supplied row, in the supplied order. A label is true for a row that meets
+/// every requirement.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct UncertaintyThresholdResult {
-    /// Largest absolute predicted score among observed errors. `None` means that no error was observed.
+    /// Largest absolute predicted score among the errors, or `None` without errors.
     pub threshold: Option<f64>,
+    /// Predicted mean measures.
     pub predicted_measures: Array2<f64>,
+    /// Scores of the observed measures.
     pub evaluated_score: Array1<f64>,
+    /// Scores of the predicted measures.
     pub predicted_score: Array1<f64>,
+    /// Labels of the observed measures.
     pub evaluated_label: Array1<bool>,
+    /// Labels of the predicted measures.
     pub predicted_label: Array1<bool>,
+    /// True where the predicted and evaluated labels differ.
     pub is_misclassified: Array1<bool>,
+    /// See [`UncertaintyValidationStatus`].
     pub status: UncertaintyValidationStatus,
+    /// Number of supplied rows.
     pub tested_rows: usize,
+    /// Number of misclassified rows.
     pub error_count: usize,
+    /// Smallest and largest absolute predicted score of all rows.
     pub tested_absolute_score_range: (f64, f64),
+    /// The conversion policy with the normalization frozen from the observed measures. It reproduces every score.
     pub frozen_conversion_policy: DeficitConversionPolicy,
+    /// The scoring policy of every score.
     pub scoring_policy: DeficitScoringPolicy,
 }
 
-/// Compare model-predicted requirement labels with non-NaN observed response rows.
-/// Freeze conversion normalization from this batch's observed responses before scoring both arrays.
-/// The frozen policy sets `reject_positive_infinity`, so a positive-infinite observed measure rejects its row,
-/// including when all bounds are disabled. The returned policy reproduces every reported score.
-/// Return `threshold=None` when checked labels agree. This is absent error evidence, not zero guaranteed error.
+/// Compare the requirement labels of model predictions with those of observed measures at the same designs.
+///
+/// The deficit normalization is frozen once from `observed`, and both arrays are scored with it. The frozen policy
+/// sets `reject_positive_infinity`, so a positive-infinite observed measure rejects its row, also when all bounds
+/// are disabled.
+///
+/// # Errors
+///
+/// - `InvalidInput` for empty or misaligned rows, or a NaN observed measure.
+/// - The errors of the model prediction, of the deficit conversion, and of the scoring.
+/// - `Numerical` for a prediction of another shape or a nonfinite predicted score.
 pub fn validate_uncertainty_threshold<M: PredictionModel + ?Sized>(
     model: &M,
     samples: ArrayView2<'_, f64>,
@@ -70,18 +96,16 @@ pub fn validate_uncertainty_threshold<M: PredictionModel + ?Sized>(
     threshold_from_responses(predicted.mean, observed, &frozen, scoring)
 }
 
-/// Scientific budgets and settings for score-stratified physical validation.
-///
-/// The defaults match DesignOptPy.
-/// With 500 checked ranks, the error envelope rests on five times the evidence of 100 ranks.
-/// A smaller `evaluation_budget` gives a weaker `NoErrorsObserved` statement.
+/// Budgets and settings of [`find_uncertainty_score_with`].
 #[derive(Debug, Clone)]
 pub struct UncertaintyScoreSearchOptions {
     /// Candidate pool size, a positive integer. Default 100000.
     pub candidate_count: usize,
     /// Maximum physical evaluations over the sorted pool. Default `Some(500)`.
     /// `None` sets no budget, so every candidate is checked. `Some(0)` is an input error.
-    /// The budget limits cost; it is not a statistical guarantee.
+    /// Tradeoff: the budget limits cost; it is not a statistical guarantee. With 500 checks, the error envelope
+    /// rests on five times the evidence of 100 checks, and a smaller budget gives a weaker `NoErrorsObserved`
+    /// statement.
     pub evaluation_budget: Option<usize>,
     /// Maximum physical rows per evaluator call, a positive integer. Default 64.
     pub evaluation_batch_size: usize,
@@ -96,8 +120,6 @@ pub struct UncertaintyScoreSearchOptions {
 }
 
 impl Default for UncertaintyScoreSearchOptions {
-    /// Return the DesignOptPy defaults: 100000 candidates, a budget of 500 rows, batches of 64 rows,
-    /// performance measures, equal weights, and retained batch records.
     fn default() -> Self {
         Self {
             candidate_count: 100_000,
@@ -158,10 +180,10 @@ pub struct UncertaintyValidationIteration<D = ()> {
     pub evaluated_label: Array1<bool>,
 }
 
-/// Bounded physical observations spread across predicted-score ranks.
+/// Physical checks of [`find_uncertainty_score_with`], spread across the predicted-score ranks of a candidate pool.
 ///
-/// `Ok` means that the search returned evidence, not that the model is reliable. The threshold and the strata
-/// describe the checked candidates only.
+/// A result is evidence, not a proof that the model is reliable. The threshold and the strata describe the
+/// checked candidates only. A label is true for a row that meets every requirement.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct UncertaintyScoreSearchResult<D = ()> {
     /// Finite sampling region used for this calibration: the explicit region, or the training-derived box.
@@ -171,7 +193,7 @@ pub struct UncertaintyScoreSearchResult<D = ()> {
     /// Smallest absolute predicted score among observed errors, so the observed errors lie in
     /// `[nearest_error_score, threshold]`. `None` means that no error was observed.
     pub nearest_error_score: Option<f64>,
-    /// Whether any checked candidate was misclassified.
+    /// See [`UncertaintyValidationStatus`].
     pub status: UncertaintyValidationStatus,
     /// Candidates sorted by increasing absolute predicted score (stable sort).
     pub candidate_designs: Array2<f64>,
@@ -217,11 +239,10 @@ pub struct UncertaintyScoreSearchResult<D = ()> {
     /// The requested maximum rows per evaluator call.
     pub evaluation_batch_size: usize,
     /// Copy of the run generator after input validation and before the first candidate draw.
-    /// `None` when the generator is not a `ChaCha8Rng`: the search cannot copy the state of an unknown generator type.
-    /// The copy holds values (key, stream, and word position), not a reference, so later draws do not change it.
-    /// It also works for a generator that the caller advanced before the search. Replay: passing
-    /// `result.initial_rng_state.clone()` as the generator, with the same inputs, options, callbacks, a
-    /// deterministic sampler, and a deterministic evaluator, repeats the search.
+    /// `None` when the generator is not a `ChaCha8Rng`, because the search cannot copy an unknown generator type.
+    /// The copy holds values, not a reference, so later draws do not change it.
+    /// Replay: passing `result.initial_rng_state.clone()` as the generator, with the same inputs, options,
+    /// callbacks, a deterministic sampler, and a deterministic evaluator, repeats the search.
     pub initial_rng_state: Option<ChaCha8Rng>,
 }
 
@@ -230,7 +251,10 @@ pub struct UncertaintyScoreSearchResult<D = ()> {
 /// This is the matrix-evaluator form of [`find_uncertainty_score_with`]. `evaluate` returns one non-NaN response
 /// row per requested design, with the trained width. The search puts that matrix into the measure group that
 /// `options.measure_choice` selects and samples `bounds` uniformly. It uses no custom sampler or scorer.
-/// Work never exceeds the physical-row budget. Errors: as for [`find_uncertainty_score_with`].
+///
+/// # Errors
+///
+/// As for [`find_uncertainty_score_with`].
 pub fn find_uncertainty_score<M, E, R>(
     model: &M,
     mut evaluate: E,
@@ -283,8 +307,8 @@ where
 /// `m = min(n, evaluation_budget)` checks (`m = n` without a budget), the checked one-based ranks are
 /// `round(linspace(1, n, m))`, rounded half away from zero; `checked_indices` holds them zero-based. The evaluator
 /// receives the checked candidates in rank order, in batches of at most `evaluation_batch_size` rows.
-/// An error is a checked candidate whose evaluated label differs from its predicted label.
-/// `threshold` and `nearest_error_score` are the largest and smallest absolute predicted scores of an error.
+/// `threshold` and `nearest_error_score` are the largest and smallest absolute predicted scores of an error
+/// (see [`UncertaintyValidationStatus`]).
 ///
 /// Score strata: with the checked ranks `c_0 < ... < c_{m-1}`, the boundaries are `b_0 = 0`,
 /// `b_k = floor((c_{k-1} + c_k) / 2) + 1` for `k = 1 .. m-1`, and `b_m = n`. Stratum `k` is the rank range
@@ -304,16 +328,17 @@ where
 /// an optional `region` with the training dimension; the `conversion` and `scoring` policies; `options`;
 /// `callbacks` (sampler, good and bad scorers); and the caller-owned generator `rng`.
 ///
-/// Output: the sorted pool, the predicted and evaluated evidence, the checked ranks, the strata, the counts, the
-/// requested settings, and `initial_rng_state`. Replay: `result.initial_rng_state.clone()` as the generator, with
-/// the same inputs and a deterministic evaluator and sampler, repeats the search. Native seeds do not reproduce
-/// NumPy samples, so a DesignOptPy run with the same seed draws other candidates.
+/// Output: the [`UncertaintyScoreSearchResult`]. Its `initial_rng_state` allows a replay of the search.
 ///
-/// Errors: `InvalidInput` for a zero candidate count, batch size, or budget, for invalid weights, an unfitted model,
-/// a region of another dimension, or a sampler result with another shape, a nonfinite value, or a row outside the
-/// region; all before any sampling, prediction, or evaluation where the input allows. `Numerical` for nonfinite
-/// predicted scores. `Evaluation` for a misaligned or NaN evaluation, a missing selected measure group, or a group
-/// of another width. Callback errors propagate.
+/// # Errors
+///
+/// - `InvalidInput` for a zero candidate count, batch size, or budget, for invalid weights, an unfitted model,
+///   a region of another dimension, or a sampler result with another shape, a nonfinite value, or a row outside
+///   the region. The input checks run before any sampling, prediction, or evaluation where the input allows.
+/// - `Numerical` for a prediction of another shape or nonfinite predicted scores.
+/// - `Evaluation` for a misaligned or NaN evaluation, a missing selected measure group, or a group of another
+///   width.
+/// - Callback errors propagate.
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep the evaluator, region, both policies, options, callbacks, and generator explicit."

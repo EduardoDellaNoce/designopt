@@ -34,8 +34,6 @@ fn box_options() -> BoxSsoOptions {
 }
 
 /// The seeded box and component entry points record the generator that they create from the seed.
-///
-/// Regression: a seeded run records only the seed provenance and no generator state.
 #[test]
 fn seeded_runs_record_the_initial_generator() -> Result<()> {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
@@ -66,10 +64,7 @@ fn seeded_runs_record_the_initial_generator() -> Result<()> {
     Ok(())
 }
 
-/// A caller-owned generator that already made three draws is recorded in its state before the run's first draw.
-/// A run from a clone of the record repeats the run: equal box, evaluated rows, and record purities.
-///
-/// Regression: the record misses the advanced state, or later draws change it, so a replay differs.
+/// A caller generator that already drew is recorded before the run's first draw, and a clone of the record replays the run.
 #[test]
 fn an_advanced_generator_is_recorded_before_the_first_draw() -> Result<()> {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
@@ -130,8 +125,6 @@ impl RngCore for CountingGenerator {
 }
 
 /// A run with a generator that is not a `ChaCha8Rng` records no state, because it cannot copy an unknown state.
-///
-/// Regression: a run invents a state for an unknown generator type.
 #[test]
 fn an_unknown_generator_records_no_state() -> Result<()> {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;

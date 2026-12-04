@@ -27,12 +27,12 @@
 //! response crosses a limit. Each pair of a start and a direction is a ray. The limit sampler starts at training
 //! designs that meet the requirement (at all training designs when none does), searches random directions in both
 //! senses, and keeps the endpoints. A normalized-margin cutoff keeps the endpoints near a limit; the maximin rule, the
-//! largest distance to the nearest training design, then picks one. Its proposals lie on the predicted boundary, where a
-//! new evaluation best tests the classification of the surrogate. The exploration sampler places its proposal at a
-//! random point of the chord between the two crossings of a ray, so the proposal lies inside the predicted region. If no
-//! chord point is in the region, it returns the point of largest regional margin and reports a fallback. Both samplers
-//! use only the surrogate, so their proposals are as accurate as the current fit. Each ray costs one bracketed line
-//! search, so the work grows with the ray count.
+//! largest distance to the nearest training design, then picks one. Its proposals lie on the predicted boundary, where
+//! a new evaluation best tests the classification of the surrogate. The exploration sampler places its proposal at a
+//! random point of the chord between the two crossings of a ray, so the proposal lies inside the predicted region. If
+//! no chord point is in the region, it returns the point of largest regional margin and reports a fallback. Both
+//! samplers use only the surrogate, so their proposals are as accurate as the current fit. Each ray costs one bracketed
+//! line search, so the work grows with the ray count.
 //!
 //! Standalone calls and trainer calls differ in one rule. The two direct calls allow repeated designs and receive an
 //! empty evaluation ledger (the list of known designs). Inside the trainer each sampler call receives the evaluation
@@ -45,8 +45,7 @@
 //!
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
 //! `--help` lists the options.
-//! The lesson draws no figure. It uses seed 6 of a `ChaCha8Rng`, the seed of the DesignOptPy lesson. Native seeds do not
-//! reproduce NumPy samples, so the printed designs differ from the DesignOptPy run.
+//! The lesson draws no figure. It uses seed 6 of a `ChaCha8Rng`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -138,7 +137,7 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so the records of the top-down rounds appear here too.
+    // Show INFO records, so the records of the top-down rounds appear in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let mut rng = ChaCha8Rng::seed_from_u64(6);

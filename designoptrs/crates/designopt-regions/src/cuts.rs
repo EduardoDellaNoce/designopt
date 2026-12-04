@@ -47,8 +47,14 @@ pub struct PlanarCut {
 }
 
 impl PlanarCut {
-    /// Construct equal-length finite vectors with a nonzero scaled inward direction.
+    /// Construct a cut from a finite anchor, an inward normal, and positive coordinate scales.
+    ///
     /// Every normalization entry must be strictly positive, so a scale cannot reverse the retained side.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for empty or unequal vectors, a nonfinite entry, a nonpositive normalization entry,
+    /// or a scaled direction that is zero, nonfinite, or loses a nonzero entry to underflow.
     pub fn new(
         anchor: Array1<f64>,
         inward_normal: Array1<f64>,
@@ -110,14 +116,17 @@ impl PlanarCut {
         &self.direction
     }
 
-    /// Return one signed retained-side deficit for a finite point of matching dimension.
-    /// Optional tolerance is a nonnegative offset in projection units.
-    /// `None` uses `K * eps * sum(|(anchor - point) * direction|)` with `K = max(10, d + 2)` for `d`
-    /// coordinates. It exceeds the forward rounding bound `gamma_(d+1)` of the sum, so a point
-    /// exactly on the plane is retained in every dimension.
-    /// Negative or zero deficits retain the point. The default allowance depends only on this point/cut pair.
-    /// Form the scaled direction before multiplying displacement. This avoids recoverable intermediate underflow.
-    /// A nonzero product lost to underflow makes the projection unavailable; it never becomes a false boundary.
+    /// Return the signed deficit of a finite point of matching dimension. A nonpositive deficit retains the point.
+    ///
+    /// `tolerance` is a nonnegative offset in projection units. `None` uses the automatic rounding
+    /// allowance of [`MembershipHalfSpace`](crate::MembershipHalfSpace), which depends only on this
+    /// point and cut, so a point exactly on the plane is retained in every dimension.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a point of another dimension, a nonfinite point, or an invalid tolerance.
+    /// `ArithmeticUnavailable` when a nonzero product underflows or the deficit is not finite; a lost
+    /// product never becomes a false boundary.
     pub fn deficit(&self, point: ArrayView1<'_, f64>, tolerance: Option<f64>) -> RegionResult<f64> {
         if point.len() != self.anchor.len()
             || point.iter().any(|x| !x.is_finite())
@@ -171,8 +180,9 @@ impl PlanarCut {
 }
 
 /// An open axis-aligned orthant removed from a candidate region.
-/// Remove a point only when every directed inequality is strict.
-/// `true` removes above the anchor; `false` removes below it. Equality remains retained.
+///
+/// A point is removed only when every directed inequality is strict, so the orthant boundary stays
+/// in the region. A `true` direction removes coordinates above the anchor; `false` removes below it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CornerCut {
     anchor: Array1<f64>,
@@ -180,7 +190,11 @@ pub struct CornerCut {
 }
 
 impl CornerCut {
-    /// Construct a strict corner removal from a finite nonempty anchor and aligned directions.
+    /// Construct a strict corner removal from a finite nonempty anchor and one direction per coordinate.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty or nonfinite anchor, or a direction count that differs from the anchor length.
     pub fn new(anchor: Array1<f64>, direction: Array1<bool>) -> RegionResult<Self> {
         if anchor.is_empty()
             || anchor.len() != direction.len()
@@ -202,7 +216,12 @@ impl CornerCut {
     }
 
     /// Return the smallest directed coordinate difference. A positive value removes the point.
-    /// Require a finite point of matching width. The score is not a Euclidean distance.
+    /// The score is not a Euclidean distance.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a nonfinite point or a point of another width. `ArithmeticUnavailable` when a
+    /// difference overflows.
     pub fn deficit(&self, point: ArrayView1<'_, f64>) -> RegionResult<f64> {
         if point.len() != self.anchor.len() || point.iter().any(|x| !x.is_finite()) {
             return Err(RegionError::InvalidInput(
@@ -302,8 +321,48 @@ pub(crate) struct PlanarVertexCache {
     pub(crate) cells: usize,
 }
 
-/// A containing box intersected with inclusive half-spaces.
-/// Stored coordinate optima can certify unchanged proposal bounds after a narrowing update.
+/// A containing box (the envelope) intersected with inclusive half-spaces ([`PlanarCut`]).
+///
+/// The lifecycle, the proposal box, and redundancy pruning below also apply to [`CornerRemovalRegion`].
+///
+/// `PlanarRegion::new` and `CornerRemovalRegion::new` start uninitialized: membership is the domain,
+/// the observed measure is unavailable, and `Region::needs_initial_evidence` reports this state. The
+/// first evidence refresh infers the envelope from the retained in-domain rows; a `from_box` seed
+/// supplies it instead. Later refreshes keep that envelope. An update adds cuts, keeps coordinate
+/// extrema and surviving anchors, and labels the prepared rows once. Growth moves every cut outward and
+/// moves only in-domain evidence copies.
+///
+/// The proposal box ([`CandidateRegion::sampling_box`]) can be tighter than the envelope. A planar region
+/// moves one face per axis-aligned cut and tightens other cuts with bounded coordinate linear programs.
+/// A corner region tightens through bounded strict-orthant slice proofs. A failed or capped tightening
+/// keeps the wider box, so a proposal box never excludes a member. A narrowing update reuses a stored
+/// coordinate optimum when it satisfies every cut added since its solve.
+///
+/// A moved cut whose half-space keeps the whole domain is deleted. Redundancy pruning has two levels.
+/// Cheap pruning merges planar cuts with exactly equal unit normals, and removes duplicate or dominated
+/// corner orthants. Detailed pruning proves redundancy: bounded linear programs for planar cuts, and a
+/// coverage proof over a coordinate partition (anchor knots and interval interiors, strict boundaries
+/// included) for corner cuts. A failed solve, an exhausted partition cap, or an interval without a
+/// representable midpoint keeps the cut, so pruning never removes a bounding cut without proof
+/// (except under the opt-in planar `Witness` rule). Detailed proofs run only at cadence slots of
+/// cut-adding, non-trial updates. Delayed pruning saves work but can change later evidence, growth, and
+/// region quality. Near-parallel planar normals stay distinct.
+///
+/// ```
+/// use designopt_core::DesignBox;
+/// use designopt_regions::{CandidateRegion, PlanarCut, PlanarRegion, RegionResult};
+/// use ndarray::array;
+///
+/// # fn main() -> RegionResult<()> {
+/// let domain = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
+/// // Keep x + y <= 1: the inward normal points toward smaller sums.
+/// let cut = PlanarCut::new(array![0.5, 0.5], array![-1.0, -1.0], array![1.0, 1.0])?;
+/// let region = PlanarRegion::from_box(domain.clone(), domain, vec![cut])?;
+/// let labels = region.classify(array![[0.2, 0.2], [0.8, 0.8]].view())?.is_inside;
+/// assert_eq!(labels, array![true, false]);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanarRegion {
     bounds: DesignBox,
@@ -348,15 +407,25 @@ impl PlanarRegion {
         initialized.measure_cache.clear();
         Ok(initialized)
     }
-    /// Intersect the complete positive-width domain with matching-dimensional half-space cuts.
+    /// Intersect the complete positive-width domain with half-space cuts of the same dimension.
+    ///
+    /// The region starts uninitialized; the first evidence refresh infers its envelope.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid domain or a cut of another dimension.
     pub fn new(bounds: DesignBox, cuts: Vec<PlanarCut>) -> RegionResult<Self> {
         let envelope = bounds.clone();
         let mut region = Self::from_box(bounds, envelope, cuts)?;
         region.initialized = false;
         Ok(region)
     }
-    /// Restrict the region to a contained envelope and matching-dimensional half-spaces.
-    /// Fixed envelope coordinates are valid seeds and have zero ambient measure.
+    /// Restrict the region to a contained envelope and half-space cuts of the same dimension.
+    /// Fixed envelope coordinates are valid seeds and have zero measure.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid domain, an envelope outside the domain, or a cut of another dimension.
     pub fn from_box(
         bounds: DesignBox,
         envelope: DesignBox,
@@ -428,11 +497,17 @@ impl PlanarRegion {
         )
     }
 
-    /// Enumerate vertices of the bounded half-space intersection in any dimension.
-    /// Solve each combination of `dimension` boundary planes, then retain points satisfying every inequality.
-    /// Check the complete combination count before enumeration. Never replace the polytope by its envelope.
-    /// Return an empty matrix for an exactly empty or zero-vertex intersection.
-    /// Near-singular systems that could define vertices make the geometry unavailable.
+    /// Enumerate the vertices of the bounded half-space intersection, one row per vertex.
+    ///
+    /// The method solves each combination of `dimension` boundary planes and keeps the points that satisfy
+    /// every inequality. It returns an empty matrix for an exactly empty or zero-vertex intersection.
+    ///
+    /// # Errors
+    ///
+    /// `Degenerate` for an envelope with a zero-width coordinate. `InvalidInput` for an invalid policy.
+    /// `WorkLimit` when the combination count exceeds [`GeometryWorkPolicy::maximum_combinations`],
+    /// checked before enumeration. Unavailable geometry for near-singular systems that could define
+    /// vertices. The envelope never replaces the polytope.
     pub fn vertices(&self, policy: &GeometryWorkPolicy) -> RegionResult<Array2<f64>> {
         let dimension = self.bounds.dimension();
         if self.envelope.lengths().iter().any(|v| *v <= 0.0) {
@@ -478,8 +553,8 @@ impl PlanarRegion {
         let tolerance = 256.0 * f64::EPSILON * (dimension as f64).powf(1.5);
         // Exact duplicate or opposite unit normals prove a dependent plane set. The pair table is built once.
         // A combination with such a pair has no vertex: its matrix is exactly singular, so its computed smallest
-        // singular value lies at rounding level, below `tolerance`, and the set was skipped after an SVD before.
-        // The skip now comes first, so these sets need neither the matrix nor the SVD.
+        // singular value lies at rounding level, below `tolerance`, and the SVD test would skip the set.
+        // The pair test skips it first, so these sets need neither the matrix nor the SVD.
         // One coordinate has no plane pair in a combination, so it needs no test. A table of every pair costs
         // planes^2 bytes; above `MAXIMUM_PAIR_TABLE` entries each pair is compared directly, with the same result.
         const MAXIMUM_PAIR_TABLE: usize = 1 << 22;
@@ -571,8 +646,12 @@ impl PlanarRegion {
         Ok(result)
     }
 
-    /// Build a real convex hull from enumerated half-space vertices under the same work policy.
-    /// Empty and lower-dimensional intersections return unavailable full-dimensional geometry.
+    /// Build a real convex hull from the enumerated vertices under the same work policy.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`vertices`](Self::vertices) and [`ConvexHullRegion::fit`]. Empty and lower-dimensional
+    /// intersections return unavailable geometry.
     pub fn convex_hull(&self, policy: &GeometryWorkPolicy) -> RegionResult<ConvexHullRegion> {
         let vertices = self.vertices(policy)?;
         ConvexHullRegion::fit(
@@ -585,15 +664,18 @@ impl PlanarRegion {
 }
 
 impl PlanarRegion {
-    /// Classify finite rows against cuts and an optional envelope, using a query override or the stored projection tolerance.
+    /// Classify finite rows against the cuts and, when `include_envelope` is true, the envelope.
     ///
-    /// Inputs: finite rows of the domain width, the envelope choice, and an optional finite nonnegative tolerance.
-    /// Output: one label per row (inside the box and every cut) and one score per row.
-    /// Deficits use the same prevalidated point/cut loop in every batch, row by row and cut by cut,
-    /// so the first arithmetic error is the same for every batch form.
-    /// Without variant scoring, the score of a row is the larger of its box score and its largest cut deficit.
-    /// This rule needs no rows-by-cuts matrix, so the label and the largest deficit are folded per row.
-    /// The variant score needs every deficit of a row, so it keeps the matrix (see `combine_cut_scores`).
+    /// `tolerance` overrides the stored projection tolerance for this query (finite, nonnegative).
+    /// The result has one label per row (inside the box and every cut) and one score per row. Without
+    /// variant scoring, the score of a row is the larger of its box score and its largest cut deficit.
+    /// Deficits are formed row by row and cut by cut, so the first arithmetic error does not depend on
+    /// the batch size.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for invalid rows or tolerance. `ArithmeticUnavailable` for a deficit or box score
+    /// that cannot be represented.
     pub fn classify_with_options(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -636,19 +718,16 @@ impl PlanarRegion {
         Ok(result)
     }
 
-    /// Return the inside labels of `classify_with_options` without any score.
+    /// Return the inside labels of [`classify_with_options`](Self::classify_with_options) without any score.
     ///
-    /// Behavior: the inputs are those of `classify_with_options`. The envelope (or the domain) labels come
-    /// from coordinate comparisons. Each row still inside is then tested cut by cut, in cut order, with the
-    /// same prevalidated deficit, and the first positive deficit ends its tests. The labels equal those of
-    /// `classify_with_options`. With variant scoring the method returns the labels of that scored path.
+    /// This is the score-free path of [`CandidateRegion::inside_labels`]: coordinate comparisons for the
+    /// envelope (or the domain), then the cuts in order up to the first positive deficit. With variant
+    /// scoring the method returns the labels of the scored path.
     ///
-    /// Theory: a row is inside when it lies in the box and every deficit is at most zero, so one positive
-    /// deficit decides the label (an early stop). The scored path forms every deficit of every row and a box
-    /// score with two divisions per coordinate. Errors: an invalid tolerance or invalid rows, and the
-    /// arithmetic errors of the cuts that are tested (a nonzero term that underflows, a deficit outside the
-    /// floating-point range). Errors of the box score, of rows outside the box, and of cuts after the first
-    /// removing one do not occur on this path.
+    /// # Errors
+    ///
+    /// An invalid tolerance or invalid rows, and the arithmetic errors of the cuts that are tested (a
+    /// nonzero term that underflows, a deficit outside the floating-point range).
     pub fn inside_labels_with_options(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -881,8 +960,10 @@ impl CandidateRegion for PlanarRegion {
     }
 }
 
-/// An explicit membership envelope with open orthants removed.
-/// Orthant boundaries remain inside. The resulting region can be nonconvex or disconnected.
+/// An explicit membership envelope with open orthants ([`CornerCut`]) removed.
+///
+/// Orthant boundaries remain inside. The region can be nonconvex or disconnected.
+/// [`PlanarRegion`] describes the shared lifecycle, the proposal box, and redundancy pruning.
 #[derive(Debug, Clone, Serialize)]
 pub struct CornerRemovalRegion {
     bounds: DesignBox,
@@ -1014,7 +1095,13 @@ impl CornerRemovalRegion {
         initialized.measure_cache.clear();
         Ok(initialized)
     }
-    /// Remove matching-dimensional strict corners from the complete positive-width outer domain.
+    /// Remove strict corners of the same dimension from the complete positive-width domain.
+    ///
+    /// The region starts uninitialized; the first evidence refresh infers its envelope.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid domain or a cut of another dimension.
     pub fn new(bounds: DesignBox, cuts: Vec<CornerCut>) -> RegionResult<Self> {
         let envelope = bounds.clone();
         let mut region = Self::from_box(bounds, envelope, cuts)?;
@@ -1023,6 +1110,10 @@ impl CornerRemovalRegion {
     }
     /// Restrict membership to a contained envelope and remove the supplied open orthants.
     /// Fixed envelope coordinates are valid zero-measure seeds.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid domain, an envelope outside the domain, or a cut of another dimension.
     pub fn from_box(
         bounds: DesignBox,
         envelope: DesignBox,
@@ -1099,12 +1190,14 @@ impl CornerRemovalRegion {
 }
 
 impl CornerRemovalRegion {
-    /// Classify finite rows against strict corner removals and the optional hard envelope.
+    /// Classify finite rows against the corner removals and, when `include_envelope` is true, the envelope.
     ///
-    /// Inputs: finite rows of the domain width and the envelope choice. Output: one label and one score per row.
-    /// The box test validates every row first, so each (row, cut) deficit skips the repeated row validation.
-    /// An overflowed difference still returns `ArithmeticUnavailable`, in row and cut order.
-    /// Without variant scoring, the label and the largest deficit are folded per row, with no rows-by-cuts matrix.
+    /// The result has one label and one score per row.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for invalid rows. `ArithmeticUnavailable` for an overflowed difference (the first
+    /// in row and cut order) or a box score that cannot be represented.
     pub fn classify_with_options(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -1139,23 +1232,17 @@ impl CornerRemovalRegion {
         Ok(result)
     }
 
-    /// Return the inside labels of `classify_with_options` without the score of every row and cut.
+    /// Return the inside labels of [`classify_with_options`](Self::classify_with_options) without any score.
     ///
-    /// Behavior: the envelope (or the domain) labels come from coordinate comparisons. Then each row
-    /// that is still inside is compared with the cuts, and the first cut that removes it ends its tests.
-    /// No signed difference and no box score is formed. The labels equal those of `classify_with_options`.
-    /// With variant scoring the method returns the labels of that scored path, with its errors.
+    /// This is the score-free path of [`CandidateRegion::inside_labels`]: coordinate comparisons for the
+    /// envelope (or the domain), then the cuts in order up to the first one that removes the row. For
+    /// finite values `x - a > 0` exactly when `x > a`, also when the rounded difference overflows, so
+    /// the comparison gives the label in every case. With variant scoring the method returns the
+    /// labels of the scored path, with its errors.
     ///
-    /// Theory: the scored path forms the minimum directed difference of every row and cut, so its
-    /// work grows with rows times cuts times coordinates. Both counts grow during consolidation:
-    /// padding rows accumulate and cuts are added. The label of a cut needs only the sign of each
-    /// difference, and for finite values `x - a > 0` exactly when `x > a`. This holds also when the
-    /// rounded difference overflows to an infinity, so the comparison gives the label in every case.
-    /// A row that one cut removes needs no further cut.
+    /// # Errors
     ///
-    /// Errors: only invalid rows. The scored path can also raise `ArithmeticUnavailable` for an
-    /// overflowed difference or box score, and for an underflowed outside box score. That arithmetic
-    /// does not take part in a label, so these errors do not occur on this path.
+    /// Without variant scoring, `InvalidInput` for invalid rows only.
     pub fn inside_labels_with_options(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -1291,10 +1378,11 @@ impl CandidateRegion for CornerRemovalRegion {
         self.inside_labels_with_options(samples, true)
     }
     /// Return the exact measure from the anchor-coordinate cells.
-    /// Return None when the cells exceed `maximum_cells`, or when the cell arithmetic is not representable: a width product or the total underflows or overflows.
-    /// None selects the Monte Carlo estimate. The exact value has the same expectation as that estimate and no sampling error.
-    /// The cell sum of the last call is kept with its envelope and cuts. A later call on the same geometry (also on a
-    /// clone) checks the cell count and the cap again and then returns the kept sum without the cell loop.
+    ///
+    /// `None` selects the Monte Carlo estimate: when the cells exceed `maximum_cells`, or when a width
+    /// product or the total underflows or overflows. The exact value has the same expectation as that
+    /// estimate and no sampling error. A later call on the same geometry, also on a clone, reuses the
+    /// cell sum after it checks the cell count and the cap again.
     fn exact_measure(&self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         if !self.measure_is_defined() {
             return Ok(None);

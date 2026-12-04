@@ -26,7 +26,9 @@ an isosurface in 3-D (41 points per axis). The grid resolution limits how closel
 boundary follows the fitted score. Training accuracy measures the fit to the training designs
 only. It does not validate predictions for new designs. A finite random sample can contain only
 one class, and a two-class fit then cannot run. The lesson checks for this case before it starts
-and raises an error.
+and raises an error. With 150 samples about 36 percent of the 2-D designs and 30 percent of the
+3-D designs are positive, so a one-class sample is rare: the seeds 0 to 999 all gave both
+classes in both cases at 20 samples, the smallest allowed count.
 
 A call of :func:`run`, and also direct execution, prints for each case the sample count, the
 number of positive designs (inside the circle or sphere), the number of support vectors, and the
@@ -114,11 +116,10 @@ def run(
 ) -> SvmClassifierViewsResult:
     """Fit the circle and the sphere classifiers, print their accuracies, and draw both views.
 
-    The function draws the 2-D designs with ``generator.uniform(-1, 1, size=(n, 2))`` and then
-    the 3-D designs with ``generator.uniform(-1, 1, size=(n, 3))``, and labels them. It checks
-    that each case holds both classes. Then it fits each classifier with
-    :func:`designoptpy.surrogate.train_svm_classifier` (``C = 1``, ``gamma = 1``, no search),
-    prints the counts and the training accuracy of each case, and draws one figure per case.
+    One generator draws the 2-D designs first, with ``generator.uniform(-1, 1, size=(n, 2))``,
+    and then the 3-D designs, with ``generator.uniform(-1, 1, size=(n, 3))``. With
+    ``results_folder=None`` and both figure options false, the function draws no figure. A
+    figure that fails to draw or save is closed before the error propagates.
 
     Parameters
     ----------
@@ -158,14 +159,6 @@ def run(
         If ``number_samples`` is less than 20, if ``rng`` is a negative integer seed, or if a
         sample holds only one class. The checks, and the two sample draws, run before the run
         folder is created, so an invalid input writes no file.
-
-    Notes
-    -----
-    With 150 samples about 36 percent of the 2-D designs and 30 percent of the 3-D designs are
-    positive. With at least 20 samples a one-class sample is rare: the seeds 0 to 999 all gave
-    both classes in both cases at 20 samples.
-    With ``results_folder=None`` and both figure options false, no figure is drawn.
-    A figure that fails to draw or save is closed before the error propagates.
     """
     number_samples = validate_integer(number_samples, "number_samples", minimum=20)
     if not isinstance(show_figures, bool):

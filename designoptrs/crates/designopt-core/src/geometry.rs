@@ -1,4 +1,4 @@
-//! Box coordinates and rotated ellipsoid geometry use explicit finite-domain validation.
+//! Box measures, box coordinates, affine rank, and rotated ellipsoids.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,8 +10,14 @@ use serde::Serialize;
 use crate::{DesignBox, DesignOptError, Result};
 
 impl DesignBox {
-    /// Return the finite box measure, including compensated wide and thin side lengths.
-    /// Fixed coordinates return zero. Final overflow returns a numerical error; final underflow returns zero.
+    /// Return the box measure: the product of the side lengths.
+    ///
+    /// The product is accumulated in binary fractions and exponents, so very wide and very thin sides can
+    /// compensate. A fixed coordinate gives zero. A final underflow gives zero.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::Numerical`] when the final measure exceeds the `f64` range.
     pub fn measure(&self) -> Result<f64> {
         let value = box_measure(self, 1.0, None, None)?;
         if !value.is_finite() {
@@ -22,9 +28,15 @@ impl DesignBox {
         Ok(value)
     }
 
-    /// Map finite unit-coordinate rows in `[0, 1]` to finite physical box coordinates.
-    /// Return the same matrix shape. Unit zero and one give exact bounds. Fixed coordinates stay exact.
-    /// Convex interpolation avoids forming overflowing opposite-sign widths.
+    /// Map rows of unit coordinates in `[0, 1]` to physical box coordinates of the same shape.
+    ///
+    /// Unit values zero and one give the exact bounds, and fixed coordinates stay exact.
+    /// Convex interpolation `(1 - u) * lower + u * upper` avoids an overflowing width between bounds of opposite sign.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the column count differs from the box dimension,
+    /// or when a value is not finite or lies outside `[0, 1]`.
     pub fn interpolate(&self, unit_samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         if unit_samples.ncols() != self.dimension()
             || unit_samples
@@ -42,8 +54,8 @@ impl DesignBox {
         Ok(points)
     }
 
-    /// Map one unit coordinate in `[0, 1]` of a valid `column` to its finite physical value.
-    /// Callers validate the column and the unit value. This is the per-coordinate rule of `interpolate`.
+    /// Map one unit coordinate in `[0, 1]` of a valid `column` to its physical value.
+    /// The caller validates the column and the unit value. This is the per-coordinate rule of [`Self::interpolate`].
     pub(crate) fn interpolate_coordinate(&self, column: usize, unit: f64) -> f64 {
         let lower = self.lower()[column];
         let upper = self.upper()[column];
@@ -59,10 +71,17 @@ impl DesignBox {
         value.clamp(lower, upper)
     }
 
-    /// Map finite physical rows to dimensionless box coordinates, including points outside the box.
-    /// Return the same matrix shape. Fixed coordinates map to zero when matching, and positive infinity otherwise.
-    /// Other coordinates use `(value - lower) / (upper - lower)` with scaled overflow recovery.
-    /// Return a numerical error if a nonfixed unit coordinate cannot be represented.
+    /// Map rows of physical coordinates to unit box coordinates `(value - lower) / (upper - lower)`.
+    ///
+    /// Points outside the box give values outside `[0, 1]`. The output has the input shape.
+    /// A fixed coordinate maps to zero at the fixed value and to positive infinity elsewhere.
+    /// Scaled differences recover values whose unscaled difference or width overflows.
+    ///
+    /// # Errors
+    ///
+    /// - [`DesignOptError::InvalidInput`] when the column count differs from the box dimension or a value is not finite.
+    /// - [`DesignOptError::Numerical`] when a unit coordinate of a nonfixed coordinate is not finite,
+    ///   or underflows to zero away from the lower bound.
     pub fn unit_coordinates(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         validate_samples(samples, self.dimension())?;
         let mut unit = samples.to_owned();
@@ -78,10 +97,15 @@ impl DesignBox {
         Ok(unit)
     }
 
-    /// Return inclusive box membership and each row's largest normalized signed face violation.
-    /// Finite input rows must match the box dimension. A nonpositive score satisfies all faces.
-    /// Fixed coordinates use an absolute coordinate difference, with zero score at the fixed value.
-    /// Return numerical errors for unrepresentable normalization or bound distances.
+    /// Return inclusive box membership and the largest normalized signed face violation of each row.
+    ///
+    /// The score of a coordinate is `max(-u, u - 1)` for its unit coordinate `u`, so a nonpositive row score
+    /// satisfies all faces. A fixed coordinate scores its absolute difference from the fixed value.
+    ///
+    /// # Errors
+    ///
+    /// - [`DesignOptError::InvalidInput`] when the column count differs from the box dimension or a value is not finite.
+    /// - [`DesignOptError::Numerical`] when a unit coordinate or a face violation is not representable.
     pub fn classify(&self, samples: ArrayView2<'_, f64>) -> Result<(Array1<bool>, Array1<f64>)> {
         validate_samples(samples, self.dimension())?;
         let inside = self.contains(samples)?;
@@ -114,14 +138,20 @@ impl DesignBox {
     }
 }
 
-/// Return `factor * product((width / reference_width).powf(weight))` for finite box bounds.
+/// Return the weighted box measure `factor * product((width / reference_width).powf(weight))`.
 ///
-/// `factor` must be finite and nonnegative. Positive finite weights broadcast from one entry or match the dimension.
-/// An omitted reference uses physical widths. A reference must match the dimension and have positive widths.
-/// Validate every option before returning zero for a fixed coordinate or zero factor.
-/// Binary fractions stay in range while integer exponents accumulate separately. Compensating widths therefore remain usable.
-/// Omitted or exactly-one weights use allocation-free integer accumulation. Other weights retain the scaled exponent expansion.
-/// Return positive infinity only for final overflow, and zero for final underflow. Weighted exponent overflow is an error.
+/// `factor` is finite and nonnegative. `weights` holds one positive finite entry, which broadcasts,
+/// or one entry per coordinate. Omitted weights are one. An omitted `reference` uses the physical widths.
+/// A fixed coordinate or a zero factor gives zero after all inputs are validated.
+/// Each width is split into a binary fraction and an integer exponent, and the exponents are summed separately.
+/// Very wide and very thin sides therefore compensate without intermediate overflow.
+/// A final overflow gives positive infinity, and a final underflow gives zero.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when the factor is negative or not finite, when a weight is not positive and
+/// finite, when the weight count is neither one nor the dimension, when the reference dimension differs, when a
+/// reference width is not positive, or when a weighted side-length exponent exceeds the `f64` range.
 pub fn box_measure(
     bounds: &DesignBox,
     factor: f64,
@@ -227,18 +257,19 @@ pub fn box_measure(
     Ok(value)
 }
 
-/// Return one scaled volume per row of finite, ordered box bounds.
+/// Return one scaled box measure per row of `lower` and `upper` bounds.
 ///
-/// `lower` and `upper` must have equal `(box_count, dimension)` shapes with positive dimension.
-/// Zero rows are valid. Zero-dimensional boxes remain unsupported, as in [`DesignBox::new`].
-/// Omitted `factors` use one. A single finite nonnegative factor broadcasts to every row.
-/// Otherwise, provide one finite nonnegative factor per row. Validate supplied values even for zero rows.
-/// The output has `box_count` entries. Fixed coordinates and zero factors give zero.
-/// Final overflow gives positive infinity. Final underflow can give zero or a rounded subnormal value.
+/// `lower` and `upper` have equal `(box_count, dimension)` shapes with `dimension >= 1`. Zero rows are valid.
+/// `factors` holds one finite nonnegative entry, which broadcasts, or one entry per row. Omitted factors are one.
+/// Each entry equals [`box_measure`] with unit weights and no reference, bit for bit.
+/// A fixed coordinate or a zero factor gives zero. A final overflow gives positive infinity.
+/// A final underflow gives zero or a rounded subnormal value.
 ///
-/// Each row calls [`box_measure`] with unit weights and no reference box, in the original coordinate order.
-/// This preserves the scalar kernel's bits, compensated widths, and final binary scaling.
-/// This batch interface copies row bounds. It makes no performance claim over repeated scalar calls.
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when the shapes differ, the dimension is zero, a factor is negative or not
+/// finite, the factor count is neither one nor the row count, or a row is not a valid [`DesignBox`].
+/// Factors are validated even when there are zero rows.
 pub fn box_volumes(
     lower: ArrayView2<'_, f64>,
     upper: ArrayView2<'_, f64>,
@@ -336,18 +367,19 @@ fn binary_width(lower: f64, upper: f64) -> (f64, i32) {
     (fraction, exponent + scale_exponent)
 }
 
-/// Return strict and relaxed bounding boxes for a finite nonempty point matrix.
+/// Return the strict and the relaxed bounding box of the included rows of a point matrix.
 ///
-/// Optional Boolean `labels` selects included rows and must contain one entry per sample.
-/// At least one row must be included. Omitted labels include every row.
-/// The strict box contains the coordinate extrema of included points.
-/// Each relaxed face extends to the nearest excluded point whose other coordinates lie inside the strict box.
-/// If no such point exists, use the complete data's corresponding coordinate extremum.
+/// `labels` holds one Boolean per row and selects the included rows. Omitted labels include every row.
+/// The strict box spans the coordinate extrema of the included rows.
+/// Each relaxed face moves out to the nearest excluded row whose other coordinates lie inside the strict box.
+/// When no such row exists, the face moves to the extremum of all rows in that coordinate.
+/// The test ignores the current coordinate, so an excluded row far outside another face cannot limit this face.
+/// A relaxed face can contain excluded rows. The relaxed box is geometric evidence from the data, not a guarantee.
 ///
-/// Face projection removes the current coordinate before testing the other coordinates.
-/// This prevents an excluded point far outside another face from prematurely limiting the current face.
-/// One pass counts each row's coordinates outside the strict box, so every face test costs constant time.
-/// Returned faces can contain excluded samples. The relaxed box is data-derived geometric evidence, not a feasibility certificate.
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when the matrix is empty or has a value that is not finite,
+/// when the label count differs from the row count, or when no row is included.
 pub fn bounding_boxes(
     samples: ArrayView2<'_, f64>,
     labels: Option<ArrayView1<'_, bool>>,
@@ -427,11 +459,16 @@ pub fn bounding_boxes(
     ))
 }
 
-/// Return the largest face displacement between two boxes, normalized by finite domain bounds.
+/// Return the largest face displacement between two boxes, in unit coordinates of `domain`.
 ///
-/// All boxes must have equal dimensions. Fixed domain coordinates must match both boxes exactly.
-/// Scaled unit coordinates keep overflowing opposite-sign domain widths from hiding nonzero changes.
-/// A zero value means identical geometry. Return errors for invalid dimensions or unrepresentable displacements.
+/// A zero value means identical bounds. Scaled unit coordinates keep an overflowing domain width
+/// between bounds of opposite sign from hiding a nonzero change.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] when the dimensions differ, or when a fixed domain coordinate
+///   does not match both boxes exactly.
+/// - [`DesignOptError::Numerical`] when a displacement is not representable.
 pub fn box_relative_change(
     first: &DesignBox,
     second: &DesignBox,
@@ -488,11 +525,18 @@ pub fn box_relative_change(
 
 /// Return the affine rank of a point matrix: the number of independent directions that its rows span.
 ///
-/// Inputs: `points` with one point per row, finite, and at least one column `d`. Zero rows are allowed.
-/// Output: `Some(rank)` with `rank` in `[0, d]`, or None when the rank is unavailable.
-/// None is never zero: zero is the rank of no point and of one repeated point.
+/// `points` holds one finite point per row in `d >= 1` columns. Zero rows are allowed.
+/// The result is `Some(rank)` with `rank` in `[0, d]`, or `None` when the rank is unavailable.
+/// `None` is never zero: zero is the rank of no point and of one repeated point.
 ///
-/// Behavior:
+/// The affine rank is the dimension of the smallest affine subspace (a point, a line, a plane, and so
+/// on) that contains every row. The offsets from any one point span the directions of that subspace, so the
+/// affine rank equals the matrix rank of the offsets. The singular value decomposition (SVD) computes the
+/// singular values with a rounding error of about `eps * s_max` times a factor that grows with the matrix size.
+/// A smaller singular value describes a direction that the arithmetic cannot tell apart from zero, so it does
+/// not count. A full-dimensional convex hull needs points whose affine rank equals `d`.
+///
+/// The rank is decided in three cases:
 /// 1. No row: rank 0.
 /// 2. One column: the length `max - min` decides. A length that is not finite gives None. Otherwise the rank
 ///    is 1 when `min < max` and 0 when all points are equal. No tolerance is needed.
@@ -501,14 +545,8 @@ pub fn box_relative_change(
 ///    with the machine epsilon `eps = f64::EPSILON`. The small factor comes first, so a finite `s_max` cannot
 ///    overflow the product.
 ///
-/// Theory: the affine rank is the dimension of the smallest affine subspace (a point, a line, a plane, and so
-/// on) that contains every row. The offsets from any one point span the directions of that subspace, so the
-/// affine rank equals the matrix rank of the offsets. The singular value decomposition (SVD) computes the
-/// singular values with a rounding error of about `eps * s_max` times a factor that grows with the matrix size.
-/// A smaller singular value describes a direction that the arithmetic cannot tell apart from zero, so it does
-/// not count. A full-dimensional convex hull needs points whose affine rank equals `d`.
+/// # Limits
 ///
-/// Limits:
 /// - Finite offsets can still give an infinite singular value. For example, the row `(0, 0)`, ten rows
 ///   `(8e307, 0)`, and the row `(0, 8e307)` have finite offsets, but the first singular value
 ///   `sqrt(10) * 8e307` exceeds the float64 range. The rank would come out too low, so it is None instead.
@@ -516,10 +554,10 @@ pub fn box_relative_change(
 ///   tolerance boundary, the choice of the first row can also change the result.
 /// - The coordinates are not scaled. Coordinates with strongly different units can hide a small independent
 ///   direction. Scale the coordinates first when their units differ.
-/// - The singular values come from `nalgebra`, and DesignOptPy uses LAPACK through NumPy. The two agree to
-///   rounding, so the ranks can differ only for a singular value within rounding of the tolerance.
 ///
-/// Errors: `InvalidInput` for zero columns, then for an entry that is not finite.
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when `points` has zero columns or an entry that is not finite.
 pub fn compute_affine_rank(points: ArrayView2<'_, f64>) -> Result<Option<usize>> {
     let (rows, dimension) = points.dim();
     if dimension == 0 {
@@ -562,8 +600,10 @@ pub fn compute_affine_rank(points: ArrayView2<'_, f64>) -> Result<Option<usize>>
     ))
 }
 
-/// An ellipsoid with a finite center, positive finite semi-axis lengths, and orthonormal rotation columns.
-/// A rotation maps local principal-axis coordinates into global coordinates.
+/// An ellipsoid with a finite center, positive finite semi-axis lengths, and an orthonormal rotation.
+///
+/// The rotation maps local principal-axis coordinates to global coordinates, so column `k` is the
+/// direction of semi-axis `k`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Ellipsoid {
     center: Array1<f64>,
@@ -572,9 +612,14 @@ pub struct Ellipsoid {
 }
 
 impl Ellipsoid {
-    /// Construct ellipsoid geometry from equal-length center and semi-axis vectors and a square rotation matrix.
-    /// Rotation column inner products must match identity within absolute tolerance `1e-12`.
-    /// Zero-dimensional geometry is valid and has squared radius zero for every empty-coordinate sample.
+    /// Construct an ellipsoid from a center, semi-axis lengths, and a square local-to-global rotation matrix.
+    ///
+    /// Zero-dimensional geometry is valid. Every sample with no coordinates then has squared radius zero.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the lengths differ, a center or rotation entry is not finite,
+    /// a semi-axis is not positive and finite, or a column inner product differs from the identity by more than `1e-12`.
     pub fn new(center: Array1<f64>, semi_axes: Array1<f64>, rotation: Array2<f64>) -> Result<Self> {
         let dimension = center.len();
         if semi_axes.len() != dimension
@@ -635,10 +680,16 @@ impl Ellipsoid {
         &self.rotation
     }
 
-    /// Return one normalized squared radius per finite sample row.
-    /// Input width must match the geometry. Values below one are inside; one lies on the boundary.
-    /// Center each sample, rotate into local coordinates, divide by semi-axes, and sum squared coordinates.
-    /// Return numerical errors for unrepresentable finite results. This avoids requiring an inverse-square matrix for membership.
+    /// Return the normalized squared radius of each sample row.
+    ///
+    /// Each sample is centered, rotated into local coordinates, and divided by the semi-axes.
+    /// The result is the sum of the squared local coordinates: below one is inside, and one is on the boundary.
+    /// This path needs no inverse-square matrix, so it works for semi-axes where [`Self::quadratic_form`] fails.
+    ///
+    /// # Errors
+    ///
+    /// - [`DesignOptError::InvalidInput`] when the column count differs from the dimension or a value is not finite.
+    /// - [`DesignOptError::Numerical`] when a squared radius is not finite.
     pub fn normalized_radius_squared(&self, samples: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
         validate_samples(samples, self.dimension())?;
         let mut radii = Array1::zeros(samples.nrows());
@@ -662,8 +713,14 @@ impl Ellipsoid {
         Ok(radii)
     }
 
-    /// Return membership labels and squared-radius-minus-one scores for finite sample rows.
-    /// The tolerance must be finite and nonnegative. Labels compare scores with tolerance; scores remain unchanged.
+    /// Return membership labels and the scores `radius^2 - 1` for sample rows.
+    ///
+    /// A row is inside when its score is at most `tolerance`. The tolerance does not change the scores.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when `tolerance` is negative or not finite,
+    /// and the errors of [`Self::normalized_radius_squared`].
     pub fn classify(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -682,8 +739,13 @@ impl Ellipsoid {
     }
 
     /// Return the positive-definite matrix `rotation * diag(1 / semi_axes^2) * rotation.transpose()`.
-    /// This matrix evaluates the squared normalized radius as a quadratic form.
-    /// Return a numerical error when inverse-square scaling underflows to zero or the matrix is not finite.
+    ///
+    /// The quadratic form of this matrix on `x - center` is the normalized squared radius.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::Numerical`] when an inverse squared semi-axis underflows to zero or is not finite,
+    /// or when a matrix entry is not finite.
     pub fn quadratic_form(&self) -> Result<Array2<f64>> {
         let inverse_squared = self.semi_axes.mapv(|axis| (1.0 / axis).powi(2));
         if inverse_squared
@@ -713,9 +775,13 @@ impl Ellipsoid {
         Ok(matrix)
     }
 
-    /// Return the positive ellipsoid volume, including unit volume in zero dimensions.
-    /// The unit-ball recurrence and logarithmic axis product avoid unnecessary intermediate overflow.
-    /// Return a numerical error if the final volume overflows or underflows to zero.
+    /// Return the ellipsoid volume. Zero dimensions give one.
+    ///
+    /// The unit-ball volume recurrence and a logarithmic semi-axis product avoid intermediate overflow.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::Numerical`] when the volume overflows or underflows to zero.
     pub fn volume(&self) -> Result<f64> {
         let dimension = self.dimension();
         let mut log_ball = if dimension.is_multiple_of(2) {
@@ -736,8 +802,12 @@ impl Ellipsoid {
     }
 }
 
-/// Construct a two-dimensional ellipse from finite center coordinates, positive semi-axes, and angle in radians.
-/// The angle rotates local axes counterclockwise. Return validated ellipsoid geometry or an input error.
+/// Construct a two-dimensional ellipse rotated counterclockwise by `theta` radians.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when `center` does not have two entries, `theta` is not finite,
+/// or [`Ellipsoid::new`] rejects the geometry.
 pub fn ellipse_2d(center: Array1<f64>, semi_axes: Array1<f64>, theta: f64) -> Result<Ellipsoid> {
     if center.len() != 2 || !theta.is_finite() {
         return Err(DesignOptError::InvalidInput(
@@ -748,8 +818,14 @@ pub fn ellipse_2d(center: Array1<f64>, semi_axes: Array1<f64>, theta: f64) -> Re
     Ellipsoid::new(center, semi_axes, array![[cosine, -sine], [sine, cosine]])
 }
 
-/// Construct a three-dimensional ellipsoid with finite center, positive semi-axes, and x, y, z rotation angles.
-/// Angles are radians. Apply x, then y, then z rotations: the matrix is `Rz * Ry * Rx`.
+/// Construct a three-dimensional ellipsoid rotated by `alpha`, `beta`, and `gamma` radians about x, y, and z.
+///
+/// The x rotation applies first and the z rotation last: the rotation matrix is `Rz * Ry * Rx`.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when `center` does not have three entries, an angle is not finite,
+/// or [`Ellipsoid::new`] rejects the geometry.
 pub fn ellipsoid_3d(
     center: Array1<f64>,
     semi_axes: Array1<f64>,
@@ -771,12 +847,20 @@ pub fn ellipsoid_3d(
     Ellipsoid::new(center, semi_axes, rz.dot(&ry).dot(&rx))
 }
 
-/// Construct a circle from two finite center coordinates and a positive finite radius.
+/// Construct a circle from two center coordinates and a positive finite radius.
+///
+/// # Errors
+///
+/// The errors of [`ellipse_2d`].
 pub fn circle_2d(center: Array1<f64>, radius: f64) -> Result<Ellipsoid> {
     ellipse_2d(center, Array1::from_elem(2, radius), 0.0)
 }
 
-/// Construct a sphere from three finite center coordinates and a positive finite radius.
+/// Construct a sphere from three center coordinates and a positive finite radius.
+///
+/// # Errors
+///
+/// The errors of [`ellipsoid_3d`].
 pub fn sphere_3d(center: Array1<f64>, radius: f64) -> Result<Ellipsoid> {
     ellipsoid_3d(center, Array1::from_elem(3, radius), 0.0, 0.0, 0.0)
 }

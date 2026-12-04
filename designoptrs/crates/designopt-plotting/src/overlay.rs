@@ -2,17 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Layered two-dimensional geometry overlays: polygons, polylines, and markers on shared axes.
-//!
-//! Behavior: [`overlay_svg`] draws a list of layers in input order, so later layers lie on top.
-//! A layer is a closed polygon (a region outline with an optional fill), an open polyline, or a
-//! set of separate markers, each in one color. A labeled layer gets one legend entry above the
-//! axes, with a key that shows its geometry; a layer without points can carry a legend entry
-//! alone. The axes cover every drawn finite coordinate.
-//!
-//! Theory: a convex region of two coordinates is fully described by its vertices in boundary
-//! order, so a closed polygon draws it exactly; overlaying several regions on one pair of axes
-//! shows where they intersect. Dash lengths are multiples of the line width (the Matplotlib rule
-//! `lines.scale_dashes`), so a dashed or dotted line keeps its look at every width.
 
 use crate::diagnostic::label_check;
 use crate::frame::{GlyphPaint, Handle, LegendEntry, glyph_svg, line_color};
@@ -23,11 +12,11 @@ use std::fmt::Write;
 /// One layer of a 2D geometry overlay.
 #[derive(Clone, Debug)]
 pub struct OverlayLayer {
-    /// Legend text. Empty text gives no legend entry. A labeled layer without points draws nothing and keeps its
-    /// legend entry, so a legend can name a kind of geometry that other, unlabeled layers draw.
+    /// Legend text. Empty text gives no legend entry. A labeled layer without points draws nothing
+    /// but keeps its legend entry, so a legend can name geometry that unlabeled layers draw.
     pub label: String,
-    /// Red, green, and blue components of the outline, fill, line, or markers. Lines of a light color
-    /// (cyan, yellow) are drawn at 80 % of its lightness, so they keep their contrast on white.
+    /// Red, green, and blue components of the outline, fill, line, or markers. Lines of a light
+    /// color (cyan, yellow) are darkened to 80 %, so they keep their contrast on white.
     pub color: [u8; 3],
     /// What the layer draws.
     pub geometry: OverlayGeometry,
@@ -36,22 +25,22 @@ pub struct OverlayLayer {
 /// The geometry of one overlay layer.
 #[derive(Clone, Debug)]
 pub enum OverlayGeometry {
-    /// Closed polygon; vertices in boundary order, the last joined to the first. `fill_opacity` in `[0, 1]`
-    /// (zero draws no fill); `outline` the stroke pattern of the boundary, or `None` for no boundary line;
-    /// `line_width` the stroke width in pixels, finite in `(0, 32]`. A polygon of two vertices draws a segment
-    /// (solid when `outline` is `None`) and one of one vertex a dot of the line width.
+    /// Closed polygon: the last vertex joins the first. A polygon of two vertices draws a segment
+    /// (solid when `outline` is `None`). A polygon of one vertex draws a dot of radius
+    /// `max(line_width, 1.5)` pixels.
     Polygon {
         /// Vertices in boundary order.
         vertices: Vec<[f64; 2]>,
-        /// Fill opacity in `[0, 1]`.
+        /// Fill opacity in `[0, 1]`; zero draws no fill.
         fill_opacity: f64,
         /// Boundary pattern, or `None` for no boundary line.
         outline: Option<LinePattern>,
         /// Boundary width in pixels, finite in `(0, 32]`.
         line_width: f64,
     },
-    /// Open line through the points in input order. A nonfinite point breaks the line; a finite point
-    /// without a finite neighbor has no segment, so it is drawn as a dot of the line width.
+    /// Open line through the points in input order. A nonfinite point breaks the line. A finite
+    /// point without a finite neighbor has no segment, so it is drawn as a dot of radius
+    /// `max(line_width, 1.5)` pixels.
     Polyline {
         /// Points in drawing order.
         points: Vec<[f64; 2]>,
@@ -64,11 +53,11 @@ pub enum OverlayGeometry {
     Markers {
         /// Marker positions.
         points: Vec<[f64; 2]>,
-        /// Glyph of every marker. Filled glyphs of a light color get a darker outline; the stroke glyphs
-        /// (plus, cross) are drawn with 2-pixel strokes.
+        /// Glyph of every marker. Filled glyphs of a light color get a darker outline. The stroke
+        /// glyphs (plus, cross) are drawn with 2-pixel strokes.
         shape: MarkerShape,
-        /// Marker size in pixels, finite in `(0, 32]`: the diameter of the circle whose area every filled glyph
-        /// encloses (the equal-area rule of the crate).
+        /// Marker size in pixels, finite in `(0, 32]`: the diameter of the circle whose area every
+        /// filled glyph encloses.
         size: f64,
     },
 }
@@ -82,8 +71,9 @@ pub struct OverlayOptions {
 
 /// Return the SVG dash array of `pattern` for a line of `width` pixels, or `None` for a solid line.
 ///
-/// Dashed lines use dashes of 3.7 and gaps of 1.6 line widths, dotted lines dots of 1 and gaps of 1.65 line widths,
-/// the Matplotlib dash patterns scaled by the line width.
+/// Dash lengths are multiples of the line width (the Matplotlib rule `lines.scale_dashes`), so a
+/// dashed or dotted line keeps its look at every width. Dashed lines use dashes of 3.7 and gaps of
+/// 1.6 line widths; dotted lines use dots of 1 and gaps of 1.65 line widths.
 pub(crate) fn scaled_dash(pattern: LinePattern, width: f64) -> Option<String> {
     let (dash, gap) = match pattern {
         LinePattern::Solid => return None,
@@ -129,26 +119,37 @@ fn finite(point: &[f64; 2]) -> bool {
 
 /// Draw layers of 2D geometry (polygons, polylines, and markers) on one pair of linear axes.
 ///
-/// Inputs: `layers` in drawing order (later layers on top); `overlay` the overlay settings; `options` the size,
-/// texts, limits, and item limit. Every coordinate is in the units of the axis labels.
+/// A convex region of two coordinates is fully described by its vertices in boundary order, so a
+/// closed polygon draws it exactly. Several regions on one pair of axes show where they intersect.
+/// Layers are drawn in input order, so later layers lie on top. Dash lengths scale with the line
+/// width, so a dashed or dotted line keeps its look at every width.
 ///
-/// Output: an [`SvgPlot`] whose `plotted` counts the drawn finite points and vertices, and whose `skipped` counts
-/// the omitted ones: a polygon with any nonfinite vertex is omitted whole, and all its vertices count as
-/// skipped; a nonfinite polyline point or marker is omitted and counted, and a nonfinite polyline point breaks
-/// the line. The count note names them as points.
-///
-/// Drawing: automatic axes cover every drawn finite coordinate, with 4 % margins; explicit limits clip the data
-/// group. The axes use one screen scale when both axis labels end with the same unit in parentheses or
-/// `options.equal_aspect` asks for it (the spatial-view rule). The legend above the axes holds one entry per
-/// labeled layer, in input order: a patch with the fill and the outline pattern of a polygon, a line with the
-/// pattern of a polyline, or the glyph of a marker layer. Text sizes come from the categories of `options`, and
+/// Inputs: `layers` in drawing order; `overlay` the overlay settings; `options` the size, texts,
+/// limits, and item limit. Every coordinate is in the units of the axis labels.
 /// `options.interpreter` applies to the title, the axis labels, and the legend labels.
 ///
-/// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`]; a scale that is not linear (this plot
-/// draws linear axes only); a `fill_opacity` outside `[0, 1]`; a `line_width` or `size` that is not finite in
-/// `(0, 32]`; more than 64 labeled layers; more points and vertices in total than `options.max_points`; a label
-/// longer than 4096 bytes or with invalid XML characters; and the layout errors of the crate (a legend that
-/// leaves less than 60 pixels of data height).
+/// Output: an [`SvgPlot`]. `plotted` counts the drawn finite points and vertices; `skipped` counts
+/// the omitted ones. A polygon with any nonfinite vertex is omitted whole, and all its vertices
+/// count as skipped. A nonfinite polyline point or marker is omitted and counted.
+///
+/// Automatic axes cover every drawn finite coordinate, with 4 % margins; explicit limits clip. The
+/// axes use one screen scale when both axis labels end with the same unit in parentheses, or when
+/// `options.equal_aspect` asks for it. The legend above the axes has one entry per labeled layer,
+/// in input order. Its key shows the geometry: a patch with the fill and outline of a polygon, a
+/// line with the pattern of a polyline, or the glyph of a marker layer.
+///
+/// # Errors
+///
+/// `InvalidInput` for:
+/// - the errors of [`PlotOptions::validate`];
+/// - a scale that is not linear;
+/// - a `fill_opacity` outside `[0, 1]`;
+/// - a `line_width` or `size` that is not finite in `(0, 32]`;
+/// - more than 64 labeled layers;
+/// - more points and vertices in total than `options.max_points`;
+/// - a label longer than 4096 bytes or with invalid XML characters;
+/// - the layout errors of the crate, such as a legend that leaves less than 60 pixels of data
+///   height.
 pub fn overlay_svg(
     layers: &[OverlayLayer],
     overlay: &OverlayOptions,

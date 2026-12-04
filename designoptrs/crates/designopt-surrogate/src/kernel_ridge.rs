@@ -1,19 +1,4 @@
-//! Kernel ridge regression with explicit native kernel formulas and observation weights.
-//!
-//! Each fit solves one n-by-n system. A certified Cholesky solve replaces the singular value decomposition (SVD)
-//! only when a certificate proves that the SVD would report full numerical rank n. Otherwise the SVD runs.
-//!
-//! Radial kernels: guarded moderate training bounds its difference from the stable kernel and retains the original
-//! SVD rank threshold. Private moderate radial training interleaves stable pairs and reuses kernel symmetry.
-//! A direct Gaussian PSD comparison certifies the guarded path. The polynomial witness remains on the stable fallback.
-//! A checked inverse remains the fallback certificate for other well-conditioned radial systems.
-//!
-//! Linear kernels and polynomial kernels with a nonnegative coefficient are positive semidefinite (PSD).
-//! With alpha in `[1e-50, 1e50]`, their systems try the checked-inverse certificate before the SVD.
-//! The sigmoid kernel can be indefinite and always uses the SVD. Certified and SVD coefficients differ by rounding.
-//!
-//! Only kernel ridge prediction uses guarded squared-distance matrix multiplication.
-//! The shared public kernel remains unchanged for support-vector models.
+//! Kernel ridge regression: [`KernelRidgeSurrogate`], and the kernels that the support vector models share.
 
 // The tiled Cholesky factorization returns the factor and the failures of `Cholesky::new`, in less time.
 use crate::gaussian_process::gaussian_cholesky::cholesky;
@@ -25,24 +10,42 @@ use designopt_core::{DesignOptError, Result};
 use nalgebra::{DMatrix, Dyn, linalg::Cholesky};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-/// Kernel families used by native regression and support-vector classifiers.
-/// Sigmoid kernels and some polynomial settings need not be positive semidefinite. SVM fitting restricts its kernel domain.
+/// Kernel of kernel ridge regression and of the support vector models, for rows `x` and `z`.
+///
+/// A kernel is an inner product in a feature space, so a linear model in that space is nonlinear in the design
+/// variables. The sigmoid kernel and a polynomial kernel with a negative coefficient need not be positive
+/// semidefinite; such a kernel is not an inner product. The support vector machine restricts its kernels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegressionKernel {
+    /// `x'z`.
     Linear,
+    /// `exp(-gamma ||x - z||^2)`.
     RadialBasis,
+    /// `(gamma x'z + coefficient)^degree`.
     Polynomial,
+    /// `tanh(gamma x'z + coefficient)`.
     Sigmoid,
 }
 
-/// Kernel ridge settings. Gamma defaults to the reciprocal input width, as in the Python estimator family.
+/// Options of [`KernelRidgeSurrogate`].
 #[derive(Debug, Clone)]
 pub struct KernelRidgeOptions {
+    /// Kernel. Default: [`RegressionKernel::RadialBasis`].
     pub kernel: RegressionKernel,
+    /// Ridge penalty on the squared function norm, finite and nonnegative. Default: `1.0`.
+    ///
+    /// A larger value gives a smoother fit that follows the data less closely. Zero interpolates the data when
+    /// the kernel matrix is invertible.
     pub alpha: f64,
+    /// Kernel scale `gamma`, finite and positive. Default: `None`, which uses `1 / variables`.
+    /// A larger value gives a narrower radial-basis kernel.
     pub gamma: Option<f64>,
+    /// Polynomial degree. Default: `3`. It must fit in `i32`.
     pub degree: u32,
+    /// Polynomial and sigmoid coefficient, finite. Default: `1.0`.
     pub coefficient: f64,
+    /// Scale each design column to zero mean and unit population standard deviation before the fit.
+    /// Default: `true`. A constant column keeps unit scale.
     pub standardize: bool,
 }
 
@@ -71,20 +74,33 @@ struct KernelRidgeFit {
     response_scale: Array1<f64>,
 }
 
-/// Native kernel ridge regression. Fit one shared kernel system with independent response columns.
-/// Squared-norm regularization stabilizes nonlinear regression in the kernel feature space.
-/// This interpretation requires a positive-semidefinite kernel. Indefinite kernels retain the algebraic regularized solve only.
-/// This model provides means only; it does not fabricate posterior uncertainty.
+/// Kernel ridge regression surrogate.
+///
+/// Kernel ridge regression fits a linear model in the feature space of a kernel `k`, with a ridge penalty
+/// `alpha` on the squared norm of the function. By the representer theorem, the prediction is
+/// `f(x) = sum_i c_i k(x, x_i)` over the training rows, and the coefficients solve `(K + alpha I) c = y`. All
+/// response columns share one kernel system. The model has no intercept: responses are not centered, so a
+/// radial-basis prediction tends to zero far from the data. The penalty interpretation needs a positive
+/// semidefinite kernel; with an indefinite kernel, the fit is only the algebraic regularized solve.
+///
+/// The model predicts a mean only. It has no predictive uncertainty. Each fit solves one `n`-by-`n` system. The
+/// reference solve is a minimum-norm singular value decomposition (SVD). A Cholesky solve replaces it only when a
+/// certificate proves that the SVD would report full numerical rank `n`, so the two solves differ only by
+/// rounding. Radial-basis, linear, and nonnegative-coefficient polynomial kernels can be certified; the sigmoid
+/// kernel can be indefinite and always uses the SVD.
 #[derive(Debug, Clone, Default)]
 pub struct KernelRidgeSurrogate {
+    /// Options of the next fit.
     pub options: KernelRidgeOptions,
     data: Option<TrainingData>,
     fitted: Option<KernelRidgeFit>,
+    /// Numerical rank of the system of the last fit; the row count after a certified Cholesky solve.
+    /// `None` before the first fit.
     pub numerical_rank: Option<usize>,
 }
 
 impl KernelRidgeSurrogate {
-    /// Construct an unfitted native kernel ridge model. Validate all options before fitting.
+    /// Create an unfitted model. The fit validates the options.
     pub fn new(options: KernelRidgeOptions) -> Self {
         Self {
             options,
@@ -94,12 +110,17 @@ impl KernelRidgeSurrogate {
 }
 
 impl PredictionModel for KernelRidgeSurrogate {
-    /// Multiply fitted dual coefficients by query-to-center kernel values. Reject nonfinite predictions.
+    /// Predict the mean `sum_i c_i k(x, x_i)` at finite query rows. The standard deviation is `None`.
     ///
-    /// Large query batches are evaluated in row blocks of `PREDICTION_BLOCK_ROWS`, so the query-to-center
-    /// matrix stays small. The private radial path keeps its two batch decisions: the norm expansion applies
-    /// only when it applies to every query row, and its means are used only when every block passes the
-    /// roundoff bound. Otherwise every row uses the general kernel. Each row value therefore keeps its bits.
+    /// Large query batches run in row blocks, so the query-to-center matrix stays small. The guarded radial path
+    /// makes its two decisions for the whole batch: the norm expansion applies only when it applies to every query
+    /// row, and its means are used only when every block passes the roundoff bound. All blocks of one prediction
+    /// call share these decisions. Changing the query batch can change rounding.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit or for an invalid query.
+    /// [`DesignOptError::Numerical`] if a prediction is not finite.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, fit.centers.ncols())?;
@@ -142,14 +163,22 @@ impl PredictionModel for KernelRidgeSurrogate {
 }
 
 impl TrainableModel for KernelRidgeSurrogate {
-    /// Fit unweighted kernel ridge regression with squared-function-norm penalty alpha.
+    /// Fit without weights. See [`TrainableModel::fit_weighted`].
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Solve `(sqrt(W) K sqrt(W) + alpha I) c = sqrt(W) Y`, then retain dual coefficients `sqrt(W) c`.
-    /// Sample weights retain their absolute scale, so changing every weight changes the relative regularization.
-    /// Standardization uses unweighted finite training coordinates, matching a StandardScaler-before-estimator pipeline.
+    /// Solve `(sqrt(W) K sqrt(W) + alpha I) c = sqrt(W) Y` and keep the dual coefficients `sqrt(W) c`.
+    ///
+    /// Rows with a nonfinite value are dropped. The weights keep their absolute scale, so scaling every weight
+    /// changes the relative regularization. The standardization ignores the weights. A failed fit leaves the model
+    /// unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `alpha` is negative or not finite, `gamma` is not finite and positive,
+    /// `coefficient` is not finite, `degree` exceeds `i32::MAX`, or the data or weights are invalid.
+    /// [`DesignOptError::Numerical`] if the solve fails.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -206,7 +235,7 @@ impl TrainableModel for KernelRidgeSurrogate {
             let a = DMatrix::from_fn(centers.nrows(), centers.nrows(), |i, j| {
                 roots[i] * kernel[[i, j]] * roots[j] + if i == j { self.options.alpha } else { 0.0 }
             });
-            // Keep the original stable kernel for fitting and for every SVD fallback.
+            // Keep the stable kernel for fitting and for every SVD fallback.
             // A successful factorization alone does not establish the SVD numerical rank.
             let moderate_alpha = (1.0e-50..=1.0e50).contains(&self.options.alpha);
             let admitted = match self.options.kernel {
@@ -273,7 +302,8 @@ impl SurrogateModel for KernelRidgeSurrogate {
 }
 
 /// Keep the actual direct-square system and certified bounds against two different reference systems.
-/// `old_difference` bounds its difference from the original rounded stable system in spectral and infinity norm.
+/// `old_difference` bounds its difference from the rounded system of the stable `hypot` formula (the "old"
+/// system of the names below) in spectral and infinity norm.
 /// `ideal_difference` bounds its difference from the exact Gaussian positive-semidefinite system, including diagonal rounding.
 struct RidgeGuardedSystem {
     matrix: DMatrix<f64>,
@@ -281,7 +311,7 @@ struct RidgeGuardedSystem {
     ideal_difference: f64,
 }
 
-/// Build a finite moderate radial system and bounds against the original stable and exact Gaussian systems.
+/// Build a finite moderate radial system and bounds against the stable and the exact Gaussian systems.
 /// Inputs are stored finite center rows, nonnegative stored square-root weights, weighted responses, gamma, and positive alpha.
 /// Return the actual rounded matrix and two norm bounds. Return None for uncertain ranges or arithmetic.
 ///
@@ -294,7 +324,7 @@ struct RidgeGuardedSystem {
 /// The comparison assumes round-to-nearest float64 arithmetic, gradual underflow,
 /// and at most eight epsilon units of relative error per hypot, sqrt, and exp on the admitted domain.
 /// Rust does not guarantee this global library bound. Qualification tests finite cases, not the complete domain.
-/// The original polynomial witness remains unchanged for the stable fallback and does not use this library assumption.
+/// The polynomial witness of the stable fallback does not use this library assumption.
 fn ridge_guarded_system(
     centers: ArrayView2<'_, f64>,
     roots: ArrayView1<'_, f64>,
@@ -367,7 +397,7 @@ fn ridge_guarded_system(
             if invalid {
                 return None;
             }
-            // Finish lanes in original column order. This retains every old/fast envelope accumulation bit.
+            // Finish lanes in column order. This keeps every accumulation bit of the old/fast envelope.
             for (lane, &squared_distance) in squared.iter().enumerate().take(lanes) {
                 let column = start + lane;
                 let exponent = gamma * squared_distance;
@@ -431,10 +461,11 @@ fn ridge_guarded_system(
     })
 }
 
-/// Solve a moderate radial system only after certifying its actual matrix and the original stable matrix.
-/// Return coefficients for finite aligned input rows and responses. Return None for the unchanged stable fallback.
-/// The Gaussian PSD bound replaces the polynomial witness only in this guarded path.
-/// The old rank cutoff, 64-fold rank margin, arithmetic-range guard, and original-system residual criterion remain unchanged.
+/// Solve a moderate radial system only after certifying its actual matrix and the stable matrix.
+/// Return coefficients for finite aligned input rows and responses. Return None for the stable fallback.
+/// The Gaussian positive semidefinite (PSD) bound replaces the polynomial witness only in this guarded path.
+/// The path keeps the SVD rank cutoff, the 64-fold rank margin, the arithmetic-range guard, and the residual
+/// criterion of the stable system.
 fn ridge_guarded_training(
     centers: ArrayView2<'_, f64>,
     roots: ArrayView1<'_, f64>,
@@ -490,7 +521,7 @@ fn ridge_guarded_training(
             .iter()
             .map(|value| value.abs())
             .fold(0.0_f64, f64::max);
-        // This original-system check adds a nonnegative perturbation term, so it implies the removed fast-only check.
+        // This stable-system check adds a nonnegative perturbation term, so it also implies the direct-system check.
         let residual_old = r_norm
             + arithmetic * (infinity * x_norm + b_norm)
             + old_difference * x_norm
@@ -504,7 +535,7 @@ fn ridge_guarded_training(
 }
 
 /// Keep a kernel-ridge-only matrix and an absolute error envelope for each query row.
-/// The envelope compares its entries with the original stable radial formula.
+/// The envelope compares its entries with the stable radial formula.
 struct RidgeRadialMatrix {
     values: Array2<f64>,
     row_error: Array1<f64>,
@@ -521,7 +552,7 @@ fn ridge_roundoff(operations: usize) -> f64 {
     }
 }
 
-/// Evaluate one original stable radial value for finite, equal-width coordinate rows.
+/// Evaluate one stable radial value for finite, equal-width coordinate rows.
 fn ridge_stable_pair(left: ArrayView1<'_, f64>, right: ArrayView1<'_, f64>, gamma: f64) -> f64 {
     let norm = left
         .iter()
@@ -531,9 +562,10 @@ fn ridge_stable_pair(left: ArrayView1<'_, f64>, right: ArrayView1<'_, f64>, gamm
 }
 
 /// Build a private radial training matrix from finite moderate rows and gamma, or return None for public-kernel fallback.
-/// Nonzero coordinates and gamma must lie in `[1e-50,1e50]`. Coordinate order and each stable pair formula remain unchanged.
+/// Nonzero coordinates and gamma must lie in `[1e-50,1e50]`. Each pair keeps the coordinate order of the stable formula.
 /// The unit diagonal follows hypot of zero differences and exp(0)=1. Opposite entries reuse radial symmetry.
-/// Weighting retains its original multiplication order. Four independent pairs interleave the same coordinate-order hypot folds.
+/// Weighting keeps the multiplication order of the stable path. Four independent pairs interleave the same
+/// coordinate-order hypot folds.
 fn ridge_symmetric_training_kernel(
     centers: ArrayView2<'_, f64>,
     gamma: f64,
@@ -561,7 +593,7 @@ fn ridge_symmetric_training_kernel(
                 centers.row(column + 3),
             ];
             let mut norms = [0.0_f64; 4];
-            // Each lane retains the original subtraction and coordinate-order hypot fold.
+            // Each lane keeps the subtraction and the coordinate-order hypot fold of the stable formula.
             for coordinate in 0..centers.ncols() {
                 let value = point[coordinate];
                 norms[0] = norms[0].hypot(value - points[0][coordinate]);
@@ -605,7 +637,7 @@ fn ridge_radial_error(exponent: f64, error: f64, value: f64) -> f64 {
 }
 
 /// Use direct squared differences when norm expansion cancels or overflows.
-/// Retain the original hypot formula for nonnormal products, overflow, or uncertain exponent error.
+/// Keep the stable hypot formula for nonnormal products, overflow, or uncertain exponent error.
 fn ridge_direct_pair(
     left: ArrayView1<'_, f64>,
     right: ArrayView1<'_, f64>,
@@ -758,7 +790,7 @@ struct RidgeCholeskyCertificate {
 /// No accuracy assumption about hypot, sqrt, or exp enters this positive-semidefinite statement.
 /// We compare the actual system with S+alpha*I, including polynomial evaluation and matrix-product rounding.
 /// A one/infinity norm bound on this difference gives sigma_min(A)>=alpha-norm(A-S-alpha*I,2).
-/// The positive margin must exceed the original singular value decomposition cutoff by a factor of 64.
+/// The positive margin must exceed the SVD rank cutoff by a factor of 64.
 fn ridge_psd_inverse_bound(
     matrix: &DMatrix<f64>,
     centers: ArrayView2<'_, f64>,
@@ -1075,7 +1107,7 @@ fn ridge_cholesky_solution(
     if response.nrows() != matrix.nrows() || !response.iter().all(|value| value.is_finite()) {
         return None;
     }
-    // Keep extreme arithmetic on the original SVD path. Its projections can overflow before division.
+    // Keep extreme arithmetic on the SVD path. Its projections can overflow before division.
     if !ridge_svd_arithmetic_range(matrix, response, certificate.inverse_infinity) {
         return None;
     }
@@ -1115,15 +1147,15 @@ fn ridge_cholesky_solution(
     Some(solution)
 }
 
-/// Keep extreme matrix, response-projection, and divided-response ranges on the original SVD path.
+/// Keep extreme matrix, response-projection, and divided-response ranges on the SVD path.
 /// Inputs are a finite square system, its response columns, and a positive inverse infinity-norm bound.
 /// Return false conservatively. Do not manufacture an SVD error or broaden the set of successful fits.
 ///
-/// The dependency scales A before factorization, rescales its singular values, computes U^T*b,
+/// The nalgebra SVD scales A before factorization, rescales its singular values, computes U^T*b,
 /// divides by singular values, and computes V times that result. Both orthogonal projections can grow.
 /// Nonzero matrix and response values must lie in `[1e-50,1e50]`, as must the inverse bound.
 /// Products and squared products of these scales remain normal and finite with wide float64 range margins.
-/// This guard selects the original algorithm for extreme values; it does not predict its exact error result.
+/// This guard selects the SVD for extreme values; it does not predict the exact error of the SVD.
 fn ridge_svd_arithmetic_range(
     matrix: &DMatrix<f64>,
     response: &DMatrix<f64>,
@@ -1274,11 +1306,18 @@ pub(crate) fn finite_kernel(result: Array2<f64>) -> Result<Array2<f64>> {
     Ok(result)
 }
 
-/// Evaluate a finite kernel matrix between equal-width finite coordinate batches.
-/// Radial-basis gamma multiplies squared Euclidean distance. Polynomial and sigmoid gamma multiply the dot product.
+/// Return the kernel matrix between the rows of `left` and the rows of `right` (`left.nrows()` by
+/// `right.nrows()`), with the formulas of [`RegressionKernel`].
+///
 /// The radial-basis distance is a direct sum of squares when every coordinate difference is zero or in
 /// `[2^-500, 2^500]`. Otherwise it is a scaled `hypot` norm, which is slower but stays accurate for subnormal
 /// and huge differences. Both sums have a relative rounding error of order width times machine epsilon.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if a batch has no column, the widths differ, a coordinate is not finite,
+/// `gamma` is not finite and positive, `coefficient` is not finite, or `degree` exceeds `i32::MAX`.
+/// [`DesignOptError::Numerical`] if an entry is not finite.
 pub fn kernel_matrix(
     left: ArrayView2<'_, f64>,
     right: ArrayView2<'_, f64>,

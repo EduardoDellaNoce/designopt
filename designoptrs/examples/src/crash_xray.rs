@@ -1,4 +1,15 @@
-//! Bind the native constant-force crash model to an explicit X-Ray evaluator identity.
+//! Bind the native constant-force crash model to an explicit X-Ray evaluator identity, and give the analytic
+//! good region of its two forces.
+//!
+//! X-Ray runs only evaluators that the program registers under an identity and a version
+//! ([`crash_registry`]), so a workbook names a compiled model and cannot import executable code.
+//!
+//! With the mass, the strokes, and the impact speed fixed, the good designs of the two forces form a convex polygon.
+//! Energy absorption requires `d1*F1 + d2*F2 >= E`, with the kinetic energy `E = m*v^2/2`. Force order and
+//! acceleration require `0 <= F1 <= F2 <= M`, with the largest permitted force `M = m*a_max`. Each requirement is
+//! a half-plane, so their intersection is convex. [`car_crash_good_geometry`] gives the polygon and its largest
+//! axis-aligned box, and [`good_area_fraction`] gives the exact good share of any box. The model has no physical
+//! feasibility requirement.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,17 +24,23 @@ use ndarray::{Array2, ArrayView2, array};
 
 use crate::crash_measures;
 
-/// Stable identity of the actual compiled five-variable crash evaluator in this crate.
+/// Stable identity of the compiled five-variable crash evaluator of this crate.
 pub const CRASH_EVALUATOR_ID: &str = "examples.constant_force_crash";
 
 /// Native evaluator contract version. It fixes the five input and three output column meanings.
 pub const CRASH_EVALUATOR_VERSION: &str = "1";
 
 /// Map finite five-column crash designs and one impact-speed parameter to raw X-Ray measures.
-/// Input rows use `[force_1 N, force_2 N, mass kg, distance_1 m, distance_2 m]`.
-/// Output rows use `[energy balance J, peak acceleration m/s^2, deformation order N]`.
-/// Forces, strokes, and speed are nonnegative. Mass is positive. Arithmetic must remain finite.
-/// See `crash_measures` for the constant-force energy model and its physical limitations.
+///
+/// Input rows use `[force_1 N, force_2 N, mass kg, distance_1 m, distance_2 m]`; `parameters` is
+/// `[impact_speed m/s]`. Output rows use `[energy balance J, peak acceleration m/s^2, deformation order N]`.
+/// [`crash_measures`] describes the constant-force energy model and its physical limits.
+///
+/// # Errors
+///
+/// `InvalidInput` when `parameters` does not hold one value, and the errors of
+/// [`crash_measures`]: forces, strokes, and speed are nonnegative, mass is positive, and the
+/// arithmetic must remain finite.
 pub fn evaluate_crash(samples: ArrayView2<'_, f64>, parameters: &[f64]) -> Result<MeasureResponse> {
     if parameters.len() != 1 {
         return Err(DesignOptError::InvalidInput(
@@ -36,8 +53,14 @@ pub fn evaluate_crash(samples: ArrayView2<'_, f64>, parameters: &[f64]) -> Resul
     ))
 }
 
-/// Register the actual compiled crash evaluator and return an owned native registry.
-/// Each factory call creates an independent model adapter. No workbook cell can import executable code.
+/// Register the compiled crash evaluator and return an owned native registry.
+///
+/// Each factory call creates an independent model adapter. The registry declares the measures independent of the
+/// limits, so a limit edit relabels the retained samples without a model call.
+///
+/// # Errors
+///
+/// The registration errors of `EvaluatorRegistry`.
 pub fn crash_registry() -> designopt_xray::Result<EvaluatorRegistry> {
     let mut registry = EvaluatorRegistry::default();
     registry.register(
@@ -57,15 +80,16 @@ pub fn crash_registry() -> designopt_xray::Result<EvaluatorRegistry> {
 
 /// Check that a workbook configuration declares the inputs and outputs of the five-variable crash model.
 ///
-/// Input: a configuration read from an X-Ray workbook. Output: nothing when the configuration declares exactly
-/// five design variables (`[F1, F2, m, d1, d2]` in model column order), one constant parameter (the impact speed), and
-/// three performance quantities of interest (energy balance, peak acceleration, deformation order).
-/// Errors: an input error with the DesignOptPy message "workbook must declare the five crash design variables, one
-/// impact-speed parameter, and three crash quantities of interest" for any other count.
+/// The configuration must declare exactly five design variables (`[F1, F2, m, d1, d2]` in model column order), one
+/// constant parameter (the impact speed), and three performance quantities of interest (energy balance, peak
+/// acceleration, deformation order). The crash model is fixed, so a workbook with other declarations cannot run. The
+/// check turns a late model error inside a run folder into an input error before the folder exists. It counts the
+/// declarations only: their names, bounds, and order remain the responsibility of the workbook.
 ///
-/// The crash model is fixed, so a workbook with other declarations cannot run. The check turns a late model error
-/// inside a run folder into an input error before the folder exists. It counts the declarations only: their names,
-/// bounds, and order remain the responsibility of the workbook.
+/// # Errors
+///
+/// `InvalidInput` with the message "workbook must declare the five crash design variables, one impact-speed
+/// parameter, and three crash quantities of interest" for any other count.
 pub fn check_crash_declarations(config: &XRayConfig) -> designopt_xray::Result<()> {
     if config.variables.len() != 5 || config.parameters.len() != 1 || config.quantities.len() != 3 {
         return Err(XRayError::InvalidInput(
@@ -77,14 +101,14 @@ pub fn check_crash_declarations(config: &XRayConfig) -> designopt_xray::Result<(
 
 /// Replace the workbook's display monitor with an explicit one, or keep the workbook value.
 ///
-/// Inputs: a configuration read from a workbook, and an optional one-based monitor ordinal.
-/// `None` keeps the workbook value. `Some(n)` replaces it before a session or window starts.
-/// Output: the monitor ordinal that the configuration now holds, which is the requested value.
-/// Errors: an input error for `Some(0)`, because monitor ordinals start at one.
+/// `monitor` is a one-based monitor ordinal. `None` keeps the workbook value; `Some(n)` replaces it before a session
+/// or window starts. Returns the monitor ordinal that the configuration now holds. The monitor is a display control
+/// only; it changes no numerical result. When a window opens, an ordinal above the number of connected monitors
+/// selects the last monitor (see the `designopt-xray` monitor placement). The configuration keeps the requested value.
 ///
-/// The monitor is a display control only. It changes no numerical evidence.
-/// When a window opens, an ordinal above the number of connected monitors selects the last
-/// monitor (see the `designopt-xray` monitor placement). The configuration keeps the requested value.
+/// # Errors
+///
+/// `InvalidInput` for `Some(0)`, because monitor ordinals start at one.
 pub fn apply_monitor_override(
     config: &mut XRayConfig,
     monitor: Option<usize>,
@@ -100,8 +124,7 @@ pub fn apply_monitor_override(
     Ok(config.monitor)
 }
 
-/// Analytic good-force polygon and largest axis-aligned box for the two-force crash model.
-/// Good designs satisfy the performance requirements. This model has no physical feasibility requirement.
+/// Analytic good-force polygon and largest axis-aligned box for the two-force crash model ([module](self)).
 #[derive(Debug, Clone)]
 pub struct CrashGoodGeometry {
     /// Closed force vertices in newtons. Four rows describe a triangle; five describe a quadrilateral.
@@ -111,16 +134,18 @@ pub struct CrashGoodGeometry {
 }
 
 /// Return the analytic good-force region and its largest box, without choosing an initial design.
-/// `system_parameters` is `[mass kg, stroke1 m, stroke2 m, impact_speed m/s]`.
-/// Mass and strokes must be positive finite values; speed must be finite and nonnegative.
-/// `maximum_acceleration` is positive and finite, in metres per second squared.
-/// Return an input error when the permitted force cannot create a positive-area region.
-/// Derived quantities must stay finite at ordinary engineering magnitudes.
 ///
-/// Energy absorption requires `d1*F1+d2*F2>=E`, with `E=m*v^2/2`.
-/// Force order and acceleration require `0<=F1<=F2<=M`, with `M=m*maximum_acceleration`.
-/// A largest box has lower corner `(l,u)` and upper corner `(u,M)`.
-/// On the energy boundary, `l=max(0,(E-d2*u)/d1)`. Maximize `(u-l)*(M-u)` on both quadratic intervals.
+/// `system_parameters` is `[mass kg, stroke1 m, stroke2 m, impact_speed m/s]`: mass and strokes positive and
+/// finite, speed finite and nonnegative. `maximum_acceleration` is positive and finite, in metres per second
+/// squared. Derived quantities must stay finite at ordinary engineering magnitudes. With the symbols of the
+/// [module](self), a largest box has the lower corner `(l, u)` and the upper corner `(u, M)`. On the energy
+/// boundary, `l = max(0, (E - d2*u)/d1)`, and the method maximizes `(u - l)*(M - u)` on both quadratic intervals.
+///
+/// # Errors
+///
+/// `InvalidInput` for an input outside its domain, and when the permitted force cannot create a positive-area
+/// region: the region needs `M > E/(d1 + d2)`, and equality leaves zero area. `Numerical` when the energy, the
+/// permitted force, the polygon, or the box area is not finite.
 pub fn car_crash_good_geometry(
     system_parameters: [f64; 4],
     maximum_acceleration: f64,
@@ -200,20 +225,19 @@ pub fn car_crash_good_geometry(
 
 /// Return the exact share of a two-force box that holds good designs, or `None` for a box without area.
 ///
-/// Inputs: the analytic geometry of `car_crash_good_geometry` and a box with two coordinates, F1 and F2 in newtons.
-/// Output: `area(box ∩ good polygon) / area(box)`, a value in `[0, 1]`. `None` means unavailable:
-/// a box with a zero-width side has no area, so the share is undefined.
-/// Errors: an input error for a box that does not have two coordinates, and a numerical error when
-/// the areas are not finite.
+/// `geometry` comes from [`car_crash_good_geometry`]; `candidate` has two coordinates, F1 and F2 in newtons. The result
+/// is `area(box ∩ good polygon) / area(box)` in `[0, 1]`: the purity of the box, the fraction of its area where every
+/// performance requirement holds. It has no sampling error, unlike a share of random draws. `None` means
+/// unavailable: a box with a zero-width side has no area, so the share is undefined.
 ///
-/// Behavior: the share is the purity of the box, the fraction of its area where every performance
-/// requirement holds. It has no sampling error, unlike a share of random draws.
+/// The method clips the convex good polygon with the four half-planes of the box, one after another
+/// (Sutherland-Hodgman clipping). Clipping a convex polygon by a half-plane gives the convex intersection, so the
+/// result is the exact intersection polygon, and the shoelace formula gives its area. The share is exact up to
+/// floating-point rounding, and it is clamped to `[0, 1]` against rounding.
 ///
-/// Theory: the good region is an intersection of half-planes, so its polygon is convex. The method
-/// clips the polygon with the four half-planes of the box, one after another (Sutherland-Hodgman
-/// clipping). Clipping a convex polygon by a half-plane gives the convex intersection, so the result
-/// is the exact intersection polygon. The shoelace formula then gives its area. The result is exact
-/// up to floating-point rounding, and it is clamped to `[0, 1]` against rounding.
+/// # Errors
+///
+/// `InvalidInput` for a box that does not have two coordinates. `Numerical` when the areas are not finite.
 pub fn good_area_fraction(
     geometry: &CrashGoodGeometry,
     candidate: &DesignBox,

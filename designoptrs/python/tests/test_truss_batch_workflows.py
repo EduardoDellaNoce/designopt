@@ -150,10 +150,7 @@ class TrussBatchBehavior(unittest.TestCase):
         self.assertIsNone(extended["diagnostics"])
 
     def test_row_threads_return_the_serial_batch_and_reject_zero_workers(self) -> None:
-        """Three native row threads give the serial measures, deficits, and rejections; zero workers raise.
-
-        Regression: a dropped workers keyword, or a threaded batch that differs from the serial batch.
-        """
+        """Three native row threads give the serial measures, deficits, and rejections, and zero workers raise."""
         definition = two_bar_definition(-1.0)
         rows = 600
         block = np.column_stack([0.05 + 0.0001 * np.arange(rows), np.full(rows, 0.01), np.full(rows, 100.0)])

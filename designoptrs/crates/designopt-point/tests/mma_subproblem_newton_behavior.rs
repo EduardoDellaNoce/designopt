@@ -7,12 +7,7 @@ use designopt_core::{DesignBox, Result};
 use designopt_point::constrained::*;
 use ndarray::array;
 
-/// A huge equality gradient keeps a finite Newton step.
-///
-/// Regression protected: the Schur form of the Newton system squares the entries of the soft-row
-/// Jacobian. With an equality gradient of 1e200 that square overflows, while the full Newton system
-/// of the same step has finite entries and is solvable. The solver must then take the full-system
-/// step and not stop at its first Newton step with the singular-or-nonfinite message.
+/// A huge equality gradient keeps a finite Newton step in the MMA subproblem.
 #[test]
 fn huge_equality_gradient_keeps_finite_newton_steps() -> Result<()> {
     let problem = MmaSubproblem {
@@ -24,6 +19,8 @@ fn huge_equality_gradient_keeps_finite_newton_steps() -> Result<()> {
         upper_asymptote: array![2.0],
         bounds: DesignBox::new(array![-1.0], array![1.0])?,
         equality_initial_values: array![0.0],
+        // The Schur form squares this entry and overflows; the full Newton system
+        // of the same step stays finite and solvable.
         equality_gradients: array![[1e200]],
     };
     problem.validate()?;

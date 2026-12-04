@@ -1,7 +1,17 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Staged numerical exports with bounded backups and handled-failure rollback.
+//! Staged output files: write several files as one batch, and restore the earlier files when the batch fails.
+//!
+//! Staging writes each output to a temporary file beside its destination, then renames the complete files onto
+//! the destinations. A rename within one folder replaces a file in one step, so a reader sees either the old or
+//! the new file, never a partial one. Before the renames, the batch copies each existing destination to a
+//! backup. When a rename fails, the batch restores the earlier state in reverse order (*rollback*): it renames
+//! each backup back, and it removes each new file that had no earlier file.
+//!
+//! Limits: the batch is not a crash transaction or a lock. A crash during the renames can leave some files
+//! replaced, and a concurrent reader can see some files replaced and others not. The caller controls the paths
+//! and any concurrent writer.
 
 use crate::{Result, invalid, io_error};
 use std::{
@@ -12,7 +22,8 @@ use std::{
 };
 use tempfile::{Builder, TempPath};
 
-/// Bounds on a batch of staged output files and its existing-file backups.
+/// Bounds on one batch of staged output files and on the backups of the existing files. Every bound must be
+/// positive.
 #[derive(Clone, Debug)]
 pub struct OutputLimits {
     /// Maximum distinct destinations. Default: 256.
@@ -24,7 +35,7 @@ pub struct OutputLimits {
 }
 
 impl Default for OutputLimits {
-    /// Allow 256 outputs and 128 MiB each for output and backup totals.
+    /// Return the default of each field.
     fn default() -> Self {
         Self {
             max_files: 256,
@@ -34,15 +45,28 @@ impl Default for OutputLimits {
     }
 }
 
-/// Write complete files beside their destinations, then publish them as one recoverable batch.
-/// `write` receives temporary paths in destination order, with each destination's extension.
-/// A callback error leaves destination bytes untouched. A handled replacement error rolls back prior replacements.
-/// Symbolic links and nonregular files are rejected. Parents are created; callers control paths and concurrent writers.
-/// Backups and completed output bytes obey `limits`. Empty destination batches are valid.
-/// This is not a crash transaction or a lock. Readers can observe intermediate replacements.
-/// Cleanup failures are reported. Failed rollback retains named backup paths for manual recovery.
-/// Each replacement and each rollback rename goes through [`designopt_core::rename_staged`], which retries a rename
-/// that Windows refuses for up to 1.91 s, for example while a virus scanner holds a staged file open.
+/// Write a batch of output files through staging, and roll back on a failed replacement.
+///
+/// `write` receives one temporary path per destination, in destination order, each with the extension of its
+/// destination, so a writer that selects the format from the suffix works. It writes the complete files and
+/// returns a value, which this function returns after every destination is replaced. The missing parent
+/// folders of the destinations are created. An empty batch is valid. Each rename goes through
+/// [`designopt_core::rename_staged`], which retries a rename that Windows refuses for a short time, for example
+/// while a virus scanner holds a staged file open.
+///
+/// # Errors
+///
+/// - `InvalidInput` for a limit of 0, more destinations than `max_files`, a destination without a file name,
+///   two destinations that name one file (ignoring letter case on Windows), or a destination that is a symbolic
+///   link or another nonregular file. `Io` when a parent folder cannot be created or resolved.
+/// - The error of `write`. The destinations are then unchanged.
+/// - `InvalidInput` when the staged files exceed `max_output_bytes`, the existing destinations exceed
+///   `max_backup_bytes`, or a staged file or a destination is not a regular file after `write` returns. The
+///   destinations are then unchanged.
+/// - `Io` for a failed replacement, after the rollback. A backup that the rollback cannot restore stays on disk,
+///   and the message names its path for manual recovery.
+/// - `Io` when a temporary or backup file cannot be created, copied, or removed. A removal failure also reports
+///   the earlier result.
 pub fn staged_output_files<T>(
     destinations: &[PathBuf],
     limits: &OutputLimits,
@@ -54,10 +78,11 @@ pub fn staged_output_files<T>(
     })
 }
 
-/// Stage outputs with an injected single-file replacement operation for controlled failure handling.
-/// Inputs, limits, and results match `staged_output_files`. The replacer must atomically replace one file.
-/// Rollback always uses native filesystem replacement through [`designopt_core::rename_staged`], independently of
-/// the injected operation.
+/// Run [`staged_output_files`] with a caller-supplied operation that replaces one destination.
+///
+/// `replace(staged, destination)` must replace `destination` with `staged` in one step. It lets a test inject a
+/// failure. The rollback always uses [`designopt_core::rename_staged`], not `replace`. Inputs, output, and errors
+/// are those of [`staged_output_files`].
 pub fn staged_output_files_with_replacer<T>(
     destinations: &[PathBuf],
     limits: &OutputLimits,

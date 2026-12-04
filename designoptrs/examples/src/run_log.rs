@@ -1,21 +1,4 @@
-//! Show the progress records of the libraries on the console and record them in every active run transcript.
-//!
-//! Behavior: [`RunOptions::start`](crate::RunOptions::start) installs the *run logger* once per process and
-//! sets the process threshold to [`RunOptions::log_level`](crate::RunOptions::log_level). Each record at or
-//! above the threshold prints one line `LEVEL target: message` to standard output, the stream of `say!`, and
-//! the run logger appends the same line to `Console Output.txt` of every active run. A run is active from its
-//! start until its [`RunOutput::finish`](crate::RunOutput::finish) or its end. A record below the threshold
-//! prints nothing, and the library does not format its message. A run without a folder (`--no-save`) shows
-//! the records on the console only.
-//!
-//! Theory: the library crates write progress records through the `log` crate, which is a *logging facade*:
-//! a macro such as `log::info!` hands a record to the one *backend* that the application installed with
-//! `log::set_logger`. Without a backend, a record costs a level comparison. The lessons are the application,
-//! so this module is their backend. `log` allows one backend per process. When another backend was installed
-//! first, the run logger leaves it and its threshold unchanged, and library records then do not reach the
-//! transcript. The threshold (`log::set_max_level`) is also process-wide, so the last started run sets it.
-//! Each record locks every active transcript before it prints, as `say!` locks its own transcript, so the
-//! console order of the lines equals their order in each `Console Output.txt`.
+//! The `log` backend of the lessons, which [`RunOptions::start`](crate::RunOptions::start) installs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,6 +8,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use crate::Transcript;
 
 /// The `log` backend of the lessons. It holds no state: the active transcripts live in [`ACTIVE_RUNS`].
+///
+/// The library crates write records through the `log` facade: a macro such as `log::info!` hands a record to the
+/// one backend that the application installed. A record below the threshold costs a level comparison, and its
+/// message is not formatted. Each record locks every active transcript before it prints, as `say!` locks its own
+/// transcript, so the console order of the lines equals their order in each `Console Output.txt`.
 struct RunLogger;
 
 /// The one run logger of the process, which `log::set_logger` requires as a `'static` reference.
@@ -85,7 +73,7 @@ impl log::Log for RunLogger {
 
 /// Install the run logger as the backend of this process, once, and set the process threshold to `level`.
 ///
-/// Input: the threshold of the starting run. When another backend was installed first, the function keeps
+/// `level` is the threshold of the starting run. When another backend was installed first, the function keeps
 /// that backend and its threshold, and `level` has no effect.
 pub(crate) fn install(level: log::LevelFilter) {
     let installed = *INSTALLED.get_or_init(|| log::set_logger(&RUN_LOGGER).is_ok());
@@ -96,8 +84,8 @@ pub(crate) fn install(level: log::LevelFilter) {
 
 /// Add the transcript of a starting run to the active runs, so it receives every later record.
 ///
-/// Input: the shared transcript of the run. The registry keeps a weak reference, so a dropped run
-/// leaves the registry without a call.
+/// The registry keeps a weak reference to the shared transcript, so a dropped run leaves the registry without a
+/// call.
 pub(crate) fn register(transcript: &Arc<Mutex<Transcript>>) {
     ACTIVE_RUNS
         .lock()

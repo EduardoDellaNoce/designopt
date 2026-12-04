@@ -1,16 +1,20 @@
-//! Native bounded acquisition optimization with optional predicted-region constraints.
-//!
-//! Coordinate pattern search compares finite acquisition gains. Infeasible starts first reduce positive constraint residuals.
-//! A small search step establishes local search completion, not a global acquisition optimum.
+//! One-start bounded acquisition search with an optional constraint: [`native_internal_acquisition_optimizer`].
 
 use crate::AcquisitionOptimizerOptions;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::RngCore;
 
-/// Mutable sample-major scalar function used for acquisition gains or constraint residuals.
+/// Scalar function of designs, one value per row: an acquisition gain or a constraint residual.
+///
+/// A closure with the signature of [`SamplingScalarFunction::evaluate`] implements this trait.
 pub trait SamplingScalarFunction {
-    /// Return one scalar per finite design row. Gains must be finite; constraint residuals may be signed infinity but not NaN.
+    /// Return one value per finite design row. A gain must be finite; a constraint residual can be a signed
+    /// infinity but not NaN.
+    ///
+    /// # Errors
+    ///
+    /// The error that stops the search.
     fn evaluate(&mut self, designs: ArrayView2<'_, f64>) -> Result<Array1<f64>>;
 }
 
@@ -18,46 +22,74 @@ impl<F> SamplingScalarFunction for F
 where
     F: FnMut(ArrayView2<'_, f64>) -> Result<Array1<f64>>,
 {
+    /// Call the closure with the designs.
     fn evaluate(&mut self, designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
         self(designs)
     }
 }
 
-/// One bounded local optimization problem. Nonpositive constraint residuals define the closed feasible region.
+/// One local search problem: maximize `acquisition` from `start` inside `bounds`, optionally subject to
+/// `constraint <= 0`.
 pub struct SamplingAcquisitionProblem<'a> {
+    /// Design box. Every query row stays inside it.
     pub bounds: &'a DesignBox,
+    /// Start design, finite and inside the box.
     pub start: ArrayView1<'a, f64>,
+    /// Gain to maximize.
     pub acquisition: &'a mut dyn SamplingScalarFunction,
+    /// Constraint residual. A design is feasible when its residual is at or below zero (a closed region).
+    /// `None` gives an unconstrained problem.
     pub constraint: Option<&'a mut dyn SamplingScalarFunction>,
+    /// Search options.
     pub options: &'a AcquisitionOptimizerOptions,
 }
 
-/// One accepted local-search state. Constraint residual is absent for an unconstrained problem.
+/// State of the search after one iteration.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SamplingOptimizationIteration {
+    /// Iteration number; `0` is the start.
     pub iteration: usize,
+    /// Incumbent design.
     pub design: Array1<f64>,
+    /// Gain of the incumbent.
     pub acquisition: f64,
+    /// Constraint residual of the incumbent. `None` for an unconstrained problem.
     pub constraint_residual: Option<f64>,
+    /// Step after the iteration, as a fraction of each box side length.
     pub relative_step: f64,
 }
 
-/// Useful optimizer output and optional reported convergence evidence. Objective is negative acquisition.
-/// Missing callback evidence stays unavailable. It is never converted into successful convergence or zero work.
+/// Result of one local acquisition search, from the built-in optimizer or a custom one.
+///
+/// `None` means that the optimizer did not report a value; it never means convergence or zero work.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SamplingOptimizationTrial {
+    /// Final design, finite and inside the box.
     pub design: Array1<f64>,
+    /// Negative gain of `design`: the optimizers minimize it.
     pub objective: f64,
+    /// Whether the search converged. The built-in search reports `Some(true)` only at the step tolerance, or with
+    /// no free coordinate, at a feasible design; it reports `Some(false)` after the iteration limit.
     pub converged: Option<bool>,
+    /// Why the search stopped, in snake case. The built-in searches report `"step_tolerance"`,
+    /// `"iteration_limit"`, `"fixed_domain"` (no free coordinate), `"not_refined"` (see
+    /// [`AcquisitionOptimizerOptions::refined_starts`]), and the constrained forms `"step_tolerance_infeasible"`
+    /// and `"fixed_domain_infeasible"`.
     pub termination: Option<String>,
+    /// Query rows sent to the gain and constraint functions; each function counts its own rows.
     pub reported_query_rows: Option<usize>,
+    /// Search iterations.
     pub iterations: Option<usize>,
+    /// Status codes that a custom optimizer reports. Their meaning belongs to the optimizer. Empty for the built-in
+    /// search.
     pub status_codes: Vec<i32>,
+    /// One record per iteration, starting with the start. `None` unless
+    /// [`AcquisitionOptimizerOptions::retain_history`] is set.
     pub history: Option<Vec<SamplingOptimizationIteration>>,
 }
 
 impl SamplingOptimizationTrial {
-    /// Construct a coordinate/objective-only result. Validate coordinates against the problem box when accepting the trial.
+    /// Create a result that holds only a design and its objective. Every reported value is `None` or empty.
     pub fn coordinates(design: Array1<f64>, objective: f64) -> Self {
         Self {
             design,
@@ -72,9 +104,16 @@ impl SamplingOptimizationTrial {
     }
 }
 
-/// Mutable optimizer collaborator. It receives real gain and constraint callbacks, not a penalty with hidden weights.
+/// Optimizer of one [`SamplingAcquisitionProblem`]. It receives the gain and the constraint as separate functions.
+///
+/// A closure with the signature of [`SamplingAcquisitionOptimizer::optimize`] implements this trait.
 pub trait SamplingAcquisitionOptimizer {
-    /// Return one finite in-box design and negative acquisition objective, preserving unknown optional work and convergence evidence.
+    /// Return one finite design inside the box, with the negative gain as `objective`. Report `None` for a value
+    /// that the optimizer does not know.
+    ///
+    /// # Errors
+    ///
+    /// The error that stops the sampler.
     fn optimize(
         &mut self,
         problem: &mut SamplingAcquisitionProblem<'_>,
@@ -89,6 +128,7 @@ where
         &mut dyn RngCore,
     ) -> Result<SamplingOptimizationTrial>,
 {
+    /// Call the closure with the problem and the random stream.
     fn optimize(
         &mut self,
         problem: &mut SamplingAcquisitionProblem<'_>,
@@ -98,13 +138,28 @@ where
     }
 }
 
-/// Maximize acquisition by bounded coordinate pattern search. Honor an optional closed scalar constraint.
-/// Infeasible states prefer smaller positive residual, then larger gain. Feasible states accept only feasible gain improvements.
-/// Halve the relative step when no candidate improves. Retain bounded iteration-limited candidates with explicit nonconvergence.
-/// A poll row that the box clamp puts back onto the incumbent is not evaluated, because it cannot improve.
-/// `reported_query_rows` counts only evaluated rows. This rule needs deterministic gain and constraint callbacks
-/// whose row values do not depend on the other rows, the batch size, or the call order.
-/// The default uses the existing native search controls. It does not reproduce SciPy SLSQP or its trajectories.
+/// Maximize the gain from one start by a bounded coordinate pattern search, with an optional constraint.
+///
+/// This is the default [`SamplingAcquisitionOptimizer`]. Each iteration polls two rows per free coordinate, one
+/// step down and one step up (a fraction of the box side length), clamped to the box, as in
+/// [`optimize_acquisition`](crate::optimize_acquisition). The search moves to the best poll row that improves, and
+/// halves the step otherwise. It stops when the step is at or below `step_tolerance`, or after
+/// `maximum_iterations`. A poll row that the clamp puts back onto the incumbent is not evaluated, because it cannot
+/// improve; this rule needs gain and constraint functions whose row values do not depend on the other rows, the
+/// batch size, or the call order.
+///
+/// The constraint is never folded into a penalty. While the incumbent is infeasible (residual above zero), a row
+/// improves when its residual (clipped at zero) is smaller, or equal with a larger gain. A feasible incumbent
+/// accepts only feasible rows with a larger gain. A search that ends infeasible reports `converged: Some(false)`.
+/// A step at the tolerance is a local search completion, not a proof of a global maximum. The search draws no
+/// random number.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if the start is not finite or outside the box, a box side length is not
+/// finite, `initial_step` is outside `(0, 1]`, `step_tolerance` is not finite and positive, or
+/// `refined_starts = Some(0)`. [`DesignOptError::Numerical`] if a gain is not finite, a residual is NaN, or a
+/// function returns the wrong count. Errors of the functions are returned unchanged.
 pub fn native_internal_acquisition_optimizer(
     problem: &mut SamplingAcquisitionProblem<'_>,
     _rng: &mut dyn RngCore,
@@ -222,7 +277,7 @@ pub fn native_internal_acquisition_optimizer(
     })
 }
 
-/// Validate all configured native controls before invoking acquisition or constraint callbacks.
+/// Validate the problem before any gain or constraint call.
 fn validate_problem(problem: &SamplingAcquisitionProblem<'_>) -> Result<()> {
     if problem.start.len() != problem.bounds.dimension()
         || !problem.start.iter().all(|v| v.is_finite())
@@ -247,7 +302,7 @@ fn validate_problem(problem: &SamplingAcquisitionProblem<'_>) -> Result<()> {
     problem.options.validate_refined_starts()
 }
 
-/// Evaluate one checked candidate batch. Count actual callback query rows; scalar gain and residual calls remain distinct work.
+/// Evaluate one checked poll batch. Count the query rows of the gain and of the constraint separately.
 fn evaluate_problem(
     problem: &mut SamplingAcquisitionProblem<'_>,
     points: ArrayView2<'_, f64>,
@@ -286,7 +341,7 @@ fn evaluate_problem(
     Ok((gains, constraint))
 }
 
-/// Compare constraints lexicographically before gains. No hidden penalty can trade feasibility for acquisition.
+/// Compare the constraint residuals first, then the gains, so no penalty can trade feasibility for gain.
 fn improves(
     gain: f64,
     residual: Option<f64>,

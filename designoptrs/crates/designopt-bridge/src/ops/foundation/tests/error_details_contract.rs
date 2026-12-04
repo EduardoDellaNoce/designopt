@@ -1,4 +1,4 @@
-//! Literal, unrun regressions for revision 3 error evidence and panic propagation.
+//! Behavior of host-failure error details and panic propagation through the bridge.
 
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallScope, CallbackCell, Class, ErrorKind,
@@ -35,7 +35,7 @@ fn field<'a>(record: &'a PlainValue, name: &str) -> &'a PlainValue {
 fn latched_host_failure_survives_panicking_payload_destruction() -> BridgeResult<()> {
     struct PanickingPayload;
     impl Drop for PanickingPayload {
-        /// Exercise the review's hostile destructor scenario without global state.
+        /// Panic during destruction, as a hostile panic payload can do.
         fn drop(&mut self) {
             panic!("secondary payload panic");
         }

@@ -166,8 +166,8 @@ pub struct UavStudyOptions {
     /// random stream. With more workers, the progress block of a unit prints when that unit and every
     /// earlier unit have ended, and a measured time includes the wait for a processor.
     pub workers: WorkerCount,
-    /// Run steps 1 to 7. Default true. False evaluates the stored designs only (`preview_stored_designs`),
-    /// runs no search, and draws no figure. DesignOptPy has the same option name.
+    /// Run steps 1 to 7. Default true. False evaluates the stored designs only
+    /// ([`preview_stored_designs`]), runs no search, and draws no figure.
     pub run_optimization: bool,
     /// Run the solution-compensation study of step 4. Default false.
     pub use_compensation: bool,
@@ -180,7 +180,9 @@ pub struct UavStudyOptions {
     /// Designs sampled in each SSO iteration. Positive. Default 300.
     pub number_samples: usize,
     /// Initial growth rate of every SSO search, as a fraction of each domain width. Default 0.01.
-    /// Adaptive growth then changes the rate from the accepted fraction of each batch.
+    /// Adaptive growth then changes the rate from the accepted fraction of each batch. A larger
+    /// start rate, such as the generic box default 0.1, makes the first racer boxes almost empty:
+    /// the rate collapses and the search ends with `NoValidSample` ([`Self::box_sso_options`]).
     pub growth_rate: f64,
     /// Accepted fraction that adaptive growth aims at, in `(0,1]`. Default 0.8.
     pub target_accepted_fraction: f64,
@@ -191,7 +193,8 @@ pub struct UavStudyOptions {
     /// Cut-adding updates between redundancy proofs of each planar region. Positive. Default 5.
     /// A smaller value checks more often and costs more. A larger value keeps redundant cuts longer.
     pub check_redundancy_cadence: usize,
-    /// Rows of each planar region that trimming keeps as shape rows. Default `None`.
+    /// Rows of each planar region that trimming keeps as shape rows. Default
+    /// [`ShapeDefinition::None`], which keeps no shape rows.
     pub shape_definition: ShapeDefinition,
     /// Controls of the phase I seed repairs of steps 1 and 4. Default: 60 SQP iterations and exact
     /// reuse of repeated designs (`reuse_repeated_designs`), because the quadrotor model is deterministic.
@@ -234,36 +237,37 @@ pub struct UavStudyOptions {
     /// solved instead of solving it again. The quadrotor cost and constraints are deterministic, and the
     /// cost search draws no random numbers (`AssignmentCostSearch` declares
     /// `FamilyContinuousOptimizer::is_repeatable`, which the library call requires), so the GA decisions,
-    /// the best designs, and the costs stay the same. The later runs then do less work and end sooner, so the run times of step 6 no longer
-    /// describe independent runs. Keep this off to report the run-time distribution of independent runs.
-    /// Sharing needs the runs in order, so it requires one worker.
+    /// the best designs, and the costs stay the same. Tradeoff: the later runs do less work and end
+    /// sooner, so the run times of step 6 do not describe independent runs. Keep this off to report
+    /// the run-time distribution of independent runs. Sharing needs the runs in order, so it
+    /// requires one worker.
     pub share_metaheuristic_assignments: bool,
     /// Keep the iteration records of every SSO search and the candidates of every GA run. Default true.
     /// The work counts stay available when false. The exhaustive family searches always keep their candidates.
     pub retain_history: bool,
-    /// Draw the figures of the run. Default true. False draws no figure, also with a run folder. The binary
-    /// `application_uav_product_family` still rebuilds every region once for the figure data of `Results.json` when the
-    /// run has a run folder, so the saved run can be drawn later (`--redraw`); without a run folder it builds no figure
-    /// data. A saved run then holds its console record, the checkpoints, and `Results.json`. `case_figures` keeps its
-    /// meaning when this setting is true. DesignOptPy has the same option name.
+    /// Draw the figures of the run. Default true. False draws no figure, also with a run folder.
+    /// With a run folder, the binary `application_uav_product_family` still rebuilds every region
+    /// once for the figure data of `Results.json`, so the saved run can be drawn later
+    /// (`--redraw`). The saved run then holds its console record, the checkpoints, and
+    /// `Results.json`. `case_figures` applies only when this setting is true.
     pub create_figures: bool,
-    /// With a run folder, also draw the case figures: one figure per assignment of each family search that had a
-    /// cost search, the convergence figures of every SSO search, and with step 4 the B-space work counts of each
-    /// product. Default true. They number in the hundreds and are only saved. Without a run folder, no figure is
-    /// drawn. False saves only the summary figures. DesignOptPy has the same option name.
+    /// With a run folder, also draw the case figures: one figure per assignment of each family
+    /// search that had a cost search, the convergence figures of every SSO search, and with step 4
+    /// the B-space work counts of each product. Default true. They number in the hundreds and are
+    /// only saved. Without a run folder, no figure is drawn. False saves only the summary figures.
     pub case_figures: bool,
-    /// Display settings of the figures: the base size and the median, runtime, and cost-title toggles. Default
-    /// `UavFigureOptions::default()`, every element at the default sizes. DesignOptPy has the same option name.
+    /// Display settings of the figures: the base size and the median, runtime, and cost-title
+    /// toggles. Default [`UavFigureOptions::default`], every element at the default sizes.
     pub figures: UavFigureOptions,
 }
 
 impl Default for UavStudyOptions {
-    /// Return the full study (all seven steps, step 4 off): 300 exploration and 300 consolidation iterations with 300 samples,
-    /// growth rate 0.01, target 0.8, padding 1000 to 10000, cadence 5, no shape rows, seed repairs
-    /// that reuse repeated designs, family searches without an allowance, 3000 evaluations per
-    /// commonality check, 100000 rows per independent search, tolerance 0, back-off 1e-4, and five
-    /// GA runs of 5 assignments and 20 generations, all on one worker, with the summary and case figures
-    /// at the default sizes.
+    /// Return the full study (every step except the optional step 4): 300 exploration and 300
+    /// consolidation iterations with 300 samples, growth rate 0.01, target 0.8, padding 1000 to
+    /// 10000, cadence 5, no shape rows, seed repairs that reuse repeated designs, family searches
+    /// without an allowance, 3000 evaluations per commonality check, 100000 rows per independent
+    /// search, tolerance 0, back-off 1e-4, and five GA runs of 5 assignments and 20 generations, all
+    /// on one worker, with the summary and case figures at the default sizes.
     fn default() -> Self {
         Self {
             random_seed: 4,
@@ -391,11 +395,14 @@ impl UavStudyOptions {
         }
     }
 
-    /// Reject settings that the study cannot use before any model work.
+    /// Reject settings that the study cannot use, before any model work.
     ///
-    /// The checks cover the budgets, the tolerances, the worker rule of shared GA assignments, the GA run limit, the
-    /// figure settings (`UavFigureOptions::validate`, so a figure size that a figure cannot draw fails before the
-    /// study runs), and the SSO and planar region settings. Errors: `InvalidInput` that names the failed rule.
+    /// # Errors
+    ///
+    /// `InvalidInput` that names the failed rule: a zero budget, unordered padding, a tolerance
+    /// that is not finite and nonnegative, a back-off outside `[0, 0.5)`, shared GA assignments with
+    /// more than one worker, more than `2^32` GA runs, or invalid figure
+    /// ([`UavFigureOptions::validate`]), SSO, or planar region settings.
     pub fn validate(&self) -> Result<()> {
         if self.maximum_iterations == 0
             || self.number_samples == 0
@@ -528,6 +535,11 @@ pub fn component_unit_cost(
 /// values per group. The cost is `sum over groups (n*c(x)*n^e) + complexity_cost*groups`. The
 /// demand `n` of a group is the demand scale times the units of its products. A group without
 /// demand adds only its complexity cost, because `0^e` is undefined for a negative `e`.
+///
+/// # Errors
+///
+/// `InvalidInput` when `packed` does not hold one component design per group or the assignment
+/// does not hold one group label per product; the errors of the unit cost.
 pub fn assignment_cost(
     problem: &UavProblem,
     component: QuadrotorComponent,
@@ -646,10 +658,11 @@ pub struct StoredDesignPreview {
 ///
 /// The preview qualifies nothing: it checks no requirement, repairs no design, and draws no random number.
 /// A stored design that misses a requirement or has a positive hull deficit is reported, not repaired.
-/// `UavStudyOptions::run_optimization` false stops the study after this preview.
-/// DesignOptPy `preview_stored_designs` returns the same two matrices.
+/// [`UavStudyOptions::run_optimization`] false stops the study after this preview.
 ///
-/// Errors: `InvalidInput` from the model configuration or from a design that the model rejects.
+/// # Errors
+///
+/// `InvalidInput` from the model configuration or from a design that the model rejects.
 pub fn preview_stored_designs(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
@@ -695,9 +708,13 @@ pub struct SeedStep {
 /// Qualify one seed per product from its stored start (step 1).
 ///
 /// Each stored start is checked first and repaired only when it fails; the repaired design is
-/// checked again. All seeds are checked before any search runs. A product without a qualified
-/// seed returns an evaluation error that names it, because every later step needs all seeds.
-/// The repair is local, so such an error does not prove that no valid design exists.
+/// checked again ([`uav_seed_search`]). All seeds are qualified before any later step runs.
+///
+/// # Errors
+///
+/// `Evaluation` that names the first product without a qualified seed, because every later step
+/// needs all seeds. The repair is local, so such an error does not prove that no valid design
+/// exists. The errors of the evaluator and of the seed search.
 pub fn qualify_seeds(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
@@ -971,9 +988,12 @@ impl SolutionSpaceStep {
 /// The products share only read-only data, and each draws from its own stream, so the results do
 /// not depend on `options.workers`. With more than one worker, the products run on scoped threads,
 /// and the progress block of a product prints when that product and every earlier one have ended.
-/// The first failed product stops the step with its error.
-///
 /// This is [`solution_spaces_with`] with a product callback that does nothing.
+///
+/// # Errors
+///
+/// The first failed product stops the step with its error: the errors of the evaluator and the
+/// searches, or `Evaluation` when a component search returns a region that is not planar.
 pub fn solution_spaces(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
@@ -1817,8 +1837,7 @@ pub struct CompensationStudy {
 /// searches of each A-space iteration evaluated.
 ///
 /// An unavailable count is `None`, never zero: an iteration whose count is missing is a gap of the series, and
-/// a series without any count has no subtotal. DesignOptPy `EvaluationSeries` holds the same fields, with NaN for
-/// a missing iteration count.
+/// a series without any count has no subtotal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvaluationSeries {
     /// Base-model rows of the B-space searches of each A-space iteration, in iteration order; `None` when a batch of
@@ -1831,16 +1850,19 @@ pub struct EvaluationSeries {
 }
 
 impl EvaluationSeries {
-    /// Build the series from the batch counts of each iteration and the phase of each iteration.
+    /// Build the series from the batch counts and the phase of each iteration.
     ///
-    /// Inputs: `batches[i]` holds the count of each evaluation batch of iteration `i` (`None` for a batch without a
-    /// count), and `phases[i]` the phase of iteration `i`; both are zero-based and have one entry per iteration.
-    /// Output: the count of iteration `i` is the sum of its batch counts when every batch has one, `None` otherwise,
-    /// and `Some(0)` for an iteration without batches, which evaluated nothing; `observed_subtotal` is the sum of
-    /// every `Some` batch count, also of iterations with a missing count, and `None` when no batch has a count;
-    /// `exploration_end` is the last index whose phase is exploration.
-    /// Errors: `InvalidInput("every iteration needs its batch counts and its phase")` for unequal lengths;
-    /// `Numerical("evaluation counts exceed the usize range")` when a sum overflows.
+    /// `batches[i]` holds the count of each evaluation batch of iteration `i` (`None` for a batch
+    /// without a count), and `phases[i]` the phase of iteration `i`. The count of iteration `i` is
+    /// the sum of its batch counts when every batch has one, `None` otherwise, and `Some(0)` for an
+    /// iteration without batches. `observed_subtotal` sums every available batch count, also of
+    /// iterations with a missing count. `exploration_end` is the last index whose phase is
+    /// exploration.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `batches` and `phases` differ in length; `Numerical` when a sum
+    /// overflows `usize`.
     pub fn from_iterations(
         batches: &[Vec<Option<usize>>],
         phases: &[OptimizationPhase],
@@ -1915,14 +1937,17 @@ impl CompensationStudy {
 ///    random sequence. The seed searches of parts 1 and 3 and the A-space searches draw from `rng`.
 /// 4. The family search runs on the propeller regions.
 ///
-/// `seeds` holds the qualified seed of each product (step 1). An error names the product when a
-/// shared component has no finite family cost, when only a recovery that changes shared components
-/// qualifies (such a change would need a new family search), or when no propeller start qualifies.
+/// `seeds` holds the qualified seed of each product (step 1).
 ///
-/// Theory and limits: an accepted A-space label is verified by a found propeller design, but a
-/// rejected label can be a search miss. Each A-space sample costs one B-space search of up to
-/// `compensation_maximum_evaluations` objective and constraint callback rows of the native SQP, including numerical
-/// derivative probes, so this step costs far more than step 2.
+/// An accepted A-space label is verified by a found propeller design, but a rejected label can be a
+/// search miss. Each A-space sample costs one B-space search of up to
+/// `compensation_maximum_evaluations` callback rows, so this step costs far more than step 2.
+///
+/// # Errors
+///
+/// `Evaluation` when a shared component has no finite family cost, when a product has only a
+/// recovery that changes shared components (such a change would need a new family search), or
+/// when a product has no qualified propeller start. The errors of the evaluators and the searches.
 #[allow(
     clippy::too_many_arguments,
     reason = "The problem, catalogues, seeds, settings, stream, and progress are independent inputs."
@@ -2015,8 +2040,7 @@ pub fn compensation_study(
         )?;
         // Each evaluation batch adds its B-space count (None without diagnostics) to the pending batches; each
         // iteration record then takes the pending batches, so every batch belongs to the iteration of the next
-        // record. Batches after the last record belong to no iteration, as in DesignOptPy, whose series reads the
-        // iteration records.
+        // record. Batches after the last record belong to no iteration.
         let pending: RefCell<Vec<Option<usize>>> = RefCell::new(Vec::new());
         let mut counted = |designs: ArrayView2<'_, f64>| -> Result<DesignEvaluation> {
             let evaluation = compensation.evaluate(designs)?;
@@ -2618,23 +2642,22 @@ pub fn run_statistics(runs: &[MetaheuristicRun], exhaustive_cost: Option<f64>) -
 /// prove no global optimum. The commonality checks of the GA use the study constraint tolerance
 /// and the family allowance; the checks of step 3 use the library tolerance and the commonality
 /// allowance. The two searches can therefore judge one pattern differently.
-/// `regions[product][k]` holds the region of each product for component `k`. The study makes
-/// planar regions; with one worker, every region kind works. With more than one worker, the regions
-/// must be native (box, convex hull, planar, or corner removal). A dynamic region then returns an
-/// input error, because its provider can hold callbacks that run only on their owner thread.
+/// `regions[product][k]` holds the region of each product for component `k`.
 /// `exhaustive_costs` holds the cheapest finite cost of step 3 per component, or None.
 ///
-/// Run `r` of component `c` draws from its own stream (`metaheuristic_stream(random_seed, c, r)`)
-/// and reads its own clones of the regions, so the runs are independent and the results do not
-/// depend on `options.workers`. The stream does not depend on the number of runs per component.
-/// With more than one worker, the runs execute on scoped threads, and the line of a run prints when
-/// that run and every earlier run have ended. A run time then includes the wait for a processor, so it no longer measures the
-/// run alone; compare run times only within one worker count.
+/// Run `r` of component `c` draws from its own stream ([`metaheuristic_stream`]) and reads its own
+/// clones of the regions, so the results do not depend on `options.workers`. With more than one
+/// worker, the runs execute on scoped threads, and the line of a run prints when that run and every
+/// earlier run have ended. A run time then includes the wait for a processor; compare run times
+/// only within one worker count. With `options.share_metaheuristic_assignments`, the runs of one
+/// component share their solved assignments (see that option).
 ///
-/// With `options.share_metaheuristic_assignments`, the runs of one component run in order in one call of
-/// `optimize_product_family_runs`, which shares their solved assignments. The streams, the GA decisions,
-/// and the costs stay the same, but later runs do less work, so their run times are shorter than those
-/// of independent runs. Sharing needs one worker; `UavStudyOptions::validate` rejects more.
+/// # Errors
+///
+/// `InvalidInput` for shared assignments with more than one worker, or for a region that is not
+/// native (box, convex hull, planar, or corner removal) with more than one worker, because the
+/// provider of a dynamic region can hold callbacks that run only on their owner thread (the study
+/// makes planar regions). The errors of the family searches.
 pub fn metaheuristic_study(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
@@ -2779,8 +2802,9 @@ fn metaheuristic_run(
 /// Run every GA run of one component in one call that shares the solved assignments (step 6 with sharing).
 ///
 /// `regions` holds the region of `component` of every product. Run `k` draws from
-/// `metaheuristic_stream(random_seed, component.output_column(), k)`, as in the independent path, and its progress line prints when it starts. The run time of a run is the
-/// search time of its family result (`diagnostics.elapsed_seconds`).
+/// `metaheuristic_stream(random_seed, component.output_column(), k)`, as in the independent path,
+/// and its progress line prints when it starts. The run time of a run is the search time of its
+/// family result (`diagnostics.elapsed_seconds`).
 fn shared_metaheuristic_runs(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
@@ -2975,7 +2999,8 @@ pub struct IndependentDesigns {
 /// Constraint values are `limit - response` for each finite lower limit, `response - limit` for
 /// each finite upper limit, then the five hull deficits. A nonpositive value meets its requirement.
 /// `model` holds the physical configuration of `fleet`. It returns the results of
-/// `drone_individual_design_model` and reuses the hull scores of the blocks that a poll step keeps.
+/// `drone_individual_design_model` and reuses the hull scores of the blocks that a poll step
+/// keeps. The constraint values are raw, not normalized by the limits.
 fn independent_response(
     problem: &UavProblem,
     variant: usize,
@@ -3020,13 +3045,18 @@ type LastResponse = Option<(Array1<f64>, f64, Vec<f64>)>;
 ///    is valid and costs the same or less.
 /// 3. The cheapest kept design of all searches wins. Equal costs keep the earlier start.
 ///
-/// An independent design therefore never costs more than any valid start. A seed that is not
-/// valid returns an evaluation error that names the product. Each search is local and bounded.
+/// An independent design therefore never costs more than any valid start. Each search is local
+/// and bounded.
 ///
 /// The products share only read-only inputs, and the searches draw no random number, so the
 /// results do not depend on `options.workers`. With more than one worker, the products run on
 /// scoped threads, and the line of a product prints when that product and every earlier one have
 /// ended. The component totals add the products in product order, as the serial loop does.
+///
+/// # Errors
+///
+/// `Evaluation` that names the product whose seed is not a valid design with a finite cost; the
+/// errors of the model and the searches.
 pub fn independent_designs(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,

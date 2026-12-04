@@ -40,8 +40,7 @@
 //! a nonsmooth minimum. The geometric score is invariant to a common positive weight, so the weight 100 changes
 //! only the scores of bad designs. The check uses no tolerance: a returned design has no tolerance interval, so a
 //! candidate on a limit can miss the exact check by rounding. Limits: iteration and evaluation limits bound the
-//! work and do not establish global optimality. The same seed repeats a random solver. Native seeds do not
-//! reproduce DesignOptPy (NumPy) draws.
+//! work and do not establish global optimality. The same seed repeats a random solver.
 //!
 //! Measured with the default run (`sqp`) on one development computer: distance minimization returned the distance
 //! 2 with the gap 4.24e-11 (status `converged`, 59 evaluations), so the exact requirement check reports it just outside
@@ -51,7 +50,7 @@
 //! after 481 rows each); `mma` 2.0000001, but its score run stops at its iteration limit after 7001 evaluations with
 //! the distance 3.407; `trust-region` and `nelder-mead` return the origin for the distance run (status `infeasible`).
 //!
-//! The lesson that tutorial 06 taught before, steepest descent with a line search, is the binary `steepest_descent`.
+//! For steepest descent with a line search, run the binary `steepest_descent`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -240,7 +239,7 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
 ///
 /// Input: the coordinates of one design. Output: the distance, nonnegative, or `+inf` when the sum of squares
 /// overflows. The mapping, the evaluator, and [`check_distance`] use this one calculation, so the check and the
-/// solvers see one value, as in the DesignOptPy lesson (`numpy.linalg.norm`).
+/// solvers see one value.
 fn row_distance(design: ArrayView1<'_, f64>) -> f64 {
     design
         .iter()
@@ -282,7 +281,7 @@ struct DistanceCheck {
 /// distance. The two calculations can differ in the last bit, and at a limit that bit decides the requirement
 /// flag: `[-4.838667046891125, -1.002488839492492, -0.7630971995905388]` has the sum-of-squares distance 5.0, which
 /// satisfies the requirement, and the scaled distance 5.000000000000001, which does not. The check therefore keeps
-/// the sum of squares for every design whose sum does not overflow, as the DesignOptPy lesson does.
+/// the sum of squares for every design whose sum does not overflow.
 ///
 /// Errors: `InvalidInput("design must be a finite three-coordinate design")`, and
 /// `Numerical("the distance of design exceeds the float64 range")` when the scaled distance overflows too
@@ -316,10 +315,10 @@ fn check_distance(design: ArrayView1<'_, f64>, reference_distance: f64) -> Resul
 
 /// Return one optimization result as an object of the `results` part of `Results.json`.
 ///
-/// Input: the result of one run. Output: the keys of DesignOptPy: `design` (floats), `status` (the status text),
-/// `success` (Boolean), `feasible` (Boolean, or the unavailable tag when the solver reports none), `objective` (a
-/// float, or the unavailable tag when no design was evaluated or the objective is NaN), `evaluations` (the counted
-/// model rows), and `iterations` (integers).
+/// Input: the result of one run. Output: the keys `design` (floats), `status` (the status text), `success` (Boolean),
+/// `feasible` (Boolean, or the unavailable tag when the solver reports none), `objective` (a float, or the unavailable
+/// tag when no design was evaluated or the objective is NaN), `evaluations` (the counted model rows), and `iterations`
+/// (integers).
 fn optimization_record(result: &MappedOptimizationResult) -> Value {
     let solve = &result.optimization;
     json!({
@@ -334,7 +333,7 @@ fn optimization_record(result: &MappedOptimizationResult) -> Value {
 }
 
 /// Return one independent check as an object of the `results` part of `Results.json`: `distance`,
-/// `is_within_bounds`, `requirements_satisfied`, `reference_distance`, and `distance_gap`, the keys of DesignOptPy.
+/// `is_within_bounds`, `requirements_satisfied`, `reference_distance`, and `distance_gap`.
 fn check_record(check: &DistanceCheck) -> Value {
     json!({
         "distance": number(check.distance),
@@ -345,8 +344,7 @@ fn check_record(check: &DistanceCheck) -> Value {
     })
 }
 
-/// Return `yes`, `no`, or `unavailable` for a printed flag. The words avoid the different Boolean spellings of
-/// the two languages.
+/// Return `yes`, `no`, or `unavailable` for a printed flag.
 fn yes_no(value: Option<bool>) -> &'static str {
     match value {
         Some(true) => "yes",
@@ -471,7 +469,7 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let solver = seeded_solver(&settings.solver, settings.seed)?;
-    // The DesignOptPy lesson displays INFO records, so the optimization records appear live here too.
+    // Show INFO records, so the optimization records appear live in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let started = Instant::now();
@@ -684,11 +682,7 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The design `[-4.838667046891125, -1.002488839492492, -0.7630971995905388]` has the sum-of-squares distance
-    /// 5.0 exactly, so it satisfies the outer limit `d <= 5`.
-    ///
-    /// Regression: a scaled distance for every design (`hypot`, 5.000000000000001 here) changes the requirement
-    /// flag of a design on a limit.
+    /// Regression: a design with the sum-of-squares distance 5.0 keeps its satisfied flag at the outer limit.
     #[test]
     fn distance_check_keeps_the_sum_of_squares_flag_at_the_outer_limit() {
         let design = array![-4.838667046891125, -1.002488839492492, -0.7630971995905388];
@@ -698,11 +692,7 @@ mod tests {
         assert_eq!(check.distance_gap, 0.0);
     }
 
-    /// `[1e200, 0, 0]` overflows the sum of squares, so the check takes the scaled path: the distance and the gap
-    /// to the reference 2 are `1e200` exactly, and the requirement fails. `[1.7e308, 1.7e308, 0]` has no
-    /// representable distance, so the check returns a numerical error.
-    ///
-    /// Regression: an overflowing sum of squares reported as an infinite distance.
+    /// Regression: an overflowing sum of squares gives the scaled distance, or an error without a finite distance.
     #[test]
     fn distance_check_measures_large_coordinates_without_overflow() {
         let check = check_distance(array![1e200, 0.0, 0.0].view(), 2.0).unwrap();

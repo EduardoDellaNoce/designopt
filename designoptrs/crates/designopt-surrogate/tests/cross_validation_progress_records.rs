@@ -1,7 +1,7 @@
-//! Protect the progress records that cross-validation writes through the `log` facade.
-//!
-//! `log::set_logger` installs one backend for the whole test process and cannot be undone,
-//! so this file holds exactly one test. No other test of this binary sees the capture or its level.
+//! Progress records that cross-validation writes through the `log` facade.
+
+// `log::set_logger` installs one backend for the whole test process and cannot be undone,
+// so this file holds exactly one test. No other test of this binary sees the capture or its level.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -56,13 +56,7 @@ fn take_validation_messages() -> Vec<String> {
         .collect()
 }
 
-/// Both cross-validation entry points write one `Info` record before each fold fit and one before the final
-/// fit on all rows. With one worker the records follow the fold order. With two workers each record appears
-/// when its fit starts, so only the set of texts is fixed.
-///
-/// Fixture: four rows `x = 0, 1, 2, 3` with `y = 2x + 1`, a linear model, two folds without shuffling.
-///
-/// Regression: missing fold progress, a missing final-fit record, or a record that changes order with one worker.
+/// Both cross-validation entry points write one `Info` record before each fold fit and before the final fit.
 #[test]
 fn cross_validation_reports_each_fold_and_the_final_fit() {
     log::set_logger(&CAPTURE).unwrap();
@@ -88,6 +82,7 @@ fn cross_validation_reports_each_fold_and_the_final_fit() {
         ..options
     };
     cross_validate_parallel(LinearSurrogate::default, x.view(), y.view(), &parallel).unwrap();
+    // With two workers each record appears when its fit starts, so only the set of texts is fixed.
     let mut messages = take_validation_messages();
     messages.sort();
     assert_eq!(messages, expected);

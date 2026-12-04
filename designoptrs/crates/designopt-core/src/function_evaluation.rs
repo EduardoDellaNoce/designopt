@@ -1,7 +1,4 @@
-//! Numerical callbacks retain one input design per output row under vectorized or per-row calling conventions.
-//!
-//! A callback can also return its output groups together with application metadata in one
-//! [`FunctionEvaluation`], which the finite-difference stencils and the coefficient recovery keep per call.
+//! Evaluation of numerical callbacks with one output row per input design.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,22 +11,18 @@ use serde::{Deserialize, Serialize};
 use crate::parallel::{WorkerCount, try_map_ordered};
 use crate::{DesignOptError, Result};
 
-/// Own the output groups of one callback call, with optional textual application metadata.
+/// The output groups of one callback call, with optional text metadata of the application.
 ///
 /// A [`StencilFunction`](crate::StencilFunction) or a
 /// [`StencilEvaluationAdapter`](crate::StencilEvaluationAdapter) returns this record from
-/// `evaluate_with_metadata`. The stencil derivatives then keep `metadata` once per call in
-/// `StencilDerivativeResult::batch_metadata`. The coefficient recovery of `designopt-point` also
-/// takes this record from its callbacks and keeps the metadata per batch.
+/// `evaluate_with_metadata`. The stencil derivatives keep `metadata` once per call in
+/// [`StencilDerivativeResult::batch_metadata`](crate::StencilDerivativeResult::batch_metadata).
 #[derive(Clone, Debug)]
 pub struct FunctionEvaluation {
-    /// Output groups, each shaped `(submitted_rows, group_width)`. Zero-width groups are valid.
-    /// Each consumer states its value domain: the stencil derivatives and the coefficient recovery
-    /// require finite values; the final program qualification of `designopt-point` also permits
-    /// signed infinite residuals.
+    /// Output groups, each of shape `(submitted_rows, group_width)`. Zero-width groups are valid.
+    /// The consumer states the value domain; the stencil derivatives require finite values.
     pub values: Vec<Array2<f64>>,
-    /// Application-supplied evidence of this call. Numerical code does not interpret these entries.
-    /// An empty map means that the call supplied no metadata.
+    /// Metadata of this call, kept as given and never interpreted. Empty when the call supplied none.
     pub metadata: BTreeMap<String, String>,
 }
 
@@ -43,32 +36,40 @@ impl FunctionEvaluation {
     }
 }
 
-/// Whether a mutable callback receives the complete sample matrix or one design vector at a time.
+/// Whether [`evaluate_samples`] passes the whole sample matrix or one design row per call.
+///
+/// Default: [`Vectorized`](Self::Vectorized).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SampleEvaluationMode {
-    /// Call once with a two-dimensional sample-major matrix, including for an empty batch.
+    /// One call with the two-dimensional sample matrix, also for an empty batch.
     #[default]
     Vectorized,
-    /// Call separately with each one-dimensional design vector. Empty batches require a declared output shape.
+    /// One call per one-dimensional design row. An empty batch needs a declared output shape.
     PerRow,
 }
 
-/// Evaluate finite design rows using a mutable real-array callback and validate sample-major finite outputs.
+/// Evaluate finite design rows with a callback and return a finite array with one leading entry per row.
 ///
-/// `Vectorized` passes the complete two-dimensional input once. `PerRow` passes each one-dimensional row separately.
-/// Optional `output_shape` declares trailing output dimensions. An empty shape declares one scalar output column.
-/// Without per-row evaluations, the declared shape is required to determine an empty batch's output width.
-/// A vectorized scalar is valid only for one input row. A vector for one row becomes a row; otherwise it becomes a column.
-/// Higher-dimensional vectorized outputs must have one leading entry per sample. Per-row output shapes must remain identical.
-/// Return a finite array with its first axis paired with input rows and retain all trailing output axes.
-/// Declared dimensions and their nonzero-axis product must fit ndarray's signed address domain, including for empty batches.
+/// The function changes only how the callback receives the rows and how a scalar or vector output gets a sample
+/// axis. It makes no parallel calls, and the callback need not be `Send`, `Sync`, or `'static`.
+/// [`evaluate_samples_per_row`] runs a thread-safe model on several threads.
 ///
-/// The adapter changes only how callbacks receive samples and how scalar or vector outputs acquire a sample axis.
-/// It does not parallelize calls or require `Send`, `Sync`, or a static lifetime.
-/// `evaluate_samples_per_row` is the per-row form for a thread-safe model on several threads.
-/// Invalid inputs return configuration errors; nonfinite or mismatched responses return evaluation errors.
-/// Callback failures propagate unchanged, so model errors do not become numerical rejection signals.
+/// Inputs: `samples`, one finite design per row; `mode`, see [`SampleEvaluationMode`]; `output_shape`, the
+/// optional trailing output dimensions. An empty `output_shape` declares one scalar column. The declared shape
+/// must fit the address range of `ndarray`, also for an empty batch.
+///
+/// Output shape: in `Vectorized` mode, a scalar is valid only for one input row; a vector becomes one row for one
+/// input row and a column otherwise; a higher-dimensional output must have one leading entry per row. In `PerRow`
+/// mode, every row output must have the same shape. All trailing axes are kept.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for a nonfinite sample, a declared shape beyond the address range, or an
+///   empty `PerRow` batch without a declared shape.
+/// - [`DesignOptError::Evaluation`] for a nonfinite output, or an output shape that breaks the rules above or
+///   differs from the declared shape.
+/// - Callback errors propagate unchanged, so a model error does not become a numerical rejection.
 pub fn evaluate_samples<F>(
     function: &mut F,
     samples: ArrayView2<'_, f64>,
@@ -111,24 +112,20 @@ where
 
 /// Evaluate finite design rows with a thread-safe per-row model, on up to `workers` threads.
 ///
-/// Inputs: `function`, a model that receives one one-dimensional design row per call; `samples`,
-/// one design per row; `output_shape`, the optional declared trailing output dimensions; and
-/// `workers`, the largest number of threads (`WorkerCount::ONE` gives the serial loop).
-/// Output: the array of `evaluate_samples` in `PerRow` mode, with one leading entry per sample.
-/// The input checks, the output checks, and their errors are those of `evaluate_samples`.
+/// The result equals [`evaluate_samples`] in `PerRow` mode. The first row runs on the calling thread and fixes
+/// the trailing output shape; the other rows run on the worker threads, and the outputs are stored in row order.
+/// `workers` is the largest number of threads; [`WorkerCount::ONE`] gives the serial loop.
 ///
-/// Behavior: the first row runs on the calling thread and fixes the trailing output shape. The
-/// other rows then run on the worker threads. Each row output is checked for finite values and
-/// for the fixed shape. The outputs are stored in row order. The error of the lowest failing row
-/// is returned, which is the error of the serial loop.
+/// A model is pure when its value depends only on its input. For a pure model, every value and every error is
+/// the same for any worker count. The bound `Fn + Sync` lets the threads share the model, but the model can still
+/// hold shared state, such as a call counter. Such a model sees its calls in another order, and after a failing
+/// row it can see calls for later rows, whose outputs are dropped. Use [`evaluate_samples`] for a stateful
+/// `FnMut` model or a model that must run on the calling thread, such as a Python or host callback.
 ///
-/// Theory: a call for one row does not depend on the calls for other rows when the model is
-/// pure, that is, when its value depends only on its input. Then every value and every error is
-/// the same for any worker count. The bound `Fn + Sync` lets the threads share the model, but the
-/// model can still hold shared state, such as a call counter. Such a model observes its calls in
-/// another order, and after a failing row it can observe calls for later rows, whose outputs are
-/// dropped. Use `evaluate_samples` for a stateful `FnMut` model or a model that must run on the
-/// calling thread, such as a Python or host callback.
+/// # Errors
+///
+/// The errors of [`evaluate_samples`]. With several failing rows, the error of the lowest one: the error of the
+/// serial loop.
 pub fn evaluate_samples_per_row<F>(
     function: &F,
     samples: ArrayView2<'_, f64>,
@@ -168,9 +165,8 @@ where
 
 /// Check finite samples and return the declared trailing output shape, if any.
 ///
-/// Inputs: the sample matrix and the optional declared shape. An empty declared shape means one
-/// scalar column, `[1]`. Output: the declared shape, or an input error for a nonfinite sample or
-/// a shape outside the addressable domain.
+/// An empty declared shape means one scalar column, `[1]`. A nonfinite sample or a shape outside the
+/// addressable range is an input error.
 fn declared_output_shape(
     samples: ArrayView2<'_, f64>,
     output_shape: Option<&[usize]>,
@@ -195,8 +191,7 @@ fn declared_output_shape(
 
 /// Return the empty output of a per-row evaluation without rows.
 ///
-/// Input: the declared trailing shape. Output: a zero-row array with that shape, or an input
-/// error when no shape is declared, because no call can reveal the output width.
+/// Without a declared shape, no call can reveal the output width, so that is an input error.
 fn empty_per_row_output(declared: Option<&[usize]>) -> Result<ArrayD<f64>> {
     let shape = declared.ok_or_else(|| {
         DesignOptError::InvalidInput(
@@ -210,8 +205,7 @@ fn empty_per_row_output(declared: Option<&[usize]>) -> Result<ArrayD<f64>> {
 
 /// Check the output of one per-row call and return its trailing shape: `[1]` for a scalar.
 ///
-/// Inputs: the row output and the expected trailing shape, when known. Output: the shape, or an
-/// evaluation error for a nonfinite value or for a shape that differs from the expected one.
+/// A nonfinite value or a shape other than `expected` (when known) is an evaluation error.
 #[inline]
 fn checked_row_output(output: &ArrayD<f64>, expected: Option<&[usize]>) -> Result<Vec<usize>> {
     if output.iter().any(|value| !value.is_finite()) {

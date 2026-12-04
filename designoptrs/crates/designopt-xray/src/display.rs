@@ -1,15 +1,4 @@
-//! Display options of the native X-Ray window: the portable subset of the DesignOptPy plotting keywords.
-//!
-//! Behavior: `XRayDisplayOptions` holds one record per shared workbook style option, such as `plot_options_valid` or
-//! `legend_options`. Each record holds the portable keys of its group as `Option` fields. `None` keeps the native
-//! style of the window, so a workbook that sets nothing keeps the native look. A set key replaces the native value of
-//! its element. The options change no sample, label, count, or result, so they are not numerical inputs.
-//!
-//! Theory: DesignOptPy passes its name-value options to Matplotlib unchanged. The native window is not Matplotlib, so
-//! it can honor only keys with a native element: marker shape, size, fill, edge, width, opacity, line color, line
-//! style, and font size. The workbook reader rejects every other key by name, so a workbook never asks for a style
-//! that the window silently ignores. Sizes use the Matplotlib unit, the point of 1/72 inch. The window converts them
-//! to GUI points (1/96 inch at 100 % scale) with the factor 4/3.
+//! The display options of the native X-Ray window.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,10 +6,16 @@
 use crate::{Result, XRayError};
 use serde::{Deserialize, Serialize};
 
-/// Display options of the native window, read from the shared Other Options rows. `None` keeps the native style.
+/// The display options of the native window, read from the style rows of the workbook `Other Options` sheet.
 ///
-/// The field names are the workbook option names of DesignOptPy. Each style record holds the portable keys of its
-/// Matplotlib keyword group; the workbook reader rejects any other key.
+/// The field names are the workbook option names. Each style record holds the keys of one Matplotlib keyword group
+/// that the window can draw: marker shape, size, fill, edge, width, opacity, line color, line style, and font size.
+/// `None` keeps the native style of the window, so a workbook that sets nothing keeps the native look. The workbook
+/// reader rejects every other key by name, so a workbook never asks for a style that the window ignores. The options
+/// change no sample, label, count, or result, so they are not numerical inputs.
+///
+/// Sizes use the Matplotlib unit, the point of 1/72 inch. The window converts them to GUI points (1/96 inch at
+/// 100 % scale) with the factor 4/3.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct XRayDisplayOptions {
@@ -50,7 +45,7 @@ pub struct XRayDisplayOptions {
     /// native 6 GUI points. `None` keeps the native tolerance of 6 GUI points.
     pub patch_relative_width: Option<f64>,
     /// Opacity of the selection patches, in `[0, 1]`. `None` draws no patch unless `patch_options` is set; the
-    /// patch then uses the DesignOptPy default `0.01`.
+    /// patch then uses the opacity `0.01`.
     pub patch_alpha: Option<f64>,
     /// `Patch` keys of the selection patches.
     pub patch_options: PatchStyleOptions,
@@ -249,7 +244,9 @@ impl LineStyleCode {
 impl XRayDisplayOptions {
     /// Check the numeric domains of every set key.
     ///
-    /// Errors: `InvalidInput` that names the option and key when a size (`s`, `fontsize`) or `patch_relative_width`
+    /// # Errors
+    ///
+    /// `InvalidInput` that names the option and key when a size (`s`, `fontsize`) or `patch_relative_width`
     /// is not finite and positive, a width (`linewidths`, `linewidth`) is not finite and nonnegative, or an opacity
     /// (`alpha`, `patch_alpha`) lies outside `[0, 1]`. Colors and codes are valid by their types.
     pub fn validate(&self) -> Result<()> {

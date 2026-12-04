@@ -1,9 +1,8 @@
-"""Describe native option dictionaries and returned numerical evidence.
+"""Typed dictionaries and callback protocols of the DesignOptRs Python interface.
 
-These TypedDict classes describe ordinary Python dictionaries. They do not add
-runtime validation. The native algorithms validate inputs before model work.
-Unavailable numerical evidence remains None. Each history field retains its method's availability convention.
-Point bounds permit outward infinite endpoints. Sampling boxes require finite endpoints.
+The TypedDict classes describe the plain dictionaries that the native functions accept as
+options and return as results. They add no runtime check: the native functions validate every
+input before any model work. Unavailable numerical evidence is None.
 """
 from __future__ import annotations
 from pathlib import Path
@@ -92,7 +91,7 @@ class TrimResult(TypedDict):
 class IterationTimings(TypedDict):
     """Describe the nonoverlapping stages of one box or component iteration in elapsed seconds; a stage that did not run is None.
 
-    The fourteen keys are the DesignOptPy stage names. adapt_growth_rate and grow are None in consolidation.
+    adapt_growth_rate and grow are None in consolidation.
     shape and prepare belong to component trims. trimming_order excludes the leanness order; leanness includes
     its own order. Measurements inside the trimming search stay in trim. A recorded 0.0 is a measured duration.
     total is always measured and excludes progress callbacks.
@@ -792,8 +791,8 @@ class ConstrainedOptions(TypedDict, total=False):
     equality_penalty_function: Callable[[FloatArray], ArrayLike] | None
 
 class MovingAsymptotesDiagnostics(TypedDict):
-    free_coordinates: list[int]
     'Describe a retained native reciprocal approximation when available.'
+    free_coordinates: list[int]
     matching_point: FloatArray
     lower_poles: FloatArray
     upper_poles: FloatArray
@@ -1161,7 +1160,7 @@ ClassifierOptions: TypeAlias = SvmClassifierOptions | LogisticClassifierOptions
 ClassifierFitDiagnostics: TypeAlias = SvmFitDiagnostics | LogisticFitDiagnostics
 
 class StencilOptions(TypedDict, total=False):
-    """Describe checked native fields for StencilOptions."""
+    """Options of a stencil derivative: offsets, steps, bounds, the model-row budget, and the retained trace."""
     relative_points: ArrayLike
     step_size: ArrayLike | Literal['default', 'automatic'] | None
     use_relative_step_size: bool
@@ -1187,13 +1186,13 @@ class StencilDerivativeResult(TypedDict):
     batch_metadata: list[dict[str, str]]
 
 class FiniteDifferenceCoefficientResult(TypedDict):
-    """Describe checked native fields for FiniteDifferenceCoefficientResult."""
+    """Finite-difference coefficients with a conditioning estimate of their moment system."""
     coefficients: FloatArray
     reciprocal_condition: float
     ill_conditioned: bool
 
 class SignalDerivativeResult(TypedDict):
-    """Describe checked native fields for SignalDerivativeResult."""
+    """Derivative of a signal with the worst conditioning estimate of the stencils used."""
     values: FloatArray
     minimum_reciprocal_condition: float
     ill_conditioned: bool
@@ -1201,35 +1200,35 @@ StencilModel: TypeAlias = Callable[[FloatArray], 'Sequence[ArrayLike] | Function
 StencilAdapter: TypeAlias = Callable[[StencilModel, FloatArray], 'Sequence[ArrayLike] | FunctionEvaluation']
 
 class DistanceOptions(TypedDict, total=False):
-    """Describe checked native fields for DistanceOptions."""
+    """Distance metric and its optional parameters, for `PreparedDistanceMetric`."""
     metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'seuclidean', 'mahalanobis']
     power: float | None
     variance: ArrayLike | None
     inverse_covariance: ArrayLike | None
 
 class DirectDistanceParameters(TypedDict):
-    """Describe checked native fields for DirectDistanceParameters."""
+    """Effective metric that needs no parameter."""
     metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation']
 
 class MinkowskiDistanceParameters(TypedDict):
-    """Describe checked native fields for MinkowskiDistanceParameters."""
+    """Effective Minkowski metric with its power."""
     metric: Literal['minkowski']
     power: float
 
 class StandardizedDistanceParameters(TypedDict):
-    """Describe checked native fields for StandardizedDistanceParameters."""
+    """Effective standardized Euclidean metric with its per-coordinate variances."""
     metric: Literal['seuclidean']
     variance: FloatArray
 
 class MahalanobisDistanceParameters(TypedDict):
-    """Describe checked native fields for MahalanobisDistanceParameters."""
+    """Effective Mahalanobis metric with its inverse covariance matrix."""
     metric: Literal['mahalanobis']
     inverse_covariance: FloatArray
 EffectiveDistanceMetric: TypeAlias = DirectDistanceParameters | MinkowskiDistanceParameters | StandardizedDistanceParameters | MahalanobisDistanceParameters
 RegionIndexArray: TypeAlias = NDArray[np.uintp]
 
 class RegionMetricSource(DistanceOptions, total=False):
-    """Describe checked native fields for RegionMetricSource."""
+    """Distance metric whose parameters are supplied or pooled from the sample rows."""
     source: Literal['supplied', 'pooled']
 
 class DistanceFunction(Protocol):
@@ -1249,7 +1248,7 @@ class RegionDistanceOptions(TypedDict, total=False):
     metric: RegionMetricSource | DistanceFunction
 
 class PointDistanceOptions(TypedDict, total=False):
-    """Describe checked native fields for PointDistanceOptions."""
+    """Options of `select_max_distance` and `sort_min_distance`."""
     normalize_dimensions: bool
     distance: RegionDistanceOptions
 
@@ -1259,7 +1258,7 @@ class BoundarySelectionOptions(TypedDict, total=False):
     maximum_pairwise_distances: int | None
 
 class BoundarySelectionResult(TypedDict):
-    """Describe checked native fields for BoundarySelectionResult."""
+    """Result of a boundary selection: the selected rows, the distance work, and the metrics used."""
     selected: BoolArray
     pairwise_evaluations: int
     distance_blocks: int
@@ -1267,7 +1266,7 @@ class BoundarySelectionResult(TypedDict):
     elapsed_seconds: float
 
 class SelectMaxDistanceResult(TypedDict):
-    """Describe checked native fields for SelectMaxDistanceResult."""
+    """Result of `select_max_distance`: the selected query rows, their distances, and the work."""
     indices: RegionIndexArray
     nearest_distances: FloatArray
     distance_evaluations: int
@@ -1276,7 +1275,7 @@ class SelectMaxDistanceResult(TypedDict):
     elapsed_seconds: float
 
 class DistancePathResult(TypedDict):
-    """Describe checked native fields for DistancePathResult."""
+    """Result of `sort_min_distance`: the best tested path, its segment distances, and the work."""
     order: RegionIndexArray
     path_distance: FloatArray
     starts_tested: int
@@ -1286,7 +1285,7 @@ class DistancePathResult(TypedDict):
     elapsed_seconds: float
 
 class RegionLineSearchOptions(TypedDict, total=False):
-    """Describe checked native fields for RegionLineSearchOptions."""
+    """Options of `region_limit_line_search`."""
     max_iterations: int
     first_search: Literal['bracketing', 'linear', 'none']
     tolerance: float | None
@@ -1294,7 +1293,7 @@ class RegionLineSearchOptions(TypedDict, total=False):
     batched_first_search: bool
 
 class RegionLineSearchHistory(TypedDict):
-    """Describe checked native fields for RegionLineSearchHistory."""
+    """Every row that the criterion evaluated, in call order."""
     points: FloatArray
     steps: FloatArray
     states: BoolArray
@@ -1302,7 +1301,7 @@ class RegionLineSearchHistory(TypedDict):
     phases: list[Literal['initial', 'probe', 'refinement']]
 
 class RegionLineSearchResult(TypedDict):
-    """Describe checked native fields for RegionLineSearchResult."""
+    """Result of `region_limit_line_search`, one entry per ray."""
     inside_step: FloatArray
     outside_step: FloatArray | None
     maximum_step: FloatArray
@@ -1605,7 +1604,7 @@ class SurrogateMappingMetadata(TypedDict, Generic[PerformanceT, FeasibilityT]):
     physical_feasibility_prediction_skipped: BoolArray | None
 
 class ScalarizationOptions(TypedDict, total=False):
-    """Describe checked native fields for ScalarizationOptions."""
+    """Weights and response targets of a scalarization."""
     weights: ArrayLike | None
     normalization: ArrayLike | None
     nominal: ArrayLike | None
@@ -1623,12 +1622,12 @@ class ObjectiveBaseTerms(TypedDict):
     has_upper: BoolArray
 
 class ScalarizationResult(TypedDict):
-    """Describe checked native fields for ScalarizationResult."""
+    """Scores of `scalarize` and, optionally, the selected terms that produced them."""
     values: FloatArray
     selected_terms: FloatArray | None
 
 class GoldenSectionOptions(TypedDict, total=False):
-    """Describe checked native fields for GoldenSectionOptions."""
+    """Options of `golden_section_search`: expansion, contraction, golden-section refinement, and guarded interpolation."""
     max_iterations: int
     sectioning_relative_tolerance: float
     initial_step_relative_factor: float
@@ -1637,7 +1636,7 @@ class GoldenSectionOptions(TypedDict, total=False):
     initial_step: float
 
 class BacktrackingOptions(TypedDict, total=False):
-    """Describe checked native fields for BacktrackingOptions."""
+    """Options of `backtracking_search`: Armijo sufficient decrease along a finite descent direction."""
     sufficient_decrease_fraction: float
     step_contraction_factor: float
     max_iterations: int
@@ -1645,7 +1644,7 @@ class BacktrackingOptions(TypedDict, total=False):
     initial_step: float
 
 class ScalarLineSearchIteration(TypedDict):
-    """Describe checked native fields for ScalarLineSearchIteration."""
+    """One evaluated trial of a scalar line search, with its phase and working interval."""
     iteration: int
     phase: str
     step_size: float
@@ -1654,7 +1653,7 @@ class ScalarLineSearchIteration(TypedDict):
     working_interval: tuple[float, float]
 
 class ScalarLineSearchResult(TypedDict):
-    """Describe checked native fields for ScalarLineSearchResult."""
+    """Selected step of a scalar line search with its interval or sufficient-decrease evidence."""
     step_size: float
     point: FloatArray
     objective_value: float | None
@@ -1726,7 +1725,7 @@ CustomLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLi
 OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
-    """Describe checked native fields for AugmentedLagrangianOptions."""
+    """Options of the Powell-Hestenes-Rockafellar augmented Lagrangian method."""
     common: ConstrainedCommonOptions
     initial_penalty: float
     maximum_penalty: float
@@ -1770,7 +1769,7 @@ class MovingAsymptotesOptions(TypedDict, total=False):
     subproblem_max_iterations: int
 
 class FeasibleStartOptions(TypedDict, total=False):
-    """Describe checked native fields for FeasibleStartOptions."""
+    """Options of `find_feasible_start`: residual-only recovery, optionally of a strictly interior inequality start."""
     inner_solver: Literal['limited-memory-bfgs', 'pattern-search']
     inner_options: LimitedMemoryBfgsOptions | PatternSearchOptions
     random_restarts: int
@@ -1781,7 +1780,7 @@ class FeasibleStartOptions(TypedDict, total=False):
     equality_residual_weight: float
 
 class CustomInnerResult(TypedDict):
-    """Describe checked native fields for CustomInnerResult."""
+    """Endpoint of a custom bounded inner optimizer; its status is not physical convergence evidence."""
     method: Literal['custom']
     point: FloatArray
     status: OptimizationStatus
@@ -1809,7 +1808,7 @@ class FeasibleStartResult(TypedDict):
     constraint_violation: float | None
 
 class CovarianceMatrixAdaptationOptions(TypedDict, total=False):
-    """Describe checked native fields for CovarianceMatrixAdaptationOptions."""
+    """Options of `covariance_matrix_adaptation`."""
     max_iterations: int
     max_evaluations: int
     population_size: int | None
@@ -1823,7 +1822,7 @@ class CovarianceMatrixAdaptationOptions(TypedDict, total=False):
     evaluation_budget: EvaluationBudget | None
 
 class BruteForceOptions(TypedDict, total=False):
-    """Describe checked native fields for BruteForceOptions."""
+    """Options of `brute_force_sampling` (direct sampling)."""
     max_evaluations: int
     batch_size: int | None
     objective_threshold: float | None
@@ -1857,7 +1856,7 @@ class HypervolumeOptions(TypedDict, total=False):
     workers: int
 
 class ParetoSearchOptions(TypedDict, total=False):
-    """Describe checked native fields for ParetoSearchOptions.
+    """Options of `pareto_search`. Every objective is minimized in its own units.
 
     hypervolume_target=None (default) runs without a target. A reached target ends the search with
     status objective_threshold and success. An archive stall, the convergence test of the search,
@@ -1887,12 +1886,12 @@ class HypervolumeTargetRecord(TypedDict):
     target: float
 
 class MultiobjectivePopulation(TypedDict):
-    """Describe checked native fields for MultiobjectivePopulation."""
+    """Evaluated design rows of a Pareto population, with their objective vectors."""
     points: FloatArray
     objectives: list[FloatArray | None]
 
 class ParetoIteration(TypedDict):
-    """Describe checked native fields for ParetoIteration."""
+    """Record of one completed Pareto generation."""
     iteration: int
     evaluations: int
     invalid_evaluations: int
@@ -1908,7 +1907,7 @@ class ParetoIteration(TypedDict):
     elapsed_seconds: float
 
 class ParetoResult(TypedDict):
-    """Describe checked native fields for ParetoResult."""
+    """Result of `pareto_search`: the archive of nondominated observations and the stop evidence."""
     method: Literal['pareto-search']
     seed: int
     random_algorithm: str
@@ -1950,22 +1949,22 @@ class PopulationFeasibilityOptions(TypedDict, total=False):
     retain_evaluations: bool
 
 class DirectSamplingOptions(TypedDict, total=False):
-    """Describe checked native fields for DirectSamplingOptions."""
+    """Extra option of direct sampling with physical constraints: the treatment of points outside the domain."""
     outside_points: Literal['reject', 'sweep']
 
 class ParetoViolationTies(TypedDict, total=False):
-    """Describe checked native fields for ParetoViolationTies."""
+    """Grouping of sorted violations of infeasible designs into shared ranks in Pareto search."""
     kind: Literal['exact', 'relative']
     relative: float
     absolute: float
 
 class ConstraintToleranceEvidence(TypedDict):
-    """Describe checked native fields for ConstraintToleranceEvidence."""
+    """Inequality and equality tolerances that the feasibility check applied."""
     inequality: FloatArray
     equality: FloatArray
 
 class PhysicalCandidateEvidence(TypedDict):
-    """Describe checked native fields for PhysicalCandidateEvidence."""
+    """One evaluated design with its constraint residuals and physical feasibility verdicts."""
     point: FloatArray
     residuals: ConstraintResiduals
     domain_feasible: bool
@@ -1981,7 +1980,7 @@ class FeasiblePopulationCandidate(PhysicalCandidateEvidence):
     evaluation: ObjectiveEvaluation | None
 
 class FeasibleParetoCandidate(PhysicalCandidateEvidence):
-    """Describe checked native fields for FeasibleParetoCandidate."""
+    """One evaluated design of the domain Pareto search, with its physical feasibility evidence."""
     objectives: FloatArray | None
     objective_skipped: bool
 
@@ -2011,7 +2010,7 @@ class StackedParetoCandidates(StackedCandidateEvidence):
     objectives: FloatArray
 
 class PopulationConvergenceState(TypedDict):
-    """Describe checked native fields for PopulationConvergenceState."""
+    """Read-only state of one completed generation, passed to a population convergence callback."""
     iteration: int
     population: list[FeasiblePopulationCandidate]
     population_previous: list[FeasiblePopulationCandidate] | None
@@ -2021,14 +2020,14 @@ class PopulationConvergenceState(TypedDict):
 PopulationSampler: TypeAlias = Callable[[FloatArray, FloatArray, int, int], ArrayLike]
 
 class GeneticOperators(TypedDict, total=False):
-    """Describe checked native fields for GeneticOperators."""
+    """Custom genetic operators. An absent field keeps the strategy of `GeneticAlgorithmOptions`."""
     fitness: Callable[[list[float | None]], list[float]]
     selection: Callable[[list[float], int, int], list[tuple[int, int]]]
     crossover: Callable[[FloatArray, FloatArray, list[float], list[float], int], tuple[ArrayLike, ArrayLike]]
     mutation: Callable[[FloatArray, FloatArray, FloatArray, int], ArrayLike]
 
 class FeasiblePopulationIteration(TypedDict):
-    """Describe checked native fields for FeasiblePopulationIteration."""
+    """Record of one completed generation or batch of a domain population method."""
     iteration: int
     best_feasible: FeasiblePopulationCandidate | None
     best_violation: FeasiblePopulationCandidate | None
@@ -2045,7 +2044,7 @@ class FeasiblePopulationIteration(TypedDict):
     elapsed_seconds: float
 
 class PopulationDomainEvidence(TypedDict):
-    """Describe checked native fields for PopulationDomainEvidence."""
+    """Run evidence shared by the results of the domain population methods."""
     method: str
     seed: int
     random_algorithm: str
@@ -2065,7 +2064,7 @@ class PopulationDomainEvidence(TypedDict):
     planned_initial_population: FloatArray | None
 
 class FeasiblePopulationResult(PopulationDomainEvidence):
-    """Describe checked native fields for FeasiblePopulationResult."""
+    """Result of a domain population method: the returned design, its physical feasibility, and the best observations of each kind."""
     point: FloatArray | None
     objective_value: float | None
     best_feasible: FeasiblePopulationCandidate | None
@@ -2085,7 +2084,7 @@ class FeasiblePopulationResult(PopulationDomainEvidence):
     solver_status: FeasiblePopulationStop
 
 class FeasibleParetoIteration(TypedDict):
-    """Describe checked native fields for FeasibleParetoIteration."""
+    """Record of one completed generation of the domain Pareto search."""
     iteration: int
     counts: EvaluationCounts
     invalid_objectives: int
@@ -2100,7 +2099,7 @@ class FeasibleParetoIteration(TypedDict):
     elapsed_seconds: float
 
 class FeasibleParetoResult(PopulationDomainEvidence):
-    """Describe checked native fields for FeasibleParetoResult."""
+    """Result of `pareto_search_domain`: the checked feasible archive and the search evidence."""
     archive: list[FeasibleParetoCandidate]
     observed_archive: list[FeasibleParetoCandidate]
     archive_verification_complete: bool
@@ -2175,12 +2174,12 @@ class StationarityEvidence(TypedDict):
     jacobian_evaluations: int
 
 class ProgramBoundsInput(TypedDict):
-    """Describe checked native fields for ProgramBoundsInput."""
+    """Lower and upper bounds of the probe domain of a coefficient recovery."""
     lower: ArrayLike
     upper: ArrayLike
 
 class CoefficientProbeOptions(TypedDict, total=False):
-    """Describe checked native fields for CoefficientProbeOptions."""
+    """Options of coefficient recovery and validation: the probe domain, the batch size, the row cap, and the evidence retention."""
     bounds: ProgramBoundsInput | None
     center: ArrayLike | None
     scale: ArrayLike | None
@@ -2189,18 +2188,18 @@ class CoefficientProbeOptions(TypedDict, total=False):
     max_evaluations: int | None
 
 class CoefficientEvaluationCounts(TypedDict):
-    """Describe checked native fields for CoefficientEvaluationCounts."""
+    """Callback rows and calls of one recovery or one validation."""
     rows: int
     batches: int
 
 class CoefficientEvaluation(TypedDict):
-    """Describe checked native fields for CoefficientEvaluation."""
+    """Retained callback samples: the design rows, the grouped outputs, and the per-batch metadata."""
     points: FloatArray
     values: list[FloatArray]
     batch_metadata: list[dict[str, str]]
 
 class CoefficientRecoveryEvidence(TypedDict):
-    """Describe checked native fields for CoefficientRecoveryEvidence."""
+    """Evidence of one coefficient recovery: the probe geometry and the callback work."""
     center: FloatArray
     scale: FloatArray
     free_coordinates: list[int]
@@ -2211,17 +2210,17 @@ class CoefficientRecoveryEvidence(TypedDict):
     bounds: ProgramBoundsRecord
 
 class AffineCoefficientRecovery(TypedDict):
-    """Describe checked native fields for AffineCoefficientRecovery."""
+    """Result of `extract_affine_coefficients`: one affine model per output group and the recovery evidence."""
     models: list[AffineCoefficients]
     evidence: CoefficientRecoveryEvidence
 
 class QuadraticCoefficientRecovery(TypedDict):
-    """Describe checked native fields for QuadraticCoefficientRecovery."""
+    """Result of `extract_quadratic_coefficients`: one quadratic model per output group and the recovery evidence."""
     models: list[QuadraticCoefficients]
     evidence: CoefficientRecoveryEvidence
 
 class CoefficientValidationEvidence(TypedDict):
-    """Describe checked native fields for CoefficientValidationEvidence."""
+    """Evidence of one validation: a sampled consistency check at independent designs."""
     passed: bool
     tolerance: float
     maximum_level_error: float
@@ -2233,19 +2232,19 @@ class CoefficientValidationEvidence(TypedDict):
     elapsed_seconds: float
 
 class CallbackProgramOptions(TypedDict, total=False):
-    """Describe checked native fields for CallbackProgramOptions."""
+    """Options of the coefficient recovery and the sampled model validation of callback programs."""
     probes: CoefficientProbeOptions
     validate_model: bool
     validation_tolerance: float
 
 class ProgramValidationEvidence(TypedDict):
-    """Describe checked native fields for ProgramValidationEvidence."""
+    """Sampled validation evidence of a recovered program."""
     passed: bool
     objective: CoefficientValidationEvidence
     constraints: CoefficientValidationEvidence | None
 
 class LinearProgramRecovery(TypedDict):
-    """Describe checked native fields for LinearProgramRecovery."""
+    """Result of `recover_linear_program`: the recovered program and its recovery and validation evidence."""
     program: LinearProgram
     objective_evidence: CoefficientRecoveryEvidence
     constraint_evidence: CoefficientRecoveryEvidence | None
@@ -2253,7 +2252,7 @@ class LinearProgramRecovery(TypedDict):
     elapsed_seconds: float
 
 class QuadraticProgramRecovery(TypedDict):
-    """Describe checked native fields for QuadraticProgramRecovery."""
+    """Result of `recover_quadratic_program`: the recovered program and its recovery and validation evidence."""
     program: QuadraticProgram
     objective_evidence: CoefficientRecoveryEvidence
     constraint_evidence: CoefficientRecoveryEvidence | None
@@ -2261,7 +2260,7 @@ class QuadraticProgramRecovery(TypedDict):
     elapsed_seconds: float
 
 class LinearCallbackProgramResult(TypedDict):
-    """Describe checked native fields for LinearCallbackProgramResult."""
+    """Result of `solve_linear_program_callbacks`: the recovery, the solver result, and the callback work."""
     recovery: LinearProgramRecovery
     solver_result: ProgramResult | None
     elapsed_seconds: float
@@ -2270,7 +2269,7 @@ class LinearCallbackProgramResult(TypedDict):
     constraint_counts: CoefficientEvaluationCounts
 
 class QuadraticCallbackProgramResult(TypedDict):
-    """Describe checked native fields for QuadraticCallbackProgramResult."""
+    """Result of `solve_quadratic_program_callbacks`: the recovery, the solver result, and the callback work."""
     recovery: QuadraticProgramRecovery
     solver_result: ProgramResult | None
     elapsed_seconds: float
@@ -2505,7 +2504,7 @@ ScalarDerivativeProvider: TypeAlias = Callable[[FloatArray], ArrayLike | Generat
 ConstraintJacobianProvider: TypeAlias = 'Callable[[FloatArray], tuple[ArrayLike, ArrayLike] | Generator[FloatArray, ConstraintResiduals, tuple[ArrayLike, ArrayLike]]]'
 
 class CustomInnerSelection(TypedDict):
-    """Describe checked native fields for CustomInnerSelection."""
+    """Endpoint that a custom inner optimizer returns: the design, its status, and a message."""
     point: ArrayLike
     status: OptimizationStatus
     n_iterations: int | None
@@ -2513,7 +2512,7 @@ class CustomInnerSelection(TypedDict):
 CountedInnerOptimizer: TypeAlias = 'Callable[[FloatArray, PointBounds, int | None], CustomInnerSelection | Generator[FloatArray, float, CustomInnerSelection]]'
 
 class ConstrainedCallbacks(TypedDict, total=False):
-    """Describe checked native fields for ConstrainedCallbacks."""
+    """Optional analytic providers and policy hooks of the constrained methods."""
     gradient: ScalarDerivativeProvider | None
     jacobian: ConstraintJacobianProvider | None
     hessian: ScalarDerivativeProvider | None
@@ -2863,7 +2862,7 @@ class BayesianFitContext(TypedDict):
 ModelTrainer: TypeAlias = 'Callable[[FloatArray, FloatArray, BayesianOptions, BayesianFitContext], BayesianSurrogate | BayesianModel]'
 
 class LinearConstraintsEvidence(TypedDict):
-    """Describe checked native fields for LinearConstraintsEvidence."""
+    """Linear inequality and equality rows, as new arrays."""
     inequality_matrix: FloatArray
     inequality_rhs: FloatArray
     equality_matrix: FloatArray
@@ -2872,18 +2871,18 @@ BooleanArray: TypeAlias = NDArray[np.bool_]
 CountSchedule: TypeAlias = int | Sequence[int] | dict[Literal['fixed'], int] | dict[Literal['values'], list[int]]
 
 class RegionDefinition(TypedDict):
-    """Describe checked native fields for RegionDefinition."""
+    """Retained region evidence: sample rows with aligned inside and shape labels."""
     samples: FloatArray
     is_inside: BooleanArray
     is_shape: BooleanArray
 
 class RegionClassification(TypedDict):
-    """Describe checked native fields for RegionClassification."""
+    """Inclusive membership labels and aligned signed ranking scores."""
     is_inside: BooleanArray
     score: FloatArray
 
 class GeometryWorkPolicy(TypedDict, total=False):
-    """Describe checked native fields for GeometryWorkPolicy.
+    """Work limits and the solver tolerance of exact geometry calculations.
 
     planar_vertex_method='enumeration' (default) solves every boundary row choice of a planar region.
     'incremental' is the opt-in double description method: its work follows the vertex count, and it can
@@ -2899,7 +2898,7 @@ class GeometryWorkPolicy(TypedDict, total=False):
     linear_program_tolerance: float
 
 class RegionSamplingOptions(TypedDict, total=False):
-    """Describe checked native fields for RegionSamplingOptions."""
+    """Limits and optional diagnostics of rejection sampling inside regions, as in `sample_region`."""
     maximum_evaluations: int | None
     maximum_batches: int | None
     maximum_refill_batch_size: int | None
@@ -2908,7 +2907,7 @@ class RegionSamplingOptions(TypedDict, total=False):
     retain_history: bool
 
 class HitAndRunOptions(TypedDict, total=False):
-    """Describe checked native fields for HitAndRunOptions."""
+    """Work and retention options of an exact-chord hit-and-run Markov chain."""
     burn_in: int
     thinning: int
     maximum_direction_attempts: int
@@ -2919,13 +2918,13 @@ class HitAndRunOptions(TypedDict, total=False):
     retain_history: bool
 
 class RegionSamplingRecord(TypedDict):
-    """Describe checked native fields for RegionSamplingRecord."""
+    """Cumulative sampler counts after one batch or one completed chain transition."""
     accepted: int
     proposals: int
     batches: int
 
 class RegionSamplingResult(TypedDict):
-    """Describe checked native fields for RegionSamplingResult."""
+    """Rows inside the region, optional rejected padding, and the sampler work."""
     samples: FloatArray
     padding_samples: FloatArray
     requested: int
@@ -2937,7 +2936,7 @@ class RegionSamplingResult(TypedDict):
     elapsed_seconds: float
 
 class MeasureOptions(TypedDict, total=False):
-    """Describe checked native fields for MeasureOptions."""
+    """Sample count, seed, and work cap of a Monte Carlo measure estimate."""
     number_samples: int | None
     seed: int
     prefer_exact: bool
@@ -2947,7 +2946,7 @@ class MeasureOptions(TypedDict, total=False):
     evaluation_batch_size: int | None
 
 class MeasureEstimate(TypedDict):
-    """Describe checked native fields for MeasureEstimate."""
+    """Exact or estimated measure with its actual sampling evidence."""
     value: float | None
     sample_count: int
     evaluations: int
@@ -2962,7 +2961,7 @@ class MeasureEstimate(TypedDict):
     evaluation_batch_size: int | None
 
 class PlanarTrimmingOptions(TypedDict, total=False):
-    """Describe checked native fields for PlanarTrimmingOptions."""
+    """Options of the planar cut proposals of a region trim."""
     reference_designs: Literal['all', 'keep', 'boundary', 'center']
     trimming_slack: float
     consider_only_keep_in_slack: bool
@@ -2972,7 +2971,7 @@ class PlanarTrimmingOptions(TypedDict, total=False):
     workers: int
 
 class CornerTrimmingOptions(TypedDict, total=False):
-    """Describe checked native fields for CornerTrimmingOptions."""
+    """Options of the corner-removal cut proposals of a region trim."""
     corners_to_test: Literal['all', 'away']
     trimming_slack: float
     consider_only_keep_in_slack: bool
@@ -2980,7 +2979,7 @@ class CornerTrimmingOptions(TypedDict, total=False):
     maximum_candidates: int | None
 
 class DesignLabels(TypedDict):
-    """Describe checked native fields for DesignLabels."""
+    """Per-row scores and labels. The labels derive from deficits, not from score signs."""
     score: FloatArray
     is_good_performance: BooleanArray
     is_physically_feasible: BooleanArray
@@ -2988,12 +2987,12 @@ class DesignLabels(TypedDict):
     is_useful: BooleanArray
 
 class RandomProvenance(TypedDict):
-    """Describe checked native fields for RandomProvenance."""
+    """Generator algorithm and seed of a seeded box run."""
     algorithm: str
     seed: int
 
 class ComponentTrimmingOptions(TypedDict, total=False):
-    """Describe checked native fields for ComponentTrimmingOptions."""
+    """Options of the greedy component trimming search and of leanness."""
     ranking: Literal['sample-counts', 'viable-then-measure']
     passes: Literal['single', 'full', 'reduced']
     order: Literal['score-ascending', 'score-descending', 'score-ascending-then-descending', 'random']
@@ -3008,7 +3007,7 @@ class ComponentTrimmingOptions(TypedDict, total=False):
     leanness_order: Literal['score-ascending', 'score-descending', 'random']
 
 class ComponentSsoOptions(TypedDict, total=False):
-    """Describe checked native fields for ComponentSsoOptions.
+    """Options of `optimize_components`.
 
     Only performance rows get a ranking score. Physical rows get only labels from their deficit
     signs, so there are no physical scoring keys, and an unknown key raises ValueError.
@@ -3070,7 +3069,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     performance_weights: ArrayLike | None
 
 class ComponentCutRecord(TypedDict):
-    """Describe checked native fields for ComponentCutRecord."""
+    """One selected cut with its full-product evidence after the region rule applies."""
     component: int
     target: int
     anchor: int | None
@@ -3112,7 +3111,7 @@ class ComponentTrimResult(TypedDict):
     rank_deficient_trials: int
 
 class ComponentTrimData(TypedDict):
-    """Describe checked native fields for ComponentTrimData."""
+    """Aligned trimming evidence. Synthetic shape and padding rows stay marked apart from evaluated rows."""
     samples: FloatArray
     acceptable: BooleanArray
     useful: BooleanArray
@@ -3120,7 +3119,7 @@ class ComponentTrimData(TypedDict):
     is_auxiliary: BooleanArray
 
 class ComponentLeannessResult(TypedDict):
-    """Describe checked native fields for ComponentLeannessResult."""
+    """Result of `make_components_lean`."""
     candidate_regions: list[CandidateRegion]
     is_inside: BooleanArray
     protected_rows: int
@@ -3141,7 +3140,7 @@ class ComponentLeannessResult(TypedDict):
     combined_update_fallbacks: int
 
 class ComponentGeometryEvidence(TypedDict):
-    """Describe checked native fields for ComponentGeometryEvidence."""
+    """Result of one geometry comparison, with its actual work."""
     change: float | None
     complete: bool
     status: Literal['complete', 'work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance']
@@ -3219,7 +3218,7 @@ class ComponentIterationRecord(TypedDict):
     growth_rate_after_rollback: float | None
 
 class ComponentOptimizationResult(TypedDict):
-    """Describe checked native fields for ComponentOptimizationResult."""
+    """Result of a component run: the last accepted regions and all requested run evidence."""
     trimming_strategy_work: list[ComponentStrategyWork]
     final_leanness_status: Literal['complete', 'work-limit', 'geometry-unavailable', 'completion-unavailable'] | None
     final_leanness: ComponentLeannessResult | None
@@ -3257,7 +3256,7 @@ class ComponentOptimizationResult(TypedDict):
     initial_rng_state: ChaChaGeneratorState | None
 
 class BoxOptimizationResult(TypedDict):
-    """Describe checked native fields for BoxOptimizationResult."""
+    """Candidate box and run evidence. No field certifies feasibility at unsampled designs."""
     initial_design: DesignBox
     design_space: DesignBox
     candidate_box: DesignBox
@@ -3296,45 +3295,45 @@ class PerformanceScorerCallbacks(TypedDict, total=False):
     performance_bad: Callable[[FloatArray, FloatArray], ArrayLike] | None
 
 class MinkowskiParameters(TypedDict):
-    """Describe checked native fields for MinkowskiParameters."""
+    """Power of a Minkowski metric."""
     power: float
 
 class MinkowskiMetric(TypedDict):
-    """Describe checked native fields for MinkowskiMetric."""
+    """Minkowski metric with its power."""
     minkowski: MinkowskiParameters
 
 class StandardizedParameters(TypedDict):
-    """Describe checked native fields for StandardizedParameters."""
+    """Per-coordinate variances of a standardized Euclidean metric."""
     variance: FloatArray
 
 class StandardizedMetric(TypedDict):
-    """Describe checked native fields for StandardizedMetric."""
+    """Standardized Euclidean metric with its variances."""
     seuclidean: StandardizedParameters
 
 class MahalanobisParameters(TypedDict):
-    """Describe checked native fields for MahalanobisParameters."""
+    """Inverse covariance matrix of a Mahalanobis metric."""
     inverse_covariance: FloatArray
 
 class MahalanobisMetric(TypedDict):
-    """Describe checked native fields for MahalanobisMetric."""
+    """Mahalanobis metric with its inverse covariance matrix."""
     mahalanobis: MahalanobisParameters
 DistanceMetric: TypeAlias = Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation'] | MinkowskiMetric | StandardizedMetric | MahalanobisMetric
 
 class SuppliedDistance(TypedDict):
-    """Describe checked native fields for SuppliedDistance."""
+    """Compensation distance with a supplied metric."""
     supplied: DistanceMetric
 
 class PooledDistanceParameters(TypedDict, total=False):
-    """Describe checked native fields for PooledDistanceParameters."""
+    """Metric whose parameters are pooled from the compensation samples."""
     metric: Literal['seuclidean', 'mahalanobis']
 
 class PooledDistance(TypedDict):
-    """Describe checked native fields for PooledDistance."""
+    """Compensation distance with parameters pooled from the samples."""
     pooled: PooledDistanceParameters
 CompensationDistancePolicy: TypeAlias = SuppliedDistance | PooledDistance
 
 class NearestNeighborParameters(TypedDict, total=False):
-    """Describe checked native fields for NearestNeighborParameters."""
+    """Start count and normalization of the nearest-neighbor path through the A-space rows."""
     starts: int | None
     maximum_starts: int
     normalize: bool
@@ -3343,14 +3342,14 @@ NearestNeighborPath = TypedDict('NearestNeighborPath', {'nearest-neighbor': Near
 CompensationPathPolicy: TypeAlias = Literal['input-order'] | NearestNeighborPath
 
 class CompensationScoring(TypedDict, total=False):
-    """Describe checked native fields for CompensationScoring."""
+    """Score policies of compensation ranking and constrained search."""
     performance_weights: FloatArray | None
     physical_weights: FloatArray | None
     performance_policy: DeficitScoringOptions
     physical_policy: DeficitScoringOptions
 
 class CompensationRetention(TypedDict, total=False):
-    """Describe checked native fields for CompensationRetention."""
+    """Independent optional compensation diagnostics. A disabled field is None, also on empty input."""
     path: bool
     designs: bool
     scores: bool
@@ -3359,7 +3358,7 @@ class CompensationRetention(TypedDict, total=False):
     base_evaluations: bool
 
 class CompensationOptions(TypedDict, total=False):
-    """Describe checked native fields for CompensationOptions."""
+    """Compensation work, start sources, search, selection, and retention choices."""
     initial_design: FloatArray | None
     additional_starts: list[FloatArray]
     use_closest: bool
@@ -3386,7 +3385,7 @@ class CompensationOptions(TypedDict, total=False):
     normalize_witness_dimensions: bool
 
 class MultiFidelityDiagnostics(TypedDict):
-    """Describe checked native fields for MultiFidelityDiagnostics."""
+    """Row counts and optional row evidence of the latest multi-fidelity call."""
     elapsed_seconds: float
     completed: bool
     physical_policy: Literal['verify-all', 'trust-low-fidelity']
@@ -3398,7 +3397,7 @@ class MultiFidelityDiagnostics(TypedDict):
     high_rows: int
 
 class CompensationSearchResult(TypedDict):
-    """Describe checked native fields for CompensationSearchResult."""
+    """B-space design that a solver proposed; the evaluator resolves its model evidence separately."""
     design: FloatArray
     termination: Literal['fixed-coordinates', 'custom-returned', 'native-constrained']
     iterations: int
@@ -3430,7 +3429,7 @@ class CompensationBaseEvaluationRecord(TypedDict):
     evaluation_metadata: object | None
 
 class CompensationSampleDiagnostics(TypedDict):
-    """Describe checked native fields for CompensationSampleDiagnostics."""
+    """Counts, status, and optional data of one A-space row, in input order."""
     number_of_evaluations: int
     status: Literal['not-processed', 'complete', 'incomplete']
     b_space_selected: FloatArray | None
@@ -3446,7 +3445,7 @@ class CompensationSampleDiagnostics(TypedDict):
     skipped_refinements: int
 
 class CompensationDiagnostics(TypedDict):
-    """Describe checked native fields for CompensationDiagnostics."""
+    """Evidence of the latest compensation call. Counts stay available when array retention is off."""
     elapsed_seconds: float
     completed: bool
     selection_policy: Literal['performance-score', 'physical-violation-then-performance']
@@ -3460,7 +3459,7 @@ class CompensationDiagnostics(TypedDict):
     number_of_evaluations: int
 
 class ScoreThreshold(TypedDict, total=False):
-    """Describe checked native fields for ScoreThreshold."""
+    """Inclusive uncertainty score band of one deficit group."""
     interval: tuple[float, float] | None
     weights: FloatArray | None
     scoring: DeficitScoringOptions
@@ -3475,7 +3474,7 @@ class FastForwardDiagnostics(TypedDict):
     elapsed_seconds: float
 
 class DynamicWorkEvidence(TypedDict):
-    """Describe checked native fields for DynamicWorkEvidence."""
+    """Optional actual provider work. None means unreported or inapplicable, never zero work."""
     geometry_cells: int | None
     candidates: int | None
     membership_evaluations: int | None
@@ -3483,7 +3482,7 @@ class DynamicWorkEvidence(TypedDict):
     elapsed_seconds: float | None
 
 class RegionGeometryEvidence(TypedDict):
-    """Describe checked native fields for RegionGeometryEvidence."""
+    """Result of `CandidateRegion.geometry_change`: the normalized change, its status, and the work."""
     change: float | None
     complete: bool
     status: Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance'] | None
@@ -3498,26 +3497,26 @@ class RegionGeometryEvidence(TypedDict):
     provider_work: DynamicWorkEvidence | None
 
 class PlanarCutData(TypedDict):
-    """Describe checked native fields for PlanarCutData."""
+    """Planar cut: an anchor point, the inward normal, and the coordinate normalization."""
     anchor: FloatArray
     inward_normal: FloatArray
     normalization: FloatArray
 
 class CornerCutData(TypedDict):
-    """Describe checked native fields for CornerCutData."""
+    """Corner cut: an anchor point and the orthant direction that it removes."""
     anchor: FloatArray
     direction: BooleanArray
 
 class PlanarCutTag(TypedDict):
-    """Describe checked native fields for PlanarCutTag."""
+    """Tagged planar cut."""
     planar: PlanarCutData
 
 class CornerCutTag(TypedDict):
-    """Describe checked native fields for CornerCutTag."""
+    """Tagged corner cut."""
     corner: CornerCutData
 
 class TrimmingProposal(TypedDict):
-    """Describe checked native fields for TrimmingProposal."""
+    """A complete removal mask and the cut that produced it."""
     removal: BooleanArray
     cut: PlanarCutTag | CornerCutTag
 FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'evaluation-limit', 'cancelled', 'witness-found']
@@ -3526,7 +3525,7 @@ FamilyFinalStatus: TypeAlias = Literal['feasible', 'certified-infeasible', 'sear
 VariantScoreCallback: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
 
 class GeneticAssignmentSearch(TypedDict):
-    """Describe checked native fields for GeneticAssignmentSearch."""
+    """Built-in genetic search over canonical assignments, with its options."""
     genetic: AssignmentGeneticOptions
 FamilyAssignmentSearch: TypeAlias = Literal['exhaustive', 'custom'] | GeneticAssignmentSearch
 
@@ -3538,7 +3537,7 @@ class FamilyMetaheuristicReport(TypedDict):
 FamilyMetaheuristic: TypeAlias = Callable[[list[int], list[int]], FamilyMetaheuristicReport | Generator[Sequence[int], float, FamilyMetaheuristicReport]]
 
 class ContinuousSearchOptions(TypedDict, total=False):
-    """Describe checked native fields for ContinuousSearchOptions."""
+    """Options of a built-in continuous search on a finite box."""
     method: Literal['sequential-quadratic-programming', 'differential-evolution', 'coordinate-poll']
     maximum_iterations: int
     maximum_evaluations: int | None
@@ -3585,7 +3584,7 @@ class PolyhedralEvidence(TypedDict):
     minimax_point: FloatArray | None
 
 class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
-    """Describe checked native fields for CommonDesignOptions."""
+    """Options of a common-design search."""
     known_designs: Sequence[ArrayLike]
     check_existing_samples: bool
     use_variant_score: bool
@@ -3608,14 +3607,14 @@ class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerO
     variant_score_weights: ArrayLike | None
 
 class GroupingOptions(TypedDict, total=False):
-    """Describe checked native fields for GroupingOptions."""
+    """Options of a grouping call, separate from the options of each common-design search."""
     retain_history: bool
     evaluation_budget: int | None
     auto_repeat_search_maximum_variants: int
     auto_depth_level_maximum_variants: int
 
 class RandomGroupingOptions(TypedDict, total=False):
-    """Describe checked native fields for RandomGroupingOptions."""
+    """Options of random grouping."""
     number_samples: int
     maximum_sampling_attempts: int
     work: GroupingOptions
@@ -3623,7 +3622,7 @@ class RandomGroupingOptions(TypedDict, total=False):
     feasibility_tolerance: float
 
 class AssignmentGeneticOptions(TypedDict, total=False):
-    """Describe checked native fields for AssignmentGeneticOptions."""
+    """Options of the built-in genetic search over canonical assignments."""
     population_size: int
     generations: int
     crossover_fraction: float
@@ -3640,7 +3639,7 @@ PerAssignmentStreams = TypedDict('PerAssignmentStreams', {'per-assignment': PerA
 AssignmentStreams: TypeAlias = Literal['shared'] | PerAssignmentStreams
 
 class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
-    """Describe checked native fields for FamilyOptimizationOptions."""
+    """Options of a family optimization. One tolerance governs every residual check."""
     assignment_search: FamilyAssignmentSearch
     evaluation_budget: int | None
     continuous: ContinuousSearchOptions
@@ -3654,7 +3653,7 @@ class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOpti
     assignment_streams: AssignmentStreams
 
 class FamilyDiagnostics(TypedDict):
-    """Describe checked native fields for FamilyDiagnostics."""
+    """Actual work of one family operation, counted also when no history is kept."""
     assignment_evaluations: int
     pattern_checks: int
     common_design_searches: int
@@ -3679,7 +3678,7 @@ class FamilyDiagnostics(TypedDict):
     number_component_variants: int | None
 
 class FamilyTrial(TypedDict):
-    """Describe checked native fields for FamilyTrial."""
+    """One evaluated continuous-search trial."""
     design: FloatArray
     objective: float
     feasible: bool
@@ -3688,7 +3687,7 @@ class FamilyTrial(TypedDict):
     equality: list[float]
 
 class ContinuousSearchResult(TypedDict):
-    """Describe checked native fields for ContinuousSearchResult."""
+    """Result of a continuous search. Feasible trials and the best proposal are kept apart."""
     best: FamilyTrial | None
     best_proposal: FamilyTrial | None
     evaluations: int
@@ -3697,13 +3696,13 @@ class ContinuousSearchResult(TypedDict):
     history: list[FamilyTrial] | None
 
 class ContinuousOptimizerOutput(TypedDict):
-    """Describe checked native fields for ContinuousOptimizerOutput."""
+    """Final proposal and diagnostics of a caller solver. A reported value never decides a check."""
     proposal: FloatArray | None
     reported_iterations: int | None
     detail: str | None
 
 class CommonDesignResult(TypedDict):
-    """Describe checked native fields for CommonDesignResult."""
+    """Result of a common-design search: a verified witness, a proof of emptiness, or a search miss."""
     outcome: SearchOutcome
     design: FloatArray | None
     score: float | None
@@ -3717,13 +3716,13 @@ class CommonDesignResult(TypedDict):
     linear_program: PolyhedralEvidence | None
 
 class BoxGrouping(TypedDict):
-    """Describe checked native fields for BoxGrouping."""
+    """A complete grouping of product boxes and the exact intersection of each group."""
     assignment: AssignmentScheme
     shared_boxes: list[DesignBox]
     minimum_group_count_certified: bool
 
 class GroupingResult(TypedDict):
-    """Describe checked native fields for GroupingResult."""
+    """Cover of the variants by groups with verified witnesses; a variant without a witnessed group stays unresolved."""
     assignment: AssignmentScheme
     variant_indices: list[int]
     unresolved_variants: list[int]
@@ -3738,12 +3737,12 @@ class GroupingResult(TypedDict):
     subset_results: list[SubsetResult]
 
 class CommonalityEntry(TypedDict):
-    """Describe checked native fields for CommonalityEntry."""
+    """One evaluated commonality pattern and its search evidence."""
     pattern: list[bool]
     evidence: CommonDesignResult
 
 class CommonalityValidationResult(TypedDict):
-    """Describe checked native fields for CommonalityValidationResult."""
+    """Result of commonality validation, in evaluation order. A stopped validation keeps its prefix."""
     entries: list[CommonalityEntry]
     termination: FamilyTermination
     diagnostics: FamilyDiagnostics
@@ -3761,7 +3760,7 @@ class CommonalityValidationResult(TypedDict):
     subset_results: list[SubsetResult]
 
 class FamilyOptimizationCandidate(TypedDict):
-    """Describe checked native fields for FamilyOptimizationCandidate."""
+    """Result of one requested assignment entry."""
     assignment: AssignmentScheme
     outcome: SearchOutcome
     design: FloatArray | None
@@ -3775,7 +3774,7 @@ class FamilyOptimizationCandidate(TypedDict):
     evidence: SubproblemEvidence
 
 class FamilyOptimizationResult(TypedDict):
-    """Family search result; without a feasible assignment the genetic final_status is certified-infeasible only when every processed entry is, unlike DesignOptPy."""
+    """Family search result; without a feasible assignment the genetic final_status is certified-infeasible only when every processed entry is."""
     best: FamilyOptimizationCandidate | None
     candidates: list[FamilyOptimizationCandidate] | None
     traversal_complete: bool
@@ -3791,7 +3790,7 @@ class FamilyOptimizationResult(TypedDict):
     final_status: FamilyFinalStatus | None
 
 class BoxIterationMetrics(TypedDict):
-    """Describe checked native fields for BoxIterationMetrics."""
+    """Summary of one retained box iteration. Counts describe evaluated samples only."""
     phase: Literal['exploration', 'consolidation']
     iteration: int
     evaluations: int
@@ -3820,7 +3819,7 @@ class BoxIterationMetrics(TypedDict):
     rolled_back: bool
 
 class BoxRunMetrics(TypedDict):
-    """Describe checked native fields for BoxRunMetrics."""
+    """Box run summary. Scalar totals stay available when iteration history was off."""
     iterations: int
     evaluated_rows: int
     evaluation_batches: int
@@ -3838,7 +3837,7 @@ class BoxRunMetrics(TypedDict):
     has_useful_retained_evidence: bool
 
 class ComponentIterationMetrics(TypedDict):
-    """Describe checked native fields for ComponentIterationMetrics."""
+    """Summary of one retained component iteration."""
     phase: Literal['exploration', 'consolidation']
     iteration: int
     evaluations: int
@@ -3873,7 +3872,7 @@ class ComponentIterationMetrics(TypedDict):
     rolled_back: bool
 
 class ComponentRunMetrics(TypedDict):
-    """Describe checked native fields for ComponentRunMetrics."""
+    """Component run summary. Scalar totals stay available when iteration history was off."""
     iterations: int
     evaluated_rows: int
     evaluation_batches: int
@@ -3891,7 +3890,7 @@ class ComponentRunMetrics(TypedDict):
     has_useful_retained_evidence: bool
 
 class DescriptiveStatistics(TypedDict):
-    """Describe checked native fields for DescriptiveStatistics."""
+    """Descriptive statistics of finite scalar observations. Missing observations are counted separately."""
     count: int
     missing: int
     mean: float | None
@@ -3901,49 +3900,49 @@ class DescriptiveStatistics(TypedDict):
     maximum: float | None
 
 class BoxBatchCase(TypedDict):
-    """Describe checked native fields for BoxBatchCase."""
+    """One box batch case: its identifier, optional reference case, and option overrides."""
     id: str
     reference_id: NotRequired[str | None]
     options: NotRequired[BoxSsoOptions]
 
 class ComponentBatchCase(TypedDict):
-    """Describe checked native fields for ComponentBatchCase."""
+    """One component batch case: its identifier, optional reference case, and option overrides."""
     id: str
     reference_id: NotRequired[str | None]
     options: NotRequired[ComponentSsoOptions]
 
 class LiteralBatchCase(TypedDict):
-    """Describe checked native fields for LiteralBatchCase."""
+    """One batch case row with literal text options, as `write_batch_cases` writes it."""
     id: str
     reference_id: NotRequired[str | None]
     options: NotRequired[dict[str, str]]
 
 class BoxBatchOutput(TypedDict):
-    """Describe checked native fields for BoxBatchOutput."""
+    """Output of one box batch case: the solution space, the run metrics, and the executed options."""
     solution_space: DesignBox
     metrics: BoxRunMetrics
     optimization_result: BoxOptimizationResult | None
     executed_options: BoxSsoOptions
 
 class ComponentBatchOutput(TypedDict):
-    """Describe checked native fields for ComponentBatchOutput."""
+    """Output of one component batch case: the component regions, the run metrics, and the executed options."""
     solution_space: list[CandidateRegion]
     metrics: ComponentRunMetrics
     optimization_result: ComponentOptimizationResult | None
     executed_options: ComponentSsoOptions
 
 class BoxBatchRun(TypedDict):
-    """Describe checked native fields for BoxBatchRun."""
+    """One case of `run_box_batch` and its output."""
     case: BoxBatchCase
     result: BoxBatchOutput
 
 class ComponentBatchRun(TypedDict):
-    """Describe checked native fields for ComponentBatchRun."""
+    """One case of `run_component_batch` and its output."""
     case: ComponentBatchCase
     result: ComponentBatchOutput
 
 class TrussEvaluationDiagnostics(TypedDict):
-    """Describe checked native fields for TrussEvaluationDiagnostics."""
+    """Optional evidence of a truss batch evaluation."""
     elapsed_seconds: float
     responses: list[TrussResult | None]
     rejection_reasons: list[str | None]
@@ -4009,7 +4008,7 @@ class MovableNodeTrussStudy(TypedDict):
     figure_size_multiplier: float
 
 class TrussMappingResult(TypedDict):
-    """Describe checked native fields for TrussMappingResult."""
+    """Performance measures and physical feasibility deficits of a batch, one design per row."""
     performance: FloatArray
     physical_feasibility: FloatArray
     performance_names: list[str]
@@ -4017,24 +4016,24 @@ class TrussMappingResult(TypedDict):
 RegionJson: TypeAlias = None | bool | int | float | str | list['RegionJson'] | dict[str, 'RegionJson']
 
 class RegionMetadataOnly(TypedDict):
-    """Describe checked native fields for RegionMetadataOnly."""
+    """Restore rule: the metadata cannot rebuild the region."""
     kind: Literal['metadata-only']
 
 class RegionRegistryRestore(TypedDict):
-    """Describe checked native fields for RegionRegistryRestore."""
+    """Restore rule: a `RegionRegistry` entry with this key and version rebuilds the region."""
     kind: Literal['requires-registry']
     key: str
     version: int
 
 class RegionDescriptor(TypedDict):
-    """Describe checked native fields for RegionDescriptor."""
+    """Declared custom implementation and configuration. Equal descriptors need not mean equal sets."""
     implementation: str
     schema_version: int
     configuration: RegionJson
     restore: NotRequired[RegionMetadataOnly | RegionRegistryRestore]
 
 class RegionCapabilities(TypedDict, total=False):
-    """Describe checked native fields for RegionCapabilities."""
+    """Optional operations that a custom region provides. Every operation is absent by default."""
     sampling: bool
     rejection_sampling: bool
     exact_measure: bool
@@ -4047,7 +4046,7 @@ class RegionCapabilities(TypedDict, total=False):
     exact_proposal_masks: bool
 
 class DynamicRegionSnapshot(TypedDict):
-    """Describe checked native fields for DynamicRegionSnapshot."""
+    """Copied geometry metadata of a custom region."""
     descriptor: RegionDescriptor
     bounds: DesignBox
     sampling_box: DesignBox
@@ -4057,13 +4056,13 @@ class DynamicRegionSnapshot(TypedDict):
     complete_dependency_key: NotRequired[str | None]
 
 class DynamicProviderProposal(TypedDict):
-    """Describe checked native fields for DynamicProviderProposal."""
+    """One cut that a region provider proposes: the removal mask, its metadata, and its payload."""
     removal: ArrayLike
     metadata: RegionJson
     payload: RegionJson
 
 class DynamicGeometryEvidence(TypedDict):
-    """Describe checked native fields for DynamicGeometryEvidence."""
+    """Normalized geometric change that a provider defines, with its completion evidence."""
     change: float | None
     complete: bool
     status: Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance'] | None
@@ -4072,7 +4071,7 @@ class DynamicGeometryEvidence(TypedDict):
     numerical_tolerance: float | None
 
 class DynamicSubsetEvidence(TypedDict):
-    """Describe checked native fields for DynamicSubsetEvidence."""
+    """Whole-set containment evidence that a provider defines. Sample agreement alone is not sufficient."""
     is_subset: bool | None
     complete: bool
     status: Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance'] | None
@@ -4080,67 +4079,67 @@ class DynamicSubsetEvidence(TypedDict):
     work: DynamicWorkEvidence | None
 
 class DynamicRegionProvider(Protocol):
-    """Describe checked native fields for DynamicRegionProvider."""
+    """Python object that defines the geometry of a `dynamic_region`."""
 
     def config_snapshot(self) -> DynamicRegionSnapshot:
-        """Use checked native inputs and return copied evidence for config_snapshot."""
+        """Return the copied geometry metadata of the region."""
         ...
 
     def classify(self, samples: FloatArray) -> RegionClassification:
-        """Use checked native inputs and return copied evidence for classify."""
+        """Return the inclusive membership and the signed scores of finite rows."""
         ...
 
 class SnapshotRegionProvider(DynamicRegionProvider, Protocol):
-    """Describe checked native fields for SnapshotRegionProvider."""
+    """Region provider that makes its own detached copy for each query."""
 
     def clone_region_snapshot(self) -> DynamicRegionProvider:
-        """Use checked native inputs and return copied evidence for clone_region_snapshot."""
+        """Return a detached copy of this provider."""
         ...
 
 class DynamicRegionOperations(DynamicRegionProvider, Protocol):
-    """Describe checked native fields for DynamicRegionOperations."""
+    """Region provider with the optional operations of a custom region."""
 
     def sample(self, count: int, seed: int, options: RegionSamplingOptions) -> RegionSamplingResult:
-        """Use checked native inputs and return copied evidence for sample."""
+        """Return `count` rows inside the region from the seeded stream."""
         ...
 
     def exact_measure(self, geometry_work: GeometryWorkPolicy) -> float | None:
-        """Use checked native inputs and return copied evidence for exact_measure."""
+        """Return the exact measure, or None when only an estimate is available."""
         ...
 
     def measure(self, options: MeasureOptions, geometry_work: GeometryWorkPolicy) -> MeasureEstimate:
-        """Use checked native inputs and return copied evidence for measure."""
+        """Return the exact or estimated measure with its sampling evidence."""
         ...
 
     def initialize_from_box(self, initial: DesignBox, geometry_work: GeometryWorkPolicy) -> DynamicRegionProvider:
-        """Use checked native inputs and return copied evidence for initialize_from_box."""
+        """Return a new provider initialized from the box `initial`."""
         ...
 
     def expanded(self, rate: float, geometry_work: GeometryWorkPolicy) -> DynamicRegionProvider:
-        """Use checked native inputs and return copied evidence for expanded."""
+        """Return a new provider grown by `rate`, a nonnegative fraction of the domain widths."""
         ...
 
     def propose_trimming(self, samples: FloatArray, target: int, keep: BooleanArray, geometry_work: GeometryWorkPolicy) -> Sequence[DynamicProviderProposal]:
-        """Use checked native inputs and return copied evidence for propose_trimming."""
+        """Return cuts that remove the row `target` and keep the rows marked in `keep`."""
         ...
 
     def apply_trimmings(self, samples: FloatArray, retained: BooleanArray, payloads: list[RegionJson], trial: bool, geometry_work: GeometryWorkPolicy) -> DynamicRegionProvider:
-        """Use checked native inputs and return copied evidence for apply_trimmings."""
+        """Return a new provider with the selected cut payloads applied."""
         ...
 
     def geometry_change(self, current: CandidateRegion, geometry_work: GeometryWorkPolicy) -> DynamicGeometryEvidence:
-        """Use checked native inputs and return copied evidence for geometry_change."""
+        """Return the normalized geometric change from the region `current`."""
         ...
 
     def geometry_subset_evidence(self, container: CandidateRegion, geometry_work: GeometryWorkPolicy) -> DynamicSubsetEvidence:
-        """Use checked native inputs and return copied evidence for geometry_subset_evidence."""
+        """Return the evidence that this region lies inside `container`."""
         ...
 RegionSnapshotCallback: TypeAlias = Callable[[DynamicRegionProvider], DynamicRegionProvider]
 AnalyticalScore: TypeAlias = Callable[[FloatArray], ArrayLike]
 AnalyticalSnapshotCallback: TypeAlias = Callable[[AnalyticalScore], AnalyticalScore]
 
 class RegionMetadataData(TypedDict):
-    """Describe checked native fields for RegionMetadataData."""
+    """All fields of a `RegionMetadata`, as copied data."""
     format_version: int
     source_snapshot: int
     snapshot: DynamicRegionSnapshot
@@ -4148,26 +4147,26 @@ class RegionMetadataData(TypedDict):
     portable_restore: bool
 
 class DynamicTrimmingProposal(TypedDict):
-    """Describe checked native fields for DynamicTrimmingProposal."""
+    """One provider cut with its removal mask."""
     removal: BooleanArray
     cut: DynamicRegionCut
 
 class FamilyOptimizerRequest(TypedDict):
-    """Describe checked native fields for FamilyOptimizerRequest."""
+    """Input of a custom family optimizer: the box, the starts, the search options, and the tolerance."""
     bounds: DesignBox
     initial_designs: list[FloatArray]
     options: ContinuousSearchOptions
     feasibility_tolerance: float
 
 class FamilyOptimizerReport(TypedDict, total=False):
-    """Describe checked native fields for FamilyOptimizerReport."""
+    """Output of a custom family optimizer: the final proposal and optional diagnostics."""
     proposal: ArrayLike | None
     reported_iterations: int | None
     detail: str | None
 FamilyOptimizer: TypeAlias = Callable[[FamilyOptimizerRequest, int], FamilyOptimizerReport | None | Generator[ArrayLike, list[FamilyTrial], FamilyOptimizerReport | None]]
 
 class PreparedFamilyAssignment(TypedDict):
-    """Describe checked native fields for PreparedFamilyAssignment."""
+    """Caller bounds, start, and hard linear rows of one canonical assignment."""
     assignment: AssignmentScheme | Sequence[int]
     bounds: NotRequired[DesignBox | None]
     initial_design: NotRequired[ArrayLike | None]
@@ -4175,14 +4174,14 @@ class PreparedFamilyAssignment(TypedDict):
     linear_equalities: NotRequired[LinearEqualities | None]
 
 class ComponentExternalWork(TypedDict, total=False):
-    """Describe checked native fields for ComponentExternalWork."""
+    """Work facts that a whole trimmer reports. None is unavailable, never zero work."""
     passes_completed: int | None
     candidates_evaluated: int | None
     search_complete: bool | None
     provider_work: DynamicWorkEvidence | None
 
 class ComponentStrategyWork(TypedDict):
-    """Describe checked native fields for ComponentStrategyWork."""
+    """Work counts of one trimming call. These are records: no count stops the search."""
     passes_completed: int
     proposals_generated: int
     proposals_considered: int
@@ -4198,13 +4197,13 @@ class ComponentStrategyWork(TypedDict):
     unavailable: list[Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance']]
 
 class ComponentStrategyOutcome(TypedDict):
-    """Describe checked native fields for ComponentStrategyOutcome."""
+    """Checked outcome of `trim_components_with_strategies`."""
     trimming: ComponentTrimResult | None
     component_measures: list[MeasureEstimate] | None
     work: ComponentStrategyWork
 
 class DynamicCutMetadata(TypedDict):
-    """Describe checked native fields for DynamicCutMetadata."""
+    """Data-only metadata of a custom region cut."""
     source_snapshot: int
     descriptor: RegionDescriptor
     metadata: RegionJson
@@ -4212,12 +4211,12 @@ class DynamicCutMetadata(TypedDict):
     portable_restore: bool
 
 class DynamicCutTag(TypedDict):
-    """Describe checked native fields for DynamicCutTag."""
+    """Tagged custom region cut."""
     dynamic: DynamicCutMetadata
 ComponentCutDescription: TypeAlias = PlanarCutTag | CornerCutTag | DynamicCutTag
 
 class ComponentCutDiagnostic(TypedDict):
-    """Describe checked native fields for ComponentCutDiagnostic."""
+    """Sample counts of one cut proposal, passed to a cut ranker."""
     component: int
     target: int
     anchor: int | None
@@ -4231,14 +4230,14 @@ class ComponentCutDiagnostic(TypedDict):
     component_nonexcluded_inside: int
 
 class ComponentPassCut(TypedDict):
-    """Describe checked native fields for ComponentPassCut."""
+    """An accepted cut in one complete pass."""
     component: int
     target: int
     anchor: int | None
     cut: ComponentStrategyCut
 
 class ComponentPassDiagnostic(TypedDict):
-    """Describe checked native fields for ComponentPassDiagnostic."""
+    """Sample counts and geometry of one complete pass, passed to a pass ranker."""
     pass_index: int
     anchor: int | None
     viable_inside: int
@@ -4249,7 +4248,7 @@ class ComponentPassDiagnostic(TypedDict):
     cuts: list[ComponentPassCut]
 
 class ComponentMeasureReply(TypedDict):
-    """Describe checked native fields for ComponentMeasureReply."""
+    """Measure that a ranker receives: a value, or None with the status that makes it unavailable."""
     value: float | None
     status: Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance'] | None
 ComponentCutMeasureQuery: TypeAlias = Literal['viable-volume', 'component-measure', 'total-measure', 'weighted-measure']
@@ -4257,7 +4256,7 @@ ComponentCutRanker: TypeAlias = Callable[[ComponentCutDiagnostic], ArrayLike | G
 ComponentPassRanker: TypeAlias = 'Callable[[ComponentPassDiagnostic], ArrayLike | Generator[ComponentPassMeasureQuery, ComponentMeasureReply, ArrayLike]]'
 
 class ComponentTrimmerRequest(TypedDict):
-    """Describe checked native fields for ComponentTrimmerRequest."""
+    """Input of a whole trimmer. Orders and numerical controls are checked before the call."""
     regions: list[CandidateRegion]
     layout: ComponentLayout
     samples: FloatArray
@@ -4268,11 +4267,11 @@ class ComponentTrimmerRequest(TypedDict):
     orders: list[list[int]]
 
 class ComponentTrimmingControls(TypedDict):
-    """Describe checked native fields for ComponentTrimmingControls."""
+    """Controls of a whole trimmer: the trimming options of the call."""
     options: ComponentTrimmingOptions
 
 class ComponentTrimmerOutput(TypedDict):
-    """Describe checked native fields for ComponentTrimmerOutput."""
+    """Regions that a whole trimmer returns, with its optional work report."""
     candidate_regions: Sequence[CandidateRegion]
     work: NotRequired[ComponentExternalWork]
 ComponentWholeTrimmer: TypeAlias = Callable[[ComponentTrimmerRequest, ComponentTrimmingControls, int], ComponentTrimmerOutput | Generator[Literal['run-builtin'], ComponentTrimmerOutput, ComponentTrimmerOutput]]
@@ -4695,7 +4694,7 @@ NonlinearResponse: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
 NonlinearJacobian: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
 
 class KernelRidgeOptions(TypedDict, total=False):
-    """Describe checked native fields for KernelRidgeOptions."""
+    """Options of the kernel ridge regression surrogate."""
     kernel: RegressionKernel
     alpha: float
     gamma: float | None
@@ -4704,7 +4703,7 @@ class KernelRidgeOptions(TypedDict, total=False):
     standardize: bool
 
 class SupportVectorRegressionOptions(TypedDict, total=False):
-    """Describe checked native fields for SupportVectorRegressionOptions."""
+    """Options of the support vector regression surrogate."""
     kernel: RegressionKernel
     c: float
     epsilon: float
@@ -4718,7 +4717,7 @@ class SupportVectorRegressionOptions(TypedDict, total=False):
     retain_history: bool
 
 class RegressionTreeOptions(TypedDict, total=False):
-    """Describe checked native fields for RegressionTreeOptions."""
+    """Split and leaf options of the regression tree surrogate and of each tree of an ensemble."""
     maximum_depth: int | None
     minimum_samples_split: int
     minimum_samples_leaf: int
@@ -4727,7 +4726,7 @@ class RegressionTreeOptions(TypedDict, total=False):
     seed: int
 
 class EnsembleTreeOptions(TypedDict, total=False):
-    """Describe checked native fields for EnsembleTreeOptions."""
+    """Options of the tree ensemble surrogate."""
     trees: int
     bootstrap: bool
     tree: RegressionTreeOptions
@@ -4736,7 +4735,7 @@ class EnsembleTreeOptions(TypedDict, total=False):
     workers: int
 
 class NeuralNetworkOptions(TypedDict, total=False):
-    """Describe checked native fields for NeuralNetworkOptions."""
+    """Options of the neural network surrogate."""
     hidden_layer_sizes: list[int]
     activation: Literal['tanh', 'logistic', 'relu', 'identity']
     connections: Literal['feed-forward', 'cascade-forward']
@@ -4756,7 +4755,7 @@ class NeuralNetworkOptions(TypedDict, total=False):
     validation_patience: int
 
 class NonlinearOptions(TypedDict, total=False):
-    """Describe checked native fields for NonlinearOptions; nested start lists give one start per output."""
+    """Options of damped nonlinear least squares with Levenberg-Marquardt steps."""
     initial_parameters: Sequence[float] | Sequence[Sequence[float]]
     parameter_bounds: tuple[list[float], list[float]] | None
     maximum_iterations: int
@@ -4780,22 +4779,22 @@ class StepwiseLinearOptions(TypedDict, total=False):
 SurrogateOptions: TypeAlias = 'LinearSurrogateOptions | PolynomialSurrogateOptions | GaussianProcessOptions | RadialBasisOptions | KernelRidgeOptions | SupportVectorRegressionOptions | RegressionTreeOptions | EnsembleTreeOptions | NeuralNetworkOptions | NonlinearOptions | StepwiseLinearOptions | RandomFeatureKernelOptions | RegressionFactoryOptions'
 
 class KernelRidgeFitDiagnostics(TypedDict):
-    """Describe checked native fields for KernelRidgeFitDiagnostics."""
+    """Fit diagnostics of a kernel ridge surrogate: the numerical rank."""
     kind: Literal['kernel-ridge']
     numerical_rank: int
 
 class TreeFitDiagnostics(TypedDict):
-    """Describe checked native fields for TreeFitDiagnostics."""
+    """Fit diagnostics of a regression tree surrogate: the node count of each output."""
     kind: Literal['regression-tree']
     node_counts: list[int]
 
 class EnsembleFitDiagnostics(TypedDict):
-    """Describe checked native fields for EnsembleFitDiagnostics."""
+    """Fit diagnostics of a tree ensemble surrogate."""
     kind: Literal['ensemble-tree']
     trees_per_output: int
 
 class SupportVectorOutputDiagnostics(TypedDict):
-    """Describe checked native fields for SupportVectorOutputDiagnostics."""
+    """Solver evidence of one support vector regression output."""
     converged: bool
     iterations: int
     maximum_violation: float
@@ -4805,19 +4804,19 @@ class SupportVectorOutputDiagnostics(TypedDict):
     violation_history: list[float] | None
 
 class SupportVectorFitDiagnostics(TypedDict):
-    """Describe checked native fields for SupportVectorFitDiagnostics."""
+    """Fit diagnostics of a support vector regression surrogate, one entry per output."""
     kind: Literal['support-vector-regression']
     outputs: list[SupportVectorOutputDiagnostics]
 
 class NeuralTrainingStep(TypedDict):
-    """Describe checked native fields for NeuralTrainingStep."""
+    """One accepted training step."""
     iteration: int
     loss: float
     gradient_norm: float
     step_length: float
 
 class NeuralFitDiagnostics(TypedDict):
-    """Describe checked native fields for NeuralFitDiagnostics."""
+    """Fit diagnostics of a neural network surrogate."""
     kind: Literal['neural-network']
     converged: bool
     termination: Literal['gradient-tolerance', 'loss-tolerance', 'iteration-limit', 'validation-patience']
@@ -4835,7 +4834,7 @@ class NeuralFitDiagnostics(TypedDict):
     validation_stopped: bool | None
 
 class NonlinearOutputDiagnostics(TypedDict):
-    """Describe checked native fields for NonlinearOutputDiagnostics."""
+    """Fit evidence of one response output."""
     used_fallback: bool
     primary_failure: str | None
     termination: Literal['gradient-tolerance', 'step-tolerance', 'loss-tolerance', 'linear-fallback']
@@ -4845,7 +4844,7 @@ class NonlinearOutputDiagnostics(TypedDict):
     objective_history: list[float] | None
 
 class NonlinearFitDiagnostics(TypedDict):
-    """Describe checked native fields for NonlinearFitDiagnostics."""
+    """Fit diagnostics of a nonlinear regression surrogate, one entry per output."""
     kind: Literal['nonlinear']
     outputs: list[NonlinearOutputDiagnostics]
     elapsed_seconds: float | None
@@ -4877,7 +4876,7 @@ class StepwiseFitDiagnostics(TypedDict):
     elapsed_seconds: float
 
 class GaussianNativeCallbackName(TypedDict):
-    """Describe checked native fields for GaussianNativeCallbackName."""
+    """Name of a callback component of a Gaussian process."""
     name: str
 # Component provenance records. The native serializer names the variants in kebab case, so each key
 # holds hyphens: a built-in covariance family, a built-in trend family, or the name of a covariance or
@@ -4889,7 +4888,7 @@ GaussianCallbackComponentProvenance = TypedDict('GaussianCallbackComponentProven
 GaussianComponentProvenance: TypeAlias = GaussianBuiltinCovarianceProvenance | GaussianBuiltinTrendProvenance | GaussianCallbackComponentProvenance
 
 class GaussianProcessProvenance(TypedDict):
-    """Describe checked native fields for GaussianProcessProvenance."""
+    """Components of a configured or fitted Gaussian process."""
     covariance: GaussianComponentProvenance
     trend: GaussianComponentProvenance
     callbacks_serializable: bool
@@ -4945,7 +4944,7 @@ OptimizationDirection: TypeAlias = Literal['minimize', 'maximize']
 BatchAcquisition: TypeAlias = Callable[[FloatArray], ArrayLike]
 
 class AcquisitionOptimizerOptions(TypedDict, total=False):
-    """Describe checked native fields for AcquisitionOptimizerOptions."""
+    """Options of the coordinate pattern search of `optimize_acquisition`."""
     maximum_iterations: int
     initial_step: float
     step_tolerance: float
@@ -4953,7 +4952,7 @@ class AcquisitionOptimizerOptions(TypedDict, total=False):
     refined_starts: int | None
 
 class AcquisitionOptimizationResult(TypedDict):
-    """Describe checked native fields for AcquisitionOptimizationResult."""
+    """Result of `optimize_acquisition`: one row per start, in start order."""
     designs: FloatArray
     acquisition: FloatArray
     converged: bool
@@ -4964,7 +4963,7 @@ class AcquisitionOptimizationResult(TypedDict):
     trials: list[SamplingOptimizationTrial]
 
 class CandidateSelection(TypedDict):
-    """Describe checked native fields for CandidateSelection."""
+    """Selected query designs, their acquisition scores, and optional candidate and search evidence."""
     designs: FloatArray
     acquisition: FloatArray | None
     candidates: FloatArray | None
@@ -4973,7 +4972,7 @@ class CandidateSelection(TypedDict):
     used_region_fallback: bool | None
 
 class RegressionMetrics(TypedDict):
-    """Describe checked native fields for RegressionMetrics."""
+    """Weighted regression metrics, one value per response output."""
     mae: FloatArray
     mse: FloatArray
     rmse: FloatArray
@@ -4992,7 +4991,7 @@ class RegressionMetrics(TypedDict):
     invalid_log_outputs: list[int]
 
 class CrossValidationOptions(TypedDict, total=False):
-    """Describe checked native fields for CrossValidationOptions."""
+    """Options of `cross_validate` and of the folds of `select_model`."""
     folds: int
     partition: list[int] | None
     shuffle: bool
@@ -5003,7 +5002,7 @@ class CrossValidationOptions(TypedDict, total=False):
     refit_all_rows: bool
 
 class CrossValidationFold(TypedDict):
-    """Describe checked native fields for CrossValidationFold."""
+    """Evidence of one held-out fold. Row indices refer to accepted finite rows."""
     training_indices: list[int]
     validation_indices: list[int]
     predictions: Prediction
@@ -5011,7 +5010,7 @@ class CrossValidationFold(TypedDict):
     model: Surrogate | CallbackSurrogate
 
 class CrossValidationResult(TypedDict):
-    """Describe checked native fields for CrossValidationResult."""
+    """Result of `cross_validate`. Row-aligned arrays follow the accepted rows in their input order."""
     predictions: FloatArray
     true_measures: FloatArray
     fold_index: list[int]
@@ -5024,19 +5023,19 @@ class CrossValidationResult(TypedDict):
     elapsed_seconds: float
 
 class ModelSelectionOptions(TypedDict, total=False):
-    """Describe checked native fields for ModelSelectionOptions."""
+    """Options of `select_model`."""
     validation: CrossValidationOptions
     output_weights: ArrayLike | None
     plan: ValidationPlan | None
 
 class ModelSelectionScore(TypedDict):
-    """Describe checked native fields for ModelSelectionScore."""
+    """Validation evidence of one model-selection candidate."""
     name: str
     loss: float | None
     numerical_failure: str | None
 
 class ModelSelectionResult(TypedDict):
-    """Describe checked native fields for ModelSelectionResult."""
+    """The selected model, fitted on all accepted rows, and the evidence of the selection."""
     model: SelectedSurrogate
     selected_index: int
     scores: list[ModelSelectionScore]
@@ -5048,7 +5047,7 @@ LearningStrategy: TypeAlias = Literal['uncertainty', 'distance', 'limit', 'top-d
 LearningStopReason: TypeAlias = Literal['iterations-completed', 'evaluation-budget', 'no-novel-designs']
 
 class LearningRunOptions(TypedDict, total=False):
-    """Describe checked native fields for LearningRunOptions."""
+    """Budgets and retained diagnostics of a learning run."""
     iterations: int
     initial_evaluations: int
     batch_size: int
@@ -5058,7 +5057,7 @@ class LearningRunOptions(TypedDict, total=False):
     retain_training_snapshots: bool
 
 class PredictedRegion(TypedDict, total=False):
-    """Describe checked native fields for PredictedRegion."""
+    """Interval of one predicted response that restricts the exploration candidates."""
     output: int
     lower: float
     upper: float
@@ -5066,7 +5065,7 @@ class PredictedRegion(TypedDict, total=False):
     allow_region_fallback: bool
 
 class ActiveLearningOptions(LearningRunOptions, total=False):
-    """Describe checked native fields for ActiveLearningOptions.
+    """Options of `train_active`: the run options and the strategy options.
 
     ``exploration_factor`` applies to the limit and top-down strategies and defaults to 0.
     A zero factor ranks boundary proximity alone. ``batch_size`` does not apply to
@@ -5082,12 +5081,12 @@ class ActiveLearningOptions(LearningRunOptions, total=False):
     use_nonconverged_candidates: bool
 
 class ClassifierActiveLearningOptions(LearningRunOptions, total=False):
-    """Describe checked native fields for ClassifierActiveLearningOptions."""
+    """Options of `train_classifier_active`."""
     candidate_count: int
     retain_candidates: bool
 
 class EffectiveLearningRunOptions(TypedDict):
-    """Describe checked native fields for EffectiveLearningRunOptions."""
+    """Run options that a learning run applied, with every default resolved."""
     iterations: int
     initial_evaluations: int
     batch_size: int
@@ -5097,12 +5096,12 @@ class EffectiveLearningRunOptions(TypedDict):
     retain_training_snapshots: bool
 
 class EffectiveClassifierLearningOptions(EffectiveLearningRunOptions):
-    """Describe checked native fields for EffectiveClassifierLearningOptions."""
+    """Options that a classifier learning run applied, with every default resolved."""
     candidate_count: int
     retain_candidates: bool
 
 class LearningIteration(TypedDict):
-    """Describe checked native fields for LearningIteration."""
+    """Record of one proposal round. A round without a new design has an empty selection."""
     iteration: int
     selection: CandidateSelection
     evaluated_measures: FloatArray
@@ -5113,7 +5112,7 @@ class LearningIteration(TypedDict):
     elapsed_seconds: float
 
 class ActiveLearningResult(TypedDict):
-    """Describe checked native fields for ActiveLearningResult."""
+    """Result of a learning run: the final model, all observations, and the work done."""
     model: Surrogate | CallbackSurrogate | None
     design_samples: FloatArray
     measures: FloatArray
@@ -5128,7 +5127,7 @@ class ActiveLearningResult(TypedDict):
     proposal_rounds: int
 
 class ClassifierLearningIteration(TypedDict):
-    """Describe checked native fields for ClassifierLearningIteration."""
+    """One proposal round of classifier learning. A round without a new candidate evaluates nothing and fits nothing."""
     iteration: int
     evaluated_designs: FloatArray
     evaluated_measures: FloatArray
@@ -5146,7 +5145,7 @@ class ClassifierLearningIteration(TypedDict):
     elapsed_seconds: float
 
 class ClassifierActiveLearningResult(TypedDict):
-    """Describe checked native fields for ClassifierActiveLearningResult."""
+    """Result of `train_classifier_active`: the final classifier, all labeled data, and the work done."""
     model: Classifier | None
     design_samples: FloatArray
     measures: FloatArray
@@ -5177,7 +5176,7 @@ class BoundaryBandSelection(TypedDict):
 UncertaintyValidationStatus: TypeAlias = Literal['observed-errors', 'no-errors-observed']
 
 class FrozenConversionPolicy(TypedDict):
-    """Describe checked native fields for FrozenConversionPolicy."""
+    """Measure-to-deficit conversion that a threshold check applied, fixed for the whole check."""
     lower_limit: FloatArray | None
     upper_limit: FloatArray | None
     normalization_factor: FloatArray | None
@@ -5187,7 +5186,7 @@ class FrozenConversionPolicy(TypedDict):
     normalize_with_measure: bool
 
 class UncertaintyThresholdResult(TypedDict):
-    """Describe checked native fields for UncertaintyThresholdResult."""
+    """Classification errors of `validate_uncertainty_threshold` and their absolute predicted-score envelope."""
     threshold: float | None
     predicted_measures: FloatArray
     evaluated_score: FloatArray
@@ -5203,7 +5202,7 @@ class UncertaintyThresholdResult(TypedDict):
     scoring_policy: DeficitScoringOptions
 
 class UncertaintyScoreSearchOptions(TypedDict, total=False):
-    """Describe checked native fields for UncertaintyScoreSearchOptions."""
+    """Budgets and settings of `find_uncertainty_score`."""
     candidate_count: int
     evaluation_budget: int | None
     evaluation_batch_size: int
@@ -5226,7 +5225,7 @@ class UncertaintyValidationIteration(TypedDict):
     evaluated_label: BoolArray
 
 class UncertaintyScoreSearchResult(TypedDict):
-    """Describe checked native fields for UncertaintyScoreSearchResult."""
+    """Checks of `find_uncertainty_score`, spread across the predicted-score ranks of a candidate pool."""
     threshold: float | None
     status: UncertaintyValidationStatus
     candidate_designs: FloatArray
@@ -5258,14 +5257,14 @@ RayDirectionSampler: TypeAlias = Callable[[int, int], ArrayLike]
 DesignBoxSampler: TypeAlias = 'Callable[[DesignBox, int], ArrayLike]'
 
 class SamplingDistanceOptions(TypedDict, total=False):
-    """Describe checked native fields for SamplingDistanceOptions."""
+    """Distance metric and its parameters for the distance tests of a sampler."""
     metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'seuclidean', 'mahalanobis']
     power: float
     variance: ArrayLike
     inverse_covariance: ArrayLike
 
 class LineSearchSamplingOptions(TypedDict, total=False):
-    """Describe checked native fields for LineSearchSamplingOptions."""
+    """Options of the two-ray samplers."""
     vector_norm: float
     maximum_line_search_iterations: int
     first_search: Literal['bracketing', 'linear', 'none']
@@ -5280,7 +5279,7 @@ class LineSearchSamplingOptions(TypedDict, total=False):
     retain_candidates: bool
 
 class RegionalPoolOptions(TypedDict, total=False):
-    """Describe checked native fields for RegionalPoolOptions."""
+    """Options of the random-pool samplers."""
     region_growth_rate: float
     minimum_tolerance_cutoff: float
     maximum_tolerance_cutoff: float
@@ -5288,13 +5287,13 @@ class RegionalPoolOptions(TypedDict, total=False):
     retain_candidates: bool
 
 class SamplingTarget(TypedDict):
-    """Describe checked native fields for SamplingTarget."""
+    """Response column and limits that define the region of a boundary or exploration sampler."""
     output: int
     lower: float | None
     upper: float | None
 
 class SamplingRayIteration(TypedDict):
-    """Describe checked native fields for SamplingRayIteration."""
+    """One batched predictor query of the ray search. Row indices refer to the ray batch."""
     phase: Literal['initial', 'probe', 'refinement']
     ray_indices: list[int]
     steps: FloatArray
@@ -5302,7 +5301,7 @@ class SamplingRayIteration(TypedDict):
     membership: BoolArray
 
 class SamplingRayResult(TypedDict):
-    """Describe checked native fields for SamplingRayResult."""
+    """Result of the search along one direction of every ray."""
     initial_membership: BoolArray
     same_state_steps: FloatArray
     changed_state_steps: list[float | None]
@@ -5311,7 +5310,7 @@ class SamplingRayResult(TypedDict):
     history: list[SamplingRayIteration] | None
 
 class TwoRaySamplingEvidence(TypedDict):
-    """Describe checked native fields for TwoRaySamplingEvidence."""
+    """Starts, directions, and search results of both ray directions."""
     starts: FloatArray
     directions: FloatArray
     positive: SamplingRayResult
@@ -5319,7 +5318,7 @@ class TwoRaySamplingEvidence(TypedDict):
     chord_fractions: FloatArray | None
 
 class LineSearchSamplingDiagnostics(TypedDict):
-    """Describe checked native fields for LineSearchSamplingDiagnostics."""
+    """Work and optional evidence of one two-ray sampler call."""
     predictor_calls: int
     predictor_rows: int
     proposed_candidates: int
@@ -5337,13 +5336,13 @@ class LineSearchSamplingDiagnostics(TypedDict):
     elapsed_seconds: float
 
 class LineSearchSamplingResult(TypedDict):
-    """Describe checked native fields for LineSearchSamplingResult."""
+    """Selection and diagnostics of one two-ray sampler call."""
     selection: CandidateSelection
     is_in_requested_region: BoolArray | None
     diagnostics: LineSearchSamplingDiagnostics
 
 class EffectiveRegionalPoolOptions(TypedDict):
-    """Describe checked native fields for EffectiveRegionalPoolOptions."""
+    """Random-pool options that a sampler applied, with every default resolved."""
     region_growth_rate: float
     minimum_tolerance_cutoff: float
     maximum_tolerance_cutoff: float
@@ -5351,7 +5350,7 @@ class EffectiveRegionalPoolOptions(TypedDict):
     retain_candidates: bool
 
 class RegionalSamplingDiagnostics(TypedDict):
-    """Describe checked native fields for RegionalSamplingDiagnostics."""
+    """Work and optional evidence of one random-pool sampler call."""
     target: SamplingTarget
     mode: Literal['limit', 'exploration']
     effective_options: EffectiveRegionalPoolOptions
@@ -5373,13 +5372,13 @@ class RegionalSamplingDiagnostics(TypedDict):
     elapsed_seconds: float
 
 class RegionalSamplingResult(TypedDict):
-    """Describe checked native fields for RegionalSamplingResult."""
+    """Selection and diagnostics of one random-pool sampler call."""
     selection: CandidateSelection
     is_in_requested_region: BoolArray | None
     diagnostics: RegionalSamplingDiagnostics
 
 class OptimalSamplingOptions(TypedDict, total=False):
-    """Describe checked native fields for OptimalSamplingOptions."""
+    """Multistart options of the optimal-acquisition samplers. Fewer trials reduce the search coverage."""
     trial_count: int
     exploration_factor: float
     optimizer: AcquisitionOptimizerOptions
@@ -5387,7 +5386,7 @@ class OptimalSamplingOptions(TypedDict, total=False):
     retain_candidates: bool
 
 class EffectiveAcquisitionOptimizerOptions(TypedDict):
-    """Describe checked native fields for EffectiveAcquisitionOptimizerOptions."""
+    """Acquisition optimizer options that a call applied, with every default resolved."""
     maximum_iterations: int
     initial_step: float
     step_tolerance: float
@@ -5395,7 +5394,7 @@ class EffectiveAcquisitionOptimizerOptions(TypedDict):
     refined_starts: int | None
 
 class EffectiveOptimalSamplingOptions(TypedDict):
-    """Describe checked native fields for EffectiveOptimalSamplingOptions."""
+    """Optimal-sampling options that a call applied, with every default resolved."""
     trial_count: int
     exploration_factor: float
     optimizer: EffectiveAcquisitionOptimizerOptions
@@ -5403,7 +5402,7 @@ class EffectiveOptimalSamplingOptions(TypedDict):
     retain_candidates: bool
 
 class SamplingOptimizationIteration(TypedDict):
-    """Describe checked native fields for SamplingOptimizationIteration."""
+    """State of the search after one iteration."""
     iteration: int
     design: FloatArray
     acquisition: float
@@ -5411,7 +5410,7 @@ class SamplingOptimizationIteration(TypedDict):
     relative_step: float
 
 class SamplingOptimizationReport(TypedDict, total=False):
-    """Describe checked native fields for SamplingOptimizationReport."""
+    """Report of a custom acquisition optimizer: the final design, its objective, and optional evidence."""
     design: Required[ArrayLike]
     objective: Required[float]
     converged: bool | None
@@ -5422,7 +5421,7 @@ class SamplingOptimizationReport(TypedDict, total=False):
     history: list[SamplingOptimizationIteration] | None
 
 class SamplingOptimizationTrial(TypedDict):
-    """Describe checked native fields for SamplingOptimizationTrial."""
+    """Result of one local acquisition search, from the built-in optimizer or a custom one."""
     design: FloatArray
     objective: float
     converged: bool | None
@@ -5433,14 +5432,14 @@ class SamplingOptimizationTrial(TypedDict):
     history: list[SamplingOptimizationIteration] | None
 
 class SamplingOptimizationQuery(TypedDict):
-    """Describe checked native fields for SamplingOptimizationQuery."""
+    """Query of a custom acquisition optimizer: acquisition or constraint values of sample rows."""
     kind: Literal['acquisition', 'constraint']
     samples: ArrayLike
 SamplingAcquisition: TypeAlias = 'Callable[[Prediction, ResponseLimits, float], ArrayLike]'
 SamplingOptimizer: TypeAlias = 'Callable[[FloatArray, DesignBox, EffectiveAcquisitionOptimizerOptions], SamplingOptimizationReport | Generator[SamplingOptimizationQuery, FloatArray, SamplingOptimizationReport]]'
 
 class OptimalSamplingDiagnostics(TypedDict):
-    """Describe checked native fields for OptimalSamplingDiagnostics."""
+    """Prediction counts and the reported local-search evidence of all trial starts."""
     target: SamplingTarget
     mode: Literal['limit', 'exploration']
     effective_options: EffectiveOptimalSamplingOptions
@@ -5464,20 +5463,20 @@ class OptimalSamplingDiagnostics(TypedDict):
     elapsed_seconds: float
 
 class OptimalSamplingResult(TypedDict):
-    """Describe checked native fields for OptimalSamplingResult."""
+    """Selected designs, their predicted regional membership, and the work and convergence evidence."""
     selection: CandidateSelection
     is_in_requested_region: BoolArray | None
     diagnostics: OptimalSamplingDiagnostics
 
 class SurrogateCallback(Protocol):
-    """Describe checked native fields for SurrogateCallback."""
+    """Python model that a `CallbackSurrogate` fits and predicts with."""
 
     def fit(self, samples: FloatArray, measures: FloatArray, *, weights: FloatArray | None=None) -> None:
-        """Use checked native inputs and return copied evidence for fit."""
+        """Fit the model to finite paired rows with optional nonnegative row weights."""
         ...
 
     def predict(self, samples: FloatArray, *, latent: bool=False) -> Prediction:
-        """Use checked native inputs and return copied evidence for predict."""
+        """Return the prediction of finite rows; `latent=True` asks for the deviation without observation noise."""
         ...
 SurrogateCallbackFactory: TypeAlias = Callable[[], SurrogateCallback]
 SurrogateTemplate: TypeAlias = 'Surrogate | CallbackSurrogate'
@@ -5489,21 +5488,21 @@ WorkbookCellKind: TypeAlias = Literal['empty', 'number', 'text', 'bool', 'error'
 SpreadsheetKind: TypeAlias = Literal['number', 'bool', 'text', 'matrix', 'cells']
 
 class ZipLimits(TypedDict, total=False):
-    """Describe checked native fields for ZipLimits."""
+    """Upper bounds for one ZIP container: its compressed length, its expanded entries, and its entry count."""
     max_file_bytes: int
     max_entry_bytes: int
     max_total_bytes: int
     max_entries: int
 
 class ArchiveLimits(TypedDict, total=False):
-    """Describe checked native fields for ArchiveLimits."""
+    """Limits that the archive encoder and decoder apply before they parse metadata or allocate arrays."""
     zip: ZipLimits
     max_manifest_bytes: int
     max_arrays: int
     max_metadata: int
 
 class WorkbookLimits(TypedDict, total=False):
-    """Describe checked native fields for WorkbookLimits."""
+    """Resource bounds for reading and writing workbooks. All counts must be positive."""
     zip: ZipLimits
     max_sheets: int
     max_rows: int
@@ -5513,7 +5512,7 @@ class WorkbookLimits(TypedDict, total=False):
     decode_markers: bool
 
 class CsvOptions(TypedDict, total=False):
-    """Describe checked native fields for CsvOptions."""
+    """Separator and resource bounds of the CSV readers and writers."""
     delimiter: str
     max_bytes: int
     max_rows: int
@@ -5522,19 +5521,19 @@ class CsvOptions(TypedDict, total=False):
     rectangular: bool
 
 class LiteralLimits(TypedDict, total=False):
-    """Describe checked native fields for LiteralLimits."""
+    """Work limits for one literal and all values nested in it, on parsing and on formatting."""
     max_text_bytes: int
     max_depth: int
     max_elements: int
 
 class OutputLimits(TypedDict, total=False):
-    """Describe checked native fields for OutputLimits."""
+    """Bounds on one batch of staged output files and on the backups of existing files. Every bound must be positive."""
     max_files: int
     max_output_bytes: int
     max_backup_bytes: int
 
 class WorkbookModelData(TypedDict):
-    """Describe checked native fields for WorkbookModelData."""
+    """Numerical training tables. Row i of both matrices is data row i: one design and its responses."""
     design_samples: FloatArray
     measure_samples: FloatArray
     design_variable_names: list[str]
@@ -5580,18 +5579,18 @@ class PlotOptions(TypedDict, total=False):
     figure_size_units: LengthUnitName
 
 class ColorCategory(TypedDict):
-    """Describe checked native fields for ColorCategory."""
+    """Name of one caller-defined sample color, for the legend of a colored scatter."""
     color: Color
     label: str
 
 class FieldLimits(TypedDict, total=False):
-    """Describe checked native fields for FieldLimits."""
+    """Bounds on sampled-field work and generated boundary primitives."""
     max_nodes: int
     max_cell_levels: int
     max_primitives: int
 
 class Series2d(TypedDict, total=False):
-    """Describe checked native fields for Series2d."""
+    """One numerical series with explicit coordinates, color, and legend text."""
     points: Required[ArrayLike]
     label: str
     color: Color
@@ -5600,68 +5599,68 @@ class Series2d(TypedDict, total=False):
     dashed: bool
 
 class Band2d(TypedDict, total=False):
-    """Describe checked native fields for Band2d."""
+    """A shaded numerical envelope. The bounds are supplied values, without probability interpretation."""
     values: Required[ArrayLike]
     label: str
     color: Color
     order: CoordinateOrder
 
 class ReferenceLine(TypedDict, total=False):
-    """Describe checked native fields for ReferenceLine."""
+    """A labeled reference line, such as a phase transition or a target response."""
     axis: Required[Literal['x', 'y']]
     value: Required[float]
     label: str
     color: Color
 
 class ContourSegment(TypedDict):
-    """Describe checked native fields for ContourSegment."""
+    """One two-dimensional level segment."""
     level: float
     points: list[list[float]]
 
 class LevelTriangle(TypedDict):
-    """Describe checked native fields for LevelTriangle."""
+    """One three-dimensional level triangle."""
     level: float
     points: list[list[float]]
 
 class Camera3d(TypedDict, total=False):
-    """Describe checked native fields for Camera3d."""
+    """Camera orientation and axis scaling of a three-dimensional scene."""
     azimuth: float
     elevation: float
     normalize_axes: bool
     axis_labels: Sequence[str]
 
 class Point3d(TypedDict, total=False):
-    """Describe checked native fields for Point3d."""
+    """One three-dimensional colored marker."""
     position: Required[Sequence[float]]
     color: Color
     radius: float
 
 class Line3d(TypedDict, total=False):
-    """Describe checked native fields for Line3d."""
+    """One three-dimensional polyline, such as a structural member or a trajectory step."""
     points: Required[Sequence[Sequence[float]]]
     color: Color
     width: float
     pattern: Literal['solid', 'dashed', 'dotted']
 
 class Triangle3d(TypedDict, total=False):
-    """Describe checked native fields for Triangle3d."""
+    """One triangle with a constant face color."""
     points: Required[Sequence[Sequence[float]]]
     color: Color
     opacity: float
 
 class Label3d(TypedDict):
-    """Describe checked native fields for Label3d."""
+    """A text label anchored in the three-dimensional coordinate system."""
     position: Sequence[float]
     text: str
 
 class SceneLegendEntry(TypedDict, total=False):
-    """Describe checked native fields for SceneLegendEntry."""
+    """One legend entry of a scene: a label, its color, and the symbol of its primitives."""
     label: Required[str]
     color: Color
     symbol: Literal['surface', 'point', 'line', 'dashed-line', 'dotted-line']
 
 class SceneDefinition(TypedDict):
-    """Describe checked native fields for SceneDefinition."""
+    """Primitives, legend, axis limits, and title of a `Scene3d`."""
     points: list[Point3d]
     lines: list[Line3d]
     triangles: list[Triangle3d]
@@ -5683,7 +5682,7 @@ class TrussTextStyle(TypedDict, total=False):
     bbox: bool
 
 class TrussPlotOptions(TypedDict, total=False):
-    """Describe checked native fields for TrussPlotOptions."""
+    """Drawing choices of `truss_diagnostic_svg`. They change the display, never the supplied results."""
     deformation_scale: float
     minimum_linewidth: float | None
     maximum_linewidth: float
@@ -5893,30 +5892,30 @@ class XRayResourceLimits(TypedDict, total=False):
     maximum_wall_time_seconds: float
 
 class XRayInputRecord(TypedDict):
-    """Describe checked native fields for XRayInputRecord."""
+    """Input declaration of an evaluator or sampler: its version, inputs, and completeness claim."""
     version: str
     inputs: dict[str, XRayJsonValue]
     complete: bool
 
 class XRayPredictionWork(TypedDict):
-    """Describe checked native fields for XRayPredictionWork."""
+    """Prediction rows and batches that a sampler reported."""
     rows: int
     batches: int
 
 class XRaySamplingDiagnostics(TypedDict):
-    """Describe checked native fields for XRaySamplingDiagnostics."""
+    """Sampler calls, returned rows, and reported prediction work."""
     calls: int
     returned_rows: int
     prediction_work: XRayPredictionWork | None
 
 class XRaySamplingPolicy(TypedDict):
-    """Describe checked native fields for XRaySamplingPolicy."""
+    """Projection sampling policy: its identifier, version, and options."""
     id: str
     version: str
     options: dict[str, XRayJsonValue]
 
 class XRayConfigurationStamp(TypedDict):
-    """Describe checked native fields for XRayConfigurationStamp."""
+    """Inputs that produced an X-Ray result, for the freshness check of retained evidence."""
     domain_identity: int
     domain_revision: int
     configuration: str
@@ -5925,7 +5924,7 @@ class XRayConfigurationStamp(TypedDict):
     sampler_inputs: XRayInputRecord | None
 
 class XRayConfigurationStatus(TypedDict):
-    """Describe checked native fields for XRayConfigurationStatus."""
+    """Freshness of retained X-Ray evidence compared with the live inputs."""
     producing_inputs_available: bool
     inputs_match: bool
     inputs_changed: bool
@@ -5935,7 +5934,7 @@ class XRayConfigurationStatus(TypedDict):
     results_are_stale: bool
 
 class XRayProgress(TypedDict):
-    """Describe checked native fields for XRayProgress."""
+    """Completed work of an X-Ray job."""
     evaluated_rows: int
     completed_pairs: int
     completed_iterations: int
@@ -5971,7 +5970,7 @@ class XRayReuseRecord(TypedDict):
     sources: list[XRayReuseSource]
 
 class XRayProjectionResult(TypedDict, Generic[MetadataT]):
-    """Describe checked native fields for XRayProjectionResult."""
+    """Result of `compute_xray_projections`: the projections and their producing inputs and work."""
     projections: list[XRayProjection[MetadataT]]
     configuration_json: str
     producing_configuration: XRayConfigurationStamp
@@ -5986,7 +5985,7 @@ class XRayProjectionResult(TypedDict, Generic[MetadataT]):
     progress: XRayProgress
 
 class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
-    """Describe checked native fields for XRayProjectionEvidence."""
+    """Projection evidence of a `CheckedXRayResult`."""
     kind: Literal['projections']
     projections: list[XRayProjection[MetadataT]]
     configuration_json: str
@@ -6002,14 +6001,14 @@ class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
     progress: XRayProgress | None
 
 class XRayOptimizationWorkPlan(TypedDict):
-    """Describe checked native fields for XRayOptimizationWorkPlan."""
+    """Planned iterations and evaluations of an X-Ray box optimization."""
     exploration_iterations: int
     consolidation_iterations: int
     evaluation_count: int
     largest_batch_size: int
 
 class XRayOptimizationIteration(TypedDict):
-    """Describe checked native fields for XRayOptimizationIteration."""
+    """Summary of one iteration of an X-Ray box optimization."""
     iteration: int
     phase: Literal['exploration', 'consolidation']
     number_samples: int
@@ -6024,7 +6023,7 @@ class XRayOptimizationIteration(TypedDict):
     timings: IterationTimings
 
 class XRayOptimizationEvidence(TypedDict):
-    """Describe checked native fields for XRayOptimizationEvidence."""
+    """Optimization evidence of a `CheckedXRayResult`."""
     kind: Literal['optimization']
     producing_configuration: XRayConfigurationStamp
     configuration_json: str
@@ -6046,7 +6045,7 @@ XRayResultKind: TypeAlias = Literal['projections', 'optimization', 'stored-trim'
 XRayResultEvidence: TypeAlias = XRayProjectionEvidence[MetadataT] | XRayOptimizationEvidence | XRayStoredTrimEvidence
 
 class XRaySelectedSample(TypedDict):
-    """Describe checked native fields for XRaySelectedSample."""
+    """Retained sample selected in one projection, with its deficits and optional measures."""
     projection_index: int
     sample_index: int
     values: FloatArray
@@ -6524,7 +6523,7 @@ CommonDesignReason: TypeAlias = Literal['no-regions', 'disjoint-bounds', 'score-
 CliqueMethod: TypeAlias = Literal['auto', 'repeat-search', 'depth-level', 'pure-backtracking']
 SubproblemStopReason: TypeAlias = Literal['cancelled', 'evaluation-budget', 'certified-infeasible-group', 'search-miss-group']
 
-# Region geometry, point hulls, evaluator metadata, and surrogate controls of the wave-1 binding exposure (part 2b).
+# Region geometry, point hulls, evaluator metadata, and surrogate controls.
 
 GeometryDescriptionKind: TypeAlias = Literal['box', 'convex', 'corner']
 GeometryUnavailableStatus: TypeAlias = Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance']

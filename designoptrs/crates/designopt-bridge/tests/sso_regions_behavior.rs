@@ -98,7 +98,7 @@ impl HostCallback for NestedDecision {
     }
 }
 
-/// Protect restoration of shared child latches after a handled nested callback failure.
+/// A handled nested callback failure leaves the shared child latches usable for later outer iterations.
 #[test]
 fn nested_low_model_failure_does_not_poison_later_outer_iterations() {
     let registry = Rc::new(Registry::standard());
@@ -195,7 +195,7 @@ impl HostCallback for Leaf {
     }
 }
 
-/// Protect native region factories, canonical object adapters, and exact unavailable measure evidence.
+/// Box regions keep their exact measure, canonical box state, and unavailable measure evidence.
 #[test]
 fn box_region_keeps_exact_measure_and_canonical_box_state() {
     let registry = Registry::standard();
@@ -238,7 +238,7 @@ fn box_region_keeps_exact_measure_and_canonical_box_state() {
     assert_eq!(error.kind, ErrorKind::Type);
 }
 
-/// Protect callback failure precedence and operation-local recovery for a retained native evaluator.
+/// A retained evaluator reports the first callback failure and recovers for each later call.
 #[test]
 fn retained_evaluator_reactivates_first_failure_latch_per_call() {
     let registry = Registry::standard();
@@ -273,7 +273,7 @@ fn retained_evaluator_reactivates_first_failure_latch_per_call() {
     }
 }
 
-/// Protect missing-statistic signals and strict Boolean/integer option domains.
+/// Missing statistics stay unavailable, and Boolean and integer options keep strict domains.
 #[test]
 fn unavailable_statistics_and_strict_options_remain_truthful() {
     let registry = Registry::standard();
@@ -323,7 +323,7 @@ fn unavailable_statistics_and_strict_options_remain_truthful() {
     assert_eq!(error.message, "unknown sso_options option: removed_setting");
 }
 
-/// Protect the selected-box evidence and stage timings introduced in Wave 1, with diagnostics disabled.
+/// Selected component box cuts keep their evidence and stage timings with diagnostics disabled.
 #[test]
 fn selected_component_box_cuts_keep_actual_evidence_and_timings() {
     let registry = Registry::standard();
@@ -427,7 +427,7 @@ impl HostCallback for SelectAll {
     }
 }
 
-/// Protect the native default policy: selected rows reach high fidelity and diagnostics report row counts.
+/// The default multi-fidelity policy sends selected rows to high fidelity and reports row counts.
 #[test]
 fn multi_fidelity_reports_row_counts_as_diagnostics() {
     let registry = Registry::standard();
@@ -502,7 +502,7 @@ fn text_values(value: &Value, output: &mut Vec<(String, String)>) {
     }
 }
 
-/// Protect B-01: bindings report the native hyphenated names, and a default record reenters as options.
+/// Native default records use hyphenated names and reenter as options.
 #[test]
 fn native_default_records_use_hyphenated_names_and_reenter_as_options() {
     let registry = Registry::standard();
@@ -633,8 +633,7 @@ fn half_classification(args: &Value) -> Value {
     ])
 }
 
-/// Protect the stateless provider declaration: a stateless provider gives the same classification
-/// without snapshot host calls, and the default provider keeps its snapshot calls.
+/// A stateless provider gives the same classification without snapshot calls; the default one keeps them.
 #[test]
 fn stateless_providers_skip_snapshot_calls_with_equal_results() {
     let registry = Registry::standard();
@@ -729,8 +728,7 @@ impl Drop for ReleaseProbe {
     }
 }
 
-/// Freeze a stateless host provider of the unit interval that classifies x <= 0.5 as inside.
-/// `classifications` counts the host classifications. `released` turns true when the host callbacks drop.
+/// Freeze a stateless unit-interval host provider (inside: x <= 0.5) that counts calls and its release.
 fn half_interval_region(
     registry: &Registry,
     classifications: &Rc<Cell<usize>>,
@@ -770,12 +768,7 @@ fn half_interval_region(
         .unwrap()
 }
 
-/// A frozen host-callback region can cross threads, but its host callbacks run only on their owner
-/// thread. A query on a worker returns a callback failure and calls no host; the owner thread can
-/// still query the region. When a worker drops the last copy, the owner thread releases the host
-/// callbacks at its next region construction.
-/// Regression: a host provider that cannot cross threads, a host callback that runs on a worker
-/// thread, or host callbacks that are never released after a worker drops their region.
+/// A host-callback region crosses threads but calls and releases its hosts only on the owner thread.
 #[test]
 fn host_regions_cross_threads_but_call_hosts_only_on_their_owner_thread() {
     use designopt_regions::{CandidateRegion, RegionError};
@@ -819,10 +812,7 @@ fn host_regions_cross_threads_but_call_hosts_only_on_their_owner_thread() {
     assert!(released.get());
 }
 
-/// Sampler options take the DesignOptPy names of B1 rename 2, and the old names fail.
-///
-/// Regression: the bridge reads `maximum_proposals` or `batch_size` again, so C, C++, and Julia callers
-/// use a spelling that DesignOptPy and the Python binding do not have.
+/// Sampler options take the DesignOptPy names, and the old `maximum_proposals` and `batch_size` fail.
 #[test]
 fn region_sampler_options_use_the_shared_names() {
     let registry = Registry::standard();
@@ -886,10 +876,7 @@ impl HostCallback for GroupCount {
     }
 }
 
-/// Host outer search that asks the native cost of fixed label vectors through the scope service.
-///
-/// It records the bounds and the costs, ignores failed requests (to show that the native error wins),
-/// and returns the first cheapest proposal with an output text.
+/// Host outer search that asks native label costs through the scope service and returns the cheapest.
 struct FixedProposals {
     proposals: Vec<Vec<u64>>,
     bounds: Rc<RefCell<Vec<Vec<u64>>>>,
@@ -911,6 +898,7 @@ impl HostCallback for FixedProposals {
         for labels in &self.proposals {
             let request = Value::index_array(vec![labels.len()], labels.clone())
                 .map_err(|error| HostFailure::new(error.message))?;
+            // Ignore a failed request: the native error must still win.
             let cost = scope
                 .request("sso_regions.assignment_cost", &request)
                 .and_then(|value| value.as_real())
@@ -942,10 +930,9 @@ type CustomSearch = (
 );
 
 /// Run a family search over three intervals with a host outer search and an optional explicit search.
-///
-/// Only products 0 and 1 overlap, so `[0, 0, 1]` (two groups) is the cheapest feasible assignment.
 fn custom_family_search(proposals: Vec<Vec<u64>>, assignment_search: Option<&str>) -> CustomSearch {
     let registry = Registry::standard();
+    // Only products 0 and 1 overlap, so `[0, 0, 1]` (two groups) is the cheapest feasible assignment.
     let boxes = [[0.0, 1.0], [0.5, 1.5], [2.0, 3.0]]
         .into_iter()
         .map(|[lower, upper]| {
@@ -994,13 +981,7 @@ fn custom_family_search(proposals: Vec<Vec<u64>>, assignment_search: Option<&str
     (result, bounds, costs)
 }
 
-/// A host metaheuristic selects the custom family search, receives the reduced label bounds, asks the
-/// cost of reduced and full labels through `sso_regions.assignment_cost`, and gets its selection back
-/// as an `AssignmentScheme` object. A failed cost request is the error of the call, also when the host
-/// ignores it, and another explicit search with a metaheuristic is an input error.
-///
-/// Regression: C, C++, and Julia callers cannot replace the outer assignment search, receive other
-/// bounds or costs than the native custom search defines, or have invalid labels pass silently.
+/// A host metaheuristic replaces the assignment search and asks native costs through the scope service.
 #[test]
 fn host_metaheuristic_asks_assignment_costs_through_the_scope_service() {
     let (result, bounds, costs) = custom_family_search(
@@ -1136,11 +1117,7 @@ fn constant_component_samples(
     (result, calls.get())
 }
 
-/// A host base sampler draws the proposals of both component feasible samplers, and native code still
-/// rejects rows outside the proposal box.
-///
-/// Regression: C, C++, and Julia callers cannot replace the uniform proposals of
-/// `sample_individual_feasible` and `sample_all_feasible`, or a sampler row outside the box passes.
+/// Both component feasible samplers draw proposals from a host sampler and reject rows outside the box.
 #[test]
 fn component_feasible_samplers_draw_proposals_from_a_host_sampler() {
     for operation in ["sample_individual_feasible", "sample_all_feasible"] {
@@ -1220,11 +1197,7 @@ impl HostCallback for Snapshot {
     }
 }
 
-/// Plain host metadata travels unchanged from the evaluator to the box iteration records, and a host
-/// `evaluator_snapshot` runs once with the evaluator and fills the result key.
-///
-/// Regression: C, C++, and Julia callers lose the metadata that their evaluator attaches, get no
-/// snapshot record, or the bridge changes a returned plain value (for example a signed infinity).
+/// Plain evaluator metadata reaches the box records unchanged, and a host `evaluator_snapshot` runs once.
 #[test]
 fn plain_evaluator_metadata_and_snapshot_reach_the_box_records() {
     let registry = Registry::standard();
@@ -1340,11 +1313,7 @@ impl HostCallback for StartRows {
     }
 }
 
-/// With batched start evaluation, the host `start_batch_row_metadata` callback gives each start its own
-/// metadata from the plain metadata of the one base call, and the selected evaluation keeps it.
-///
-/// Regression: C, C++, and Julia callers cannot derive start metadata from a batched base call, or the
-/// selected compensation evaluation loses the metadata that the host derived.
+/// Batched compensation starts take their metadata from a host `start_batch_row_metadata` callback.
 #[test]
 fn batched_compensation_starts_take_host_row_metadata() {
     let registry = Registry::standard();
@@ -1507,14 +1476,7 @@ impl HostCallback for ForwardingTrimmer {
     }
 }
 
-/// A `trim_box` result reports `all_requested_exclusions_removed` with its residual rows, and a host
-/// trimmer that returns such a result unchanged runs inside `optimize_box`, whose trim records report
-/// the same key with the native recount.
-///
-/// Regression: the box trim converter omits `all_requested_exclusions_removed` (a native method, which
-/// serde does not write), or the host trimmer reader rejects the `trim_box` keys
-/// `residual_exclusion_indices` and `all_requested_exclusions_removed`, so a forwarded native result
-/// fails the run with "unknown trim result field".
+/// `trim_box` reports `all_requested_exclusions_removed`, and its result reenters as a host trimmer reply.
 #[test]
 fn box_trim_results_report_removed_exclusions_and_reenter_as_trimmer_replies() {
     let registry = Registry::standard();
@@ -1582,11 +1544,7 @@ fn box_trim_results_report_removed_exclusions_and_reenter_as_trimmer_replies() {
     }
 }
 
-/// Component trim results and component iteration records report `all_requested_exclusions_removed`:
-/// true or false with the residual rows after a trim, and None in a record without a trim.
-///
-/// Regression: the component trim converter or the component iteration converter omits the key, because
-/// serde does not write the native methods.
+/// Component trim and iteration records report `all_requested_exclusions_removed`, or None without a trim.
 #[test]
 fn component_trim_records_report_removed_exclusions() {
     let registry = Registry::standard();
@@ -1673,16 +1631,11 @@ fn component_trim_records_report_removed_exclusions() {
     }
 }
 
-/// `find_convex_hull_facet_normal_inside` takes `face_point_preference`: `vertex` gives the first indexed vertex
-/// of each facet, the omitted default gives the facet center, both give the same normals, facets, and measure,
-/// and another name is an input error with the exact text.
-///
-/// Fixture: the unit square, whose four edge facets have exact centers.
-/// Regression: the bridge passes the center choice for every call, so C, C++, and Julia callers cannot select
-/// the vertex reference point, or an unknown name falls back to a default silently.
+/// `find_convex_hull_facet_normal_inside` takes `face_point_preference` and rejects an unknown name.
 #[test]
 fn inward_hull_takes_the_face_point_preference() {
     let registry = Registry::standard();
+    // The four edge facets of the unit square have exact centers.
     let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     let points =
         Value::real_array(vec![4, 2], corners.iter().flatten().copied().collect()).expect("points");
@@ -1758,19 +1711,11 @@ fn linear_rows(rows: usize, columns: usize, matrix: Vec<f64>, rhs: Vec<f64>) -> 
     ])
 }
 
-/// The hard linear rows of the common-design options reach the native search: an inequality row qualifies
-/// the known designs, an equality row gives the linear-program witness, and a record without `rhs` and rows of
-/// another width are input errors.
-///
-/// Fixture: cases L1 and L6 of the G342 reference vector: box regions `[0, 2]` and `[1, 3]` in the domain
-/// `[0, 4]` (common bounds `[1, 2]`), tolerance `1e-6`, no score search. L1: known designs 1.5, 1.2, 2.5 and
-/// the row `x <= 1.3` select 1.2 (`existing-design`, one pooled member row). L6: the row `x = 1.2` and the
-/// linear program give 1.2 (`linear-program`).
-/// Regression: the bridge rejects `linear_inequalities` or `linear_equalities` as unknown common-design
-/// options, so C, C++, and Julia callers cannot constrain the witness with linear rows.
+/// Hard linear rows of the common-design options decide the witness; malformed rows are input errors.
 #[test]
 fn common_design_linear_rows_decide_the_witness() {
     let registry = Registry::standard();
+    // Cases L1 and L6 of the G342 reference vector: regions [0, 2] and [1, 3] in [0, 4], common [1, 2].
     let regions = Value::List(
         [(0.0, 2.0), (1.0, 3.0)]
             .into_iter()
@@ -1821,6 +1766,7 @@ fn common_design_linear_rows_decide_the_witness() {
     };
     let design = |result: &Value| field(result, "design").as_real_array().expect("design").1[0];
 
+    // L1: known designs 1.5, 1.2, 2.5 and the row `x <= 1.3` select 1.2 from one pooled member row.
     let known = search(
         &[1.5, 1.2, 2.5],
         vec![(
@@ -1846,6 +1792,7 @@ fn common_design_linear_rows_decide_the_witness() {
         1
     );
 
+    // L6: the row `x = 1.2` and the linear program give 1.2.
     let program = search(
         &[],
         vec![("linear_equalities", linear_rows(1, 1, vec![1.0], vec![1.2]))],
@@ -1911,15 +1858,7 @@ impl HostCallback for DesignSum {
     }
 }
 
-/// The prepared linear rows of a family assignment constrain its cost search and its verification; prepared
-/// rows of another packed width and linear rows in the common-design options are input errors before any cost.
-///
-/// Fixture: the box case of the G349 reference vector: two variant boxes `[0, 1]`, the cost `sum(design)`, the
-/// row `x >= 0.8` for the assignment `(0, 0)`, and the default sequential quadratic programming. The generated
-/// start 0.5 violates the row, so the incumbent check rejects it (`linear-inequality`, residual 0.3), and the
-/// proposal gives the cost 0.8.
-/// Regression: the bridge rejects `linear_inequalities` as an unknown prepared family field, or C, C++, and
-/// Julia callers lose the linear rejection reason and residuals of the check records.
+/// Prepared linear rows constrain the family cost search and checks; malformed rows fail before any cost.
 #[test]
 fn prepared_family_linear_rows_constrain_the_assignment_cost() {
     let registry = Registry::standard();
@@ -1953,6 +1892,8 @@ fn prepared_family_linear_rows_constrain_the_assignment_cost() {
             .map(|output| output.value)
     };
     let retain = vec![("retain_candidates".to_string(), Value::Bool(true))];
+    // G349 box case: two variant boxes [0, 1], cost `sum(design)`, and the row `x >= 0.8` for (0, 0).
+    // The proposal of the default sequential quadratic programming gives the cost 0.8.
     let result = family(
         vec![0, 0],
         linear_rows(1, 1, vec![-1.0], vec![-0.8]),
@@ -1980,6 +1921,7 @@ fn prepared_family_linear_rows_constrain_the_assignment_cost() {
         field(evidence, "source").as_text().expect("source"),
         "candidate"
     );
+    // The generated start 0.5 violates the row, so the incumbent check rejects it with residual 0.3.
     let incumbent = field(evidence, "incumbent");
     assert_eq!(
         field(incumbent, "rejection_reason")

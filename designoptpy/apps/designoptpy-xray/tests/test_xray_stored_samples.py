@@ -1,11 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check stored-data controls, panel counts, selection labels, and trimming outcomes.
-
-The small three-variable table makes one panel empty and gives the other panels different
-row counts. Tests use the noninteractive canvas and close every controller.
-"""
+"""Check X-Ray windows on stored sample data: controls, panel counts, labels, and trimming."""
 
 from __future__ import annotations
 
@@ -18,12 +14,8 @@ from designoptpy.xray import XRayRenderPolicy, create_xray_gui
 
 
 def _stored_domain() -> XRayDomain:
-    """Return three stored rows and a box that excludes one panel's context coordinates.
-
-    The function takes no inputs. It returns an XRayDomain with finite designs, one raw
-    performance measure, and no physical feasibility measure. Positive infinity marks the
-    last row as rejected.
-    """
+    """Return a domain with three stored rows, one of them rejected, and a narrow box."""
+    # The box makes one panel empty and gives the other panels different row counts.
     return XRayDomain(
         variables=(
             DesignVariable("x", 0, 1, 0.4, 0.6),
@@ -33,7 +25,7 @@ def _stored_domain() -> XRayDomain:
         quantities_of_interest=(QuantityOfInterest("q", upper=1),),
         sample_data=XRaySampleData(
             np.array([[0.1, 0.5, 0.5], [0.2, 0.8, 0.5], [0.3, 0.9, 0.9]]),
-            np.array([[0.2], [2.0], [np.inf]]),
+            np.array([[0.2], [2.0], [np.inf]]),  # Positive infinity marks a rejected row.
             variable_names=("x", "y", "z"),
             quantity_names=("q",),
         ),
@@ -41,12 +33,7 @@ def _stored_domain() -> XRayDomain:
 
 
 def test_stored_controls_and_empty_panels_show_actual_row_counts() -> None:
-    """Stored panels state their row counts and expose no sample-count editor.
-
-    The test takes no inputs and returns None. This regression prevents equal-count
-    assumptions from hiding an empty projection. It also protects 12-point axis labels
-    from the first draw.
-    """
+    """Stored panels state their own row counts, even zero, and have no sample-count editor."""
     controller = create_xray_gui(
         _stored_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
     )
@@ -60,6 +47,7 @@ def test_stored_controls_and_empty_panels_show_actual_row_counts() -> None:
         }
         assert "Data points: 3" in displayed_text(controller)
         assert controller.window.samples_field is None
+        # Axis labels have 12 points from the first draw.
         for axes in controller.axes.values():
             assert axes.xaxis.label.get_fontsize() == pytest.approx(12)
             assert axes.yaxis.label.get_fontsize() == pytest.approx(12)
@@ -75,12 +63,7 @@ def test_stored_controls_and_empty_panels_show_actual_row_counts() -> None:
 
 
 def test_stored_selection_and_legend_name_the_response_source() -> None:
-    """Stored rows use stored-response text and a rejected-row legend.
-
-    The test takes no inputs and returns None. The regression prevents a stored
-    measurement from being described as a model call or a rejected row from appearing
-    physically feasible.
-    """
+    """Stored rows show as stored responses, and a rejected row never shows as feasible."""
     domain = _stored_domain()
     domain.set_solution_box(domain.design_space)
     controller = create_xray_gui(domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40))
@@ -100,11 +83,7 @@ def test_stored_selection_and_legend_name_the_response_source() -> None:
 
 
 def test_stored_optimization_reports_evidence_limits() -> None:
-    """Stored optimization states that no new design was evaluated.
-
-    The test takes no inputs and returns None. This regression prevents a completed
-    trimming action from implying model validation between stored rows.
-    """
+    """Optimization on stored rows states that no new design was evaluated."""
     domain = _stored_domain()
     controller = create_xray_gui(domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40))
     try:
@@ -119,11 +98,7 @@ def test_stored_optimization_reports_evidence_limits() -> None:
 
 
 def test_window_source_change_rejects_edits_until_a_new_controller_opens() -> None:
-    """A changed source cannot move settings in the old window; a new window resets results.
-
-    The test takes no inputs and returns None. This regression protects source-specific
-    controls and permits reuse of an idle runtime for the other source mode.
-    """
+    """After a source change, the old window rejects edits and a new window resets results."""
     domain = _stored_domain()
     controller = create_xray_gui(domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40))
 

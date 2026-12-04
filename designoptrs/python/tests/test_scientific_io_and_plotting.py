@@ -20,11 +20,7 @@ class ScientificIoAndPlottingBehavior(unittest.TestCase):
     """Keep unavailable values and native numerical evidence explicit across useful workflows."""
 
     def test_stored_archive_compression_keeps_array_bits_in_a_larger_file(self) -> None:
-        """Protect the `compression` option of `RunArchive.encode` and `RunArchive.write`.
-
-        `"stored"` must decode to the same bits as the default `"deflated"` and skip compression,
-        so a compressible array gives a larger file. An unknown method name raises ValueError.
-        """
+        """The "stored" archive compression keeps the array bits and skips compression, so the file is larger."""
         labels = np.zeros(4096)
         archive = RunArchive({"labels": labels})
         deflated = archive.encode()

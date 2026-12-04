@@ -154,16 +154,7 @@ fn optional_matrix(value: &Value) -> Option<Array2<f64>> {
     Some(Array2::from_shape_vec((shape[0], shape[1]), vector(&value["data"]).to_vec()).unwrap())
 }
 
-/// Explicit free nodes give the DesignOptPy parameter points and the expanded setup data.
-///
-/// Each case of `G065-explicit-free-nodes.json` sets `free_interpolation_nodes`. The expanded bounds, the
-/// initial design, and the component indices compare exactly. The mapping keeps its free nodes private,
-/// so the test reads the parameter points through the curves: the design row `[10, 11, ...]` gives free
-/// node `k` (in variable order) the value `10 + k`, each curve must take that value at its free node, and
-/// its support locations must be the free nodes together with the fixed points of the case. The error
-/// cases compare the input error message exactly.
-/// Regression: explicit nodes that need manual expansion, fixed points that do not replace coincident
-/// nodes, or invalid or conflicting nodes that pass.
+/// Explicit free nodes give the DesignOptPy parameter points and expanded setup data, and invalid nodes fail.
 #[test]
 fn explicit_free_nodes_match_reference_vectors() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -230,6 +221,8 @@ fn explicit_free_nodes_match_reference_vectors() {
             .collect();
         let width: usize = points.iter().map(Array1::len).sum();
         assert_eq!(setup.mapping.n_discrete_values(), width, "{label}");
+        // The mapping keeps its free nodes private, so read them through the curves: free node `k` (in variable
+        // order) gets the value `10 + k`, and each curve must take that value at its free node.
         let row = Array1::from_iter((0..width).map(|k| 10.0 + k as f64));
         let curves = setup
             .mapping

@@ -1,4 +1,4 @@
-//! Uniform signal differentiation validates coordinate spacing independently of a large coordinate origin.
+//! Finite-difference derivatives of uniformly sampled signals.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,13 +14,15 @@ use crate::{
     finite_differences_coefficients_with_diagnostics,
 };
 
-/// Either explicit uniform spacing or all physical signal coordinates.
+/// The sample spacing of a signal: one step, or all sample coordinates.
+///
+/// Default: `Step(1.0)`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SignalSpacing {
     /// Positive finite spacing shared by adjacent samples.
     Step(f64),
-    /// Finite strictly increasing equally spaced coordinates, with one value per signal sample.
+    /// Finite, strictly increasing, uniformly spaced coordinates, one per signal sample.
     Coordinates(Array1<f64>),
 }
 
@@ -30,31 +32,38 @@ impl Default for SignalSpacing {
     }
 }
 
-/// Differentiated signal values with the worst raw stencil-conditioning estimate used across its shifted windows.
+/// Derivative of a signal with the worst conditioning estimate of the stencils used.
 #[derive(Debug, Clone, Serialize)]
 pub struct SignalDerivativeResult {
     /// One derivative estimate per original signal sample.
     pub values: Array1<f64>,
-    /// Smallest reciprocal moment-system condition estimate across all used stencil windows.
+    /// Smallest [`reciprocal_condition`](crate::FiniteDifferenceCoefficientResult::reciprocal_condition) of the
+    /// stencils used, in `[0, 1]`.
     pub minimum_reciprocal_condition: f64,
-    /// True when any used stencil has reciprocal condition below Python's `1e-12` warning threshold.
+    /// True when the reciprocal condition of any stencil used is below `1e-12`.
     pub ill_conditioned: bool,
 }
 
-/// Differentiate a finite one-dimensional signal on a uniform physical grid, including shifted endpoint stencils.
+/// Differentiate a finite signal on a uniform grid with polynomial finite-difference stencils.
 ///
-/// The derivative order is positive. Stencil width must be odd, at least three, no larger than the signal, and exceed the order.
-/// Spacing can be a positive scalar or an aligned finite increasing coordinate vector.
-/// Coordinate interval errors are bounded by both ten coordinate spacings and `1e-6` of the first interval.
-/// This prevents a large coordinate origin from admitting a materially irregular grid.
-/// The physical step must be positive and finite. Divide by it once per derivative order.
+/// Each stencil is centered on its sample and shifted inward at the ends, so every stencil has the full width.
+/// The weights are exact for polynomials up to degree `stencil_width - 1`. The response of the target sample is
+/// subtracted before weighting, which removes a constant offset even when the computed weights do not sum to
+/// exactly zero. The function divides by the step once per derivative order, so no step power can overflow or
+/// underflow by itself. The method assumes a smooth signal and a fine enough grid.
 ///
-/// Center each stencil inside the signal and shift its full width at endpoints.
-/// Polynomial weights reproduce derivatives through the stencil degree. Subtract each derivative sample's response before weighting.
-/// This removes constant response offsets without assuming that computed weights sum to exactly zero.
-/// Sequential division never forms a step power that could underflow or overflow by itself.
-/// Return derivative values and conditioning evidence without printing warnings or changing global state.
-/// Numerical-domain errors name the spacing or derivative sample. Signal smoothness and sufficient grid resolution remain caller assumptions.
+/// Inputs: `values`, finite; `order` at least 1; `stencil_width` odd, at least 3, larger than `order`, and at
+/// most the signal length. A coordinate vector in `spacing` is uniform when every interval differs from the first
+/// one by at most the smaller of `1e-6` times the first interval and ten units in the last place of the largest
+/// coordinate magnitude (at least 1). The second bound keeps a large coordinate origin from admitting an
+/// irregular grid.
+///
+/// Output: one derivative per sample, and the conditioning of the stencils used. The function prints no warning.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for an invalid order, stencil width, value, or spacing.
+/// - [`DesignOptError::Numerical`] when a derivative is not finite. The message names the sample.
 pub fn signal_derivative(
     values: ArrayView1<'_, f64>,
     spacing: &SignalSpacing,
@@ -115,7 +124,7 @@ pub fn signal_derivative(
     })
 }
 
-/// Validate one scalar spacing or a uniform finite coordinate vector with the source contract's two independent tolerances.
+/// Return the step of `spacing` after the checks of [`signal_derivative`].
 fn uniform_spacing(spacing: &SignalSpacing, count: usize) -> Result<f64> {
     let step = match spacing {
         SignalSpacing::Step(step) => *step,

@@ -34,11 +34,22 @@ Steps:
 A call of :func:`run`, and also direct execution, prints these results. It records the console
 output in a new ``RESULTS/surrogate_mapping_equivalence/<timestamp>`` folder below the current
 folder and saves the figure ``mapping_parity.png`` there: observed outputs against mapping
-responses, one panel per output. At the end it shows the figure and waits until the window
-closes. ``results_folder=None``, or the script option ``--no-save``, writes no file;
+responses, one panel per output. A marker on the dotted identity line is a response that equals
+its observation. At the end it shows the figure and waits until the window closes.
+``results_folder=None``, or the script option ``--no-save``, writes no file;
 ``show_figures=False``, or ``--no-show``, opens no window.
 
 Printed output numbers are one-based ("output 1"). Arrays are zero-based.
+
+What the output means. With the defaults, the difference is 0.0, the largest slope error is
+about ``3e-14``, the largest intercept error about ``1e-13``, and both RMS residuals about
+``3e-13``: the fit reproduces ``C`` and ``b`` up to rounding. With ``run(noise_scale=(1, 5))``,
+the difference stays 0.0, the largest slope error is about 0.14, the intercept error about 5.9,
+and the RMS residuals about 0.22 and 1.32. The intercept moves most, because the designs lie far
+from the origin, so the fit extrapolates to ``x = 0``.
+
+Limits: noise changes the fit accuracy, not the equivalence. Agreement with the mapping says
+nothing about agreement with an unseen physical system.
 """
 
 from __future__ import annotations
@@ -67,18 +78,7 @@ if TYPE_CHECKING:
 
 
 def _read_only(values: list[list[float]] | list[float]) -> FloatArray:
-    """Return ``values`` as a read-only float array, so a module constant cannot change.
-
-    Parameters
-    ----------
-    values : list[list[float]] | list[float]
-        Nested numbers of one rectangular shape.
-
-    Returns
-    -------
-    FloatArray
-        Read-only float64 copy of ``values``.
-    """
+    """Return ``values`` as a read-only float64 array, so a module constant cannot change."""
     array = np.array(values, dtype=np.float64)
     array.setflags(write=False)
     return array
@@ -135,25 +135,14 @@ class MappingEquivalenceResult(ImmutableArrayRecord):
 
 
 def _checked_noise_scale(noise_scale: Sequence[float]) -> FloatArray:
-    """Return ``noise_scale`` as a float vector after the kind and domain checks.
-
-    Parameters
-    ----------
-    noise_scale : Sequence[float]
-        Candidate noise widths of the two outputs.
-
-    Returns
-    -------
-    FloatArray
-        The two widths, shape ``(2,)``.
+    """Return the two noise widths as a float vector of shape ``(2,)``.
 
     Raises
     ------
     TypeError
-        If ``noise_scale`` is not a sequence of real numbers (a Boolean is not a number):
-        ``"noise_scale must hold two finite nonnegative numbers"``.
+        If ``noise_scale`` is not a sequence of real numbers (a Boolean is not a number).
     ValueError
-        If it does not hold exactly two finite nonnegative numbers, with the same message.
+        If it does not hold exactly two finite nonnegative numbers.
     """
     if isinstance(noise_scale, (str, bytes)) or not isinstance(noise_scale, Sequence):
         raise TypeError(_NOISE_MESSAGE)
@@ -170,27 +159,11 @@ def _checked_noise_scale(noise_scale: Sequence[float]) -> FloatArray:
 def _draw_figure(result: MappingEquivalenceResult, rms: FloatArray, path: Path | None) -> Figure:
     """Draw the observed outputs against the mapping responses, one panel per output.
 
-    Parameters
-    ----------
-    result : MappingEquivalenceResult
-        Results of the lesson.
-    rms : FloatArray
-        Root-mean-square residual of each output, shape ``(2,)``.
-    path : Path | None
-        PNG file to save at 200 dots per inch, or ``None`` to save nothing.
-
-    Returns
-    -------
-    Figure
-        The pyplot figure. A figure that fails to draw or save is closed before the error
-        propagates.
-
-    Notes
-    -----
-    Each panel shows one marker per training design (``gid`` ``mapping-parity-<k>`` for the
-    zero-based output ``k``) and the dotted identity line ``y = x``. A marker on the line is a
-    response that equals its observation. Both axes of a panel have one screen scale, because
-    they show the same quantity.
+    The panel titles show the RMS residual ``rms`` of each output. The figure is saved to
+    ``path`` unless ``path`` is None. A figure that fails to draw or save is closed before the
+    error propagates. The markers of the zero-based output ``k`` have the artist identifier
+    (``gid``) ``mapping-parity-<k>``. Both axes of a panel have one screen scale, because they
+    show the same quantity.
     """
     import matplotlib.pyplot as plt
 
@@ -251,9 +224,8 @@ def run(
 ) -> MappingEquivalenceResult:
     """Fit an affine surrogate, use it as a mapping, and compare the two response paths.
 
-    The call draws the designs and measures, fits the model, evaluates the direct predictions
-    and the mapping response, checks that they are equal, and prints the coefficient errors and
-    the residuals. It then draws one figure: observed outputs against mapping responses.
+    The call runs the steps of the module docstring and then draws one figure: observed outputs
+    against mapping responses.
 
     Parameters
     ----------
@@ -277,7 +249,8 @@ def run(
         the call waits until the window closes, and then closes the figure.
     keep_figures : bool, default=False
         Leave the figure open in pyplot after the call returns. With ``show_figures``, the
-        window opens and the call returns without waiting.
+        window opens and the call returns without waiting. With ``results_folder=None`` and
+        both figure options False, no figure is drawn.
 
     Returns
     -------
@@ -297,19 +270,6 @@ def run(
     RuntimeError
         If the mapping response differs from the direct predictions. A correct library never
         raises it.
-
-    Notes
-    -----
-    Expected default result: the difference is 0.0, the largest slope error is about ``3e-14``,
-    the largest intercept error about ``1e-13``, and both RMS residuals about ``3e-13``: the fit
-    reproduces ``C`` and ``b`` up to rounding. With ``noise_scale=(1, 5)``, the difference stays
-    0.0, the largest slope error is about 0.14, the intercept error about 5.9, and the RMS
-    residuals about 0.22 and 1.32. The intercept moves most, because the designs lie far from
-    the origin, so the fit extrapolates to ``x = 0``.
-
-    Noise changes the fit accuracy, not the equivalence. Agreement with the mapping says
-    nothing about agreement with an unseen physical system. With ``results_folder=None`` and
-    both figure options false, no figure is drawn.
     """
     count = validate_integer(sample_count, "sample_count")
     if count < 4:

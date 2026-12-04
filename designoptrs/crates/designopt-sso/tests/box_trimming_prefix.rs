@@ -16,10 +16,10 @@ fn geometric_volume(bounds: &DesignBox, _fraction: Option<f64>) -> Result<f64> {
     box_measure_volume(bounds, 1.0)
 }
 
-/// Check selected geometry and evidence across policies, unequal orders, skipped rows, and pass caps.
-/// The finite fixture has a late anchor exit, a retained anchor, and an initially outside viable row.
+/// Selected geometry and evidence match complete-pass results across policies, unequal orders, skipped rows, and pass caps.
 #[test]
 fn selected_boxes_and_logical_caps_match_complete_pass_results() -> Result<()> {
+    // The fixture has a late anchor exit, a retained anchor, and an initially outside viable row.
     let samples = array![
         [1.0, 1.0],
         [5.0, 5.0],
@@ -91,10 +91,10 @@ fn selected_boxes_and_logical_caps_match_complete_pass_results() -> Result<()> {
     Ok(())
 }
 
-/// Keep the first dimension and lower face when coincident labels make all ranking values equal.
-/// A fixed third coordinate makes every finite box volume zero; inclusive faces retain both labels.
+/// Exact ties keep the first dimension and the lower face and report truthful residuals.
 #[test]
 fn exact_ties_keep_first_lower_face_and_truthful_residuals() -> Result<()> {
+    // A fixed third coordinate makes every finite box volume zero; inclusive faces retain both labels.
     let bounds = DesignBox::new(array![-1.0, -1.0, 0.0], array![1.0, 1.0, 0.0])?;
     let result = trim_box(
         array![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]].view(),
@@ -112,8 +112,7 @@ fn exact_ties_keep_first_lower_face_and_truthful_residuals() -> Result<()> {
     Ok(())
 }
 
-/// Require deterministic measures to receive an ordered subsequence of the former calls.
-/// Entries contain lower coordinates, upper coordinates, and viable fraction for finite two-dimensional boxes.
+/// Deterministic measures receive an ordered subsequence of the former calls.
 #[test]
 fn deterministic_measure_calls_preserve_the_previous_subsequence() -> Result<()> {
     let samples = array![

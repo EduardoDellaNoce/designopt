@@ -12,8 +12,7 @@ use designopt_xray::{
 use ndarray::ArrayView2;
 use std::sync::Arc;
 
-/// Return the demo configuration (pairs [0, 1], [0, 2], [1, 2]) with small panels and three
-/// evaluator batches per pair.
+/// Return the demo configuration (pairs [0, 1], [0, 2], [1, 2]) with small panels and three evaluator batches per pair.
 fn small_demo() -> XRayConfig {
     let mut config = demo::configuration().unwrap();
     config.samples_per_pair = 48;
@@ -52,11 +51,7 @@ fn reusing_run(session: &XRaySession, seed: u64) -> (ProjectionResult, usize) {
     (result, rows)
 }
 
-/// After a box edit of one variable, the pairs that show it keep their retained projection and
-/// only the other pair calls the sampler and the model. The counts describe the evaluated pair, the
-/// record names the copied pairs and the runs that drew them, also after a second edit, and the
-/// session accepts, saves, and restores the result. This protects the saved model work and the
-/// truthful provenance of every copied draw.
+/// A box edit of one variable reuses the pairs that show it, records their source runs, and the session keeps that evidence.
 #[test]
 fn box_edit_keeps_the_pairs_that_show_every_edited_variable() {
     let mut session = XRaySession::new(XRayDomain::new(small_demo()).unwrap());
@@ -141,8 +136,7 @@ fn box_edit_keeps_the_pairs_that_show_every_edited_variable() {
     );
 }
 
-/// An edit of any input other than the box bounds needs new samples for every pair, so reuse is
-/// refused with a reason. This protects against copied draws that the current inputs would not give.
+/// An edit of any input other than the box bounds refuses reuse with a reason.
 #[test]
 fn reuse_refuses_an_edit_other_than_the_box_bounds() {
     let mut session = XRaySession::new(XRayDomain::new(small_demo()).unwrap());

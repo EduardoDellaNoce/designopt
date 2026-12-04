@@ -1,5 +1,4 @@
-//! Behavior regressions for the boundary-band selection of a local refit: `select_boundary_band` reproduces
-//! the DesignOptPy reference vectors and rejects nonfinite deficits and invalid options.
+//! Boundary-band selection of a local refit: reference vectors and input errors.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -35,21 +34,17 @@ fn assert_close(actual: f64, expected: f64, what: &str) {
     );
 }
 
-/// Every case of `G207-boundary-band-selection.json` (cases A to F: an inclusive band, a widened selection, a
-/// tie that keeps the row order, fewer rows than the minimum, the largest deficit of each row, and zero rows)
-/// gives the reference masks, counts, and flags exactly, and the reference absolute deficits and largest
-/// deficit within the relative tolerance `1e-15`. Each deficit matrix has the shape of `deficits_shape`, so
-/// case F keeps its one column. An unavailable largest deficit is `None`.
-///
-/// Regression: an exclusive band, a widening that ignores the minimum, an unstable tie order, a multi-column
-/// rule other than the largest deficit, or a zero instead of `None` for an empty selection.
+/// Boundary-band selection gives the masks, counts, flags, and deficits of the DesignOptPy reference vectors.
 #[test]
 fn boundary_band_selection_matches_the_reference_vectors() {
     let file = reference("G207-boundary-band-selection.json");
     let cases = file["cases"].as_array().unwrap();
+    // Cases A to F: an inclusive band, a widened selection, a tie that keeps the row order, fewer rows than the
+    // minimum, the largest deficit of each row, and zero rows.
     assert_eq!(cases.len(), 6);
     for case in cases {
         let name = case["name"].as_str().unwrap();
+        // The explicit shape keeps the one column of the zero-row case F.
         let shape = numbers(&case["deficits_shape"]);
         let (rows, columns) = (shape[0] as usize, shape[1] as usize);
         let values: Vec<f64> = case["deficits"]
@@ -104,11 +99,7 @@ fn boundary_band_selection_matches_the_reference_vectors() {
     }
 }
 
-/// NaN and infinite deficits, zero requirement columns, a zero or infinite band, and a zero minimum count are
-/// input errors with the DesignOptPy texts. The options are checked before the deficits, so an invalid band
-/// with nonfinite deficits reports the band.
-///
-/// Regression: silent ranking of nonfinite values or acceptance of an invalid control.
+/// Nonfinite deficits, zero requirement columns, and invalid options are input errors with the DesignOptPy texts.
 #[test]
 fn boundary_band_selection_rejects_nonfinite_deficits_and_invalid_options() {
     let defaults = BoundaryBandOptions::default();
@@ -131,6 +122,7 @@ fn boundary_band_selection_rejects_nonfinite_deficits_and_invalid_options() {
         message(Array2::zeros((2, 0)), &defaults),
         "deficits must have at least one requirement column"
     );
+    // The options are checked before the deficits, so an invalid band with a NaN deficit reports the band.
     for band in [0.0, f64::INFINITY, f64::NAN, -0.1] {
         let options = BoundaryBandOptions {
             band,

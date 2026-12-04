@@ -12,13 +12,10 @@ use ndarray::{ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Solve one shared-design assignment of two unit boxes and count the cost and constraint calls.
-///
-/// Input: the value of `reuse_evaluated_costs`. Output: the family result, the number of cost calls,
-/// and the number of physical constraint calls. The cost `(x - 0.3)^2` has its minimum inside the
-/// physical constraint `0.1 - x <= 0`, so the default native SQP search moves from the start 0.5 to
-/// 0.3, and both checks accept their design.
+/// Solve one shared-design assignment of two unit boxes and return the result and the cost and constraint call counts.
 fn solve_shared_design(reuse: bool) -> Result<(FamilyOptimizationResult, usize, usize)> {
+    // The cost minimum 0.3 lies inside the physical constraint `0.1 - x <= 0`, so SQP moves from the start 0.5
+    // to 0.3, and both checks accept their design.
     let boxes = [
         DesignBox::new(array![0.0], array![1.0])?,
         DesignBox::new(array![0.0], array![1.0])?,
@@ -51,15 +48,11 @@ fn solve_shared_design(reuse: bool) -> Result<(FamilyOptimizationResult, usize, 
     Ok((result, cost_calls, constraint_calls))
 }
 
-/// The checks that take stored costs keep the checked design and save the two check cost calls.
-///
-/// The SQP search evaluates the cost at its start and at its final design, so both checks find their
-/// cost in the memo of the solve. The feasibility test still calls the physical constraint again, so
-/// the constraint calls do not change. The check requests still count, so the evaluations do not change.
-/// Regression: a check that takes a stored cost changes the checked design, the cost, the evidence,
-/// the termination, or the evaluation count, or it skips the fresh physical constraint call.
+/// Checks that take stored costs keep the checked design and evidence and save the two check cost calls.
 #[test]
 fn reused_check_costs_keep_the_checked_design_and_save_two_cost_calls() -> Result<()> {
+    // SQP evaluates the cost at its start and its final design, so both checks find their cost in the memo.
+    // The feasibility test still calls the physical constraint, and the check requests still count.
     let (reused, reused_costs, reused_constraints) = solve_shared_design(true)?;
     let (fresh, fresh_costs, fresh_constraints) = solve_shared_design(false)?;
     let reused_best = reused.best.expect("the reused checks keep a design");

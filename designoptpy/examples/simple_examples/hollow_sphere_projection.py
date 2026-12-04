@@ -4,15 +4,25 @@
 """Show the pairwise projections of a hollow sphere around a fixed design box.
 
 The design variables are ``x_1``, ``x_2``, and ``x_3``. A design is good when its distance from
-the origin lies between an inner and an outer radius, both included. The study states the two
-limits as two separate requirements: requirement 1 keeps a design inside the outer radius, and
-requirement 2 keeps it outside the inner radius. A bad design therefore violates one of the two,
-and the figure marks which sphere it crosses. The problem has no physical feasibility
-requirement, so a good design is also a valid design.
+the origin lies between an inner and an outer radius, both included. The problem has no
+physical feasibility requirement, so a good design is also a valid design.
 
-For each pair of variables, a selective projection samples the two variables across their full
-design-space ranges and the third variable inside the design box. The three panels show
-``(x_1, x_2)``, ``(x_1, x_3)``, and ``(x_2, x_3)``.
+Two distance requirements. The evaluator measures the distance ``d(x) = ||x||`` twice and
+limits column 1 by ``d(x) <= outer_radius`` (requirement 1) and column 2 by
+``d(x) >= inner_radius`` (requirement 2). With ``inner_radius <= outer_radius``, a design inside
+the inner ball cannot also lie outside the outer sphere, so each bad design violates exactly one
+requirement. The figure marks a design outside the outer radius with a red cross and a design
+inside the inner radius with a dark-red open triangle; both are bad designs.
+
+Selective projection. For the pair ``(i, j)``, the variables ``i`` and ``j`` vary across their
+full design-space ranges and the third variable varies inside the design box. The colors
+therefore show where good designs exist for the box values of the third variable. The intervals
+mark the projection of the design box. The three panels show ``(x_1, x_2)``, ``(x_1, x_3)``,
+and ``(x_2, x_3)``.
+
+Limits. The projections come from finite samples. A good point shows one sampled good design; it
+does not prove that every design with the same two coordinates is good. A category without a
+sample has no legend entry.
 
 A call of :func:`run`, and also direct execution, prints the run folder, the number of
 evaluated designs, one line of counts per pair, and the elapsed time. It records a new
@@ -30,6 +40,9 @@ run is short. Interactive path::
     projection = run(number_samples=200, results_folder=None)    # fast first run, no file
     projection.projections[0].samples.shape
     run(design_box=Box(np.full(3, -2.0), np.full(3, 2.0)))      # reaches the inner sphere
+
+The last call uses a design box of ``[-2, 2]`` in every coordinate. It reaches the inner sphere
+and shows more designs inside the inner radius.
 """
 
 from __future__ import annotations
@@ -96,7 +109,7 @@ class HollowSphereProjection(ImmutableArrayRecord):
 
 
 def shell_distances(designs: FloatArray) -> FloatArray:
-    """Return the distance from the origin twice, one column per sphere requirement.
+    """Return the distance ``||x||`` from the origin twice, one column per sphere requirement.
 
     Parameters
     ----------
@@ -106,13 +119,12 @@ def shell_distances(designs: FloatArray) -> FloatArray:
     Returns
     -------
     FloatArray
-        ``(n_samples, 2)`` matrix with the Euclidean distance ``||x||`` in both columns.
+        ``(n_samples, 2)`` matrix with the Euclidean distance in both columns.
 
     Notes
     -----
-    Two equal columns let the evaluator give each sphere its own requirement: an upper limit
-    on column 1 (the outer radius) and a lower limit on column 2 (the inner radius). The
-    projection figure then gives each violation its own category.
+    Two equal columns let the evaluator give each sphere its own requirement, so the projection
+    figure gives each violation its own category.
     """
     distance = distance_to_centers(designs)
     return np.hstack([distance, distance])
@@ -120,20 +132,6 @@ def shell_distances(designs: FloatArray) -> FloatArray:
 
 def _radius(value: float, name: str, *, allow_zero: bool) -> float:
     """Return a radius as a finite float that is positive, or nonnegative with ``allow_zero``.
-
-    Parameters
-    ----------
-    value : float
-        Candidate radius.
-    name : str
-        Argument name for the error text.
-    allow_zero : bool
-        Accept zero.
-
-    Returns
-    -------
-    float
-        The radius.
 
     Raises
     ------
@@ -166,11 +164,8 @@ def run(
 ) -> HollowSphereProjection:
     """Evaluate and plot the three pairwise projections of a hollow sphere around a design box.
 
-    The function checks every input, then opens the run folder. It evaluates ``number_samples``
-    designs for each pair of ``PROJECTION_PAIRS``. When the call saves, shows, or keeps the
-    figure, it draws the projections in one figure with three panels; otherwise it evaluates
-    the same projections without graphics. It prints the total number of designs, the counts of
-    each pair, and the elapsed time.
+    When the call saves, shows, or keeps the figure, it draws the projections in one figure
+    with three panels; otherwise it evaluates the same projections without graphics.
 
     Parameters
     ----------
@@ -187,7 +182,9 @@ def run(
         panel. ``None`` uses ``[-4, -3, -2]`` to ``[2, 3, 4]``.
     number_samples : int, default=3000
         Positive number of designs per pair, at most 666,666 (the projection functions cap the
-        three pairs at 2,000,000 evaluations).
+        three pairs at 2,000,000 evaluations). Each panel of the default design space spans 12
+        by 12 units, so 3000 samples give about 21 points per unit area and draw the ring edges
+        clearly; 1000 samples give about 7 and leave the edges ragged.
     plot_intervals : bool, default=True
         Mark the intervals of the design box on the panel axes.
     rng : numpy.random.Generator, int, or None, default=4
@@ -220,27 +217,6 @@ def run(
     TypeError
         If a radius, ``number_samples``, a box, ``plot_intervals``, ``show_figures``, or
         ``keep_figures`` has the wrong type.
-
-    Notes
-    -----
-    Two distance requirements. The evaluator measures the distance ``d(x) = ||x||`` twice and
-    limits column 1 by ``d(x) <= outer_radius`` and column 2 by ``d(x) >= inner_radius``. With
-    ``inner_radius <= outer_radius``, a design inside the inner ball cannot also lie outside
-    the outer sphere, so each bad design violates exactly one requirement. The figure marks a
-    design outside the outer radius with a red cross and a design inside the inner radius with
-    a dark-red open triangle; both are bad designs.
-
-    Selective projection. For the pair ``(i, j)``, the variables ``i`` and ``j`` vary across
-    their full design-space ranges and the third variable varies inside the design box. The
-    colors therefore show where good designs exist for the box values of the third variable.
-    The intervals mark the projection of the design box. Each panel of the default design space
-    spans 12 by 12 units, so 3000 samples give about 21 points per unit area and draw the ring
-    edges clearly; 1000 samples give about 7 and leave the edges ragged.
-
-    Limits. The projections come from finite samples. A good point shows one sampled good
-    design; it does not prove that every design with the same two coordinates is good. A
-    category without a sample has no legend entry. Tip: a design box of ``[-2, 2]`` in every
-    coordinate reaches the inner sphere and shows more designs inside the inner radius.
     """
     # Input checks: an invalid input raises before the run folder exists.
     inner_radius = _radius(inner_radius, "inner_radius", allow_zero=True)

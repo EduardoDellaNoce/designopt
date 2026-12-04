@@ -40,10 +40,7 @@ fn family_cost(point: ArrayView1<'_, f64>, assignment: &AssignmentScheme) -> Res
     Ok(point.dot(&point) + assignment.number_of_groups() as f64)
 }
 
-/// Protects the shared-memo runs: with deterministic solves, each run of one shared call gives the
-/// best assignment, cost, requested entries, and conclusive summaries of an independent run with the
-/// same generator, while later runs solve fewer assignments.
-/// Regression: a reused answer of an earlier run that is missing from the summaries of the later run.
+/// Each run of a shared call matches an independent run, reused answers included, while later runs solve fewer assignments.
 #[test]
 fn shared_runs_keep_independent_results_and_solve_fewer_assignments()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -151,13 +148,12 @@ impl FamilyContinuousOptimizer for StartProposal {
     }
 }
 
-/// Protects the condition of shared runs: every solve must draw no random number and repeat its answer.
-/// Regression: shared runs that accept differential evolution, a differential-evolution group score
-/// search, or a custom optimizer without the `is_repeatable` declaration. A reused answer of such a solve
-/// skips its draws or depends on its entry position, so the GA decisions of later runs could change.
+/// Shared runs reject solves that draw random numbers or lack the `is_repeatable` declaration.
 #[test]
 fn shared_runs_reject_solves_that_draw_random_numbers()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // A reused answer of such a solve skips its draws or depends on its entry position, so later GA decisions
+    // could change.
     let mut regions = Vec::new();
     for [lower, upper] in [[0.0, 1.0], [0.5, 1.5]] {
         regions.push(BoundingBoxRegion::new(DesignBox::new(

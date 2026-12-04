@@ -137,8 +137,7 @@ fn greedy_box_grouping_reports_exact_intersections_after_later_coordinate_prunin
     Ok(())
 }
 
-/// Deliberately inconsistent custom region: membership rejects every point while scores remain negative.
-/// This tests that a ranking score cannot override an authoritative membership rejection.
+/// A custom region that rejects every point while its scores stay negative, so ranking cannot override membership.
 #[derive(Clone)]
 struct RejectingRegion {
     bounds: DesignBox,
@@ -296,8 +295,7 @@ fn grouping_methods_return_verified_covers_and_explicit_unresolved_variants()
     Ok(())
 }
 
-/// Next-level commonality patterns descend, so a budget stop tests the same patterns as DesignOptPy.
-/// Regression: the patterns ascended, false before true.
+/// Next-level commonality patterns descend, true before false, so a budget stop tests the patterns of DesignOptPy.
 #[test]
 fn next_level_commonality_patterns_descend() -> Result<()> {
     assert_eq!(

@@ -439,7 +439,7 @@ pub(crate) struct Decor {
     /// with a position inside the horizontal range gets a tick, a grid line, and its whole-number
     /// label, without thinning; a value outside the range or without a position (zero on a
     /// logarithmic axis) is left out. The history views use it for a capped set of retained
-    /// iteration numbers (DesignOptPy `FixedLocator`).
+    /// iteration numbers (as a Matplotlib `FixedLocator` does).
     pub(crate) x_ticks: Option<Vec<f64>>,
 }
 
@@ -1645,7 +1645,7 @@ fn logarithmic_ticks(scale: AxisScale, axis: Axis, count: usize, integer: bool) 
 /// Inputs: the axis scale, the axis range in scaled values, and tick values in data units.
 /// Output: one tick per value with a position inside the range (with a tolerance of `1e-9` of the
 /// span, so a tick at an end stays), at its scaled position, labeled with its whole number
-/// (DesignOptPy formats explicit iteration ticks as `f"{value:.0f}"`). A value without a position,
+/// (no decimals). A value without a position,
 /// such as zero on a logarithmic axis, has no tick.
 fn explicit_ticks(scale: AxisScale, axis: Axis, values: &[f64]) -> Ticks {
     let tolerance = 1e-9 * (axis.high - axis.low).abs();
@@ -2105,8 +2105,8 @@ pub(crate) const SUPPORT_WIDTH: f64 = 9.2;
 /// A pinned support (every coordinate of the node prescribed) is `filled` with `NEUTRAL_COLOR`; a
 /// roller support (only some coordinates prescribed) is white inside. The fill tells the two
 /// kinds apart also in grayscale. The triangle hangs below the node, so the node and its bars
-/// stay visible. The size ports the DesignOptPy support marker: an 11-point marker whose path is
-/// normalized to half its size, so 5.5 points high and 6.6 points wide, times 1.4 pixels per point.
+/// stay visible. The marker is 5.5 points high and 6.6 points wide (an 11-point marker whose path
+/// is normalized to half its size), times 1.4 pixels per point.
 pub(crate) fn support_svg(svg: &mut String, x: f64, y: f64, filled: bool) {
     let edge = hex(crate::style::NEUTRAL_COLOR);
     let fill = if filled {

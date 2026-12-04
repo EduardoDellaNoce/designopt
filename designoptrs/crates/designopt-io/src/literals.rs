@@ -1,7 +1,21 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded spreadsheet literals. The grammar reads data and never evaluates expressions.
+//! Bounded spreadsheet literals: the text of a configuration cell, such as `[1 2; 3 4]` or `{'mass','cost'}`.
+//! The grammar reads data only and never evaluates an expression.
+//!
+//! Grammar: a number (decimal syntax with an `e` or `d` exponent, or `NaN`, `inf`, or `infinity` in any letter
+//! case, with an optional sign), a Boolean (`true` or `false` in any letter case), quoted text (single or double
+//! quotes; a doubled quote is one quote), a numeric matrix in brackets (spaces or commas between columns,
+//! semicolons between rows), or a cell array in braces (top-level commas and semicolons; nested values keep
+//! their shape). `[]` is a 0-by-0 matrix and `{}` an empty cell array. Other text stays text with its original
+//! white space; white-space-only text is empty text.
+//!
+//! Limits: a decimal overflow gives a signed infinity, as floating-point parsing does. The numerical CSV reader
+//! instead rejects an overflow ([`parse_optional_number`](crate::csv::parse_optional_number)). The writer cannot
+//! keep an empty matrix shape other than 0-by-0, or NaN payload bits; use a [run archive](crate::archive) for
+//! those. A raw blank cell and quoted empty text (`''`) give the same empty text; a caller that must tell them
+//! apart checks the raw cell first.
 
 use crate::{Result, invalid};
 use ndarray::Array2;
@@ -13,27 +27,29 @@ pub enum SpreadsheetValue {
     Number(f64),
     /// A logical scalar.
     Bool(bool),
-    /// Literal text. Unrecognized input retains its original whitespace.
+    /// Literal text. Unrecognized input keeps its original white space.
     Text(String),
-    /// A numeric matrix with one row per semicolon-delimited row.
+    /// A numeric matrix with one row per semicolon-separated row.
     Matrix(Array2<f64>),
     /// Rectangular rows of recursively parsed values. Empty braces produce no rows.
     Cells(Vec<Vec<SpreadsheetValue>>),
 }
 
-/// Work limits shared by all values within one text literal.
+/// Work limits for one literal and all values nested in it, on parsing and on formatting.
 #[derive(Clone, Debug)]
 pub struct LiteralLimits {
-    /// Maximum UTF-8 input bytes, including whitespace and delimiters.
+    /// Maximum UTF-8 bytes of the literal text, including white space and delimiters. Must be positive.
+    /// Default: 1000000.
     pub max_text_bytes: usize,
-    /// Maximum nested cell depth. The root has depth zero. At most 128 is supported.
+    /// Maximum nested cell depth. The root has depth 0. Values from 0 to 128 are valid. Default: 32.
     pub max_depth: usize,
-    /// Maximum total scalar elements. Matrices count each entry; empty containers count zero.
+    /// Maximum total count of scalars. A matrix counts each entry; an empty container counts 0. Must be positive.
+    /// Default: 100000.
     pub max_elements: usize,
 }
 
 impl Default for LiteralLimits {
-    /// Allow one million bytes, depth 32, and 100000 scalar elements.
+    /// Return the default of each field.
     fn default() -> Self {
         Self {
             max_text_bytes: 1_000_000,
@@ -43,11 +59,35 @@ impl Default for LiteralLimits {
     }
 }
 
-/// Parse decimal/e/d-exponent numbers, Booleans, quoted strings, matrices, and nested cells.
-/// Square matrices use spaces/commas between columns and semicolons between rows.
-/// Cell arrays use top-level commas and semicolons. Doubled quotes escape a quote.
-/// Unknown plain text remains text. Malformed containers and exceeded limits return errors.
-/// Decimal overflow follows floating-point parsing and can produce signed infinity.
+/// Parse one literal with the grammar of the [module documentation](self).
+///
+/// # Errors
+///
+/// `InvalidInput` for invalid limits, text longer than `max_text_bytes`, a malformed matrix or cell array
+/// (unmatched delimiters or quotes, an empty entry, a nonnumeric matrix entry, or unequal row widths), and more
+/// nesting or scalars than the limits allow. With valid limits, text within `max_text_bytes` whose trimmed
+/// form neither starts with `[` or `{` nor ends with `]` or `}` never fails.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_io::literals::{LiteralLimits, SpreadsheetValue, parse_spreadsheet_value};
+///
+/// let limits = LiteralLimits::default();
+/// let SpreadsheetValue::Matrix(matrix) = parse_spreadsheet_value("[1 2; 3 4d1]", &limits)? else {
+///     unreachable!()
+/// };
+/// assert_eq!(matrix[[1, 1]], 40.0);
+/// let names = parse_spreadsheet_value("{'mass', 'it''s'}", &limits)?;
+/// assert_eq!(
+///     names,
+///     SpreadsheetValue::Cells(vec![vec![
+///         SpreadsheetValue::Text("mass".into()),
+///         SpreadsheetValue::Text("it's".into()),
+///     ]])
+/// );
+/// # Ok::<(), designopt_io::DesignOptError>(())
+/// ```
 pub fn parse_spreadsheet_value(text: &str, limits: &LiteralLimits) -> Result<SpreadsheetValue> {
     if limits.max_text_bytes == 0
         || limits.max_depth > 128
@@ -61,10 +101,16 @@ pub fn parse_spreadsheet_value(text: &str, limits: &LiteralLimits) -> Result<Spr
     parse_value(text, 0, limits, &mut 0)
 }
 
-/// Serialize a typed value into the bounded literal grammar, preserving scalar and container types.
-/// Text always uses single quotes with doubled internal quotes, including empty or numeric-looking text.
-/// Matrices and cell arrays must be rectangular. Limits apply to the complete generated text and scalar count.
-/// NaN and signed infinity use explicit tokens. Floating-point NaN payload bits require the run archive instead.
+/// Format a value as a literal that [`parse_spreadsheet_value`] reads back with the same type and shape.
+///
+/// Text always uses single quotes with doubled inner quotes, also empty or numeric-looking text. NaN and the
+/// infinities use the tokens `NaN`, `inf`, and `-inf`. The limits apply to the whole output text and the scalar
+/// count.
+///
+/// # Errors
+///
+/// `InvalidInput` for invalid limits, an empty matrix shape other than 0-by-0, a cell array with unequal row
+/// widths or a row of width 0, and output, nesting, or scalars beyond the limits.
 pub fn format_spreadsheet_value(
     value: &SpreadsheetValue,
     limits: &LiteralLimits,

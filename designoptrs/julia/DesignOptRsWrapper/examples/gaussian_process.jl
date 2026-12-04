@@ -1,14 +1,24 @@
-# Fit a native two-output Gaussian process to a small actuator calibration table.
+# Fit a two-output Gaussian process to a small actuator calibration table, and predict with uncertainty.
+#
+# A Gaussian process predicts a mean and a standard deviation at each query row.
+# The model fits one independent process per output and selects its kernel and basis from the native defaults.
+# `predict(...; latent=true)` returns the latent uncertainty: the uncertainty of the modeled function,
+# without the fitted observation noise. `uncertainty_kind` names the kind that the prediction holds.
+# The standard deviation describes the fitted model only. It does not bound every physical error.
+#
+# Output: the predicted means (one row per query, one column per output), the standard deviations,
+# the fitted length scales (one row per output, one column per input), and the fit diagnostics.
+#
+# Run it: julia --project=designoptrs/julia/DesignOptRsWrapper designoptrs/julia/DesignOptRsWrapper/examples/gaussian_process.jl
+# Or include this file in the Julia REPL and call `result = gaussian_process_calibration()`.
 using DesignOptRsWrapper
 
 """
     gaussian_process_calibration()
 
-Fit a native Gaussian process to eight finite normalized load/temperature rows and two measured outputs.
-Predict three finite query rows. Return copied means, uncertainty, fitted scales, and fit diagnostics.
-Rows are samples. Columns are features or outputs. Native defaults keep their full search policy.
-The example preserves missing uncertainty as nothing and reports the native uncertainty convention.
-Gaussian predictive uncertainty depends on the fitted model assumptions. It does not bound every physical error.
+Fit the model to eight rows (normalized load and temperature) with two outputs, and predict three query rows.
+Return a `NamedTuple` with `query`, `mean`, `standard_deviation` (`nothing` for a model without uncertainty),
+`uncertainty_kind`, `length_scales`, and `fit_diagnostics`.
 """
 function gaussian_process_calibration()
     # Columns: normalized load, normalized temperature.
@@ -53,7 +63,7 @@ function gaussian_process_calibration()
         println("Available standard deviations:\n", result.standard_deviation)
         println("Length scales (output rows, input columns):\n", result.length_scales)
         println("Native fit diagnostics: ", result.fit_diagnostics)
-        # Interactive path: add measured rows with model.update and compare response versus latent uncertainty.
+        # Next step: add measured rows with model.update, or predict with latent=false to include the noise.
         return result
     finally
         prediction === nothing || close(prediction)

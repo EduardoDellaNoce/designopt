@@ -230,7 +230,7 @@ fn train_bayesian_workflow(args: &Args, context: &mut CallContext) -> BridgeResu
         })?;
     Ok(super::workflow_results::workflow_with_state(record, latch, &state)?.into_value())
 }
-/// Register real native Bayesian lifecycle and initial-region geometry handlers.
+/// Register the native Bayesian lifecycle and initial-region geometry handlers.
 pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,

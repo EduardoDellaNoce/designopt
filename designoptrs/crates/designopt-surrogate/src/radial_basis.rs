@@ -1,4 +1,4 @@
-//! Radial basis interpolation and smoothing with optional polynomial tails.
+//! Radial basis function interpolation and smoothing: [`RadialBasisSurrogate`].
 
 use crate::gaussian_process::{location_scale, transform};
 use crate::kernel_ridge::{checked_cholesky_solve, direct_squared_distance, stable_distance};
@@ -11,37 +11,58 @@ use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use std::time::Instant;
 
-/// A scalar radial basis. The input is coordinate distance times the positive shape parameter.
+/// Radial basis function `phi(r)` of the scaled distance `r = shape * ||x - c||` from a center `c`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RadialBasis {
+    /// `exp(-r^2)`. Positive definite.
     Gaussian,
+    /// `1 / sqrt(1 + r^2)`. Positive definite.
     InverseMultiquadric,
+    /// `-sqrt(1 + r^2)`.
     Multiquadric,
+    /// `-r`.
     Linear,
+    /// `r^3`. Needs [`RadialTail::Linear`].
     Cubic,
+    /// `r^2 ln(r)`, with value 0 at `r = 0`. Needs [`RadialTail::Linear`].
     ThinPlateSpline,
 }
 
-/// Polynomial tail appended to radial basis coefficients.
+/// Polynomial tail added to the radial terms of [`RadialBasisSurrogate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RadialTail {
+    /// No tail.
     None,
+    /// A constant term.
     Constant,
+    /// A constant and one linear term per design variable.
     Linear,
 }
 
-/// Explicit radial interpolation controls. Thin-plate and cubic kernels require a linear tail.
+/// Options of [`RadialBasisSurrogate`].
 #[derive(Debug, Clone)]
 pub struct RadialBasisOptions {
+    /// Radial basis function. Default: [`RadialBasis::Gaussian`].
     pub basis: RadialBasis,
+    /// Polynomial tail. Default: [`RadialTail::None`]. The cubic and thin-plate bases need
+    /// [`RadialTail::Linear`].
     pub tail: RadialTail,
+    /// Shape parameter that multiplies every distance, finite and positive. Default: `1.0`.
+    /// A larger value gives narrower basis functions.
     pub shape: f64,
-    /// Nonnegative diagonal smoothing. Zero requests interpolation and requires a nonsingular system.
+    /// Diagonal smoothing `s`, finite and nonnegative. Default: `0.0`, which interpolates the data.
+    ///
+    /// A positive value adds `s / w_i` to diagonal entry `i`, with the observation weight `w_i` divided by the
+    /// largest weight, so the fit no longer passes through every response. Smoothing also makes a system with
+    /// repeated centers nonsingular.
     pub smoothing: f64,
+    /// Scale each design column to zero mean and unit population standard deviation, over the rows with a
+    /// positive weight, before the fit. Default: `true`. A constant column keeps unit scale.
     pub standardize: bool,
 }
 
 impl Default for RadialBasisOptions {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             basis: RadialBasis::Gaussian,
@@ -53,13 +74,18 @@ impl Default for RadialBasisOptions {
     }
 }
 
-/// Fit evidence for a radial interpolation system.
+/// Diagnostics of a [`RadialBasisSurrogate`] fit.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RadialBasisFitDiagnostics {
+    /// Rows with finite values, including rows with zero weight.
     pub accepted_rows: usize,
+    /// Rows dropped because they held a nonfinite value.
     pub discarded_rows: usize,
+    /// Numerical rank of the system. A successful fit has full rank, equal to `system_size`.
     pub system_rank: usize,
+    /// Size `n + p` of the square system, for `n` centers and `p` tail terms.
     pub system_size: usize,
+    /// Wall-clock time of the fit, in seconds.
     pub elapsed_seconds: f64,
 }
 
@@ -73,18 +99,30 @@ struct RadialFit {
     tail_coefficients: Array2<f64>,
 }
 
-/// Multi-output radial basis model. Predictions have no probabilistic uncertainty.
-/// The augmented equations enforce polynomial side conditions and reproduce the selected tail exactly.
+/// Radial basis function surrogate: `f(x) = sum_i c_i phi(shape ||x - x_i||) + tail(x)`.
+///
+/// Each training row with a positive weight is a center `x_i`. The coefficients solve the square system
+/// `[Phi + D, P; P^T, 0] [c; d] = [y; 0]`, with the radial matrix `Phi`, the tail features `P`, and the diagonal
+/// smoothing `D`. The side conditions `P^T c = 0` make the fit reproduce a polynomial of the tail exactly.
+/// Without smoothing, the fit interpolates the responses. All response columns share one system. The model
+/// predicts a mean only.
+///
+/// The reference solve is a singular value decomposition (SVD), whose numerical rank must be full. A Gaussian or
+/// inverse multiquadric basis without a tail gives a symmetric positive definite system; then a Cholesky solve
+/// replaces the SVD when a certificate proves that the SVD would report full rank. The two solves differ only by
+/// rounding.
 #[derive(Debug, Clone, Default)]
 pub struct RadialBasisSurrogate {
+    /// Options of the next fit.
     pub options: RadialBasisOptions,
     data: Option<TrainingData>,
     fitted: Option<RadialFit>,
+    /// Diagnostics of the last successful fit. `None` before the first fit.
     pub diagnostics: Option<RadialBasisFitDiagnostics>,
 }
 
 impl RadialBasisSurrogate {
-    /// Construct an unfitted radial model. Validate kernel and smoothing controls at fitting.
+    /// Create an unfitted model. The fit validates the options.
     pub fn new(options: RadialBasisOptions) -> Self {
         Self {
             options,
@@ -94,9 +132,15 @@ impl RadialBasisSurrogate {
 }
 
 impl PredictionModel for RadialBasisSurrogate {
-    /// Evaluate weighted radial distances and the fitted polynomial tail for finite query rows.
-    /// Large query batches are evaluated in row blocks of `PREDICTION_BLOCK_ROWS`, so the query-to-center
-    /// matrix stays small. Every row keeps its value, because each row uses only its own distances.
+    /// Predict the mean at finite query rows. The standard deviation is `None`.
+    ///
+    /// Large query batches run in row blocks, so the query-to-center matrix stays small. A row gets the same value
+    /// alone or in a batch.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit or for an invalid query.
+    /// [`DesignOptError::Numerical`] if a radial value or a prediction is not finite.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, fit.centers.ncols())?;
@@ -116,23 +160,27 @@ impl PredictionModel for RadialBasisSurrogate {
 }
 
 impl TrainableModel for RadialBasisSurrogate {
-    /// Fit an unweighted radial interpolation or smoothing model.
+    /// Fit without weights. See [`TrainableModel::fit_weighted`].
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Fit radial smoothing with diagonal penalty `smoothing / relative_weight`.
-    /// Zero-weight observations are omitted from the radial system but remain in the retained data.
-    /// This is weighted radial smoothing, not kernel ridge regression with an interchangeable parameter scale.
+    /// Fit with optional observation weights, which only scale the smoothing: entry `i` gains `smoothing / w_i`.
     ///
-    /// The `(n+p)`-square system is solved by singular value decomposition (SVD), which also gives its numerical
-    /// rank; a rank below `n+p` is an error. A Gaussian or inverse multiquadric basis without a tail gives a
-    /// symmetric positive-definite system. It first tries a checked Cholesky solve, which is accepted only when a
-    /// checked-inverse certificate proves that the SVD would report full rank. The system rank and every error stay
-    /// as with the SVD; the coefficients differ by rounding. In a release measurement, well-conditioned systems
-    /// (200 to 800 Gaussian centers in five to eight variables) fit 5 to 7 times faster. Ill-conditioned systems,
-    /// such as dense Gaussian centers in two variables, use the SVD after one extra Cholesky factorization (about 13
-    /// percent more time at 100 centers). A system that passes the pivot screen but fails the certificate also pays the inverse.
+    /// Rows with a nonfinite value are dropped. Rows with zero weight are not centers, but they stay in the
+    /// training data. With zero smoothing, the weights have no effect on the centers that remain. A failed fit
+    /// leaves the model unchanged.
+    ///
+    /// The certified Cholesky solve of a Gaussian or inverse multiquadric basis without a tail is faster for
+    /// well-conditioned systems: 5 to 7 times for 200 to 800 Gaussian centers in five to eight variables, in a
+    /// release measurement. An ill-conditioned system uses the SVD after one extra factorization, about 13 percent
+    /// more time at 100 centers.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `shape` is not finite and positive, `smoothing` is negative or not
+    /// finite, a cubic or thin-plate basis has no linear tail, or the data or weights are invalid.
+    /// [`DesignOptError::Numerical`] if a radial value is not finite or the system rank is below its size.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,

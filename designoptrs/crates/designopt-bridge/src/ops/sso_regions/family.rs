@@ -543,7 +543,7 @@ fn flat(value: &Value) -> BridgeResult<Vec<f64>> {
         _ => Ok(vec![value.as_real()?]),
     }
 }
-/// Invoke a callback with an appended options record when Python's keyword-options contract supplied one.
+/// Invoke a callback. A supplied options record is appended as one more positional argument.
 fn callback_value(
     callback: &Value,
     mut values: Vec<Value>,
@@ -1361,7 +1361,7 @@ fn family_search(
             .map(|value| value as &mut dyn AssignmentMetaheuristic),
     };
     let mut family_options = family_options(options)?;
-    // A host metaheuristic selects the custom search, as in DesignOptPy. Another explicit search
+    // A host metaheuristic selects the custom search. Another explicit search
     // would leave the callback unused, and the custom search has no proposals without one.
     let custom = matches!(
         family_options.assignment_search,
@@ -1518,7 +1518,7 @@ fn enumerate(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     )?)
 }
 
-/// Register real native assignment, common-design, grouping, and product-family operations.
+/// Register the native assignment, common-design, grouping, and product-family operations.
 pub(super) fn register(registry: &mut Registry) {
     use ParamKind::*;
     registry.register_class(const { Class{name:"AssignmentScheme",doc:"Canonical native product-variant sharing labels. Equal labels share a component design. Factory: AssignmentScheme.canonicalize for arbitrary identifiers.",constructor:Some(Operation{name:"AssignmentScheme",family:"sso_regions",doc:"Validate restricted-growth canonical group labels.",params:&[p("groups",Any)],run:assignment_new}),methods:&[],getters:&[Getter{name:"groups",doc:"Copied canonical labels.",get:groups},Getter{name:"number_of_groups",doc:"Native nonempty group count.",get:number_of_groups},Getter{name:"memberships",doc:"Original variant indices per group.",get:memberships}]} }).expect("unique assignment class");

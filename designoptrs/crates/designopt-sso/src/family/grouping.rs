@@ -1,4 +1,4 @@
-//! Group witnessed subsets and retain explicit unresolved coverage and operation counts.
+//! Group product variants by verified common designs: clique, random, and commonality searches.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,20 +11,22 @@ use super::common::{
 use super::verification::linear_check;
 use super::*;
 
-/// Conclusive common-design evidence for one explicitly identified subset.
+/// Conclusive common-design evidence for one subset of variants.
 #[derive(Debug, Clone, Serialize)]
 pub struct SubsetResult {
-    /// Sorted original variant indices.
+    /// Sorted variant indices of the subset.
     pub members: Vec<usize>,
-    /// Verified witness or certified infeasibility. Search misses are not stored.
+    /// A verified witness or a certified emptiness. Search misses are never stored.
     pub result: CommonDesignResult,
 }
 
-/// Clique selection strategy. None of these methods certifies a globally minimum cover.
+/// Method of clique grouping. None of these methods certifies a minimum cover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CliqueSelectionMethod {
-    /// Select repeat search through eight variants, depth level through thirty, then backtracking.
+    /// Select `RepeatSearch` up to [`GroupingOptions::auto_repeat_search_maximum_variants`] variants,
+    /// `DepthLevel` up to [`GroupingOptions::auto_depth_level_maximum_variants`], and
+    /// `PureBacktracking` above.
     Auto,
     /// Try eligible subsets by decreasing cardinality.
     RepeatSearch,
@@ -35,8 +37,8 @@ pub enum CliqueSelectionMethod {
 }
 
 impl CliqueSelectionMethod {
-    /// Return the hyphenated name that DesignOptPy also uses: `auto`, `repeat-search`, `depth-level`,
-    /// or `pure-backtracking`. It equals the serde name of the variant.
+    /// Return the hyphenated name: `auto`, `repeat-search`, `depth-level`, or `pure-backtracking`.
+    /// It equals the serialized name of the variant.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -46,8 +48,8 @@ impl CliqueSelectionMethod {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
-    /// Accept the four names of `as_str`.
+    /// Parse a name of [`as_str`](Self::as_str) under the rule of [`designopt_core::choice_names`].
+    /// Return `None` for an unsupported name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(
             name,
@@ -62,29 +64,34 @@ impl CliqueSelectionMethod {
     }
 }
 
-/// Operation-wide grouping controls, separate from score-solver controls.
+/// Controls of a grouping call, separate from the controls of each common-design search.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupingOptions {
-    /// Maximum actual common-design finder calls. Memo hits and proof prunes consume no calls.
+    /// Maximum number of common-design searches (or finder calls) of the call. Memo answers and
+    /// certified-subset prunes cost nothing. [`validate_component_commonality`] also counts memo answers.
+    /// `None` sets no limit. Default: `None`.
     pub evaluation_budget: Option<usize>,
-    /// Keep accepted group search records in addition to conclusive subset summaries.
+    /// Keep the search record of each accepted group in [`GroupingResult::history`]. Default: `false`.
     pub retain_history: bool,
-    /// Largest automatic repeat-search problem size.
+    /// Largest variant count for which [`CliqueSelectionMethod::Auto`] selects `RepeatSearch`. Positive.
+    /// Default: `8`.
     pub auto_repeat_search_maximum_variants: usize,
-    /// Largest automatic depth-level problem size.
+    /// Largest variant count for which [`CliqueSelectionMethod::Auto`] selects `DepthLevel`. At least
+    /// `auto_repeat_search_maximum_variants`. Default: `30`.
     pub auto_depth_level_maximum_variants: usize,
     /// Reuse the answer of a subset that ended as a search miss when the same call asks for it again.
-    /// Default false: a search miss is retried, because a retry can find a witness with differential
-    /// evolution, a caller optimizer or finder, or stateful callbacks. True removes these retries, so it
-    /// reduces search thoroughness. It saves one complete search per repeated request. A reused miss
-    /// counts as a cache hit. Misses stay out of `subset_results` and never prune a superset, because a
-    /// miss is not a proof.
+    /// Default: `false`.
+    ///
+    /// `false` retries a search miss, because a retry can find a witness with differential evolution,
+    /// a caller optimizer or finder, or stateful callbacks. `true` saves one complete search per repeated
+    /// request, but it reduces search thoroughness. A reused miss counts as a cache hit. A miss never
+    /// enters `subset_results` and never prunes a superset, because a miss is not a proof.
     #[serde(default)]
     pub reuse_search_misses: bool,
 }
 
 impl Default for GroupingOptions {
-    /// Use no operation budget and select the documented 8/30 automatic method thresholds.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             evaluation_budget: None,
@@ -97,7 +104,11 @@ impl Default for GroupingOptions {
 }
 
 impl GroupingOptions {
-    /// Validate positive ordered automatic method thresholds.
+    /// Check the automatic method thresholds.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a threshold is outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         if self.auto_repeat_search_maximum_variants == 0
             || self.auto_repeat_search_maximum_variants > self.auto_depth_level_maximum_variants
@@ -110,43 +121,46 @@ impl GroupingOptions {
     }
 }
 
-/// Caller-supplied common-design finder. Feasible answers are verified independently.
+/// Caller common-design search on the regions of one subset. Each `Feasible` answer is verified
+/// independently before the grouping accepts it.
 pub type CommonDesignFinder<'a> =
     dyn FnMut(&[&dyn CandidateRegion]) -> Result<CommonDesignResult> + 'a;
 
-/// Optional callbacks for one grouping operation. Memo answers never escape as mutable state.
+/// Callbacks of one grouping call.
 #[derive(Default)]
 pub struct GroupingExecution<'a> {
-    /// Standard score, physical, guidance, and solver callbacks.
+    /// Callbacks of each common-design search.
     pub common: CommonDesignExecution<'a>,
-    /// Optional complete finder replacing the standard common-design search.
+    /// Caller search that replaces the common-design search. Default: none.
     pub finder: Option<&'a mut CommonDesignFinder<'a>>,
 }
 
-/// Witnessed cover of the explicitly listed variant indices.
+/// Cover of the variants by groups with verified witnesses. A variant without a witnessed group stays
+/// unresolved; the cover never claims it.
 #[derive(Debug, Clone, Serialize)]
 pub struct GroupingResult {
-    /// Canonical group labels aligned with variant_indices.
+    /// Canonical group labels, aligned with `variant_indices`.
     pub assignment: AssignmentScheme,
-    /// Original index of each assigned variant.
+    /// Index of each assigned variant.
     pub variant_indices: Vec<usize>,
-    /// Original indices without a verified group witness.
+    /// Indices of the variants without a verified group witness.
     pub unresolved_variants: Vec<usize>,
-    /// One finite verified witness per canonical group.
+    /// One verified witness per canonical group.
     pub designs: Vec<Array1<f64>>,
-    /// One admissible outer box per group.
+    /// Admissible common bounds of each group, when available.
     pub bounds: Vec<Option<DesignBox>>,
-    /// Whether all random proposal boxes contain each region's accepted set; unavailable for clique search.
+    /// Random grouping: true when every region declares a membership box, so that the proposal boxes
+    /// contain every accepted design. `None` for clique grouping.
     pub proposal_support_complete: Option<bool>,
-    /// Detailed native stopping evidence.
+    /// Why the call stopped.
     pub termination: FamilyTermination,
-    /// Shared external completion vocabulary.
+    /// [`FamilyStopReason`] form of `termination`.
     pub stop_reason: FamilyStopReason,
-    /// Actual work and discrete decisions, independent of history retention.
+    /// Work and decisions of the call, counted also without history.
     pub diagnostics: FamilyDiagnostics,
-    /// Optional accepted-group records.
+    /// Search record of each accepted group, when `retain_history` is set.
     pub history: Option<Vec<CommonDesignResult>>,
-    /// Conclusive subset answers in insertion order.
+    /// Conclusive subset answers, in insertion order.
     pub subset_results: Vec<SubsetResult>,
 }
 
@@ -673,17 +687,19 @@ fn validate_grouping_variant_scoring(
     )
 }
 
-/// Build a witnessed clique cover, preserving unresolved edges and honest partial coverage.
-/// Budget counts actual finder calls. Pairwise feasibility alone never certifies a full group.
+/// Cover the variants with groups that have verified joint witnesses, by clique grouping.
 ///
-/// `common.variant_score_weights` takes one weight per product variant (or one for all). Each subset
-/// search and each finder witness check uses the weights of its members, in member order, with the rules
-/// of `common.variant_score_policy` and the callbacks of `execution.common.variant_scorers`.
+/// One region per product variant. The section [Grouping](crate::family#grouping) describes the method;
+/// `requested` selects the retry rule. `options.evaluation_budget` counts common-design searches or
+/// finder calls. `common.variant_score_weights` takes one weight for every variant, or one per variant.
+/// Each subset search and each finder witness check uses the weights of its members, in member order.
 ///
-/// Input errors (`InvalidInput`) occur before any search or finder call. They include the errors of
-/// `CommonDesignOptions::validate` and `GroupingOptions::validate`, and `"linear rows need one column per
-/// design coordinate"` when `common.linear_inequalities` or `common.linear_equalities` has another column
-/// count than the regions. The width check also applies with a caller finder, whose witness check uses these rows.
+/// # Errors
+///
+/// `InvalidInput`, before any search or finder call, for invalid `common` or `options`, regions of
+/// different dimensions, invalid variant-score inputs, or hard linear rows of another width than the
+/// regions (also with a caller finder, whose witness check uses these rows). Search, finder, and
+/// callback errors propagate.
 pub fn clique_compatible_groups<R: Rng>(
     regions: &[&dyn CandidateRegion],
     requested: CliqueSelectionMethod,
@@ -773,23 +789,28 @@ pub fn clique_compatible_groups<R: Rng>(
     )
 }
 
-/// Random coverage controls. Defaults retain the target's 10000 rows and five attempts.
+/// Controls of random grouping ([`random_compatible_groups`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RandomGroupingOptions {
-    /// Positive row count per complete sampling batch.
+    /// Positive row count of one sampling batch. More rows find small shared regions more often, at a
+    /// proportional classification cost. Default: `10_000`.
     pub number_samples: usize,
-    /// Positive attempt count for each remaining variant set.
+    /// Positive number of sampling batches for each remaining variant set. When no batch has a row inside
+    /// a remaining region, the call fails. Default: `5`.
     pub maximum_sampling_attempts: usize,
-    /// Ranking of rows with the same maximum coverage and selected membership pattern.
+    /// Rank of the rows with the same maximum coverage and the same membership pattern.
+    /// Default: [`SampleRanking::WorstCase`].
     pub sample_ranking: SampleRanking,
-    /// Absolute allowance of raw physical inequalities.
+    /// Absolute allowance, finite and nonnegative, of the physical inequalities.
+    /// Default: [`DEFAULT_FEASIBILITY_TOLERANCE`].
     pub feasibility_tolerance: f64,
-    /// Optional native operation controls and accepted-group history retention.
+    /// Grouping controls. The call validates them, but reads only `retain_history`.
+    /// Default: [`GroupingOptions::default`].
     pub work: GroupingOptions,
 }
 
 impl Default for RandomGroupingOptions {
-    /// Use worst-case ranking, one shared tolerance, and no native work cap.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             number_samples: 10_000,
@@ -801,28 +822,35 @@ impl Default for RandomGroupingOptions {
     }
 }
 
-/// Configured sampler on a finite proposal envelope. Return exactly count finite in-envelope rows.
+/// Caller sampler of random grouping. It receives the proposal envelope, the row count, and the
+/// generator, and it returns exactly that many finite rows inside the envelope.
 pub type GroupingSampler<'a> =
     dyn FnMut(&DesignBox, usize, &mut dyn RngCore) -> Result<Array2<f64>> + 'a;
 
-/// Optional physical filter and sampler for one random grouping call.
+/// Physical filter and sampler of one random grouping call.
 #[derive(Default)]
 pub struct RandomGroupingExecution<'a> {
-    /// Inequality-only physical filter. A rejected row loses every membership.
+    /// Physical inequality filter. A rejected row counts for no region. Default: none.
     pub constraint: Option<&'a mut VariantConstraint<'a>>,
-    /// Optional deterministic or custom sampler. None uses uniform convex interpolation.
+    /// Caller sampler. `None` draws uniform rows in the envelope. Default: none.
     pub sampler: Option<&'a mut GroupingSampler<'a>>,
 }
 
-/// Sample coverage patterns after declared-domain and physical filtering.
-/// Pattern order is coverage, frequency, best ranking, then original variant order.
+/// Cover the variants with groups by sampling, after the domain and physical filters.
 ///
-/// Inputs: regions of one width, sampling and ranking options, a random generator, an optional
-/// physical filter and sampler, and an optional cancellation predicate. Output: a witnessed cover.
-/// Each sampling attempt classifies its rows in every remaining region. It then visits the member
-/// counts of the rows from the highest down. For one count it calls the physical filter for those rows
-/// in row order, and the first count with a passing row selects the group. A row of a lower count
-/// cannot win, because a pattern with fewer members never ranks first, so the filter does not see it.
+/// One region per product variant. Each attempt samples the envelope of the sampling boxes of the
+/// remaining variants and classifies every row in every remaining region. Patterns rank by coverage, then
+/// frequency, then the best row rank, then variant order. The attempt visits the member counts of the
+/// rows from the highest down; for one count, it calls the physical filter on those rows in row order, and
+/// the first count with a passing row selects the group. A row of a lower count cannot win, so the filter
+/// never sees it.
+///
+/// # Errors
+///
+/// - `InvalidInput` for an invalid tolerance or invalid options, regions of different dimensions, or a
+///   sampler output of another shape or outside the envelope.
+/// - `Evaluation` for an invalid region classification, a NaN physical residual, or when
+///   `maximum_sampling_attempts` batches give no row inside a remaining region. Callback errors propagate.
 pub fn random_compatible_groups<R: Rng>(
     regions: &[&dyn CandidateRegion],
     options: &RandomGroupingOptions,
@@ -1044,38 +1072,62 @@ pub fn random_compatible_groups<R: Rng>(
     Ok(result)
 }
 
-/// One explicitly checked commonality pattern with its tri-state evidence.
+/// One evaluated commonality pattern and its search evidence.
 #[derive(Debug, Clone, Serialize)]
 pub struct CommonalityEntry {
+    /// One selected-member flag per variant.
     pub pattern: Vec<bool>,
+    /// Result of the common-design search of the selected variants.
     pub evidence: CommonDesignResult,
 }
 
-/// Commonality validation prefix. Unresolved searches remain eligible for larger groups.
+/// Result of commonality validation, in evaluation order. A stopped validation keeps its prefix.
 #[derive(Debug, Clone, Serialize)]
 pub struct CommonalityValidationResult {
+    /// Every evaluated pattern with its evidence.
     pub entries: Vec<CommonalityEntry>,
+    /// Patterns with a verified witness.
     pub patterns: Vec<Vec<bool>>,
+    /// Witness of each pattern of `patterns`.
     pub designs: Vec<Array1<f64>>,
+    /// Lower common bounds of each pattern of `patterns`.
     pub lower_bounds: Vec<Array1<f64>>,
+    /// Upper common bounds of each pattern of `patterns`.
     pub upper_bounds: Vec<Array1<f64>>,
+    /// Patterns certified infeasible.
     pub failed_patterns: Vec<Vec<bool>>,
+    /// Patterns whose search ended as a miss. They stay eligible for larger groups.
     pub unresolved_patterns: Vec<Vec<bool>>,
+    /// True exactly when no pattern was left unprocessed (`next_pattern` is empty).
     pub complete: bool,
+    /// [`FamilyStopReason`] form of `termination`.
     pub stop_reason: FamilyStopReason,
+    /// Evaluated patterns, memo answers included. This is the unit of `evaluation_budget` here.
     pub number_evaluations: usize,
+    /// Patterns skipped because they contain a certified infeasible subset.
     pub number_pruned: usize,
+    /// The first unprocessed pattern after a budget or cancellation stop; empty after a complete run.
     pub next_pattern: Vec<Vec<bool>>,
+    /// Why the validation stopped.
     pub termination: FamilyTermination,
+    /// Work of the call, counted also without history.
     pub diagnostics: FamilyDiagnostics,
+    /// Conclusive subset answers, in insertion order.
     pub subset_results: Vec<SubsetResult>,
 }
 
-/// Validate subsets in increasing cardinality and return the first unprocessed row after a budget stop.
-/// Supplied patterns preserve caller order. Automatic validation grows witnessed and unresolved rows.
+/// Validate commonality patterns in increasing cardinality.
 ///
-/// The variant-score weights follow the member-weight rule of `clique_compatible_groups`, and so do the
-/// input errors, the width check of the linear rows included.
+/// One region per product variant. With `patterns`, the call evaluates only these rows, in the given
+/// order. Without them, it starts from the single variants and grows each witnessed or unresolved
+/// pattern by one member per level ([`increase_binary_cardinality`]), so a certified failure prunes its
+/// supersets before they are searched. `options.evaluation_budget` caps `number_evaluations`. The
+/// variant-score weights follow the member rule of [`clique_compatible_groups`].
+///
+/// # Errors
+///
+/// The input errors of [`clique_compatible_groups`], and `InvalidInput` for a pattern row of another
+/// width than the region count or without a `true` entry.
 pub fn validate_component_commonality<R: Rng>(
     regions: &[&dyn CandidateRegion],
     patterns: Option<&[Vec<bool>]>,

@@ -1,4 +1,4 @@
-//! Native held-out validation, regression diagnostics, and heterogeneous model selection.
+//! Regression metrics, cross-validation, and model selection among surrogate families.
 
 use super::callback_surrogate::{BindingModel, ModelTemplate, model_to_python};
 use super::scalars::checked_extract;
@@ -14,7 +14,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::{cell::RefCell, rc::Rc};
 
-/// Parse a fitting weight vector or a quadratic residual weight matrix. Native code checks the row count and values.
+/// Parse `training_weights`: one weight per row, or a square residual weight matrix.
+///
+/// Another value raises `TypeError`.
 fn training_weights(value: &Bound<'_, PyAny>) -> PyResult<Option<ValidationTrainingWeights>> {
     if value.is_none() {
         return Ok(None);
@@ -30,7 +32,7 @@ fn training_weights(value: &Bound<'_, PyAny>) -> PyResult<Option<ValidationTrain
     ))
 }
 
-/// Parse native fold, grouping, weight, and retention options without silently ignoring keys.
+/// Parse the cross-validation options that `cross_validate` lists; an unknown key raises `ValueError`.
 pub(super) fn validation_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<CrossValidationOptions> {
@@ -64,7 +66,7 @@ pub(super) fn validation_options(
     Ok(options)
 }
 
-/// Copy per-output native metrics while preserving undefined NaN and infinite percentage errors.
+/// Copy the metrics of each output; an undefined metric stays NaN, and a percentage error can be infinite.
 pub(super) fn metrics_result<'py>(
     py: Python<'py>,
     metrics: &RegressionMetrics,
@@ -113,8 +115,11 @@ pub(super) fn metrics_result<'py>(
     Ok(result)
 }
 
-/// Compare equally shaped finite response matrices using optional finite nonnegative row weights.
-/// Undefined mathematical ratios retain NaN. Residuals are truth minus prediction, so positive bias means underprediction.
+/// Return the regression metrics of each output for finite `truth` and `predicted` matrices of equal shape.
+///
+/// `weights` are optional finite nonnegative row weights. `n_predictors` sets the adjusted coefficient of
+/// determination. An undefined ratio is NaN. A residual is truth minus prediction, so a positive bias means
+/// underprediction.
 #[pyfunction]
 #[pyo3(signature=(truth, predicted, *, weights=None, n_predictors=None))]
 fn regression_metrics<'py>(
@@ -134,9 +139,14 @@ fn regression_metrics<'py>(
     metrics_result(py, &metrics)
 }
 
-/// Fit independent copies for held-out folds and one all-data model. Return predictions in accepted input order.
-/// Native filtering aligns data, groups, and weights. Callback handles share their captured Python state.
-/// `options["refit_all_rows"] = False` skips the all-data fit; the result model is then None.
+/// Cross-validate `model`: fit one copy per fold, predict the held-out rows, and fit one model on all rows.
+///
+/// The rows with nonfinite values are removed first, together with their groups and weights. The predictions
+/// follow the order of the accepted rows. Copies of a callback model share its Python state. `options` takes
+/// the keys `folds` 5 (ignored with `partition`), `partition` None (one group label per row; each group is
+/// one fold), `shuffle` True, `seed` 0, `training_weights` None (one weight per row, or a square residual
+/// weight matrix), `diagnostic_weights` None, `retain_folds` True, and `refit_all_rows` True. With
+/// `refit_all_rows=False`, the all-row fit is skipped and the result model is None.
 #[pyfunction]
 #[pyo3(signature=(model, samples, measures, *, options=None))]
 fn cross_validate<'py>(
@@ -157,7 +167,7 @@ fn cross_validate<'py>(
     cross_validation_result(py, model.finish(result)?, model.errors.clone())
 }
 
-/// Copy native held-out results, preserving raw accepted-row mapping and local fitted-model filtering evidence separately.
+/// Copy a cross-validation result, with the accepted-row map and the row filter records of each fitted model.
 pub(super) fn cross_validation_result<'py>(
     py: Python<'py>,
     record: designopt_surrogate::CrossValidationResult<BindingModel>,
@@ -219,8 +229,9 @@ pub(super) fn cross_validation_result<'py>(
     Ok(result)
 }
 
-/// A selected native model with prediction and transactional append/refit support.
-/// This class retains the heterogeneous native trait object, including non-Send callback ownership.
+/// The model that `select_model` chose, refitted on all accepted rows.
+///
+/// A failed `fit` or `update` keeps the previous fit. Use the object only on the Python thread that created it.
 #[pyclass(name = "SelectedSurrogate", unsendable, module = "designoptrs")]
 struct PySelectedSurrogate {
     model: Box<dyn SurrogateModel>,
@@ -229,9 +240,11 @@ struct PySelectedSurrogate {
 
 #[pymethods]
 impl PySelectedSurrogate {
-    /// Predict finite query rows; optional latent uncertainty and output columns preserve native conventions.
-    /// A selection conditions only the requested outputs where the selected family supports it.
-    /// `uncertainty=False` returns means only and skips the deviation work where the family supports it.
+    /// Return the `Prediction` of finite query rows.
+    ///
+    /// `latent=True` gives the latent uncertainty. `outputs` selects zero-based output columns; a family that
+    /// supports it then computes only those outputs. `uncertainty=False` returns means only and skips the
+    /// deviation work where the family supports it.
     #[pyo3(signature=(samples, *, latent=false, outputs=None, uncertainty=true))]
     fn predict(
         &self,
@@ -256,7 +269,7 @@ impl PySelectedSurrogate {
         })
     }
 
-    /// Replace a selected fit with paired observations and optional nonnegative row weights.
+    /// Replace the fit with new observations and optional nonnegative row weights.
     #[pyo3(signature=(samples, measures, *, weights=None))]
     fn fit(
         &mut self,
@@ -276,7 +289,10 @@ impl PySelectedSurrogate {
         result.map_err(native_error)
     }
 
-    /// Append finite paired observations and refit; explicit weights cover every retained-then-new raw row.
+    /// Append observations and refit.
+    ///
+    /// `combined_weights` holds one weight per row of the retained rows followed by the new rows as passed.
+    /// Without it, the refit uses no weights.
     #[pyo3(signature=(samples, measures, *, combined_weights=None))]
     fn update(
         &mut self,
@@ -300,7 +316,7 @@ impl PySelectedSurrogate {
     }
 }
 
-/// Own an immutable native held-out plan addressing accepted finite observations after paired row filtering.
+/// A fixed cross-validation plan over the accepted rows (the rows left after nonfinite rows are removed).
 #[pyclass(name = "ValidationPlan", frozen, module = "designoptrs")]
 pub(super) struct PyValidationPlan {
     pub(super) inner: ValidationPlan,
@@ -308,8 +324,11 @@ pub(super) struct PyValidationPlan {
 
 #[pymethods]
 impl PyValidationPlan {
-    /// Validate at least two nonempty disjoint training/validation folds with exactly one held-out prediction per accepted row.
-    /// Fold dictionaries contain strict zero-based training_indices and validation_indices; training sets need not be complements.
+    /// Create a plan for `observation_count` accepted rows from a list of fold dicts.
+    ///
+    /// Each fold dict holds zero-based `training_indices` and `validation_indices`, nonempty and disjoint. A
+    /// training set need not be the complement of its validation set. The plan needs at least two folds, and
+    /// each accepted row is held out exactly once. A violation raises `ValueError`.
     #[new]
     fn new(
         #[pyo3(from_py_with=checked_extract)] observation_count: usize,
@@ -343,13 +362,13 @@ impl PyValidationPlan {
         })
     }
 
-    /// Return the accepted finite observation count used by this native plan.
+    /// Return the number of accepted rows of the plan.
     #[getter]
     fn observation_count(&self) -> usize {
         self.inner.observation_count()
     }
 
-    /// Return fresh fold dictionaries in their configured order, preserving each training/validation index order.
+    /// Return new fold dicts, in plan order and with the index order of each fold.
     #[getter]
     fn folds<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let result = PyList::empty(py);
@@ -363,7 +382,9 @@ impl PyValidationPlan {
     }
 }
 
-/// Parse held-out validation, output weighting, and the optional fold plan without silently accepting unknown options.
+/// Parse the model selection options `validation`, `output_weights`, and `plan`.
+///
+/// An unknown key raises `ValueError`.
 pub(super) fn selection_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<ModelSelectionOptions> {
@@ -405,10 +426,14 @@ pub(super) fn selection_options(
     Ok(settings)
 }
 
-/// Select the minimum held-out loss, then refit the chosen family on all accepted rows.
-/// Candidates are named native or explicit callback templates. Numerical failures remain score evidence; original Python callback errors propagate.
-/// `options["plan"]` holds a literal accepted-row validation plan. Plan training sets are never replaced by complements.
-/// The optional strict finite scalar loss receives copied complete original-unit truth/prediction matrices, owns its weighting, and is preflighted on truth/truth.
+/// Choose the candidate with the smallest held-out loss and refit it on all accepted rows.
+///
+/// `candidates` is a list of `(name, model)` pairs. A numerical failure of a candidate counts in its score;
+/// a Python exception of a callback propagates unchanged. `options` takes `validation` (the
+/// cross-validation options), `output_weights` (default None), and `plan` (a `ValidationPlan`, used as
+/// given). `loss(truth, prediction)` receives copies of the full matrices in original units, applies its own
+/// weighting, and returns a finite real value; it is first called once with `(truth, truth)` as a check.
+/// Raises `TypeError` when `loss` is not callable.
 #[pyfunction]
 #[pyo3(signature=(candidates, samples, measures, *, options=None, loss=None))]
 fn select_model<'py>(
@@ -481,7 +506,7 @@ fn select_model<'py>(
     selection_result(py, record, selected_errors)
 }
 
-/// Copy native selection evidence without inventing a raw-row map or unavailable weight retention.
+/// Copy a model selection result; fields that the selection did not record stay absent.
 pub(super) fn selection_result<'py>(
     py: Python<'py>,
     record: designopt_surrogate::ModelSelectionResult,
@@ -510,7 +535,7 @@ pub(super) fn selection_result<'py>(
     Ok(result)
 }
 
-/// Register complete native regression metrics, held-out validation, and model selection.
+/// Register the model selection bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PySelectedSurrogate>()?;
     module.add_function(wrap_pyfunction!(regression_metrics, module)?)?;

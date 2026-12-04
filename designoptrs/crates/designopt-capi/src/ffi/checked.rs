@@ -1,6 +1,7 @@
 //! Safe array-layout checks. Strides count elements, not bytes.
 use super::status::{Fault, Result};
 
+/// Largest array rank that the ABI accepts.
 pub(crate) const MAX_RANK: usize = 32;
 
 /// Check a host span's byte count. Empty spans need no storage.

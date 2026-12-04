@@ -37,7 +37,7 @@ use designopt_plotting::{OverlayGeometry, OverlayLayer, OverlayOptions, PlotOpti
 use designopt_sso::family::{box_commonality, group_intervals};
 use ndarray::array;
 
-/// Domain message of `--maximum-plot-patterns`, the DesignOptPy message of `maximum_plot_patterns`.
+/// Domain message of `--maximum-plot-patterns`.
 const PLOT_MESSAGE: &str = "maximum_plot_patterns must be a nonnegative integer";
 /// Labeled legend entries of the default run: the product intervals and four overlays.
 const DEFAULT_LEGEND_ENTRIES: usize = 5;
@@ -123,7 +123,7 @@ fn products(pattern: &[bool]) -> String {
 ///
 /// Expected result: group labels `(0, 1, 2, 2, 0, 2)` with the shared intervals `[4, 6]`, `[2, 3]`, and `[8, 8]`;
 /// 23 feasible patterns (6 singletons, 10 pairs, 6 triples, and 1 quadruple). The first feasible pattern is the
-/// quadruple of products 1, 3, 4, and 5, which share `[5, 6]`. The values equal the DesignOptPy values.
+/// quadruple of products 1, 3, 4, and 5, which share `[5, 6]`.
 ///
 /// Why the greedy count is minimal (an exchange argument): any grouping must cover the interval with the largest
 /// lower endpoint at or above that endpoint. Moving that value down to the endpoint keeps every other interval it
@@ -132,7 +132,7 @@ fn main() -> Result<()> {
     let Some((maximum_plot_patterns, mut run)) = arguments()? else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so library INFO records appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     for (index, [lower, upper]) in SHARED_INTERVALS.iter().enumerate() {

@@ -1,11 +1,6 @@
 # Protect value semantics, owner-thread release, runtime dispatch, and the C callback boundary.
 
-"""
-    copied_value(input)
-
-Return the public Value/fetch round trip and close its temporary handle.
-This fixture exercises typed transport without a numerical operation.
-"""
+"""Return `fetch(Value(input))` and close the temporary handle."""
 function copied_value(input)
     value = Value(input)
     try
@@ -15,13 +10,7 @@ function copied_value(input)
     end
 end
 
-"""
-    callback_boundary_result(callback::Callback, arguments::Tuple)
-
-Invoke the package's real C callback trampoline with native argument storage.
-Return its C status and copied output. Release fixture-owned handles and callback roots.
-The enclosing _with_operation fixture supplies the operation's failure latch.
-"""
+"""Call the C callback trampoline directly and return its status and decoded result; needs an enclosing `_with_operation`."""
 function callback_boundary_result(callback::Callback, arguments::Tuple)
     token = DesignOptRsWrapper._root_callback(callback)
     input = nothing
@@ -100,7 +89,7 @@ end
     @test isnan(result.score)
     @test_throws UnsupportedError call("_not_a_registered_operation")
     @test_throws InvalidInputError call("_bridge_version"; unrecognized=true)
-    # Generated names use the stable callable implementation declared before initialization.
+    # Calling a generated module function must not fail with a world-age error.
     generated = getproperty(DesignOptRsWrapper, :_bridge_identity)
     @test generated("native") == "native"
 end

@@ -1,14 +1,4 @@
 //! Select a native or custom scalar solver for one bounded problem and run the workflow policies.
-//!
-//! Behavior: `solve` checks the problem and the solver choice before any callback, runs the
-//! selected solver (one phase), applies the requested workflow policies, and returns one
-//! `SolveResult` envelope. With `WorkflowOptions::refinement` it runs a second phase from the
-//! returned design and keeps both phase results. One evaluation ledger counts every callback row
-//! of the solve: all phases and all policy checks.
-//!
-//! Theory: the native solvers keep their own result records and their own feasibility verdicts.
-//! The envelope copies the shared fields of those records, so one interface serves every solver
-//! without a loss of evidence: the native record stays in `SolveResult::details`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -76,9 +66,10 @@ pub struct PointProblem<'model, 'constraint> {
     pub bounds: PointBounds,
     /// Zero or more start rows, one design per row. Local solvers and CMA-ES require exactly one row.
     pub initial_design: Array2<f64>,
-    /// Distinct zero-based integer coordinates. Only DE, PSO, GA, and sampling accept them (as in DesignOptPy).
+    /// Distinct zero-based integer coordinates. Only DE, PSO, GA, and sampling accept them.
     pub integer_variables: Vec<usize>,
-    /// Total objective-plus-constraint callback rows of the whole solve, all phases included.
+    /// Total objective-plus-constraint callback rows of the whole solve, all phases and policy
+    /// checks included.
     pub evaluation_budget: EvaluationBudget,
 }
 
@@ -110,7 +101,7 @@ pub struct PopulationSolver<O> {
     pub options: O,
     /// Constraint cap, integer projection, and infeasible-population policies.
     pub feasibility: PopulationFeasibilityOptions,
-    /// Seed of the `ChaCha8Rng` stream. Native seeds do not reproduce NumPy samples.
+    /// Seed of the `ChaCha8Rng` stream. Default: `0`.
     pub seed: u64,
 }
 
@@ -135,22 +126,22 @@ pub struct SamplingSolver {
     pub direct: DirectSamplingOptions,
     /// Constraint cap, integer projection, and infeasible-population policies.
     pub feasibility: PopulationFeasibilityOptions,
-    /// Explicit sample rows. When set, they replace the start rows, as DesignOptPy `points` does.
+    /// Explicit sample rows. When set, they replace the start rows. Default: `None`.
     pub points: Option<Array2<f64>>,
-    /// Seed of the `ChaCha8Rng` stream of generated samples.
+    /// Seed of the `ChaCha8Rng` stream of generated samples. Default: `0`.
     pub seed: u64,
 }
 
 /// Bayesian optimization options and the seed of its random stream.
 ///
-/// `solve` passes no `BayesianCallbacks`, as DesignOptPy `solve` passes options only. A caller
-/// who needs a callback calls `bayesian::bayesian_optimization_with_callbacks` directly or wraps
-/// it in a `CustomSolver`.
+/// `solve` passes no `BayesianCallbacks`. A caller who needs a callback calls
+/// [`bayesian_optimization_with_callbacks`](crate::bayesian::bayesian_optimization_with_callbacks)
+/// directly or wraps it in a [`CustomSolver`].
 #[derive(Clone, Debug, Default)]
 pub struct BayesianSolver {
     /// Options of the run. `evaluation_ledger` must stay `None`: `solve` owns the budget.
     pub options: BayesianOptions,
-    /// Seed of the `ChaCha8Rng` stream. Native seeds do not reproduce NumPy samples.
+    /// Seed of the `ChaCha8Rng` stream. Default: `0`.
     pub seed: u64,
 }
 
@@ -161,7 +152,7 @@ pub struct ParetoSolver {
     pub options: ParetoSearchOptions,
     /// Constraint cap, integer projection, and infeasible-population policies.
     pub feasibility: PopulationFeasibilityOptions,
-    /// Seed of the `ChaCha8Rng` stream.
+    /// Seed of the `ChaCha8Rng` stream. Default: `0`.
     pub seed: u64,
 }
 
@@ -176,24 +167,24 @@ impl ParetoSolver {
 ///
 /// With problem constraints, the phase runs the `_with_constraints` entry point of the method with
 /// `evaluation`. Without constraints, every constraint term is zero, so the merit equals the
-/// objective, and the phase runs the plain entry point, as DesignOptPy does. Custom derivatives,
-/// hooks, and line searches stay reachable through `SolverSelection::Custom`.
+/// objective, and the phase runs the plain entry point. Custom derivatives, hooks, and line
+/// searches stay reachable through `SolverSelection::Custom`.
 #[derive(Clone, Debug, Default)]
 pub struct GradientSolver<O> {
     /// Native options of the method. `max_evaluations` caps objective plus constraint rows.
     pub options: O,
-    /// Merit policy applied to the residuals of the problem constraints (DesignOptPy `LocalOptions.evaluation`).
+    /// Merit policy applied to the residuals of the problem constraints.
     pub evaluation: EvaluationOptions,
 }
 
 /// Select one native scalar solver with its options.
 ///
-/// Every variant is a scalar solver, so every variant can also refine (`WorkflowOptions::refinement`).
-/// The names of `as_str` are those of DesignOptPy `solve`.
+/// Every variant is a scalar solver, so every variant can also refine
+/// ([`WorkflowOptions::refinement`]). Each variant states its name ([`PointSolver::as_str`]).
 #[derive(Clone, Debug)]
 pub enum PointSolver {
-    /// Sequential quadratic programming, `"sqp"`, the default. SQP is the closest native analog
-    /// of the DesignOptPy default, SciPy SLSQP. Without constraints it solves the bound-only model.
+    /// Sequential quadratic programming, `"sqp"`. Default. Without constraints it solves the
+    /// bound-only model.
     Sqp(SequentialOptions),
     /// Sequential linear programming, `"slp"`. It needs at least one nonlinear constraint.
     Slp(SequentialOptions),
@@ -234,14 +225,14 @@ pub enum PointSolver {
 }
 
 impl Default for PointSolver {
-    /// Use SQP with `SequentialOptions::default()`, the closest native analog of SciPy SLSQP.
+    /// Use SQP with `SequentialOptions::default()`.
     fn default() -> Self {
         Self::Sqp(SequentialOptions::default())
     }
 }
 
 impl PointSolver {
-    /// Return the solver name that DesignOptPy `solve` uses.
+    /// Return the solver name, for example `"sqp"`.
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Sqp(_) => "sqp",
@@ -352,7 +343,7 @@ impl PointSolver {
     /// Check the solver choice against one problem before any callback.
     ///
     /// Inputs: the problem and its number of start rows (one for a refinement phase).
-    /// Errors (`InvalidInput`): see "Input errors" in the rustdoc of `solve`. The workflow always
+    /// Errors (`InvalidInput`): see `# Errors` of [`solve`]. The workflow always
     /// runs the domain form of a population solver, so this check also rejects the option values
     /// that the domain form always rejects, with its messages; otherwise a refinement phase would
     /// reject them only after the search phase had called the model.
@@ -515,7 +506,15 @@ impl PointSolver {
 /// Minimize the scalar objective of a problem with a caller's algorithm.
 ///
 /// Implement this trait to run a method without a `PointSolver` variant, for example a
-/// penalty/barrier method or a nested `workflow::solve` call with its own workflow options.
+/// penalty/barrier method or a nested [`solve`] call with its own workflow options. A closure
+/// `FnMut(&mut PointProblem) -> Result<SolveResult>` implements it.
+///
+/// [`solve`] counts the callback rows of a custom solver on its ledger and qualifies the returned
+/// design: no query without an objective value; a design outside the bounds or the integer
+/// lattice is infeasible without a query; the returned `final_constraints` decide under a finite
+/// budget; one counted query decides at an unlimited budget. A converged infeasible design becomes
+/// `Infeasible`; a denied query, or a denial that the solver swallowed, gives `MaxEvaluations`. A
+/// denial error that the solver propagates is returned as an error.
 pub trait CustomSolver {
     /// Minimize the scalar objective of `problem` and return the shared result envelope.
     ///
@@ -553,7 +552,7 @@ pub enum ReturnedPhase {
 }
 
 impl ReturnedPhase {
-    /// Return the name that DesignOptPy `returned_phase` uses.
+    /// Return the name of the phase: `"search"` or `"refinement"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Search => "search",
@@ -609,7 +608,7 @@ pub enum SolverDetails {
 pub struct SolveResult {
     /// Returned design; the first planned row when nothing was evaluated.
     pub point: Array1<f64>,
-    /// Objective at `point`, or `None` when no design was evaluated (DesignOptPy NaN).
+    /// Objective at `point`, or `None` when no design was evaluated.
     pub objective_value: Option<f64>,
     /// Status of the returned design after the workflow qualification.
     pub status: OptimizationStatus,
@@ -627,11 +626,12 @@ pub struct SolveResult {
     /// best-feasible replacement, the final check of a two-phase solve, a re-check with
     /// `return_constraint_tolerance`, or the original-constraint query of a tightened phase) takes
     /// the largest of the bound excess `max(lower - x, x - upper, 0)`, the integer excess
-    /// `|x - round(x)|` of the integer coordinates, and the raw residual excess of its evidence
-    /// (the witness, the largest of the matching verified observations, or the query). A design
-    /// outside the domain is judged without a query, so its value is then a lower bound of the full
-    /// violation. `+inf` marks a rejected residual. With one shared tolerance `t`, a feasible design
-    /// has `constraint_violation <= t`. DesignOptPy has the same result field.
+    /// `|x - round(x)|` of the integer coordinates, and the raw residual excess of its evidence:
+    /// the witness, the largest of the matching
+    /// [verified observations](crate::workflow#qualification-of-returned-designs), or the query.
+    /// A design outside the domain is judged without a query, so its value is then a lower bound
+    /// of the full violation. `+inf` marks a rejected residual. With one shared tolerance `t`, a
+    /// feasible design has `constraint_violation <= t`.
     pub constraint_violation: Option<f64>,
     /// Human-readable termination evidence.
     pub message: String,
@@ -707,22 +707,55 @@ impl SolveResult {
 
 /// Configure the policies that `solve` adds around a solver. The solver itself runs unchanged.
 ///
-/// The field names are the DesignOptPy `solve` keywords. The default adds no policy.
+/// Each field states its default. The default adds no policy.
 #[derive(Clone, Debug)]
 pub struct WorkflowOptions {
-    /// Retain every objective and constraint callback call in the result logs. Default false.
-    /// Logging changes no design and no count.
+    /// Retain every objective and constraint callback call in the result logs. Default: `false`.
+    ///
+    /// The objective and the constraint callback of every phase are wrapped in an
+    /// [`ObjectiveLogger`](crate::workflow::ObjectiveLogger) and a
+    /// [`ConstraintLogger`](crate::workflow::ConstraintLogger). Policy checks are not logged; the
+    /// start check and the rows of a feasible-start recovery are. The logs of two phases are
+    /// merged in call order under `log_history_limit`. Logging changes no design and no count.
     pub log_evaluations: bool,
     /// Retained calls per log: `None` keeps every call, `Some(0)` keeps none. The counters keep
-    /// every call.
+    /// every call. Default: `None`.
     pub log_history_limit: Option<usize>,
     /// Return the best feasible design among the start, the retained history, and the final
-    /// design. Default false.
+    /// design. Default: `false`.
+    ///
+    /// The candidates are the start (with a known objective), each retained history record with a
+    /// design and its objective, and the final design; a custom solver gives the start and the
+    /// final design only. A candidate is feasible when its residuals meet the row tolerances and
+    /// it lies in the bounds and on the integer lattice. The candidates without reused residuals
+    /// are evaluated in one counted batch; a denied batch is an `Evaluation` error. The lowest
+    /// feasible objective wins (the earliest on a tie) when it is strictly lower than the final
+    /// objective or the final design is infeasible. A replacement reports `BestFeasibleSelected`
+    /// and `success == false`; `solver_status` keeps the run termination. Its verdict comes from
+    /// the candidate residuals under a finite budget, and from one counted constraint query at an
+    /// unlimited budget.
     pub return_best_feasible: bool,
-    /// Reuse the residuals that history records hold for the best-feasible selection. Default true.
-    /// It assumes a deterministic constraint model.
+    /// Reuse the residuals that history records hold for the best-feasible selection.
+    /// Default: `true`.
+    ///
+    /// Reuse covers the constrained, pattern-search, and population records and the witness of the
+    /// final design. Tradeoff: it saves constraint rows, but it assumes a deterministic constraint
+    /// model.
     pub reuse_history_residuals: bool,
-    /// A second solver that starts from the returned design. Default `None`.
+    /// A second solver that starts from the returned design, clipped into the bounds.
+    /// Default: `None`.
+    ///
+    /// The refinement design is returned only when its verdict is true and (the search verdict is
+    /// not true, or its objective is at most the search objective). A tie keeps the refinement. A
+    /// phase without a verdict is checked at its design with one counted constraint query. The
+    /// phase verdicts only select the phase: the returned design is then qualified once more, with
+    /// the domain test first. Under a finite budget the
+    /// [verified observations](crate::workflow#qualification-of-returned-designs) of the returned
+    /// design decide when they all agree; otherwise, and at an unlimited budget, one counted
+    /// constraint query decides. So `feasible`, `success`, and an `Infeasible` or
+    /// `MaxEvaluations` status describe that final check. Both phase results stay;
+    /// `initial_point` comes from the search phase; counts, iterations, and logs cover both phases
+    /// and the final check.
     pub refinement: Option<PointSolver>,
     /// Recover a feasible start before each phase with `constrained::feasible_start`. Default
     /// `None` (no recovery).
@@ -736,13 +769,12 @@ pub struct WorkflowOptions {
     /// feasibility, and keeps the record in `SolveResult::feasibility_result`. Recovery evaluates
     /// no objective. Its rows are constraint rows of the phase and enter `constraint_log`; it gets
     /// the smaller of its own `max_evaluations` and the remaining rows. A denied start check is
-    /// an `Evaluation` error with the denial message, as DesignOptPy raises
-    /// `EvaluationBudgetExceededError` there. Without constraints or start rows nothing runs.
+    /// an `Evaluation` error with the denial message. Without constraints or start rows nothing
+    /// runs.
     ///
-    /// Native limits: recovery needs finite bounds and a problem without integer coordinates
-    /// (input errors before any callback when a recovery can run). DesignOptPy minimizes
-    /// `sum(max(c, 0)) + w * sum(h^2)` with SLSQP; the native recovery minimizes the squared
-    /// tolerance excess with its inner solver and restarts, so the recovered start can differ.
+    /// Recovery minimizes the squared tolerance excess with its inner solver and restarts. It
+    /// needs finite bounds and a problem without integer coordinates. When a recovery can run, an
+    /// infinite bound or an integer coordinate is an input error before any callback.
     pub feasible_start: Option<FeasibleStartOptions>,
     /// One residual tolerance `t` for every returned-design decision. Default `None` keeps the
     /// constraint-source tolerances.
@@ -767,7 +799,7 @@ pub struct WorkflowOptions {
     /// has no constraints). Theory: the returned check can then only be stricter than the search,
     /// so a design that the search judged infeasible never becomes feasible, and a converged status
     /// can only change to `Infeasible`; status and `feasible` stay consistent without a second
-    /// nominal status. DesignOptPy has the same keyword and restriction.
+    /// nominal status.
     pub return_constraint_tolerance: Option<f64>,
     /// Constraint back-off `d`, finite and nonnegative. Default `0.0` (no tightening).
     ///
@@ -797,18 +829,16 @@ pub struct WorkflowOptions {
     /// requirement with the margin `s - t >= 0.9 s` (default `t`), so a small model error cannot
     /// make it infeasible. Tradeoff: the design can cost more than a design on the original
     /// boundary; to first order, the extra cost is the sum of each active back-off times its
-    /// Lagrange multiplier. Native problems have no linear constraint source, so only nonlinear
-    /// inequalities and bounds move. Integer coordinates are an input error. DesignOptPy has the
-    /// same keyword.
+    /// Lagrange multiplier. A [`PointProblem`] has no linear constraint source, so only nonlinear
+    /// inequalities and bounds move. Integer coordinates are an input error.
     pub constraint_backoff: f64,
     /// Tolerance of every residual of the tightened problem, finite and nonnegative. Default
-    /// `None` uses `s_min / 10`. It needs `constraint_backoff > 0`. DesignOptPy has the same keyword.
+    /// `None` uses `s_min / 10`. It needs `constraint_backoff > 0`.
     pub backoff_tolerance: Option<f64>,
 }
 
 impl Default for WorkflowOptions {
-    /// Use the DesignOptPy defaults: no logs, no selection, residual reuse on, no refinement, no
-    /// recovery, the source tolerances for the returned design, and no back-off.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             log_evaluations: false,
@@ -826,110 +856,49 @@ impl Default for WorkflowOptions {
 
 /// Minimize the objective of a bounded problem with a native or custom solver and workflow policies.
 ///
-/// # Inputs and outputs
-///
 /// `problem` holds the callbacks, bounds, start rows, integer coordinates, and the total budget.
-/// `solver` selects a `PointSolver` variant or a `CustomSolver`. `workflow` selects the policies.
-/// The output is one `SolveResult`; its `details` keep the native record of the solver.
+/// `solver` selects a [`PointSolver`] variant or a [`CustomSolver`]. `workflow` selects the
+/// policies; each [`WorkflowOptions`] field states its rule. The output is one [`SolveResult`];
+/// its `details` keep the native record of the solver. The
+/// [module documentation](crate::workflow) explains the budget and the qualification of returned
+/// designs.
 ///
-/// Input errors (`InvalidInput`, before any callback): start rows without one column per design
-/// variable or with nonfinite values; integer coordinates that repeat or exceed the dimension; a
-/// local solver or CMA-ES without exactly one start row (`"{name} requires one initial design"`);
-/// integer coordinates with a solver other than DE, PSO, GA, or sampling
-/// (`"{name} does not support integer_variables"`); SLP, augmented Lagrangian, or MMA without
-/// constraints (`"{name} requires at least one nonlinear constraint"`); a population, sampling,
-/// pattern-search, Nelder-Mead, MMA, or Bayesian solver with an infinite bound (`"{name} requires
-/// finite bounds"`); an `evaluation_ledger` in the solver options or
-/// `BruteForceOptions::initial_designs` (`"{name} options must not carry {field}; solve owns
-/// it"`); the `validate` errors of the options of every phase, the refinement phase included;
-/// Bayesian optimization with constraints that select `NonfiniteModelPolicy::Reject`
-/// (`"bayesian_optimization requires finite model values"`); and the option values that the
-/// domain form of a population solver always rejects, with its messages:
-/// an invalid `PopulationFeasibilityOptions::evaluation` policy,
-/// `ConstraintSelection::ScalarMerit` for sampling, a merit term or a scalarizer of
-/// `evaluation` for sampling, `retain_evaluations` for sampling, a scalarizer for DE, PSO, GA,
-/// and CMA-ES, a merit term under
-/// `FeasibleFirst` for DE, PSO, GA, and CMA-ES, `ScalarMerit` together with
-/// `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES,
-/// `GeneticAlgorithmOptions::reuse_equal_designs`, `InfeasibleObjectiveEvaluation::Skip` for GA
-/// and CMA-ES, `BruteForceOptions::lazy_sampling` with explicit sampling points, and, for
-/// sampling without explicit points, more start rows than `max_evaluations`
-/// (so a sampling refinement with `max_evaluations == 0`); a `return_constraint_tolerance` that is
-/// negative, nonfinite, or larger than the smallest constraint-source tolerance; a negative or
-/// nonfinite `constraint_backoff` or `backoff_tolerance`, a `backoff_tolerance` without a positive
-/// back-off, and a positive back-off with integer coordinates; the
-/// `FeasibleStartOptions::validate` errors of `feasible_start`, and, when a recovery can run
-/// (constraints and a start row), an
-/// infinite bound (`"feasible_start requires finite bounds"`) or integer coordinates
-/// (`"feasible_start requires a problem without integer_variables"`). So an invalid refinement
-/// option runs no search callback. Checks that need the box or the refinement start (for example
-/// velocity-limit lengths, a box-width overflow, or Bayesian start rows outside the box or more
-/// than `initial_evaluations`) run when the phase starts, as the DesignOptPy solvers check them.
-/// Callback errors propagate unchanged.
+/// Every input check below runs before any callback, also for the refinement phase, so an invalid
+/// refinement option runs no search callback. Checks that need the box or the refinement start
+/// (for example velocity-limit lengths, a box-width overflow, or Bayesian start rows outside the
+/// box or more than `initial_evaluations`) run when the phase starts.
 ///
-/// # Algorithm and limits
+/// # Errors
 ///
-/// - Budget. One ledger holds `problem.evaluation_budget`. Each native phase gets the smaller of
-///   its own row cap and the remaining rows (a population or Bayesian phase gets a ledger with the
-///   remaining rows), and its rows are charged to the solve ledger. Policy checks reserve their
-///   rows on the same ledger, so the budget covers the whole solve. `counts` reports every row.
-/// - Logging. `log_evaluations` wraps the objective and the constraint callback of every phase in
-///   an `ObjectiveLogger` and a `ConstraintLogger`. Policy checks are not logged; the start check
-///   and the rows of a feasible-start recovery are. The logs of two phases are merged in call
-///   order under `log_history_limit`.
-/// - Recovery. With `feasible_start`, each phase of a constrained problem first checks its start
-///   rows in one counted batch and starts from the first feasible row; without one, it runs
-///   `constrained::feasible_start` and starts from the recovered design (see
-///   `WorkflowOptions::feasible_start`). The phase keeps the record in `feasibility_result`.
-/// - Returned-design tolerance. With `return_constraint_tolerance`, one tolerance `t` judges every
-///   returned-design decision below: a native verdict once more (with its witness, or one counted
-///   query without one), the best-feasible candidates, both phase verdicts, and the final checks.
-///   The domain tests stay exact (see `WorkflowOptions::return_constraint_tolerance`).
-/// - Back-off. With `constraint_backoff > 0`, the solver phase (with `refinement`, the refinement
-///   phase only) solves the tightened problem of `backed_off_bounds` and `c + d <= 0`, and one
-///   counted query of the original constraints decides `feasible` of its design, at any budget.
-///   Under a finite budget a returned tightened refinement keeps that verdict as the witness of the
-///   returned design (see `WorkflowOptions::constraint_backoff`).
-/// - Best-feasible selection. The candidates are the start (with a known objective), each retained
-///   history record with a design and its objective, and the final design; a custom solver gives
-///   the start and the final design only. A candidate is feasible when its residuals meet the row
-///   tolerances and it lies in the bounds and on the integer lattice. With
-///   `reuse_history_residuals`, residuals that a record holds (also the witness of the final
-///   design) are reused; the other candidates are evaluated in one counted batch. The native
-///   reuse covers constrained, pattern-search, and population records, which DesignOptPy cannot
-///   reuse, so constraint counts can be lower and designs agree for a deterministic model. The lowest feasible objective wins (the earliest on a
-///   tie) when it is strictly lower than the final objective or the final design is infeasible.
-///   A replacement reports `BestFeasibleSelected` and `success == false`; `solver_status` keeps the
-///   run termination. Its verdict comes from the candidate residuals under a finite budget, and
-///   from one counted constraint query at an unlimited budget. A denied selection batch returns an
-///   `Evaluation` error with the denial message and runs no callback, as DesignOptPy raises
-///   `EvaluationBudgetExceededError` there.
-/// - Refinement. The refinement solver starts from the returned design, clipped into the bounds.
-///   It is returned only when its verdict is true and (the search verdict is not true, or its
-///   objective is at most the search objective). A tie keeps the refinement. A phase without a
-///   verdict is checked at its design with one counted constraint query. The phase verdicts only
-///   select the phase: the returned design is then qualified once more, as the DesignOptPy
-///   workflow boundary does. Its domain test comes first, as for a custom solver below. Under a
-///   finite budget, the verified observations of the returned design decide when they all agree.
-///   A verified observation is one design row and its residuals, kept after a call when the latest
-///   objective call and the latest constraint call had equal design rows; both phases and their
-///   checks add them. When the observations disagree (a noisy or stateful model) or none exists,
-///   and at an unlimited budget, one counted constraint query decides. So `feasible`, `success`,
-///   and an `Infeasible` or `MaxEvaluations` status describe that final check. Both phase results
-///   stay; `initial_point` comes from the search phase; counts, iterations, and logs cover both
-///   phases and the final check.
-/// - Custom solvers. `solve` counts their callback rows on the ledger and passes the remaining
-///   rows as `evaluation_budget`. It qualifies the returned design: no query without an objective
-///   value; a design outside the bounds or the integer lattice is infeasible without a query; the
-///   returned `final_constraints` decide under a finite budget; one counted query decides at an
-///   unlimited budget. A converged infeasible design becomes `Infeasible`; a denied query, or a
-///   denial that the solver swallowed, gives `MaxEvaluations`. A denial error that the solver
-///   propagates is returned as an error.
+/// `InvalidInput`, before any callback, for:
+/// - start rows without one column per design variable or with nonfinite values, and integer
+///   coordinates that repeat or exceed the dimension;
+/// - a local solver or CMA-ES without exactly one start row;
+/// - integer coordinates with a solver other than DE, PSO, GA, or sampling;
+/// - SLP, augmented Lagrangian, or MMA without a nonlinear constraint;
+/// - a population, sampling, pattern-search, Nelder-Mead, MMA, or Bayesian solver with an
+///   infinite bound;
+/// - an `evaluation_ledger` in the solver options, or `BruteForceOptions::initial_designs`:
+///   `solve` owns them;
+/// - the `validate` errors of the options of every phase;
+/// - Bayesian optimization with constraints that select `NonfiniteModelPolicy::Reject`;
+/// - the option values that the domain form of a population solver always rejects: an invalid
+///   `PopulationFeasibilityOptions::evaluation` policy; for sampling,
+///   `ConstraintSelection::ScalarMerit`, a merit term or a scalarizer, `retain_evaluations`,
+///   `BruteForceOptions::lazy_sampling` with explicit points, and, without explicit points, more
+///   start rows than `max_evaluations` (so a sampling refinement with `max_evaluations == 0`); for
+///   DE, PSO, GA, and CMA-ES, a scalarizer, a merit term under `FeasibleFirst`, and `ScalarMerit`
+///   together with `InfeasibleObjectiveEvaluation::Skip`; for GA,
+///   `GeneticAlgorithmOptions::reuse_equal_designs`; for GA and CMA-ES,
+///   `InfeasibleObjectiveEvaluation::Skip`;
+/// - a `return_constraint_tolerance`, `constraint_backoff`, or `backoff_tolerance` outside the
+///   domain that its field states, and a positive back-off with integer coordinates;
+/// - the `FeasibleStartOptions::validate` errors of `feasible_start`, and, when a recovery can
+///   run, an infinite bound or integer coordinates.
 ///
-/// A returned earlier design is not a convergence certificate. Success does not certify a global
-/// optimum. Native limits: SLP, augmented Lagrangian, and MMA need a nonlinear constraint
-/// (DesignOptPy SLP and MMA do not), `refinement` takes only native solvers, and a
-/// `feasible_start` recovery needs finite bounds and no integer coordinates.
+/// `Evaluation`: a denied start check of `feasible_start`, or a denied best-feasible batch, with
+/// the denial message; the denied rows run no callback. Callback errors propagate unchanged, also
+/// a denial error that a custom solver propagates.
 pub fn solve(
     problem: &mut PointProblem<'_, '_>,
     solver: SolverSelection<'_>,
@@ -955,7 +924,7 @@ pub fn solve(
     };
 
     // Observe every callback call of both phases and of their checks. Under a finite budget the
-    // final check reads the verified observations of the returned design, as DesignOptPy does.
+    // final check reads the verified observations of the returned design.
     let observations = RefCell::new(Observations::new(
         finite_budget && problem.constraints.is_some(),
     ));
@@ -1001,7 +970,7 @@ pub fn solve(
 /// Inputs: the problem with observed callbacks, the search solver, the refinement solver, the
 /// workflow options, the solve ledger, and the recorder of the observed callbacks (enabled only
 /// under a finite budget). Output: the combined two-phase result, without `elapsed_seconds`.
-/// The rules are those of "Refinement" in the rustdoc of `solve`.
+/// The rules are those of [`WorkflowOptions::refinement`].
 fn run_two_phase(
     problem: &mut PointProblem<'_, '_>,
     solver: SolverSelection<'_>,
@@ -1085,12 +1054,11 @@ fn run_two_phase(
         search_result: None,
         refinement_result: None,
         returned_phase: Some(phase),
-        // Each phase keeps its own recovery record, as DesignOptPy sets none at the top level.
+        // Each phase keeps its own recovery record; the top level has none.
         feasibility_result: None,
         details: SolverDetails::Sequential,
     };
-    // Qualify the returned design once more, as the DesignOptPy accounting boundary of the
-    // two-phase workflow does. A phase verdict decided only the phase selection. Under a finite
+    // Qualify the returned design once more. A phase verdict decided only the phase selection. Under a finite
     // budget the verified observations of the returned design decide when they all agree. When
     // they disagree, or none exists, or the budget is unlimited, one counted query decides, so a
     // noisy or stateful model can fail a design that its phase accepted.
@@ -2102,7 +2070,7 @@ fn from_nelder_mead(result: NelderMeadResult) -> SolveResult {
     envelope
 }
 
-/// Select the start candidate of a population result, as DesignOptPy sets its start fields.
+/// Select the start candidate of a population result for the start fields of the envelope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StartRule {
     /// DE, PSO, GA: the initial member with the smallest violation, then the smallest finite

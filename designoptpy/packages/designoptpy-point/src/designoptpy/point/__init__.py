@@ -1,12 +1,25 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Expose point optimization problems, solvers, options, and results.
+"""Point optimization: search for the design values that minimize an objective.
 
-Point optimization searches for one best design: the variable values that minimize an objective.
-Importing this package imports every listed name directly. This is an eager import.
-It imports every bundled solver, but it does not import Matplotlib.
-Import plot functions and plot options from ``designoptpy.point.plotting``.
+A design is one vector of variable values. The package exports the problem types, every bundled
+solver with its options and result type, and the ``solve`` workflow. The multiobjective solvers
+return an archive of tradeoff designs instead of one design. :class:`OptimizationStatus` defines
+every status that a result can report.
+
+Importing the package imports every solver, but not Matplotlib. Import the plot functions from
+:mod:`designoptpy.point.plotting`.
+
+Examples
+--------
+>>> from designoptpy.point import OptimizationProblem, nelder_mead
+>>> problem = OptimizationProblem.from_bounds(
+...     objective=lambda points: (points[:, 0] - 0.3) ** 2,
+...     initial_design=[1.0], lower=[0.0], upper=[1.0])
+>>> result = nelder_mead(problem)
+>>> result.status, round(float(result.point[0]), 4)
+(<OptimizationStatus.CONVERGED: 'converged'>, 0.3)
 """
 
 from designoptpy.point.adapters import scipy_differential_evolution, scipy_minimize

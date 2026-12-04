@@ -27,7 +27,9 @@ Theory. Weighted least squares minimizes ``sum(w r^2)``. With ``w`` equal to the
 variance, its estimate is the best linear unbiased estimate: no other unbiased estimate that is
 linear in the observations has a smaller variance. This statement is the Gauss-Markov theorem in
 the form of Aitken. It assumes a full-rank affine design and uncorrelated zero-mean errors with
-the stated variances. The weights let the reliable observations count more. Wrong weights can
+the stated variances. The weights let the reliable observations count more. Here they lie
+between 1 and 10,000, so the weighted fit follows the precise observations near ``x = 0``
+closely and gives little influence to the noisy observations near ``x = 1``. Wrong weights can
 make the fit worse than ordinary least squares.
 
 Why a repetition study. The theorem is a statement about the spread of the estimate over many
@@ -36,7 +38,8 @@ give other fold errors. For the default seed the weighted fit has the larger coe
 the lesson's data set, the opposite of the expectation, while its out-of-fold weighted RMSE is
 smaller. The study therefore draws ``repetitions`` new data sets from the same generator and fits
 both lines to each, without cross-validation. Its mean errors show what the theorem promises: the
-weighted fit is closer on average.
+weighted fit is closer on average. A data set counts as closer for the weighted fit when its
+coefficient error is strictly smaller.
 
 A call of :func:`run`, and also direct execution, prints the data model, the weighted held-out
 RMSE of each fold for both runs, the out-of-fold weighted RMSE of all rows, the largest
@@ -122,16 +125,6 @@ def observations(
 def _largest_coefficient_error(model: LinearSurrogate) -> float:
     """Return ``max(|c - 2|, |b - 3|)`` for a fitted line ``y = c + b x``.
 
-    Parameters
-    ----------
-    model : LinearSurrogate
-        Fitted affine model of one design variable and one measure.
-
-    Returns
-    -------
-    float
-        Largest absolute difference between a fitted and a true coefficient, nonnegative.
-
     Raises
     ------
     RuntimeError
@@ -185,13 +178,8 @@ def run(
 ) -> WeightedCrossValidationComparison:
     """Cross-validate ordinary and weighted line fits on identical folds, then repeat the fits.
 
-    The function draws one data set with :func:`observations`. It cross-validates
-    :class:`designoptpy.surrogate.LinearSurrogate` twice on the fixed folds
-    ``(i mod 5) + 1``: without and with ``training_weights=w``, both with
-    ``diagnostic_weights=w``. It prints the weighted held-out RMSE of each fold, the out-of-fold
-    weighted RMSE of all rows, and the largest coefficient error of each all-rows model. Then it
-    draws ``repetitions`` new data sets from the same generator, fits both lines to each, and
-    prints the mean errors and how often the weighted fit was closer.
+    The data, folds, weights, and the repetition study are described in the module docstring.
+    The fixed fold labels are never shuffled, so both runs hold out the same rows.
 
     Parameters
     ----------
@@ -227,14 +215,6 @@ def run(
     RuntimeError
         If a cross-validation record holds no all-rows linear model. This cannot occur with
         the default all-rows refit of :func:`designoptpy.surrogate.cross_validate`.
-
-    Notes
-    -----
-    The fixed fold labels are never shuffled, so both runs hold out the same rows. The weights
-    lie between 1 and 10,000. The weighted fit therefore follows the precise observations near
-    ``x = 0`` closely and gives little influence to the noisy observations near ``x = 1``.
-    The repetition study counts a data set as closer for the weighted fit when its coefficient
-    error is strictly smaller.
     """
     number_samples = validate_integer(number_samples, "number_samples", minimum=10)
     repetitions = validate_integer(repetitions, "repetitions", minimum=0)

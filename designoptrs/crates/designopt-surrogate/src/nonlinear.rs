@@ -1,4 +1,4 @@
-//! Independent nonlinear least-squares responses with explicit per-output numerical recovery.
+//! Nonlinear least-squares response models, one fit per output: [`NonlinearSurrogate`].
 
 use crate::linalg::{array, dense, least_squares};
 use crate::protocol::{unfitted, validate_query};
@@ -11,12 +11,14 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use std::rc::Rc;
 use std::time::Instant;
 
-/// A finite scalar response per query row for finite parameters and sample-major designs.
-/// Callback configuration and evaluation errors propagate. Only `Numerical` errors permit configured recovery.
+/// Response formula `f(parameters, designs)`: one finite value per design row.
+///
+/// Its errors are returned unchanged, except that a [`DesignOptError::Numerical`] error can start the recovery
+/// fit of [`FitFailureAction::Fallback`].
 pub type NonlinearResponse =
     Rc<dyn Fn(ArrayView1<'_, f64>, ArrayView2<'_, f64>) -> Result<Array1<f64>>>;
 
-/// An optional analytic response Jacobian: `(query_rows, parameter_count)` finite partial derivatives.
+/// Analytic Jacobian of a [`NonlinearResponse`]: a finite `(rows, parameters)` matrix of partial derivatives.
 pub type NonlinearJacobian =
     Rc<dyn Fn(ArrayView1<'_, f64>, ArrayView2<'_, f64>) -> Result<Array2<f64>>>;
 
@@ -38,7 +40,7 @@ pub enum NonlinearInitialParameters {
     PerOutput(Vec<Vec<f64>>),
 }
 
-/// Controls for damped nonlinear least squares using Levenberg-Marquardt steps.
+/// Options of [`NonlinearSurrogate`].
 #[derive(Debug, Clone)]
 pub struct NonlinearOptions {
     /// Starting parameters of the output fits. Default: `Automatic`, the zero start of the default response.
@@ -47,19 +49,34 @@ pub struct NonlinearOptions {
     /// `parameter_bounds` is one pair for every output. When it is set, every start vector must have its length
     /// and lie inside it. Per-output vectors of different lengths therefore need `parameter_bounds: None`.
     pub initial_parameters: NonlinearInitialParameters,
-    /// Optional finite parameter bounds, shared by every output. Equal bounds fix a parameter.
+    /// Finite `(lower, upper)` parameter bounds, shared by every output. Equal bounds fix a parameter.
+    /// Default: `None` (unbounded).
     pub parameter_bounds: Option<(Vec<f64>, Vec<f64>)>,
+    /// Iteration limit per output, positive. An output that reaches it fails numerically. Default: `300`.
     pub maximum_iterations: usize,
+    /// Stop when the Euclidean norm of the projected gradient `J^T r` (half the gradient of the weighted squared
+    /// error) is at or below this value. Positive and finite. Default: `1e-8`.
     pub gradient_tolerance: f64,
+    /// Stop when an accepted step has norm at or below `step_tolerance * (step_tolerance + |parameters|)`.
+    /// Positive and finite. Default: `1e-10`.
     pub step_tolerance: f64,
+    /// Stop when an accepted step reduces the squared error by at most `loss_tolerance * (1 + error)`. Positive
+    /// and finite. Default: `1e-12`. A larger value stops earlier with a less accurate fit.
     pub loss_tolerance: f64,
+    /// Start damping of the Levenberg-Marquardt steps, positive and finite. Default: `1e-3`.
     pub initial_damping: f64,
+    /// Relative step of the central finite differences, positive and finite. The step of parameter `k` is
+    /// `difference_step * max(|p_k|, 1)`. Default: the cube root of machine epsilon, about `6.06e-6`.
     pub difference_step: f64,
+    /// Action when an output fit fails numerically. Default: [`FitFailureAction::Fallback`], an
+    /// intercept-plus-linear least-squares fit of that output.
     pub fit_failure_action: FitFailureAction,
+    /// Keep the squared error after the start and each accepted step. Default: `false`.
     pub retain_history: bool,
 }
 
 impl Default for NonlinearOptions {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             initial_parameters: NonlinearInitialParameters::Automatic,
@@ -76,28 +93,38 @@ impl Default for NonlinearOptions {
     }
 }
 
-/// Numerical termination of a nonlinear least-squares fit.
+/// How the fit of one output ended. Each tolerance stop is a local result, not a proof of a global minimum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NonlinearTermination {
+    /// The projected gradient met [`NonlinearOptions::gradient_tolerance`].
     GradientTolerance,
+    /// An accepted step met [`NonlinearOptions::step_tolerance`].
     StepTolerance,
+    /// An accepted step met [`NonlinearOptions::loss_tolerance`].
     LossTolerance,
+    /// The nonlinear fit failed numerically and the linear recovery fit replaced it.
     LinearFallback,
 }
 
-/// Evidence retained separately for each fitted response output.
+/// Fit report of one output of a [`NonlinearSurrogate`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct NonlinearOutputDiagnostics {
+    /// True when the linear recovery fit replaced the nonlinear fit.
     pub used_fallback: bool,
+    /// Error message of the failed nonlinear fit, when `used_fallback` is true.
     pub primary_failure: Option<String>,
+    /// How the fit ended.
     pub termination: NonlinearTermination,
+    /// Trial steps of the nonlinear fit, accepted or rejected.
     pub iterations: usize,
     /// Response callback calls of this output: the start, one trial per iteration, and the finite-difference calls.
     /// A finite-difference Jacobian costs two calls per free parameter after each accepted step. The default quadratic
     /// response and a supplied Jacobian need none.
     pub response_evaluations: usize,
+    /// Weighted squared error of the final fit, with weights divided by their largest value.
     pub squared_error: f64,
+    /// Squared error after the start and each accepted step, with [`NonlinearOptions::retain_history`].
     pub objective_history: Option<Vec<f64>>,
 }
 
@@ -107,13 +134,20 @@ enum OutputFit {
     Linear(Array1<f64>),
 }
 
-/// Independent scalar nonlinear response models for each output column.
-/// The default response is an intercept plus independent linear and squared-coordinate terms.
-/// It is linear in its parameters, so its fit uses its exact constant Jacobian. A custom response uses its supplied
-/// Jacobian or central finite differences.
-/// Configured numerical recovery fits an intercept-plus-linear response and records the failed output.
+/// Surrogate that fits the parameters of one response formula to each output by nonlinear least squares.
+///
+/// Each output column has its own parameter vector. The fit minimizes the weighted squared error by the
+/// Levenberg-Marquardt method: each iteration solves a damped linear least-squares step and accepts it only when
+/// the error decreases. An accepted step lowers the damping, so the steps approach Gauss-Newton steps; a rejected
+/// step raises it, so the steps become short gradient steps. Parameter bounds clamp each step (a projected
+/// method). The method finds a local minimum, so the start matters ([`NonlinearInitialParameters`]).
+///
+/// The default response [`quadratic_response`] is linear in its parameters, so its fit uses its exact constant
+/// Jacobian. A custom response uses its supplied Jacobian or central finite differences. The prediction has no
+/// standard deviation.
 #[derive(Clone)]
 pub struct NonlinearSurrogate {
+    /// Fit options. They are read at each fit.
     pub options: NonlinearOptions,
     response: NonlinearResponse,
     jacobian: Option<NonlinearJacobian>,
@@ -121,11 +155,14 @@ pub struct NonlinearSurrogate {
     data: Option<TrainingData>,
     fitted_response: Option<NonlinearResponse>,
     outputs: Vec<OutputFit>,
+    /// Fit report of each output of the last fit.
     pub diagnostics: Vec<NonlinearOutputDiagnostics>,
+    /// Wall-clock time of the last fit, in seconds. `None` before a fit.
     pub elapsed_seconds: Option<f64>,
 }
 
 impl Default for NonlinearSurrogate {
+    /// Return an unfitted model with the default response and options.
     fn default() -> Self {
         Self {
             options: NonlinearOptions::default(),
@@ -142,7 +179,7 @@ impl Default for NonlinearSurrogate {
 }
 
 impl NonlinearSurrogate {
-    /// Construct an unfitted independent-quadratic model with explicit solver controls.
+    /// Create an unfitted model with the default response [`quadratic_response`].
     pub fn new(options: NonlinearOptions) -> Self {
         Self {
             options,
@@ -150,15 +187,15 @@ impl NonlinearSurrogate {
         }
     }
 
-    /// Construct an unfitted custom response model with explicit finite nonempty initial parameters.
+    /// Create an unfitted model with a custom response and an optional analytic Jacobian. No callback runs.
     ///
-    /// Inputs: the solver options, the response callback, and an optional analytic Jacobian callback.
-    /// `options.initial_parameters` must be `Shared` or a nonempty `PerOutput` list. Each start vector must be
-    /// nonempty and finite, and must lie inside `parameter_bounds` when they are set.
-    /// The output count is not known before a fit, so `fit_weighted` checks the `PerOutput` count.
-    /// Output: the unfitted model. No callback runs.
-    /// Errors: `InvalidInput` for `Automatic` ("custom nonlinear models require initial_parameters"), for an empty
-    /// `PerOutput` list, for an invalid start vector, and for invalid solver controls.
+    /// `options.initial_parameters` must be `Shared` or a nonempty `PerOutput` list. The output count is not
+    /// known before a fit, so the fit checks the `PerOutput` count.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for `Automatic`, an empty `PerOutput` list, a start vector that is empty,
+    /// not finite, or outside `parameter_bounds`, or an invalid option.
     pub fn with_response(
         options: NonlinearOptions,
         response: NonlinearResponse,
@@ -189,7 +226,8 @@ impl NonlinearSurrogate {
         })
     }
 
-    /// Return fitted parameters for nonlinear outputs, and `None` for linear recovery outputs.
+    /// Return the fitted parameters of each output, or `None` for an output that uses the linear recovery fit.
+    /// Empty before a fit.
     pub fn parameters(&self) -> Vec<Option<&Array1<f64>>> {
         self.outputs
             .iter()
@@ -235,7 +273,13 @@ fn custom_start_required() -> DesignOptError {
 }
 
 impl PredictionModel for NonlinearSurrogate {
-    /// Evaluate fitted responses or their explicit linear recovery models. Uncertainty is unavailable.
+    /// Evaluate the fitted response of each output, or its linear recovery fit. No standard deviation.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before a fit or for a query of the wrong width.
+    /// [`DesignOptError::Numerical`] if the response returns a value that is not finite. Errors of the response
+    /// are returned unchanged.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let data = self.data.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, data.samples.ncols())?;
@@ -260,21 +304,26 @@ impl PredictionModel for NonlinearSurrogate {
 }
 
 impl TrainableModel for NonlinearSurrogate {
-    /// Fit each output independently with damped least-squares steps.
+    /// Fit each output without row weights, as `fit_weighted` does.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Minimize the weighted squared residual sum independently for each output.
-    /// Relative sample weights are normalized by their largest value. Numerical failure can trigger one linear recovery fit.
+    /// Minimize the weighted squared error of each output separately.
     ///
-    /// Inputs: sample-major designs and measures with equal row counts, and optional nonnegative row weights.
-    /// Rows with a nonfinite value are discarded. Output `j` starts from its vector of
-    /// `options.initial_parameters` (see [`NonlinearInitialParameters`]).
-    /// Output: `Ok` after every output has a nonlinear fit or a linear recovery fit; `diagnostics` reports which.
-    /// Errors: `InvalidInput`, before any callback call, for invalid data, for `Automatic` with a custom response,
-    /// for a `PerOutput` count that differs from the measure column count, and for an invalid start vector or
-    /// solver control. Callback errors propagate. A failed fit keeps the previous fitted state.
+    /// The weights are divided by their largest value. Rows with a value that is not finite are dropped (see
+    /// [`TrainingData::from_arrays`]). Output `j` starts from its vector of `options.initial_parameters`. After a
+    /// numerical failure of an output, [`FitFailureAction::Fallback`] fits that output once by intercept-plus-linear
+    /// least squares; `diagnostics` reports which outputs did.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`], before any callback call, for invalid data, `Automatic` with a custom
+    /// response, a `PerOutput` count that differs from the output count, or an invalid start vector or option; and
+    /// for a response or Jacobian of the wrong shape. [`DesignOptError::Numerical`] if an output fails numerically
+    /// (a value that is not finite, the iteration limit, or unbounded damping) under [`FitFailureAction::Error`], or
+    /// if its recovery fit fails too. Errors of the callbacks are returned unchanged. A failed fit keeps the previous
+    /// fitted state.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -382,21 +431,29 @@ impl TrainableModel for NonlinearSurrogate {
         self.elapsed_seconds = Some(started.elapsed().as_secs_f64());
         Ok(())
     }
-    /// Return true: `fit_weighted` applies supplied observation weights.
+    /// Return `true`: the fit applies row weights.
     fn supports_sample_weights(&self) -> bool {
         true
     }
 }
 
 impl SurrogateModel for NonlinearSurrogate {
+    /// Return the accepted training data of the last fit.
     fn training_data(&self) -> Option<&TrainingData> {
         self.data.as_ref()
     }
 }
 
-/// Evaluate an intercept plus independent linear and squared-coordinate terms.
-/// Parameters have length `1 + 2 * input_width`: intercept, linear coefficients, then square coefficients.
-/// Finite inputs and parameters must produce finite output rows. This response contains no coordinate interactions.
+/// Default [`NonlinearResponse`]: an intercept plus a linear and a squared term per coordinate, without cross
+/// products.
+///
+/// For `d` coordinates, `parameters` has `1 + 2d` entries: the intercept, the `d` linear coefficients, then the
+/// `d` square coefficients.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for a parameter count other than `1 + 2d` or a value that is not finite.
+/// [`DesignOptError::Numerical`] if a result overflows.
 pub fn quadratic_response(
     parameters: ArrayView1<'_, f64>,
     samples: ArrayView2<'_, f64>,

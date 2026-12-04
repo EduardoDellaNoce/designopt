@@ -6,9 +6,7 @@ use ndarray::Array1;
 use serde_json::Value;
 use std::path::Path;
 
-/// Read one reference vector of this crate.
-///
-/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+/// Read and parse one JSON file of `tests/data/reference-vectors`.
 fn reference_vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -34,8 +32,7 @@ fn floats(value: &Value) -> Array1<f64> {
     value.as_array().unwrap().iter().map(number).collect()
 }
 
-/// Build the planar region of one case: domain `[0, 1]^d`, the case cuts, and the explicit envelope `[0, 1]^d`
-/// when the case is defined (otherwise no envelope and no evidence).
+/// Build the planar region of one case on `[0, 1]^d`, with the envelope `[0, 1]^d` only when the case is defined.
 fn case_region(case: &Value) -> PlanarRegion {
     let dimension = usize::try_from(case["dimension"].as_u64().unwrap()).unwrap();
     let domain = DesignBox::new(Array1::zeros(dimension), Array1::ones(dimension)).unwrap();
@@ -71,17 +68,10 @@ fn case_options(case: &Value) -> PlanarHullOptions {
     }
 }
 
-/// Slices, empty and lower-dimensional results, the counting convention of a fixed point, the undefined
-/// status, the work limit, and the input errors match DesignOptPy `PlanarRegion.convex_hull_evidence`.
-///
-/// The vector `G032-planar-slice-hull.json` comes from DesignOptPy. Status, completeness, vertex shape, and the
-/// facet rows (as sets of vertex indices; every case is simplicial, so its facets are unique) are compared exactly;
-/// vertex coordinates within `1e-10` times the domain width (one); measures within relative `1e-10`.
-///
-/// Regression: Rust planar regions had only full-region vertices, which refuse fixed slices, empty sets, and
-/// lower-dimensional sets, so slice geometry and its counting convention could not match DesignOptPy.
+/// Slice hulls, including empty, lower-dimensional, undefined, and work-limited cases, match DesignOptPy.
 #[test]
 fn slice_hull_matches_the_reference_slices() {
+    // Every case is simplicial, so facets compare exactly as sets of vertex indices.
     let vector = reference_vector("G032-planar-slice-hull.json");
     for case in vector["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();

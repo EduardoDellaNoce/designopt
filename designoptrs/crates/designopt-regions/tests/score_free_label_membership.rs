@@ -1,8 +1,4 @@
 //! Score-free label queries of box, hull, and planar regions give the labels of the scored membership.
-//!
-//! They protect against a label path that disagrees with `classify` on faces, planes, hull vertices,
-//! or signed zeros, and they record the relaxed error contract of `inside_labels`: arithmetic that only
-//! the scores or a skipped cut need no longer fails a label query.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,7 +22,6 @@ fn query_rows(rng: &mut ChaCha8Rng, dimension: usize) -> Array2<f64> {
 }
 
 /// Planar, hull, and box label queries equal the `is_inside` labels of `classify` in two and three coordinates.
-/// It protects against an early stop or a box test that changes a label at a face, a plane, or a vertex.
 #[test]
 fn labels_without_score_equal_scored_labels() {
     let mut rng = ChaCha8Rng::seed_from_u64(17);
@@ -109,9 +104,7 @@ fn labels_without_score_equal_scored_labels() {
     }
 }
 
-/// A label query skips the box score and the cuts after the first removing cut, so their arithmetic
-/// failures no longer fail it, while `classify` still reports them. Invalid rows stay input errors.
-/// It protects the relaxed error contract of `inside_labels` and the label agreement on such rows.
+/// A label query ignores arithmetic failures of skipped scores and cuts, which `classify` reports, but rejects invalid rows.
 #[test]
 fn label_queries_skip_score_and_skipped_cut_arithmetic() {
     // A box of width 1e-300: the face score of a far row overflows, the label does not.

@@ -1,5 +1,4 @@
-//! Protects the planar and corner trimming proposals of the fixed rows of the `trimming_proposals` lesson of
-//! `designopt-examples`, with the unit domain as the sample bounds: their count, order, geometry, and removal masks
+//! The planar and corner trimming proposals of the `trimming_proposals` lesson of `designopt-examples`
 //! equal those of DesignOptPy.
 
 use designopt_regions::*;
@@ -10,9 +9,7 @@ use std::path::Path;
 /// Absolute tolerance of anchors, inward normals, and normalizations.
 const TOLERANCE: f64 = 1e-12;
 
-/// Read one reference vector of this crate.
-///
-/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+/// Read and parse one JSON file of `tests/data/reference-vectors`.
 fn reference_vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -41,8 +38,6 @@ fn booleans(value: &Value) -> Vec<bool> {
 }
 
 /// Assert that `actual` agrees with `expected` within [`TOLERANCE`] absolute in every entry.
-///
-/// Inputs: the native vector, the expected values, and a description for the failure message.
 fn assert_close(actual: &Array1<f64>, expected: &[f64], what: &str) {
     assert_eq!(actual.len(), expected.len(), "length of {what}");
     for (value, wanted) in actual.iter().zip(expected) {
@@ -54,18 +49,9 @@ fn assert_close(actual: &Array1<f64>, expected: &[f64], what: &str) {
 }
 
 /// The proposals of the lesson fixture equal the DesignOptPy proposals, in order.
-///
-/// The vector `G018-trimming-proposals.json` holds three cases: planar trimming (normalized, slack 0.5), corner
-/// removal in two coordinates (not normalized, slack 1), and corner removal in three coordinates (not normalized,
-/// slack 0.5). Each case has the five fixed rows of the lesson, then the unit-domain corners 0 and 1, so the sample
-/// bounds equal the unit domain. Target row 0; preferred keep rows 1 to 4. Each case calls the proposal function
-/// with the recorded options. Tolerance: anchors, inward normals, and normalizations within `1e-12` absolute;
-/// proposal counts, proposal order, corner directions, and removal masks exactly.
-///
-/// Regression: Rust proposals that differ from the DesignOptPy proposals that the lesson teaches, or that come in
-/// another order, so the lesson panels of both languages would show other cuts.
 #[test]
 fn lesson_proposals_match_the_reference_vectors() {
+    // Each case adds the unit-domain corners 0 and 1 to the five lesson rows, so the sample bounds are the unit domain.
     let vector = reference_vector("G018-trimming-proposals.json");
     for case in vector["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();

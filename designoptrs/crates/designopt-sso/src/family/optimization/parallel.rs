@@ -1,16 +1,4 @@
 //! Solve the assignments of one box-family component on several threads.
-//!
-//! Behavior: `optimize_box_product_family_parallel` returns the result of the exhaustive traversal of
-//! `optimize_product_family_with_execution` with box geometry, but it takes thread-safe models
-//! (`Fn + Sync`). The continuous solves of distinct assignments can then run at the same time.
-//!
-//! Theory: in box geometry, one assignment solve reads only the product boxes, its own assignment, the
-//! options, its own generator, and the models. The bounds of each group come from exact box
-//! intersections, so no solve reads the answer of another solve; the solves are independent. The
-//! traversal bookkeeping (the budget, the reuse of repeated assignments, the best candidate, and the
-//! totals) stays on the calling thread and runs in traversal order, so it gives the values of the serial
-//! traversal. Component geometry is not supported: its group searches share a call-local memo and a
-//! generator, and its regions hold single-thread caches.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,13 +18,13 @@ pub type ParallelFamilyConstraint<'a> =
 /// Thread-safe factory of custom continuous optimizers. Each assignment solve receives a new optimizer.
 pub type FamilyOptimizerFactory<'a> = dyn Fn() -> Box<dyn FamilyContinuousOptimizer> + Sync + 'a;
 
-/// Thread-safe collaborators of `optimize_box_product_family_parallel`, in the roles of `FamilyExecution`.
+/// Thread-safe collaborators of [`optimize_box_product_family_parallel`], in the roles of [`FamilyExecution`].
 #[derive(Default)]
 pub struct ParallelFamilyExecution<'a> {
-    /// Optional prepared bounds and start of each assignment, as in `FamilyExecution`.
+    /// Optional prepared bounds and start of each assignment, as in [`FamilyExecution`].
     pub prepared_assignments: BTreeMap<AssignmentScheme, PreparedFamilyAssignment>,
     /// Factory of the custom continuous optimizer. Each solve calls it once and uses a new optimizer,
-    /// so the factory must give equivalent optimizers. `None` uses the native method of the options.
+    /// so the factory must give equivalent optimizers. `None` uses the built-in method of `options.continuous`.
     pub optimizer: Option<&'a FamilyOptimizerFactory<'a>>,
     /// Whole-family residuals on the packed vector and assignment, after the group inequalities.
     pub family_constraint: Option<&'a ParallelFamilyConstraint<'a>>,
@@ -48,32 +36,38 @@ const CHUNK_ENTRIES: usize = 1024;
 
 /// Optimize one box-family component with thread-safe models on up to `options.workers` threads.
 ///
-/// Inputs: the product boxes, the ordered component `coordinates`, optional explicit `assignments`
-/// (default: every set partition in group order), the options, the cost, the optional per-group physical
-/// `constraint`, and the thread-safe execution collaborators. Output: the same result record as
-/// `optimize_product_family_with_execution` with `FamilyGeometry::Boxes`.
+/// This is the exhaustive search of [`optimize_product_family_with_execution`] with
+/// [`FamilyGeometry::Boxes`], with thread-safe models (`Fn + Sync`) and without cancellation.
+/// `assignments`, when given, is the explicit list; `None` requests every canonical assignment. The
+/// continuous solves of distinct assignments run at the same time. With deterministic models, the result
+/// equals that of the serial function for any worker count. Elapsed times can differ.
 ///
-/// Conditions: the traversal must be exhaustive. With `AssignmentStreams::Shared`, no solve may draw
-/// random numbers, because this function has no shared generator: the native method must be sequential
-/// quadratic programming or coordinate polling, and there must be no custom optimizer. Otherwise select
-/// `AssignmentStreams::PerAssignment`. Both conditions are input errors for every worker count. There is
-/// no cancellation; use the serial function for a cancellable search.
+/// # Errors
 ///
-/// The result equals that of `optimize_product_family_with_execution` with the same options, box
-/// geometry, and models, for any worker count. This holds when the models are deterministic: a solve can
-/// run before the solves of earlier entries, and a repeated assignment whose earlier solve missed can be
-/// solved again. A new optimizer serves each solve, where the serial function reuses one optimizer, so an
-/// optimizer that keeps state between solves also breaks the equality. Elapsed times can change, because
-/// the threads compete for processors.
+/// - `InvalidInput` for invalid options, a search other than exhaustive, or a variant-score rule or
+///   weights.
+/// - `InvalidInput` with [`AssignmentStreams::Shared`] when a solve draws random numbers: differential
+///   evolution or a custom optimizer. This function has no shared generator, so select
+///   [`AssignmentStreams::PerAssignment`] for them. Both checks apply for every worker count.
+/// - `InvalidInput` for invalid boxes, coordinates, explicit assignments, or prepared inputs.
+/// - The first model or solve error in traversal order, for every worker count.
 ///
-/// Theory: the evaluation budget counts requested entries, so it admits a fixed prefix of the traversal.
-/// The function reads the stream in chunks, solves the first request of every admitted assignment of a
-/// chunk on the worker threads, and then records the entries of the chunk in traversal order with the
-/// bookkeeping of the serial traversal. An error stops the call with the first failure in traversal order,
-/// for every worker count. A failed solve is kept as a stored result, and its error applies only when the
-/// traversal reaches its entry. So an earlier entry that fails first, for example a new solve of a repeated
-/// search miss, gives its own error, as in the serial traversal. After a failure, the other solves of the
-/// chunk still run; the call drops their results.
+/// # Notes
+///
+/// In box geometry, one assignment solve reads only the product boxes, its own assignment, the options, its
+/// own generator, and the models. The group bounds come from exact box intersections, so no solve reads
+/// the answer of another solve. The function reads the assignment stream in chunks and solves the first
+/// request of every admitted assignment of a chunk on the worker threads. It then records the entries of
+/// the chunk in traversal order on the calling thread, with the budget, the reuse of repeated
+/// assignments, and the best candidate of the serial traversal. A failed solve is kept, and its error
+/// applies only when the traversal reaches its entry. The other solves of the chunk still run, and the
+/// call drops their results.
+///
+/// The equality with the serial function needs deterministic models, because a solve can run before the
+/// solves of earlier entries, and a repeated search miss can be solved again. It also needs optimizers
+/// without state between solves: each solve receives a new optimizer from the factory, and the serial
+/// function reuses one optimizer. Component geometry is not supported, because its group searches share
+/// a call-local memo and a generator, and its regions hold single-thread caches.
 pub fn optimize_box_product_family_parallel(
     boxes: &[DesignBox],
     coordinates: &[usize],
@@ -226,11 +220,9 @@ fn solves_draw(
 
 /// Solve one box-family assignment with thread-safe models and a private generator.
 ///
-/// Inputs: the product boxes and component coordinates, the assignment and its zero-based entry
-/// `position`, the options, and the thread-safe models. Output: the candidate of `solve_assignment`.
-/// The function wraps the models in the mutable forms that `solve_assignment` takes. It creates a new
-/// optimizer and an empty group-search memo, which box geometry does not use, and it solves with no
-/// cancellation. So the solve reads no state of any other solve.
+/// `position` is the zero-based entry of the assignment. The function wraps the models in the mutable forms
+/// that `solve_assignment` takes. It creates a new optimizer and an empty group-search memo, which box
+/// geometry does not use, and it solves with no cancellation. So the solve reads no state of any other solve.
 #[allow(
     clippy::too_many_arguments,
     reason = "Geometry, entry, controls, and the three model roles are distinct inputs of one solve."

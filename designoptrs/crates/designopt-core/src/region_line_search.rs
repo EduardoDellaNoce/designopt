@@ -1,4 +1,4 @@
-//! Vectorized bounded-ray probes retain observed endpoint states and explicit refinement limits.
+//! Line search for state changes of a Boolean criterion along rays in a box.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,29 +9,31 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
-/// Controls for a vectorized initial ray search followed by binary bracket refinement.
+/// Options of [`region_limit_line_search`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegionLineSearchOptions {
-    /// Positive iteration cap, applied separately to additional initial probes and binary refinement. Defaults to twenty.
+    /// Largest number of further initial probes, and separately of bisection steps, at least 1. Default: `20`.
     pub max_iterations: usize,
-    /// Bracketing, linear probing, or boundary-only initial probing. Defaults to bracketing.
+    /// Initial probe strategy. Default: [`RaySearchStrategy::Bracketing`].
     pub first_search: RaySearchStrategy,
-    /// Optional positive finite absolute step-width tolerance. Steps use the supplied direction's units.
+    /// Bisection stops when every bracket is at most this wide, positive and finite, in step units (multiples of
+    /// the direction). Default: `None`, which bisects for `max_iterations` steps or to the precision limit.
     pub tolerance: Option<f64>,
-    /// Retain every evaluated point, state, step, originating ray index, and evaluation phase.
+    /// Keep every evaluated row in [`RegionLineSearchResult::history`]. Default: `false`.
     pub retain_history: bool,
-    /// Evaluate the complete initial probe ladder of every ray in one criterion call. Defaults to false.
-    /// The ladder uses the same probe steps as the sequential initial search. For a deterministic criterion
-    /// that labels each row independently, the brackets, endpoints, and stop reasons do not change.
-    /// The option makes fewer criterion calls but evaluates more rows: the ladder rows after the first state
-    /// change are also evaluated, counted, and kept in the optional history, ordered by ray.
-    /// It helps when the fixed cost of one call dominates, for example a host-language callback.
-    /// A criterion with a high cost per row can become slower. A nonfinite ladder point keeps the sequential search.
+    /// Evaluate all initial probes of every ray in one criterion call. Default: `false`.
+    ///
+    /// The probes are those of the sequential initial search. For a deterministic criterion that labels each
+    /// row independently, the brackets, endpoints, and stop reasons do not change. Tradeoff: fewer criterion
+    /// calls, but more rows. The probes after the first state change are also evaluated, counted, and kept in
+    /// the history, ordered by ray. It helps when the fixed cost of one call dominates, for example a
+    /// host-language callback; a criterion with a high cost per row can become slower. A nonfinite probe point
+    /// selects the sequential search.
     pub batched_first_search: bool,
 }
 
 impl Default for RegionLineSearchOptions {
-    /// Use the source's twenty-iteration bracketing search without an absolute tolerance or retained trace.
+    /// Twenty-iteration bracketing search without tolerance or history.
     fn default() -> Self {
         Self {
             max_iterations: 20,
@@ -43,94 +45,108 @@ impl Default for RegionLineSearchOptions {
     }
 }
 
-/// Per-ray stopping evidence. A sampled transition does not establish the nearest physical boundary.
+/// Why the search of one ray stopped. A sampled state change does not prove that it is the nearest one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RegionLineSearchTermination {
-    /// No predicate was supplied; only the finite box-boundary step was calculated.
+    /// No criterion was given; only the box-boundary step was calculated.
     BoxBoundaryOnly,
-    /// Probes reached the box boundary without observing a state different from the initial state.
+    /// The probes reached the box boundary without a state different from the initial state.
     NoSampledChange,
-    /// The initial probing cap ended before a sampled change or a box-boundary probe.
+    /// The initial probe limit ended the search before a state change or a box-boundary probe.
     InitialSearchLimit,
-    /// The observed opposite-state endpoints satisfy the requested absolute step-width tolerance.
+    /// The bracket of the state change is at most `tolerance` wide.
     ToleranceReached,
-    /// Opposite-state endpoints remain after the configured binary-refinement work.
+    /// The bisection limit ended the search; the bracket is wider than any requested tolerance.
     RefinementLimit,
-    /// No representable interior midpoint remains; no stricter width certificate is asserted.
+    /// The bracket has no representable midpoint, so bisection cannot continue. The bracket is still wider
+    /// than any requested tolerance.
     PrecisionLimit,
 }
 
-/// Phase of an actual vectorized predicate evaluation.
+/// The search phase of one evaluated row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RegionLineSearchPhase {
+    /// The initial point, at step zero.
     Initial,
+    /// An initial probe toward the box boundary.
     Probe,
+    /// A bisection midpoint inside a bracket.
     Refinement,
 }
 
-/// Optional sampled evidence in callback order, with one entry per evaluated row.
+/// Every row that the criterion evaluated, in call order.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionLineSearchHistory {
-    /// Finite physical design rows passed to the predicate.
+    /// Design rows passed to the criterion.
     pub points: Array2<f64>,
-    /// Nonnegative step for each evaluated row.
+    /// Step of each row along its ray, at least 0.
     pub steps: Array1<f64>,
-    /// Observed Boolean states, without interpreting a numerical score as a label.
+    /// State that the criterion returned for each row.
     pub states: Array1<bool>,
-    /// Original ray-row index for every evaluated point.
+    /// Index of the ray of each row.
     pub ray_indices: Array1<usize>,
-    /// Evaluation phase for every row.
+    /// Search phase of each row.
     pub phases: Vec<RegionLineSearchPhase>,
 }
 
-/// Source-compatible endpoint arrays plus observed work, optional trace, and truthful per-ray stop reasons.
+/// Result of [`region_limit_line_search`], one entry per ray.
+///
+/// "Inside" means the initial state of the ray, which can be true or false; "outside" means the other state.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionLineSearchResult {
-    /// Initial-state endpoint for a detected bracket. Otherwise the box-boundary step, without a membership certificate there.
+    /// Largest step with the initial state that the bracket keeps. Without a state change: the box-boundary
+    /// step, which does not certify the state there.
     pub inside_step: Array1<f64>,
-    /// Changed-state endpoint, with NaN for undetected transitions. None means no predicate was supplied.
+    /// Smallest step with the other state that the bracket keeps, or NaN without a state change. `None` when no
+    /// criterion was given.
     pub outside_step: Option<Array1<f64>>,
-    /// Nonnegative finite box-boundary step for every ray; zero directions have step zero.
+    /// Step to the box boundary, finite and at least 0. A zero direction has step zero.
     pub maximum_step: Array1<f64>,
-    /// Initial observed predicate states, absent when no predicate was supplied.
+    /// State of each initial point, or `None` when no criterion was given.
     pub initial_state: Option<Array1<bool>>,
-    /// Whether any probe actually evaluated the box-boundary step for each ray.
+    /// True when a probe evaluated the box-boundary step of the ray.
     pub box_boundary_probed: Array1<bool>,
-    /// Actual completed predicate calls, including empty batches when supplied.
+    /// Number of criterion calls, also calls with zero rows.
     pub criterion_calls: usize,
-    /// Actual total evaluated predicate rows.
+    /// Number of evaluated rows.
     pub criterion_rows: usize,
-    /// Actual predicate rows for each original ray, including its initial observation.
+    /// Number of evaluated rows of each ray, the initial point included.
     pub evaluations_per_ray: Array1<usize>,
-    /// Actual binary-refinement evaluations per original ray.
+    /// Number of bisection rows of each ray.
     pub refinement_iterations: Array1<usize>,
-    /// Stop reason for every input ray.
+    /// Stop reason of each ray.
     pub termination: Vec<RegionLineSearchTermination>,
-    /// Optional complete predicate trace.
+    /// Every evaluated row, with [`RegionLineSearchOptions::retain_history`]; otherwise `None`.
     pub history: Option<RegionLineSearchHistory>,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Find and refine sampled state changes along finite bounded rays, preserving the source probing rules.
+/// Search each ray `initial + step * direction` for a change of the criterion state, up to the box boundary.
 ///
-/// Equally shaped finite matrices contain initial points and directions, with one ray per row.
-/// Every initial point must lie in the finite inclusive design box. Its ray is `initial + step * direction`.
-/// An optional mutable Boolean criterion receives full initial batches, active probe rows, and detected-bracket refinement rows.
-/// None returns only box-boundary steps without predicate calls. Zero directions have maximum step zero.
-/// Return source endpoint arrays, actual callback work, per-ray stop reasons, and optional complete evidence.
+/// The search has two phases. First, probes walk from the initial point toward the box boundary until the state
+/// differs from the initial state. [`RaySearchStrategy::Bracketing`] starts at the box step divided by
+/// `2^min(max_iterations, 52)` and doubles the step; the cap of 52 halvings keeps the first probe resolvable.
+/// [`RaySearchStrategy::Linear`] advances by the box step divided by `max_iterations`.
+/// [`RaySearchStrategy::None`] probes the box boundary directly. A state change brackets two observed states.
+/// Second, bisection narrows all brackets together, one criterion call per step.
 ///
-/// Bracketing starts at the box step divided by `2^min(max_iterations,52)` and doubles toward the box.
-/// Linear probing advances by box step divided by `max_iterations`. None probes the box boundary directly.
-/// The optional batched first search evaluates all those initial probes in one call; see `batched_first_search`.
-/// A detected change brackets two observed states; bisection narrows their step interval.
-/// Names describe agreement with the initial state, which can be true or false.
-/// Geometric bracket interpretation requires a deterministic predicate; the trace itself records only observed states.
-/// Multiple crossings or narrow intervals can be missed. An undetected transition does not prove constant membership.
-/// At most 52 initial halvings avoid unresolvable probes when the iteration budget is large.
-/// Unrepresentable finite step calculations return numerical errors before those points reach the predicate.
+/// The bracket means a boundary only for a deterministic criterion. Probes can miss multiple crossings or a
+/// narrow interval, so a ray without a sampled change can still cross a boundary.
+///
+/// Inputs: `initial` and `directions`, finite matrices of equal shape with one ray per row; each initial point
+/// lies in `design_space`. `criterion` receives the rows of each phase in one call. `None` calculates only the
+/// box-boundary steps, without a call.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for nonfinite or mismatched matrices, an initial point outside the box,
+///   zero `max_iterations`, or an invalid tolerance.
+/// - [`DesignOptError::Numerical`] when a positive first probe underflows to zero or a step is not
+///   representable; the point does not reach the criterion.
+/// - Errors of `criterion` propagate.
 pub fn region_limit_line_search(
     mut criterion: Option<&mut BoxRegionCriterion<'_>>,
     initial: ArrayView2<'_, f64>,
@@ -378,7 +394,7 @@ pub fn region_limit_line_search(
     })
 }
 
-/// Vectorized callback state keeps actual work and optional evidence together without imposing shared callback lifetimes.
+/// The criterion with its work counts and optional history.
 struct LineSearchEvaluator<'borrow, 'callback, 'data> {
     criterion: &'borrow mut BoxRegionCriterion<'callback>,
     initial: ArrayView2<'data, f64>,

@@ -1,7 +1,4 @@
 //! Verify physical feasibility, integer projection, total-row budgets, and original-model evidence.
-//!
-//! Small domains have known feasible integer optima or explicit residual labels. Local seeded
-//! generators make runs repeatable without prescribing a NumPy trajectory or global certificate.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -299,17 +296,9 @@ fn infeasible_spread_policy_keeps_feasibility_separate() {
 
 #[test]
 /// A spread stop qualifies with the tolerance of the test that stopped the run.
-///
-/// Fixture: domain differential evolution on `f(x) = x` over `[0, 1]`, no constraints, 4 members,
-/// five generations, default history, and `ChaCha8Rng` seed 1, with the tolerance pairs
-/// (`population_tolerance`, `convergence_tolerance`) = (None, 10), (0, 10), and (10, None). The
-/// active range tolerance is 10 in each case, so each run stops after one generation with
-/// `PopulationSpread`, reports `Converged` and success, and marks the spread as satisfied in the
-/// result and in the last record.
-/// Regression: a spread stop that the active tolerance passed reports `Converged` with
-/// `success == false`, or a record flag reads another tolerance than the stop test.
 fn spread_stop_qualifies_with_the_convergence_tolerance() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    // The active range tolerance is 10 in each pair, so each run stops after one generation.
     for (population_tolerance, convergence_tolerance) in [
         (None, Some(10.0)),
         (Some(0.0), Some(10.0)),

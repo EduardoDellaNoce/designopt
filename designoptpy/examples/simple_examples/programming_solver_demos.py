@@ -267,16 +267,6 @@ def asymptotes_equality(points: FloatArray) -> FloatArray:
 def _check_tolerance(feasibility_tolerance: float) -> None:
     """Check the feasibility tolerance of a demo before any model call.
 
-    Parameters
-    ----------
-    feasibility_tolerance : float
-        Candidate tolerance.
-
-    Returns
-    -------
-    None
-        The function returns nothing for a finite, nonnegative real tolerance.
-
     Raises
     ------
     TypeError
@@ -293,35 +283,14 @@ def _check_tolerance(feasibility_tolerance: float) -> None:
 
 
 def _number(value: float | None, specification: str = ".3g") -> str:
-    """Format an optional number, with ``n/a`` for an unavailable value.
-
-    Parameters
-    ----------
-    value : float or None
-        Number to format.
-    specification : str, default=".3g"
-        Format specification of the number.
-
-    Returns
-    -------
-    str
-        The formatted number, or ``"n/a"`` for None.
-    """
+    """Format an optional number with a format specification, or ``n/a`` for None."""
     return "n/a" if value is None else format(value, specification)
 
 
 def _vector(values: FloatArray | None) -> str:
-    """Format an optional vector with four significant digits per entry.
+    """Format an optional vector as ``[v1, v2, ...]`` with four significant digits per entry.
 
-    Parameters
-    ----------
-    values : FloatArray or None
-        Vector to format.
-
-    Returns
-    -------
-    str
-        ``"[v1, v2, ...]"``, or ``"unavailable"`` for None.
+    None gives ``unavailable``.
     """
     if values is None:
         return "unavailable"
@@ -329,18 +298,7 @@ def _vector(values: FloatArray | None) -> str:
 
 
 def _print_check(summary: PointRunSummary) -> None:
-    """Print the check line of one demo run.
-
-    Parameters
-    ----------
-    summary : PointRunSummary
-        Independent check of the run.
-
-    Returns
-    -------
-    None
-        The function prints one line with ``flush=True``.
-    """
+    """Print the check line of one demo run."""
     feasible = "unavailable" if summary.feasible is None else str(summary.feasible)
     print(
         f"{summary.run.method}: status {summary.termination_reason}; iterations "
@@ -353,17 +311,9 @@ def _print_check(summary: PointRunSummary) -> None:
 
 
 def _linear_lesson(upper: float) -> PointLesson:
-    """Return the linear-program lesson on the box ``[0, upper]^2``.
+    """Return the linear-program lesson on the box ``[0, upper]^2``, started at ``[0.1, 0.1]``.
 
-    Parameters
-    ----------
-    upper : float
-        Upper bound of both variables: 10 for the LP demo, 20 for the SLP demo.
-
-    Returns
-    -------
-    PointLesson
-        Original callbacks, start ``[0.1, 0.1]``, reference ``[4, 8]``, and objective -760.
+    The LP demo uses ``upper=10`` and the SLP demo ``upper=20``.
     """
     problem = OptimizationProblem.from_bounds(
         linear_objective,
@@ -382,14 +332,7 @@ def _linear_lesson(upper: float) -> PointLesson:
 
 
 def _quadratic_lesson() -> PointLesson:
-    """Return the quadratic-program lesson on the box ``[0, 1.5]^2``.
-
-    Returns
-    -------
-    PointLesson
-        Original callbacks, start ``[0.1, 0.1]``, reference ``[2/3, 4/3]``, and objective
-        ``-74/9``.
-    """
+    """Return the quadratic-program lesson on the box ``[0, 1.5]^2``, started at ``[0.1, 0.1]``."""
     problem = OptimizationProblem.from_bounds(
         quadratic_objective,
         [0.1, 0.1],
@@ -617,11 +560,6 @@ def sequential_linear_programming_demo(
     TypeError, ValueError
         If a keyword is outside its domain; ``SlpOptions`` checks its own fields before any
         model call.
-
-    Notes
-    -----
-    The linear model of an affine problem is exact, so the move box alone sets the number of
-    iterations. A larger move limit therefore needs fewer iterations here.
     """
     _check_tolerance(feasibility_tolerance)
     options = SlpOptions(
@@ -755,11 +693,6 @@ def moving_asymptotes_demo(
     TypeError, ValueError
         If a keyword is outside its domain; ``MmaOptions`` checks its own fields before any
         model call.
-
-    Notes
-    -----
-    Closer asymptotes give the reciprocal approximation a larger curvature, so the first step
-    is shorter.
     """
     _check_tolerance(feasibility_tolerance)
     options = MmaOptions(
@@ -802,7 +735,7 @@ def first_step_length(summary: PointRunSummary) -> float:
     Parameters
     ----------
     summary : PointRunSummary
-        Check whose run path has at least two rows.
+        Check of one run.
 
     Returns
     -------
@@ -823,7 +756,7 @@ class ProgrammingDemoResults(ImmutableArrayRecord):
     Attributes
     ----------
     linear_programming, linear_programming_one_pivot : PointRunSummary
-        The linear program with 30 pivots and with one pivot.
+        The linear program with the pivot limits 30 and 1.
     quadratic_programming_callback, quadratic_programming_coefficients : PointRunSummary
         The quadratic program by the callback route and by the coefficient route.
     sequential_linear_programming, sequential_linear_programming_large_move : PointRunSummary
@@ -864,7 +797,7 @@ def run(
 ) -> ProgrammingDemoResults:
     """Run the five programming demos and their four experiments, then draw five dashboards.
 
-    The call runs, in this order: the linear program with 30 pivots and with one pivot, the
+    The call runs, in this order: the linear program with the pivot limits 30 and 1, the
     quadratic program by both routes, sequential linear programming with the move limits 0.5
     and 2, sequential quadratic programming with BFGS updates and with the finite-difference
     Hessian, and the method of moving asymptotes with the initial fractions 1 and 0.1. After

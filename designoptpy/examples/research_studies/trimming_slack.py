@@ -31,7 +31,8 @@ The slack rules:
   bounds. The anchor moves by ``(1 - s)`` times the allowed move in every coordinate. The
   corner is open: a design on a corner face stays.
 
-At slack 1 the boundary passes through the rejected design. The inclusive plane and the open
+The slack moves only the anchor: the planar normal and the corner direction do not depend on
+it. At slack 1 the boundary passes through the rejected design. The inclusive plane and the open
 corner keep it, so this cut alone does not remove it.
 
 Tradeoff: a smaller slack removes more volume next to the rejected design, so the cut removes
@@ -171,19 +172,16 @@ def plane_segment_in_box(box: Box, anchor: ArrayLike, normal: ArrayLike) -> Floa
 
     Notes
     -----
-    The line of the normal ``n`` runs along ``v = (-n2, n1)``, so ``x(t) = anchor + t v``.
-    Each coordinate ``j`` with ``v_j != 0`` stays inside its bounds for ``t`` between
-    ``(lower_j - anchor_j) / v_j`` and ``(upper_j - anchor_j) / v_j``; a coordinate with
-    ``v_j = 0`` is constant. The segment runs between the ends of the intersection of these
-    parameter intervals, a method called line clipping by parameter intervals.
+    The method is line clipping by parameter intervals. The line runs along
+    ``v = (-n2, n1)``, so ``x(t) = anchor + t v``. Each coordinate ``j`` with ``v_j != 0``
+    stays inside its bounds for ``t`` between ``(lower_j - anchor_j) / v_j`` and
+    ``(upper_j - anchor_j) / v_j``. The segment spans the intersection of these intervals.
 
-    The function computes the parameter bounds and the end points in exact rational arithmetic
-    (:class:`fractions.Fraction`). Each float is a ratio of two integers, so the quotients and
-    products have no rounding, underflow, or overflow. Thus the clipping is exact, and each end
-    point coordinate is rounded once, to the nearest float. The end points therefore lie in the
-    box and depend only on the direction of the normal, also for a tiny or huge normal and for
-    a box with sides of very different lengths. In floating-point arithmetic, a parameter bound
-    of a tiny or huge normal can overflow or underflow, which gives wrong or NaN end points.
+    The clipping uses exact rational arithmetic (:class:`fractions.Fraction`), and each end
+    point coordinate is rounded once, to the nearest float. In floating-point arithmetic, a
+    parameter bound of a tiny or huge normal can overflow or underflow and give wrong or NaN
+    end points. The exact end points lie in the box and depend only on the direction of the
+    normal, also for a box with sides of very different lengths.
     """
     lower, upper = box.lower, box.upper
     if lower.size != 2:
@@ -262,26 +260,7 @@ def removed_corner_box(box: Box, cut: CornerCut) -> Box:
 
 
 def _checked_slacks(slack_values: Sequence[float]) -> tuple[float, ...]:
-    """Return the slack values after the input checks.
-
-    Parameters
-    ----------
-    slack_values : Sequence[float]
-        Candidate slacks.
-
-    Returns
-    -------
-    tuple of float
-        The slacks as floats.
-
-    Raises
-    ------
-    TypeError
-        If ``slack_values`` is not a sequence, or an entry is not a real number (a Boolean is
-        not a number here).
-    ValueError
-        If ``slack_values`` is empty, or an entry is not finite or lies outside ``[0, 1]``.
-    """
+    """Return the slacks as a tuple of floats; raise the ``slack_values`` errors of :func:`run`."""
     if isinstance(slack_values, (str, bytes)) or not isinstance(slack_values, Sequence):
         raise TypeError(
             f"slack_values must be a sequence of real numbers; received "
@@ -347,13 +326,13 @@ def run(
     Raises
     ------
     TypeError
-        If ``slack_values`` is not a sequence of real numbers, ``n_padding`` is not an
-        integer, ``show_figures`` or ``keep_figures`` is not a Boolean, or
-        ``numpy.random.default_rng`` rejects the type of ``rng``.
+        If ``slack_values`` is not a sequence of real numbers (a Boolean is not one),
+        ``n_padding`` is not an integer, ``show_figures`` or ``keep_figures`` is not a
+        Boolean, or ``numpy.random.default_rng`` rejects the type of ``rng``.
     ValueError
-        If ``slack_values`` is empty or holds a value outside ``[0, 1]``, ``n_padding`` is
-        negative, or ``numpy.random.default_rng`` rejects the value of ``rng``. These checks
-        run before the run folder is created.
+        If ``slack_values`` is empty or holds a value that is not finite or lies outside
+        ``[0, 1]``, ``n_padding`` is negative, or ``numpy.random.default_rng`` rejects the
+        value of ``rng``. These checks run before the run folder is created.
     RuntimeError
         If a proposal function returns another number of cuts than one.
 
@@ -361,12 +340,8 @@ def run(
     -----
     The padding counts use the exact cut tests: ``x . direction < threshold`` for a plane and
     the strict corner inequalities for a corner. They omit the rounding allowance of region
-    membership, which changes no count of random padding in practice. The planar normal and
-    the corner direction do not depend on the slack. With the defaults, the planes anchor at
-    ``(0.21, 0.32)``, ``(0.28119, 0.38461)``, and ``(0.35238, 0.44922)``, and the corners at
-    ``(0.21, 0.32)``, ``(0.34, 0.465)``, and ``(0.47, 0.61)``; only the slacks below 1 remove
-    the rejected design. A figure that fails to draw or save is closed before the error
-    propagates.
+    membership, which changes no count of random padding in practice. A figure that fails to
+    draw or save is closed before the error propagates.
     """
     slacks = _checked_slacks(slack_values)
     n_padding = validate_integer(n_padding, "n_padding", minimum=0)
@@ -557,21 +532,9 @@ def _print_geometry(geometry: TrimmingSlackGeometry) -> dict[str, object]:
 
 
 def _series_style(index: int, count: int) -> tuple[str, str]:
-    """Return the item color and the item line style of slack ``index`` of ``count``.
+    """Return the item color and line style of the zero-based slack ``index`` of ``count``.
 
-    Parameters
-    ----------
-    index : int
-        Zero-based position of the slack.
-    count : int
-        Number of slacks.
-
-    Returns
-    -------
-    tuple of str
-        The role color and its line style. Three slacks take the item colors 0, 3, and 2
-        (blue, purple, yellow); other counts cycle through the item colors in order. The line
-        style belongs to the item color, so the series stay apart in grayscale print.
+    Each line style belongs to its item color, so the series stay apart in grayscale print.
     """
     from designoptpy.core.plotting.style import ITEM_LINESTYLES, item_color
 
@@ -593,16 +556,10 @@ def _draw_slack(axes: Axes, geometry: TrimmingSlackGeometry, *, planar: bool) ->
     planar : bool
         True draws the planes and the normal arrow; false draws the removed-corner outlines.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
-    The plane segments span the unit square. The corner outlines are the closed boxes of the
-    removed open corners, without fill. A light item color draws its line in a darker shade.
-    The padding designs are faint background dots.
+    The corner outlines are the closed boxes of the removed open corners, without fill, so
+    the overlapping corners of all slacks stay visible.
     """
     from matplotlib.colors import to_hex
     from matplotlib.lines import Line2D

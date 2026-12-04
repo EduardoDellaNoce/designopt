@@ -1,15 +1,15 @@
-# Generic native dispatch, registry-backed names, getters, and warnings.
+# Generic native dispatch, registry-generated names, object properties, and native warnings.
 
 const _description = Ref{Union{Nothing,NamedTuple}}(nothing)
 
-"""The getter and method names of one registered class, indexed once for property access."""
+"""The getter and method names of one registered class."""
 struct _ClassMembers
     name::String
     getters::Set{Symbol}
     methods::Set{Symbol}
 end
 
-# Class name to member sets. `_initialize_operations!` fills it from the same description as `_description`.
+# Class name to member sets, filled by `_initialize_operations!` from `_description`.
 # A property access then needs two hash lookups instead of a scan over all classes and members.
 const _class_members = Dict{String,_ClassMembers}()
 
@@ -19,17 +19,17 @@ struct _BoundMethod
     name::String
 end
 
-"""A native qualified factory callable, used by a factory-only class namespace."""
+"""A qualified native factory, such as `CandidateRegion.box_region`, as a callable."""
 struct _BoundFactory
     name::String
 end
 
-"""A class namespace with no public constructor. Its properties expose actual registered factories."""
+"""The namespace of a class without a public constructor. Its properties are the registered factories."""
 struct _FactoryNamespace
     name::String
 end
 
-"""A callable registry entry whose call method exists before runtime name generation."""
+"""A generated module function. Its type is defined before load time, so calls need no newer world age."""
 struct _GeneratedOperation <: Function
     name::String
     constructor::Bool
@@ -38,12 +38,17 @@ end
 """
     call(name::Union{Symbol,AbstractString}, args...; kwargs...)
 
-Call one registered native operation. Return its copied Julia value or owned Object.
-Positional and keyword arguments follow describe() exactly. Options use NamedTuple records.
-Rows are samples in native numerical arrays. Numerical domains and limits belong to the native operation.
-Native warnings emit Julia warning messages with category metadata.
-A successful C call does not certify convergence, feasibility, or global optimality.
-Inspect the result's native status, solver_status, success, feasible, and message fields when provided.
+Run the registered native operation `name`, and return its copied result or an owned `Object`.
+The arguments follow the native signature in `describe()`.
+Pass options as `NamedTuple` records. The native documentation states the numerical domains.
+Each native warning becomes a Julia `@warn` message with a `category` field.
+
+A normal return does not mean that the method converged, found a feasible point, or found a global optimum.
+Read the result fields, such as `status`, `success`, and `feasible`, when the operation has them.
+
+# Throws
+- `UnsupportedError`: `name` is not registered.
+- A `BindingError` subtype for a failed native call, or the first exception of a Julia callback.
 """
 function call(name::Union{Symbol,AbstractString}, args...; kwargs...)
     return _with_operation() do context
@@ -54,10 +59,14 @@ end
 """
     new_object(class::Union{Symbol,AbstractString}, args...; kwargs...)::Object
 
-Construct a registered native class on the current Julia thread.
-Arguments follow its registry constructor signature. Inputs are copied before native work.
-Factory-only classes have constructor=nothing and reject this call with InvalidInputError.
-Use their qualified native factory operations instead. Close the returned Object explicitly.
+Construct an instance of the registered native class `class`, owned by the current thread.
+The arguments follow the constructor signature in `describe()`. Close the returned `Object`.
+
+# Throws
+- `UnsupportedError`: `class` is not registered.
+- `InvalidInputError`: the class has no public constructor (`constructor=nothing` in `describe()`).
+  Call one of its factories instead, for example `call("CandidateRegion.box_region", box)`.
+- A `BindingError` subtype for a failed native constructor, or the first exception of a Julia callback.
 """
 function new_object(class::Union{Symbol,AbstractString}, args...; kwargs...)::Object
     return _with_operation() do context
@@ -68,10 +77,15 @@ end
 """
     call_method(object::Object, method::Union{Symbol,AbstractString}, args...; kwargs...)
 
-Call a registered native method or a no-argument getter on a live owner-thread object.
-Return copied Julia data or an owned Object. Options use NamedTuple records.
-The registry defines each method's numerical input/output domains and diagnostic fields.
-Concurrent or reentrant access to a busy native object raises BusyError.
+Call the registered native method or getter `method` of `object`, and return its copied result or an owned `Object`.
+`object.name(args...; kwargs...)` and `object.name` are short forms of this call.
+
+# Throws
+- `WrongThreadError`: the call is not on the owner thread of `object`.
+- `ABIMisuseError`: `object` is closed.
+- `UnsupportedError`: the class of `object` has no registered method or getter `method`.
+- `BusyError`: `object` is already running a native method, for example in a callback of that method.
+- A `BindingError` subtype for a failed native call, or the first exception of a Julia callback.
 """
 function call_method(object::Object, method::Union{Symbol,AbstractString}, args...; kwargs...)
     return _with_operation() do context
@@ -79,7 +93,7 @@ function call_method(object::Object, method::Union{Symbol,AbstractString}, args.
     end
 end
 
-"""Build the native argument envelope and dispatch once. Free every temporary handle on all exit paths."""
+"""Encode the arguments, run one native call, and free every temporary handle on all exit paths."""
 function _dispatch(kind::Symbol, object::Union{Nothing,Object}, name::String,
     positional::Tuple, keywords::NamedTuple, context::_OperationContext)
     target = object === nothing ? Ptr{Cvoid}(C_NULL) : _owner_pointer(object)
@@ -114,7 +128,7 @@ function _dispatch(kind::Symbol, object::Union{Nothing,Object}, name::String,
     end
 end
 
-"""Emit native warning records through Julia logging. Preserve category and message without inventing warning classes."""
+"""Log each native warning record with `@warn`, keeping its message and category."""
 function _emit_warnings(pointer::Ptr{Cvoid})
     pointer == C_NULL && throw(ABIMisuseError("native call returned no warnings list"))
     warnings = _decode(pointer)
@@ -129,16 +143,15 @@ end
 """
     describe()::NamedTuple
 
-Return a fresh registry description containing operations, classes, signatures, defaults, and documentation.
-Only implemented registrations appear. Factory-only classes have constructor=nothing.
-The description performs no numerical work and owns no native handles.
-Each call returns independent Julia arrays so callers cannot mutate cached dispatch metadata.
+Return the native registry: every operation and class with its signature, defaults, and documentation.
+A class without a public constructor has `constructor=nothing`.
+Each call returns a new copy, so a change to it does not affect dispatch.
 """
 function describe()::NamedTuple
     return _on_thread(_describe_on_thread)
 end
 
-"""Read a fresh registry description while the current task stays on its entering thread."""
+"""Read and check the native registry on the pinned thread."""
 function _describe_on_thread()::NamedTuple
     drain_releases!()
     out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -158,15 +171,17 @@ end
 """
     diagnostics()::NamedTuple
 
-Copy native C interface counters, including leaked_handles, without resetting them.
-These counters describe transport ownership and failures. Solver diagnostics remain in operation results.
-Julia finalizer queues drain before the snapshot on the current thread.
+Return the counters of the C interface, without a reset.
+The fields are `leaked_handles`, `caught_panics`, `callback_failures`, and the live counts
+`live_values`, `live_errors`, `live_objects`, and `live_scopes`.
+They describe handle ownership and interface failures, not solver progress.
+The function first drains the release queue of the current thread.
 """
 function diagnostics()::NamedTuple
     return _on_thread(_diagnostics_on_thread)
 end
 
-"""Read C interface counters while the current task stays on its entering thread."""
+"""Read the C interface counters on the pinned thread."""
 function _diagnostics_on_thread()::NamedTuple
     drain_releases!()
     out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -182,7 +197,7 @@ function _diagnostics_on_thread()::NamedTuple
     end
 end
 
-"""Find a class in the runtime registry. Return nothing if it is absent."""
+"""Return the registry entry of a class, or `nothing` if it is absent."""
 function _class_description(name::String)
     description = _description[]
     description === nothing && return nothing
@@ -190,7 +205,7 @@ function _class_description(name::String)
     return index === nothing ? nothing : description.classes[index]
 end
 
-"""Read a native getter or return a bound method. Wrapper storage uses getfield internally."""
+"""Read a native getter, or return a native method as a callable. Throw `UnsupportedError` for another member of a registered class."""
 function Base.getproperty(object::Object, name::Symbol)
     _owner_pointer(object)
     members = get(_class_members, getfield(object, :class), nothing)
@@ -202,7 +217,7 @@ function Base.getproperty(object::Object, name::Symbol)
     return _BoundMethod(object, String(name))
 end
 
-"""List native getters and methods. Internal pointer storage is deliberately absent."""
+"""List the native getters and methods of the object's class."""
 function Base.propertynames(object::Object, private::Bool=false)
     class = _class_description(getfield(object, :class))
     class === nothing && return ()
@@ -219,7 +234,7 @@ function (factory::_BoundFactory)(args...; kwargs...)
     return call(factory.name, args...; kwargs...)
 end
 
-"""Call a generated operation through precompiled generic dispatch, avoiding runtime method world-age restrictions."""
+"""Run a generated module function through `call` or `new_object`."""
 function (operation::_GeneratedOperation)(args...; kwargs...)
     if operation.constructor
         return new_object(operation.name, args...; kwargs...)
@@ -227,7 +242,7 @@ function (operation::_GeneratedOperation)(args...; kwargs...)
     return call(operation.name, args...; kwargs...)
 end
 
-"""Resolve an actual qualified factory on a class that has no public constructor."""
+"""Return a registered factory of the class. Throw `UnsupportedError` for another name."""
 function Base.getproperty(namespace::_FactoryNamespace, member::Symbol)
     name = getfield(namespace, :name) * "." * String(member)
     description = _description[]
@@ -245,13 +260,13 @@ function Base.propertynames(namespace::_FactoryNamespace, private::Bool=false)
         if startswith(operation.name, prefix))
 end
 
-"""Print a native object without calling native code or exposing a process pointer."""
+"""Print the class, the open state, and the owner thread, without a native call."""
 function Base.show(io::IO, object::Object)
     print(io, "Object(", getfield(object, :class), ", ",
         isopen(object) ? "open" : "closed", ", owner_thread=", getfield(object, :owner), ")")
 end
 
-"""Format every registry parameter, including keyword-only placement and documented defaults."""
+"""Format a registry signature, with keyword-only parameters after `;` and their default text."""
 function _signature(name::String, parameters)::String
     positional = String[]
     keywords = String[]
@@ -270,7 +285,7 @@ function _signature(name::String, parameters)::String
     return name * "(" * arguments * ")"
 end
 
-"""Build generated documentation from the exact native signature and mathematical documentation."""
+"""Build the help text of a generated name from its native signature and documentation."""
 function _operation_doc(entry; constructor::Bool=false)::String
     signature = _signature(entry.name, entry.params)
     behavior = constructor ? "Return an owned Object. Close it on its owner Julia thread." :
@@ -281,7 +296,7 @@ function _operation_doc(entry; constructor::Bool=false)::String
         "Numerical input/output domains, assumptions, and limits follow the native documentation.\n"
 end
 
-"""Return the full native signature and documentation for an instance method or getter."""
+"""Return the native help text of an object method or getter."""
 function Base.Docs.getdoc(method::_BoundMethod)
     class = _class_description(getfield(method.object, :class))
     class === nothing && return nothing
@@ -293,7 +308,7 @@ function Base.Docs.getdoc(method::_BoundMethod)
     return nothing
 end
 
-"""Return the qualified factory's full native signature and documentation."""
+"""Return the native help text of a qualified factory."""
 function Base.Docs.getdoc(factory::_BoundFactory)
     description = _description[]
     description === nothing && return nothing
@@ -301,7 +316,7 @@ function Base.Docs.getdoc(factory::_BoundFactory)
     return index === nothing ? nothing : _operation_doc(description.operations[index])
 end
 
-"""Generate a wrapper only for a safe, unused Julia name. Generic dispatch always remains available."""
+"""Define a module function for a native name only if the name is a valid, unused Julia identifier."""
 function _generate_operation!(entry; constructor::Bool=false)
     name = Symbol(entry.name)
     Base.isidentifier(entry.name) || return nothing
@@ -314,7 +329,7 @@ function _generate_operation!(entry; constructor::Bool=false)
     return nothing
 end
 
-"""Read runtime metadata and create functions or factory-only namespaces without precompiled process addresses."""
+"""Read the registry at load time, and define the module functions and the factory namespaces."""
 function _initialize_operations!()
     description = describe()
     _description[] = description

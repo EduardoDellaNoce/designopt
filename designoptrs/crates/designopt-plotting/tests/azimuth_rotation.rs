@@ -76,15 +76,7 @@ fn optional(case: &Value, key: &str) -> Option<f64> {
     case[key].as_f64()
 }
 
-/// Every recorded DesignOptPy schedule gives the same frame count, elevation, and azimuths.
-///
-/// Fixture: `G198-azimuth-rotation-schedule.json`; each case starts from a camera at the recorded
-/// current view and renders every frame of the box scene. Tolerance: frame count exact; elevation
-/// `1e-12` degrees; azimuth `1e-9` degrees as the angle difference to the unwrapped DesignOptPy
-/// azimuth reduced to `[-180, 180)` (DesignOptPy passes 360, which wraps to 0). The error cases
-/// give `InvalidInput` from `frame_count` or from the first frame.
-/// Regression: a different frame count (rounding rule), a repeated end frame, or a wrong
-/// camera-position conversion.
+/// Every recorded DesignOptPy rotation schedule gives the same frame count and angles.
 #[test]
 fn rotation_views_match_the_reference_schedule() {
     let vector = reference_vector("G198-azimuth-rotation-schedule.json");
@@ -133,6 +125,7 @@ fn rotation_views_match_the_reference_schedule() {
                 (frame.camera.elevation - elevation).abs() <= 1e-12,
                 "{context} frame {k}"
             );
+            // Compare angles modulo 360: DesignOptPy records 360 where the native frame wraps to 0.
             let difference = (frame.camera.azimuth - azimuths[k].as_f64().unwrap() + 180.0)
                 .rem_euclid(360.0)
                 - 180.0;
@@ -143,14 +136,7 @@ fn rotation_views_match_the_reference_schedule() {
     }
 }
 
-/// All frames of one turn have the root width and height of the first frame, also at the figure
-/// widths where the camera note of some azimuths wraps into two lines, and for an azimuth whose
-/// text is very long.
-///
-/// Fixture: the box scene, 8 frames (duration 1 s at 8 frames per second) from the default camera
-/// and from the start azimuth 1e-7 degrees, at the default options and at widths from 400 to 480
-/// pixels; near 440 pixels the note wraps for some azimuth texts and not for others.
-/// Regression: frames that change size, which a GIF or a frame slider cannot show.
+/// All frames of one turn keep the root size of the first frame, also where the camera note wraps.
 #[test]
 fn rotation_frames_keep_one_size() {
     let scene = box_scene();
@@ -177,6 +163,7 @@ fn rotation_frames_keep_one_size() {
         );
     };
     turn(None, &PlotOptions::default());
+    // Near 440 pixels the camera note wraps for some azimuth texts and not for others.
     for width in (400..=480).step_by(4) {
         let options = PlotOptions {
             width,
@@ -188,11 +175,6 @@ fn rotation_frames_keep_one_size() {
 }
 
 /// An angle without effect and a frame outside the turn are input errors.
-///
-/// Fixture: `camera_position` `[1, 1, 1]` with `initial_azimuth` 10, and frame index 4 of a
-/// 4-frame turn. The vector file cannot hold the first case, because DesignOptPy gains that
-/// rule in the same sub-wave.
-/// Regression: an angle without effect accepted silently, or a frame outside the turn rendered.
 #[test]
 fn invalid_rotation_requests_are_rejected() {
     let scene = box_scene();

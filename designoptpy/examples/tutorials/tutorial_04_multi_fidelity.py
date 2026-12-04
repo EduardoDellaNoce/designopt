@@ -3,12 +3,12 @@
 
 """Tutorial 04: compare box searches with the true model, a surrogate, and both together.
 
-The problem. Three design variables lie in ``[-6, 6]``. The system function is the distance
-``d = |x|`` of a design from the origin, the system function idea of tutorial 01. A design
-is good when ``d <= 5``, so the good designs fill a ball. The largest axis-aligned box in the
-ball is the cube whose corners lie on the sphere: half-width ``5 / sqrt(3)`` (about 2.887),
-side ``10 / sqrt(3)`` (about 5.774), and volume ``(10 / sqrt(3))**3`` (about 192.45). It is
-the analytical reference of every returned box.
+The problem. Three design variables lie in ``[-6, 6]``. The system function, the model that
+maps a design to its measures (tutorial 01), is the distance ``d = |x|`` of a design from the
+origin. A design is good when ``d <= 5``, so the good designs fill a ball. The largest
+axis-aligned box in the ball is the cube whose corners lie on the sphere: half-width
+``5 / sqrt(3)`` (about 2.887), side ``10 / sqrt(3)`` (about 5.774), and volume
+``(10 / sqrt(3))**3`` (about 192.45). It is the analytical reference of every returned box.
 
 The steps:
 
@@ -22,17 +22,6 @@ The steps:
    same options and the same random state.
 5. Count the true-model evaluations of each method, and compare each box with the
    analytical cube on new uniform validation designs.
-
-A call of :func:`run`, and also direct execution, prints one line as each stage starts, the
-cost table, and the comparison table. It records the console output in a new
-``RESULTS/tutorial_04_multi_fidelity/<timestamp>`` folder below the current folder, saves the
-figures ``boxes.png`` (the three boxes, the sphere, and the cube in 3-D) and
-``projections.png`` (their outlines in the three coordinate planes), writes ``Results.json``
-(the settings, the cost counts, the calibration, the three search records, and the comparison
-rows in one strict JSON file), and then shows the figures. ``results_folder=None``, or the
-script option ``--no-save``, writes no file. The default run
-trains with one million candidates per acquisition, so it takes some time;
-``run(**FAST_FIRST_RUN)`` and the script option ``--fast-first-run`` run short settings.
 
 Theory, in eight parts:
 
@@ -90,6 +79,10 @@ Theory, in eight parts:
 Limits: an error-free calibration does not prove the untested predictions. The selection
 policy decides the savings and the remaining risk.
 
+The output. The run prints one line as each stage starts, the cost table, and the comparison
+table. The figure ``boxes.png`` shows the three boxes, the sphere, and the cube in 3-D, and
+``projections.png`` shows their outlines in the three coordinate planes.
+
 Measured with the default call (seed 4) on one development computer: training evaluated 40
 designs; calibration observed 45 wrong labels in 500 checked designs and returned the score
 threshold 0.167. The high-fidelity box has the volume ratio 1.12 and the sampled purity 0.9989
@@ -98,6 +91,15 @@ threshold 0.167. The high-fidelity box has the volume ratio 1.12 and the sampled
 evaluations: 40 + 500 + 972 replaced predictions). All three searches ended with
 ``consolidation-complete``. The run took about 25 s without figures on a loaded computer,
 most of it in the active learning with one million candidates per acquisition.
+
+Run ``uv run python examples/tutorials/tutorial_04_multi_fidelity.py`` from ``designoptpy``.
+The script prints the progress records of training and of every search iteration, records
+the run in a new ``RESULTS/tutorial_04_multi_fidelity/<timestamp>`` folder below the current
+folder, writes ``Results.json`` (the settings, the cost counts, the calibration, the three
+search records, and the comparison rows), and shows the figures. ``--no-save`` writes no
+file, and ``--no-show`` opens no window. The default run trains with one million candidates
+per acquisition, so it takes some time; ``--fast-first-run`` and ``run(**FAST_FIRST_RUN)``
+run short settings.
 
 Interactive path (from a Python session started in ``designoptpy``)::
 
@@ -219,8 +221,7 @@ class TrueModelCounter:
     """Count the design rows that a method sends to the expensive true model.
 
     Calling the counter returns the distances of the designs and adds their row count to
-    ``rows``. The lesson passes this counter to training, calibration, and the searches, and
-    reads the change of ``rows`` around each stage as the cost of that stage. Validation uses
+    ``rows``. The change of ``rows`` around a stage is the cost of that stage. Validation uses
     the uncounted :func:`distance_from_center`, because validation checks a result and is not
     a method cost.
 
@@ -233,18 +234,7 @@ class TrueModelCounter:
     rows: int = 0
 
     def __call__(self, designs: FloatArray) -> FloatArray:
-        """Return the distances of the designs and count their rows.
-
-        Parameters
-        ----------
-        designs : ndarray of shape (n_samples, 3)
-            Finite real designs, one per row.
-
-        Returns
-        -------
-        ndarray of shape (n_samples, 1)
-            Distances from the origin.
-        """
+        """Return the distances of the designs, shape (n_samples, 1), and count their rows."""
         self.rows += int(designs.shape[0])
         return distance_from_center(designs)
 
@@ -350,6 +340,9 @@ def _surrogate_factory(
 ) -> tuple[Callable[..., SurrogateModel], Mapping[str, object]]:
     """Return the model factory of the surrogate and its keywords.
 
+    Training and active learning call the factory with these keywords, so every fit uses the
+    same model class.
+
     Parameters
     ----------
     degree : int or None
@@ -359,8 +352,7 @@ def _surrogate_factory(
     -------
     tuple of (callable, mapping)
         ``PolynomialSurrogate`` with ``{"degree": degree}``, or ``CascadeForwardSurrogate``
-        with no keywords (one hidden layer of 10 neurons). Training and active learning call
-        the factory with these keywords, so every fit uses the same model class.
+        with no keywords (one hidden layer of 10 neurons).
     """
     if degree is None:
         return CascadeForwardSurrogate, {}
@@ -368,21 +360,7 @@ def _surrogate_factory(
 
 
 def _model_description(surrogate_model: SurrogateModelName, degree: int | None) -> str:
-    """Return the printed name of the surrogate.
-
-    Parameters
-    ----------
-    surrogate_model : {"polynomial", "cascade-forward-network"}
-        Model class.
-    degree : int or None
-        Polynomial degree; None for the network.
-
-    Returns
-    -------
-    str
-        ``"quadratic polynomial"``, ``"linear polynomial"``, ``"polynomial of degree <p>"``,
-        or ``"cascade-forward network"``.
-    """
+    """Return the printed name of the surrogate, for example ``"quadratic polynomial"``."""
     if surrogate_model == "cascade-forward-network":
         return "cascade-forward network"
     return {1: "linear polynomial", 2: "quadratic polynomial"}.get(
@@ -395,21 +373,14 @@ def _print_reference_comparison(
 ) -> None:
     """Print the size and sampled purity of each box beside the analytical reference.
 
+    A missing purity or interval prints ``unavailable`` instead of a number.
+
     Parameters
     ----------
     rows : tuple of ReferenceComparison
         One row per box.
     validation_sample_count : int
         Number of uniform validation designs per box, for the heading.
-
-    Returns
-    -------
-    None
-        The function prints the table.
-
-    Notes
-    -----
-    A missing purity or interval prints ``unavailable`` instead of a number.
     """
     print(
         f"Size and sampled purity of the result ({validation_sample_count} uniform validation "
@@ -445,6 +416,9 @@ def _draw_boxes(
 ) -> Figure:
     """Draw the three boxes, the sphere ``r = 5``, and the analytical cube in 3-D.
 
+    The box colors tell the searches apart without a good or bad meaning; the sphere and the
+    cube are references in neutral grey. Call it inside ``figure_style()``.
+
     Parameters
     ----------
     searches : tuple of (str, Box, str)
@@ -459,11 +433,6 @@ def _draw_boxes(
     Figure
         A pyplot figure with one 3-D axes. The caller saves, shows, and closes it. The figure
         is closed when drawing fails.
-
-    Notes
-    -----
-    The colors tell the searches apart without a good or bad meaning (item colors); the
-    sphere and the cube are references (neutral grey). Call it inside ``figure_style()``.
     """
     import matplotlib.pyplot as plt
 
@@ -528,6 +497,8 @@ def _draw_boxes(
 def _draw_projections(searches: tuple[tuple[str, Box, str], ...], analytical_box: Box) -> Figure:
     """Draw the outlines of the three boxes and the cube in the three coordinate planes.
 
+    Call it inside ``figure_style()``.
+
     Parameters
     ----------
     searches : tuple of (str, Box, str)
@@ -542,11 +513,6 @@ def _draw_projections(searches: tuple[tuple[str, Box, str], ...], analytical_box
         ``[x2, x3]`` in the upper left, upper right, and lower right tiles, and the legend in
         the lower left tile. The caller saves, shows, and closes it. The figure is closed when
         drawing fails.
-
-    Notes
-    -----
-    Every tile has the limits ``[-4, 4]``, so the cube of half-width about 2.89 and the boxes
-    around it fill most of the tile. Call it inside ``figure_style()``.
     """
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -616,10 +582,11 @@ def run(
 ) -> MultiFidelityLessonResult:
     """Train a surrogate, calibrate it, and compare three box searches and their costs.
 
-    The function trains the surrogate, calibrates its score threshold, and runs box SSO from
-    ``[3, 0, 0]`` three times from one random state: with the true model, with the surrogate
-    only, and with multi-fidelity evaluation. It prints the true-model cost of each method
-    and compares each box with the analytical cube on new uniform validation designs.
+    All three searches use the same options: fixed iteration counts in both phases, adaptive
+    growth, and the saved evaluated samples and evaluation metadata. A zero-volume box, possible
+    with a linear surrogate, is valid: its ratio is 0, and its purity is still estimated. A
+    figure that fails to draw or save is closed before the error propagates. The module
+    docstring explains the steps, the theory, and the output.
 
     Parameters
     ----------
@@ -634,8 +601,8 @@ def run(
         ``CascadeForwardSurrogate`` (one hidden layer of 10 neurons). Names follow the
         choice-name rule of :mod:`designoptpy.core.choices`.
     surrogate_degree : int or None, default=None
-        Positive total degree of the polynomial. None means 2 for the polynomial and not
-        applicable for the network; an integer with the network is an input error.
+        Positive total degree of the polynomial. None means 2 for the polynomial; the network
+        takes no degree, so an integer with the network is an input error.
     training_method : {"active-learning", "latin-hypercube"}, default="active-learning"
         Top-down point-prediction active learning near the limit ``d = 5`` (10 initial
         designs and ``iterations`` rounds of one design), or one Latin hypercube sample of
@@ -658,26 +625,20 @@ def run(
     calibration_batch_size : int, default=64
         Positive largest number of calibration designs per true-model call.
     calibration_region : Box or None, default=None
-        Three-variable box of the calibration candidates. None uses the box around the good
-        training designs (the default of ``find_uncertainty_score``).
+        Three-variable box of the calibration candidates. None uses the default region of
+        ``find_uncertainty_score``, the box around the good training designs.
     validation_sample_count : int, default=100000
         Positive number of uniform validation designs drawn in each box.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/tutorial_04_multi_fidelity/<timestamp>``. A relative path starts
-        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        console output, the figures ``boxes.png`` and ``projections.png``, Portable Network
-        Graphics (PNG) files, and ``Results.json``, the settings, the cost counts, the
-        calibration, the three search records, and the comparison rows. None writes no file.
-        Source files are never copied.
+        Parent of a new run folder ``<results_folder>/tutorial_04_multi_fidelity/<timestamp>``,
+        which holds ``Console Output.txt``, the two figures, and ``Results.json``. A relative
+        path starts at the current folder. None writes no file.
     show_figures : bool, default=True
-        Show the figures in windows after the run folder closes. Without ``keep_figures``,
-        the call waits until the user closes the windows, and then closes the figures.
+        Show the figures in windows after the run folder closes. Without ``keep_figures``, the
+        call waits until the windows close, and then closes the figures.
     keep_figures : bool, default=False
-        Leave the figures open in pyplot after the call returns, for further interaction.
-        With ``show_figures``, the windows open and the call returns without waiting.
-        Without ``show_figures``, nothing is displayed until the caller calls
-        ``matplotlib.pyplot.show()``.
+        Leave the figures open after the call returns. With ``show_figures``, the call does not
+        wait; without it, call ``matplotlib.pyplot.show()`` to display the figures.
 
     Returns
     -------
@@ -693,16 +654,6 @@ def run(
         ``calibration_region`` is not a three-variable box.
     TypeError
         If a count or the degree is not an integer, or ``growth_rate`` is not a real number.
-
-    Notes
-    -----
-    Every input is checked before the run folder is created, so an invalid input writes no
-    file. The search options are the same for every search: fixed iteration counts in both
-    phases, adaptive growth, and the saved evaluated samples and evaluation metadata. A
-    zero-volume box, possible with a linear surrogate, is valid: its ratio is 0, and its
-    purity is still estimated. With ``results_folder=None`` and both figure options false,
-    no figure is drawn and Matplotlib is not imported. A figure that fails to draw or save is
-    closed before the error propagates.
     """
     surrogate_model = parse_choice(
         surrogate_model, ("polynomial", "cascade-forward-network"), name="surrogate_model"
@@ -964,8 +915,8 @@ def run(
                     raise
         elapsed_seconds = time.perf_counter() - start
         print(f"Elapsed time: {elapsed_seconds:.1f} s.", flush=True)
-        # Step 8: the results file of a saved run. The calibration status text differs
-        # between DesignOptPy and DesignOptRs, so the file holds the Boolean errors_observed.
+        # Step 8: the results file of a saved run. The file holds the Boolean errors_observed,
+        # not the status text, so that it does not depend on the status names.
         # The training designs and the models stay in the returned record.
         if archive is not None and archive.path is not None:
             write_run_results(

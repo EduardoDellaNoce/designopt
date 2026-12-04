@@ -107,8 +107,7 @@ fn incomplete_poll_budget_stop_preserves_the_mesh() -> Result<()> {
     Ok(())
 }
 
-/// Protect against poll-value reuse that changes the path or still calls the objective at repeats.
-/// A minimum on a bound clips the outward candidate onto the same design in every contracted poll.
+/// Poll-value reuse keeps the search path and skips repeated designs that clipping creates at a bound minimum.
 #[test]
 fn reused_poll_values_keep_the_path_and_skip_repeated_designs() -> Result<()> {
     use designopt_point::constrained::{

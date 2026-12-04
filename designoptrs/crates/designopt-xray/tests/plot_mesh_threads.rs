@@ -12,8 +12,7 @@ use designopt_xray::{
     JobControl, MeasuresEvaluator, XRayDomain, XRaySession, compute_projections, demo,
 };
 
-/// Run one frame of a window `width` points wide in a new context.
-/// Output: the clip rectangle and the mesh of every tessellated primitive, in paint order.
+/// Run one frame of a window `width` points wide; return the clip rectangle and mesh of each primitive, in paint order.
 fn frame(app: &mut XRayApp, width: f32) -> Vec<(Rect, egui::Mesh)> {
     let context = egui::Context::default();
     let input = egui::RawInput {
@@ -32,14 +31,10 @@ fn frame(app: &mut XRayApp, width: f32) -> Vec<(Rect, egui::Mesh)> {
 }
 
 /// Three mesh threads draw the same frame, vertex for vertex, as the window thread alone.
-///
-/// The fixture has three projections of 1,500 samples, so a rebuild of all meshes exceeds the
-/// smallest rebuild that the threads build. A frame of another width rebuilds every mesh before the
-/// compared frame. This protects the prepare pass of the plot tiles: a mesh built with other plot
-/// rectangles, keys, or classes, or stored in the wrong cache, changes the compared triangles.
 #[test]
 fn three_mesh_threads_draw_the_frame_of_one_thread() {
     let mut config = demo::configuration().unwrap();
+    // With 1,500 samples per projection, a rebuild of all meshes exceeds the smallest threaded rebuild.
     config.samples_per_pair = 1500;
     let domain = XRayDomain::new(config).unwrap();
     let mut model = MeasuresEvaluator {

@@ -1,4 +1,4 @@
-//! Bind bounded native coefficient recovery and callback linear/quadratic programming evidence.
+//! Bind coefficient recovery from callbacks and the callback linear and quadratic programs.
 
 use super::programming::{PyLinearProgram, PyQuadraticProgram};
 use super::{RealArray1, RealArray2, callback_failure, native_error};
@@ -14,11 +14,15 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::{cell::RefCell, collections::BTreeMap};
 
-/// Own stable finite output groups and textual application metadata for one callback batch.
+/// The grouped outputs of one callback batch, with optional text metadata.
 ///
-/// Each matrix has one row per submitted design. Empty-width groups represent
-/// absent response families. Native recovery checks row counts, stable widths,
-/// and finite values at every callback boundary. Metadata does not affect math.
+/// Each output group is a finite matrix with one row per submitted design. A group of zero width
+/// stands for an absent response family. The recovery checks the row counts, the stable widths, and
+/// the finite values at every callback. The metadata does not affect the mathematics.
+///
+/// Parameters:
+/// - `values` (list of 2D arrays of float): the output groups.
+/// - `metadata` (dict of str to str or None): application text for the batch.
 #[pyclass(name = "FunctionEvaluation", frozen, module = "designoptrs")]
 pub(super) struct PyFunctionEvaluation {
     pub(super) inner: FunctionEvaluation,
@@ -26,7 +30,7 @@ pub(super) struct PyFunctionEvaluation {
 
 #[pymethods]
 impl PyFunctionEvaluation {
-    /// Copy output-group matrices and optional string-to-string batch metadata.
+    /// Copy the output groups and the optional metadata.
     #[new]
     #[pyo3(signature = (values, *, metadata=None))]
     fn new(values: Vec<RealArray2>, metadata: Option<BTreeMap<String, String>>) -> Self {
@@ -37,26 +41,30 @@ impl PyFunctionEvaluation {
             },
         }
     }
-    /// Copy a single output matrix into one group with no application metadata.
+    /// Return an evaluation with one output group and no metadata.
     #[staticmethod]
     fn single(values: RealArray2) -> Self {
         Self {
             inner: FunctionEvaluation::single(values.0),
         }
     }
-    /// Return independent copies of all grouped output matrices.
+    /// The output groups, as new arrays.
     #[getter]
     fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         arrays_to_python(py, &self.inner.values)
     }
-    /// Return copied textual application metadata without numerical interpretation.
+    /// The application metadata, as a new dictionary.
     #[getter]
     fn metadata(&self) -> BTreeMap<String, String> {
         self.inner.metadata.clone()
     }
 }
 
-/// Store finite affine response coefficients, with one row per output column.
+/// Affine response coefficients: `output = linear @ x + constant`, one row per output column.
+///
+/// Parameters:
+/// - `linear` (2D array of float): finite, shape `(output_count, variable_count)`.
+/// - `constant` (1D array of float): finite, one per output column.
 #[pyclass(name = "AffineCoefficients", frozen, module = "designoptrs")]
 struct PyAffineCoefficients {
     inner: AffineCoefficients,
@@ -64,7 +72,7 @@ struct PyAffineCoefficients {
 
 #[pymethods]
 impl PyAffineCoefficients {
-    /// Copy finite linear coefficients and constants, then validate their output dimensions natively.
+    /// Copy the coefficients and check their dimensions.
     #[new]
     fn new(linear: RealArray2, constant: RealArray1) -> PyResult<Self> {
         let inner = AffineCoefficients {
@@ -76,17 +84,17 @@ impl PyAffineCoefficients {
             .map_err(native_error)?;
         Ok(Self { inner })
     }
-    /// Return copied finite coefficients shaped (output_count, variable_count).
+    /// The coefficients, as a new array of shape `(output_count, variable_count)`.
     #[getter]
     fn linear<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.linear.to_owned().into_pyarray(py)
     }
-    /// Return copied finite constants, one per output column.
+    /// The constants, as a new array with one value per output column.
     #[getter]
     fn constant<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.constant.to_owned().into_pyarray(py)
     }
-    /// Evaluate finite sample rows with the native affine model and return finite output rows.
+    /// Return the model outputs of finite design rows, one output row per design.
     fn evaluate<'py>(
         &self,
         py: Python<'py>,
@@ -100,7 +108,14 @@ impl PyAffineCoefficients {
     }
 }
 
-/// Store finite quadratic response coefficients in x.T*Q*x + linear*x + constant convention.
+/// Quadratic response coefficients: `output = x @ Q @ x + linear @ x + constant` per output column.
+///
+/// The quadratic term has no factor 1/2.
+///
+/// Parameters:
+/// - `quadratic` (3D array of float): finite, shape `(output_count, variable_count,
+///   variable_count)`.
+/// - `linear`, `constant`: as for `AffineCoefficients`.
 #[pyclass(name = "QuadraticCoefficients", frozen, module = "designoptrs")]
 struct PyQuadraticCoefficients {
     inner: QuadraticCoefficients,
@@ -108,7 +123,7 @@ struct PyQuadraticCoefficients {
 
 #[pymethods]
 impl PyQuadraticCoefficients {
-    /// Copy quadratic tensors, linear matrices, and constants; validate matching dimensions natively.
+    /// Copy the coefficients and check their dimensions.
     #[new]
     fn new(
         quadratic: super::RealArray<ndarray::Ix3>,
@@ -125,22 +140,23 @@ impl PyQuadraticCoefficients {
             .map_err(native_error)?;
         Ok(Self { inner })
     }
-    /// Return copied quadratic coefficients shaped (output_count, variable_count, variable_count).
+    /// The quadratic coefficients, as a new array of shape `(output_count, variable_count,
+    /// variable_count)`.
     #[getter]
     fn quadratic<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<f64>> {
         self.inner.quadratic.to_owned().into_pyarray(py)
     }
-    /// Return copied finite linear coefficients with one row per output column.
+    /// The linear coefficients, as a new array with one row per output column.
     #[getter]
     fn linear<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.linear.to_owned().into_pyarray(py)
     }
-    /// Return copied finite constant coefficients, one per output column.
+    /// The constants, as a new array with one value per output column.
     #[getter]
     fn constant<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.constant.to_owned().into_pyarray(py)
     }
-    /// Evaluate finite sample rows natively, without a one-half factor on quadratic terms.
+    /// Return the model outputs of finite design rows, one output row per design.
     fn evaluate<'py>(
         &self,
         py: Python<'py>,
@@ -154,7 +170,7 @@ impl PyQuadraticCoefficients {
     }
 }
 
-/// Copy grouped matrices into a new Python list, without retaining native array borrows.
+/// Copy grouped matrices into a new Python list.
 fn arrays_to_python<'py>(py: Python<'py>, arrays: &[Array2<f64>]) -> PyResult<Bound<'py, PyList>> {
     let values = PyList::empty(py);
     for array in arrays {
@@ -163,7 +179,7 @@ fn arrays_to_python<'py>(py: Python<'py>, arrays: &[Array2<f64>]) -> PyResult<Bo
     Ok(values)
 }
 
-/// Read explicit ordered lower/upper program endpoints, including outward infinities.
+/// Read the probe `bounds` mapping `{lower, upper}`; infinite endpoints are allowed outward.
 fn bounds_from_dictionary(dictionary: &Bound<'_, PyDict>) -> PyResult<ProgramBounds> {
     for (key, _) in dictionary {
         if !matches!(key.extract::<String>()?.as_str(), "lower" | "upper") {
@@ -185,7 +201,8 @@ fn bounds_from_dictionary(dictionary: &Bound<'_, PyDict>) -> PyResult<ProgramBou
     ProgramBounds::new(lower, upper).map_err(native_error)
 }
 
-/// Read bounded native probe geometry and strict callback batch/retention controls.
+/// Read the probe options of the coefficient functions; `extract_affine_coefficients` documents the
+/// keys.
 fn probe_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CoefficientProbeOptions> {
     let mut options = CoefficientProbeOptions::default();
     if let Some(dictionary) = dictionary {
@@ -215,7 +232,8 @@ fn probe_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Coefficient
                 }
                 "batch_size" => options.batch_size = super::scalars::checked_extract(&value)?,
                 "retain_probes" => options.retain_probes = super::scalars::checked_extract(&value)?,
-                // Cap on the callback rows of one recovery, checked before the first probe; None is no cap.
+                // Cap on the callback rows of one recovery, checked before the first probe; None is
+                // no cap.
                 "max_evaluations" => {
                     options.max_evaluations = super::scalars::checked_extract(&value)?
                 }
@@ -230,7 +248,7 @@ fn probe_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Coefficient
     Ok(options)
 }
 
-/// Read callback-program controls while retaining native validation-on defaults.
+/// Read the `options` mapping of the callback programs; validation stays on by default.
 fn callback_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CallbackProgramOptions> {
     let mut options = CallbackProgramOptions::default();
     if let Some(dictionary) = dictionary {
@@ -255,7 +273,7 @@ fn callback_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Callback
     Ok(options)
 }
 
-/// Invoke a grouped-output callback with owned design rows and retain its original Python exception.
+/// Call a grouped-output callback with copied design rows and keep its first Python exception.
 fn evaluate_function(
     py: Python<'_>,
     callback: &Bound<'_, PyAny>,
@@ -279,7 +297,7 @@ fn evaluate_function(
     }
 }
 
-/// Copy actual row/batch counts independently of diagnostic retention.
+/// Copy the actual row and batch counts, whether or not the records are retained.
 fn counts_to_python<'py>(
     py: Python<'py>,
     counts: &CoefficientEvaluationCounts,
@@ -290,7 +308,7 @@ fn counts_to_python<'py>(
     Ok(item)
 }
 
-/// Copy optional probe rows, grouped values, and per-call textual metadata.
+/// Copy the optional probe rows, grouped values, and per-call metadata.
 fn evaluation_to_python<'py>(
     py: Python<'py>,
     evidence: &CoefficientEvaluation,
@@ -302,7 +320,7 @@ fn evaluation_to_python<'py>(
     Ok(item)
 }
 
-/// Copy coefficient probe geometry, actual work, and optional evaluated rows.
+/// Copy the probe geometry, the actual work, and the optional evaluated rows.
 fn recovery_evidence_to_python<'py>(
     py: Python<'py>,
     evidence: &CoefficientRecoveryEvidence,
@@ -339,7 +357,7 @@ fn recovery_evidence_to_python<'py>(
     Ok(item)
 }
 
-/// Copy independent sampled validation without turning agreement into a polynomial identity claim.
+/// Copy a sampled validation; agreement on samples is not a polynomial identity.
 fn validation_to_python<'py>(
     py: Python<'py>,
     evidence: &CoefficientValidationEvidence,
@@ -371,7 +389,7 @@ fn validation_to_python<'py>(
     Ok(item)
 }
 
-/// Copy objective and constraint validation as separate observed callback routes.
+/// Copy the objective and constraint validations as separate callback routes.
 fn program_validation_to_python<'py>(
     py: Python<'py>,
     evidence: &ProgramValidationEvidence,
@@ -390,7 +408,7 @@ fn program_validation_to_python<'py>(
     Ok(item)
 }
 
-/// Copy a typed recovered program and its route-specific native evidence.
+/// Copy a recovered program and its route-specific records.
 fn program_recovery_to_python<'py, P>(
     py: Python<'py>,
     recovery: ProgramRecovery<P>,
@@ -422,7 +440,7 @@ fn program_recovery_to_python<'py, P>(
     Ok(item)
 }
 
-/// Copy optional certificate solver output; failed sampled validation keeps solver_result=None.
+/// Copy a callback program result; after a failed validation, `solver_result` stays None.
 fn callback_result_to_python<'py, P>(
     py: Python<'py>,
     result: CallbackProgramResult<P>,
@@ -464,14 +482,29 @@ fn callback_result_to_python<'py, P>(
     Ok(item)
 }
 
-/// Recover native affine models from bounded owned-point batches and stable FunctionEvaluation groups.
+/// Recover affine models from a callback by probing designs in batches.
 ///
-/// Dimension is positive. Function may be None for a zero-width model. Options
-/// configure physical bounds, center, half-steps, positive batch size, and probe
-/// retention. Return one typed model per output group and separate recovery
-/// evidence. Fixed coordinates cannot be identified and receive zero coefficients.
-/// A nonpolynomial callback produces an interpolant; validate independent samples
-/// separately. Original Python callback exceptions propagate unchanged.
+/// The recovery solves for the coefficients from the probe responses. A fixed coordinate cannot be
+/// identified and gets zero coefficients. A callback that is not affine gives an interpolant; check
+/// it on independent samples with `validate_affine_coefficients`.
+///
+/// Parameters:
+/// - `function` (callable or None): takes a copied 2D array of designs and returns a
+///   `FunctionEvaluation`. None gives a model of zero width.
+/// - `dimension` (int): the positive variable count.
+/// - `options` (dict or None): the fields of the native `CoefficientProbeOptions`
+///   (designopt-point), which documents their meanings and defaults: `bounds` (`{"lower": ...,
+///   "upper": ...}`), `center`, `scale` (half-steps), `batch_size` (positive), `retain_probes`, and
+///   `max_evaluations` (a cap on the callback rows, checked before the first probe; None sets no
+///   cap).
+///
+/// Returns: `{"models": [AffineCoefficients, ...], "evidence": ...}`, one model per output group,
+/// and the recovery record.
+///
+/// Raises:
+/// - `ValueError`: invalid input or an unknown option key.
+///
+/// The first exception of `function` is raised unchanged.
 #[pyfunction(name = "extract_affine_coefficients", signature = (function, dimension, *, options=None))]
 fn py_extract_affine<'py>(
     py: Python<'py>,
@@ -515,13 +548,19 @@ fn py_extract_affine<'py>(
     Ok(item)
 }
 
-/// Validate native affine models against independent finite grouped callback samples.
+/// Validate affine models against independent callback samples.
 ///
-/// Function returns FunctionEvaluation from owned design rows. Models have stable
-/// matching groups. Options configure physical probe geometry, batches, and
-/// retention. Tolerance is finite and nonnegative. Return passed, normalized
-/// level/change errors, actual work, optional observations/predictions, and time.
-/// Sampled agreement does not prove polynomial identity outside those samples.
+/// Agreement on the samples does not prove that the callback is affine elsewhere.
+///
+/// Parameters:
+/// - `function` (callable): as for `extract_affine_coefficients`.
+/// - `models` (list of `AffineCoefficients`): one model per output group.
+/// - `options` (dict or None): the probe options of `extract_affine_coefficients`.
+/// - `tolerance` (float): finite, at least 0. Default 1e-8.
+///
+/// Returns: a dictionary with `passed`, `tolerance`, the normalized errors `maximum_level_error`
+/// and `maximum_variation_error`, the actual `counts`, the optional `evaluation` record (the
+/// observations) and `predictions`, `message`, and `elapsed_seconds`.
 #[pyfunction(name = "validate_affine_coefficients", signature = (function, models, *, options=None, tolerance=1e-8))]
 fn py_validate_affine<'py>(
     py: Python<'py>,
@@ -542,14 +581,10 @@ fn py_validate_affine<'py>(
     validation_to_python(py, &result.map_err(native_error)?)
 }
 
-/// Recover native quadratic models from bounded owned-point batches and stable FunctionEvaluation groups.
+/// Recover quadratic models from a callback by probing designs in batches.
 ///
-/// Dimension is positive. Function may be None for a zero-width model. Options
-/// configure physical bounds, center, half-steps, positive batch size, and probe
-/// retention. Return one typed model per output group and separate recovery
-/// evidence. Fixed coordinates cannot be identified and receive zero coefficients.
-/// A nonpolynomial callback produces an interpolant; validate independent samples
-/// separately. Original Python callback exceptions propagate unchanged.
+/// Parameters, results, and limits are as for `extract_affine_coefficients`, with
+/// `QuadraticCoefficients` models.
 #[pyfunction(name = "extract_quadratic_coefficients", signature = (function, dimension, *, options=None))]
 fn py_extract_quadratic<'py>(
     py: Python<'py>,
@@ -593,13 +628,10 @@ fn py_extract_quadratic<'py>(
     Ok(item)
 }
 
-/// Validate native quadratic models against independent finite grouped callback samples.
+/// Validate quadratic models against independent callback samples.
 ///
-/// Function returns FunctionEvaluation from owned design rows. Models have stable
-/// matching groups. Options configure physical probe geometry, batches, and
-/// retention. Tolerance is finite and nonnegative. Return passed, normalized
-/// level/change errors, actual work, optional observations/predictions, and time.
-/// Sampled agreement does not prove polynomial identity outside those samples.
+/// Parameters and results are as for `validate_affine_coefficients`, with `QuadraticCoefficients`
+/// models.
 #[pyfunction(name = "validate_quadratic_coefficients", signature = (function, models, *, options=None, tolerance=1e-8))]
 fn py_validate_quadratic<'py>(
     py: Python<'py>,
@@ -621,15 +653,25 @@ fn py_validate_quadratic<'py>(
     validation_to_python(py, &result.map_err(native_error)?)
 }
 
-/// Recover a native bounded linear coefficient program and retain independent callback evidence.
+/// Recover a `LinearProgram` from objective and constraint callbacks inside bounds.
 ///
-/// Objective returns one FunctionEvaluation group with one column. Constraints
-/// optionally returns two groups: inequality residuals <= 0 and equality
-/// residuals = 0. Empty-width families are valid. Lower/upper endpoints are
-/// ordered and allow outward infinity. Recovery probes remain inside their
-/// declared physical bounds. Options configure probes and sampled validation.
-/// Return the owned program, route-specific recovery/validation evidence, and
-/// time. Validation failure remains passed=false; sampled agreement is not proof.
+/// The probes stay inside the bounds. A failed validation gives `passed=False`; agreement on
+/// samples is not a proof.
+///
+/// Parameters:
+/// - `objective` (callable): takes a copied 2D array of designs and returns a `FunctionEvaluation`
+///   with one group of one column.
+/// - `lower`, `upper` (1D arrays of float): ordered bounds; infinities are allowed outward.
+/// - `constraints` (callable or None): returns a `FunctionEvaluation` with two groups: inequality
+///   residuals (`<= 0`) and equality residuals (`= 0`). A group can have zero width.
+/// - `options` (dict or None): `probes` (the probe options of `extract_affine_coefficients`),
+///   `validate_model` (bool), and `validation_tolerance` (float). The native
+///   `CallbackProgramOptions` (designopt-point) documents the defaults.
+///
+/// Returns: a dictionary with the recovered program, the route-specific recovery and validation
+/// records, and the elapsed time.
+///
+/// The first exception of a callback is raised unchanged.
 #[pyfunction(name = "recover_linear_program", signature = (objective, lower, upper, *, constraints=None, options=None))]
 fn py_recover_linear<'py>(
     py: Python<'py>,
@@ -672,14 +714,18 @@ fn py_recover_linear<'py>(
     })
 }
 
-/// Recover, optionally validate, and solve a bounded native callback linear program.
+/// Recover, optionally validate, and solve a callback linear program.
 ///
-/// Callback groups and bounds follow recover_linear_program. Initial_point is
-/// finite, dimension-matched, and within its bounds. Options configure native
-/// recovery/validation; solver_options configure the existing coefficient solver.
-/// Return recovery evidence, optional native solver_result, and total time.
-/// Failed validation keeps solver_result=None. Certificates concern the recovered
-/// coefficient model. They do not prove that arbitrary callbacks have that degree.
+/// The certificates concern the recovered model. They do not prove that the callbacks are affine.
+///
+/// Parameters:
+/// - `objective`, `lower`, `upper`, `constraints`, `options`: as for `recover_linear_program`.
+/// - `initial_point` (1D array of float): finite, one value per variable, inside the bounds. It is
+///   checked but not used as a simplex start.
+/// - `solver_options` (dict or None): the options of `solve_linear_program`.
+///
+/// Returns: a dictionary with the recovery records, the optional `solver_result` (None after a
+/// failed validation), and the total time.
 #[pyfunction(name = "solve_linear_program_callbacks", signature = (objective, initial_point, lower, upper, *, constraints=None, options=None, solver_options=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -734,15 +780,9 @@ fn py_solve_linear<'py>(
     })
 }
 
-/// Recover a native bounded quadratic coefficient program and retain independent callback evidence.
+/// Recover a `QuadraticProgram` from objective and constraint callbacks inside bounds.
 ///
-/// Objective returns one FunctionEvaluation group with one column. Constraints
-/// optionally returns two groups: inequality residuals <= 0 and equality
-/// residuals = 0. Empty-width families are valid. Lower/upper endpoints are
-/// ordered and allow outward infinity. Recovery probes remain inside their
-/// declared physical bounds. Options configure probes and sampled validation.
-/// Return the owned program, route-specific recovery/validation evidence, and
-/// time. Validation failure remains passed=false; sampled agreement is not proof.
+/// Parameters and results are as for `recover_linear_program`, with a quadratic objective.
 #[pyfunction(name = "recover_quadratic_program", signature = (objective, lower, upper, *, constraints=None, options=None))]
 fn py_recover_quadratic<'py>(
     py: Python<'py>,
@@ -785,14 +825,17 @@ fn py_recover_quadratic<'py>(
     })
 }
 
-/// Recover, optionally validate, and solve a bounded native callback quadratic program.
+/// Recover, optionally validate, and solve a callback quadratic program.
 ///
-/// Callback groups and bounds follow recover_quadratic_program. Initial_point is
-/// finite, dimension-matched, and within its bounds. Options configure native
-/// recovery/validation; solver_options configure the existing coefficient solver.
-/// Return recovery evidence, optional native solver_result, and total time.
-/// Failed validation keeps solver_result=None. Certificates concern the recovered
-/// coefficient model. They do not prove that arbitrary callbacks have that degree.
+/// The certificates concern the recovered model. They do not prove that the callbacks are
+/// quadratic.
+///
+/// Parameters:
+/// - `objective`, `lower`, `upper`, `constraints`, `options`: as for `recover_quadratic_program`.
+/// - `initial_point` (1D array of float): finite, one value per variable, inside the bounds.
+/// - `solver_options` (dict or None): the options of `solve_quadratic_program`.
+///
+/// Returns: as for `solve_linear_program_callbacks`.
 #[pyfunction(name = "solve_quadratic_program_callbacks", signature = (objective, initial_point, lower, upper, *, constraints=None, options=None, solver_options=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -844,7 +887,7 @@ fn py_solve_quadratic<'py>(
     })
 }
 
-/// Register complete owned coefficient models and native batched callback program workflows.
+/// Register the coefficient models, the coefficient functions, and the callback programs.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyFunctionEvaluation>()?;
     module.add_class::<PyAffineCoefficients>()?;

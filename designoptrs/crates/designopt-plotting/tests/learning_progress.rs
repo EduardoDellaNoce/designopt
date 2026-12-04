@@ -1,6 +1,4 @@
-//! Protect the progress figures of top-down learning: the round selection, the missing-snapshot fallback, the
-//! figure and design budgets, the prediction batches, the violation fill, and the limit and snapshot signals of
-//! the figures.
+//! Progress figures of top-down learning: selection, budgets, prediction batches, and signals.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -59,16 +57,7 @@ fn unit_box(dimension: usize) -> DesignBox {
     DesignBox::new(Array1::zeros(dimension), Array1::ones(dimension)).expect("valid box")
 }
 
-/// The figures of every case of the reference vector equal those of DesignOptPy `plot_top_down_iteration_progress`:
-/// the sequence of measure index, iteration number, and model availability, the drawn design count of each figure
-/// (training or observed designs plus selected designs), and the iterations without a snapshot (the iterations
-/// that DesignOptPy names in its warning). The history has rounds with and without snapshots and designs; the
-/// cases are the default selection, explicit iterations, and two measures with and without `measure_indices`.
-/// Tolerance: exact.
-///
-/// Regression: a default selection that draws empty rounds or drops snapshot rounds, an explicit selection that
-/// skips a round, observed designs that miss the initial designs or the designs of an earlier round, or figures in
-/// another order.
+/// Figure selections, snapshot availability, and drawn-design counts match DesignOptPy `plot_top_down_iteration_progress`.
 #[test]
 fn progress_selection_matches_the_reference_vector() -> Result<()> {
     let vector = reference_vector("G137-progress-selection.json");
@@ -185,10 +174,7 @@ fn numbers(value: &Value) -> Vec<f64> {
         .collect()
 }
 
-/// A selection of more figures than `maximum_figures` returns `InvalidInput` with the shared text before any
-/// prediction. Fixture: two rounds whose snapshots share one counting model, one measure, `maximum_figures = 1`.
-///
-/// Regression: a budget checked after the first prediction or after figures were drawn.
+/// A selection of more figures than `maximum_figures` is an input error before any prediction.
 #[test]
 fn progress_budget_is_checked_before_any_prediction() {
     let space = unit_box(2);
@@ -241,13 +227,7 @@ fn progress_budget_is_checked_before_any_prediction() {
     assert_eq!(calls.get(), 0);
 }
 
-/// The model receives consecutive grid rows in calls of at most `prediction_batch_size` rows: a two-variable map
-/// with five nodes per axis and batches of ten rows makes calls of 10, 10, and 5 rows. The call sizes also equal
-/// the cases of the shared batch reference vector whose row count is the node count of a progress grid (`n²` for
-/// a map, `n³` for the volume view); the other cases have no grid of that size.
-/// Tolerance: exact call sizes.
-///
-/// Regression: a grid predicted in one unbounded call, or batches out of row order or of the wrong size.
+/// The model receives consecutive grid rows in calls of at most `prediction_batch_size` rows.
 #[test]
 fn progress_predictions_use_bounded_batches() -> Result<()> {
     let record = |dimension: usize, points: usize, batch: Option<usize>| -> Result<Vec<usize>> {
@@ -286,6 +266,7 @@ fn progress_predictions_use_bounded_batches() -> Result<()> {
         drop(history);
         Ok(sizes.into_inner())
     };
+    // Five nodes per axis give 25 rows: calls of 10, 10, and 5 rows.
     assert_eq!(record(2, 5, Some(10))?, [10, 10, 5]);
     let vector = reference_vector("G151-prediction-batches.json");
     let mut checked = 0;
@@ -298,6 +279,7 @@ fn progress_predictions_use_bounded_batches() -> Result<()> {
             .iter()
             .map(|size| size.as_u64().expect("size") as usize)
             .collect();
+        // Only row counts of a map (n^2) or a volume (n^3) grid can be checked.
         let root = |power: u32| {
             (2..=rows)
                 .find(|n| n.pow(power) >= rows)
@@ -317,12 +299,7 @@ fn progress_predictions_use_bounded_batches() -> Result<()> {
     Ok(())
 }
 
-/// The figure of a round with a snapshot names both limits in its legend, also with one finite limit pair on the
-/// unit box, and states that it shows the model before the update. The figure of a round without a snapshot states
-/// that the snapshot is unavailable and greys the box with its own key. Fixture: the affine model `x1 + x2`, limits
-/// 0.5 and 1.5.
-///
-/// Regression: a missing limit key, a missing title signal, or an observation-only figure that looks predicted.
+/// A snapshot figure names both limits and the model state; a figure without a snapshot says so.
 #[test]
 fn progress_figures_name_limits_and_missing_snapshots() -> Result<()> {
     let space = unit_box(2);
@@ -380,12 +357,7 @@ fn progress_figures_name_limits_and_missing_snapshots() -> Result<()> {
     Ok(())
 }
 
-/// Three design variables: the volume view draws the limit isosurfaces with their legend and counts the designs;
-/// a slice figure counts the designs of its slabs; an observation-only volume view states that no boundary is
-/// predicted. Fixture: the unit cube, the model `x1 + x2 + x3`, limits 0.5 and 1.5, and one design below the box
-/// in the third variable, which no slab holds.
-///
-/// Regression: a volume or slice route that fails, draws no surface, or counts designs that no panel shows.
+/// Three-variable progress draws limit isosurfaces and slices and counts only the drawn designs.
 #[test]
 fn three_variable_progress_draws_volumes_and_slices() -> Result<()> {
     let space = unit_box(3);
@@ -433,8 +405,7 @@ fn three_variable_progress_draws_volumes_and_slices() -> Result<()> {
     Ok(())
 }
 
-/// Return the area in square pixels of the predicted violation fill of a map: the triangles of its
-/// `fill="url(#violation)"` paths.
+/// Return the area in square pixels of the `fill="url(#violation)"` triangles of a map.
 fn violation_area(svg: &str) -> f64 {
     let mut area = 0.0;
     for part in svg.split("<path d=\"").skip(1) {
@@ -458,8 +429,7 @@ fn violation_area(svg: &str) -> f64 {
     area
 }
 
-/// Return the width and the height in pixels of the closed frame of a map: the unfilled rectangle in
-/// the axis color.
+/// Return the width and height in pixels of the closed frame rectangle of a map.
 fn frame_size(svg: &str) -> (f64, f64) {
     let end = svg
         .find(" fill=\"none\" stroke=\"#444444\" stroke-width=\"1\"/>")
@@ -474,18 +444,7 @@ fn frame_size(svg: &str) -> (f64, f64) {
     (attribute("width"), attribute("height"))
 }
 
-/// The predicted violation fill of a map reaches a grid node where the prediction equals the limit, whatever
-/// the magnitude of the distance from the limit. Fixture: the unit square, two grid nodes per axis, and the
-/// prediction `limit + sign * d * (1 - x1)`, which violates the limit for every `x1 < 1` and equals it at
-/// `x1 = 1`, so the fill covers the whole box. Cases: `d = 1e-20` below the lower limit 0; `d` the smallest
-/// subnormal `f64` below the lower limit `L` and above the upper limit `L`, where `L` is the next `f64` above
-/// the smallest normal one (every prediction is a normal number). Tolerance: 0.1 % of the box area (the path
-/// coordinates have three decimals).
-///
-/// Regression: an exact-limit node whose zero distance became a positive score. A score scaled to
-/// max(1, largest score) moved the fill boundary next to the violating nodes for `d = 1e-20` (the fill covered
-/// only `x1 < 0.000045`). The smallest subnormal score equals the subnormal violating distance and moved the
-/// boundary to `x1 = 0.5`. The limit contour stayed at `x1 = 1` in both cases.
+/// The violation fill reaches a node where the prediction equals the limit, for any tiny distance.
 #[test]
 fn violation_fill_reaches_exact_limit_nodes_of_tiny_distances() -> Result<()> {
     let space = unit_box(2);
@@ -493,6 +452,9 @@ fn violation_fill_reaches_exact_limit_nodes_of_tiny_distances() -> Result<()> {
     let selected = Array2::zeros((0, 2));
     let subnormal = f64::from_bits(1);
     let above_normal = f64::from_bits(f64::MIN_POSITIVE.to_bits() + 1);
+    // The prediction `limit + sign d (1 - x1)` violates the limit for x1 < 1 and equals it at
+    // x1 = 1, so the fill covers the whole box. Above the smallest normal limit, every prediction
+    // is a normal number, while the smallest subnormal distance equals the violation itself.
     for (limit, sign, d) in [
         (0.0, -1.0, 1e-20),
         (above_normal, -1.0, subnormal),
@@ -534,6 +496,7 @@ fn violation_fill_reaches_exact_limit_nodes_of_tiny_distances() -> Result<()> {
         let (width, height) = frame_size(svg);
         let area = violation_area(svg);
         assert!(
+            // The path coordinates have three decimals, so the area tolerance is 0.1 %.
             (area - width * height).abs() <= 1e-3 * width * height,
             "limit {limit:e}, d {d:e}: fill {area}, box {}",
             width * height
@@ -542,16 +505,11 @@ fn violation_fill_reaches_exact_limit_nodes_of_tiny_distances() -> Result<()> {
     Ok(())
 }
 
-/// The design budget of a slice figure counts the designs that its slabs hold, the count that `plotted`
-/// reports, and it is still checked before any prediction. Fixture: the unit cube, two slices, three training
-/// designs of which one lies below the box in the third variable, and one selected design, so the figure draws
-/// three designs.
-///
-/// Regression: a budget that counted the design below the box, so `max_points = 3` rejected a figure of three
-/// drawn designs, or a budget checked after a prediction.
+/// The design budget of a slice figure counts the designs in its slabs, before any prediction.
 #[test]
 fn slice_budget_counts_the_designs_in_slabs() -> Result<()> {
     let space = unit_box(3);
+    // The third training design lies below the box and in no slab: the figure draws 3 designs.
     let training = array![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.5, 0.5, -0.5]];
     let selected = array![[0.25, 0.5, 0.75]];
     let draw = |max_points: usize| -> (Result<Vec<usize>>, usize) {

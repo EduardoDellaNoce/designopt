@@ -1,4 +1,4 @@
-//! Protect the new kernel learner's epsilon loss, normalized weights, defaults, and retained finite observations.
+//! Random-feature kernel regression: epsilon loss, normalized weights, defaults, and retained finite observations.
 
 use designopt_surrogate::*;
 use ndarray::{Array1, Array2, array};
@@ -61,7 +61,7 @@ fn relative_kernel_weights_drop_zero_rows_before_resolving_defaults() {
     assert_eq!(padded.predict(query.view()).unwrap(), previous);
 }
 
-/// Weak regularization reaches the epsilon tube. A short budget retains truthful nonconvergence evidence.
+/// Weak regularization reaches the epsilon tube, and a short iteration budget reports nonconvergence.
 #[test]
 fn epsilon_insensitive_fit_reports_optimality_and_iteration_limits() {
     let x = Array2::from_shape_fn((9, 1), |(i, _)| i as f64 / 8.0);

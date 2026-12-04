@@ -149,9 +149,7 @@ fn trimming_and_leanness_orders_are_independent() -> Result<()> {
     Ok(())
 }
 
-/// Serialized box options reject the removed physical scoring fields.
-/// Regression: a serialized `BoxSsoOptions` that still named `physical_scoring` or `physical_weights`, for example in the
-/// native configuration JSON of an X-Ray workbook, was accepted and the removed field was silently dropped.
+/// Serialized box options that name the removed `physical_scoring` or `physical_weights` fields are rejected, not dropped.
 #[test]
 fn serialized_box_options_reject_the_removed_physical_scoring_fields() {
     let options = serde_json::to_value(designopt_sso::BoxSsoOptions::default()).unwrap();

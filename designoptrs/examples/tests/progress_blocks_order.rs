@@ -8,7 +8,6 @@ use designopt_core::{DesignOptError, Result};
 use designopt_examples::progress_blocks::map_with_progress;
 
 /// Run eight items that each print two lines; the items listed in `failing` return an error.
-/// Later items sleep less, so with several workers they tend to finish first.
 fn run(workers: usize, failing: &[usize]) -> (Vec<String>, Result<Vec<usize>>) {
     let mut lines = Vec::new();
     let outputs = map_with_progress(
@@ -16,6 +15,7 @@ fn run(workers: usize, failing: &[usize]) -> (Vec<String>, Result<Vec<usize>>) {
         8,
         |index, progress| {
             progress(&format!("item {index} starts"));
+            // Later items sleep less, so with several workers they tend to finish first.
             std::thread::sleep(std::time::Duration::from_millis(2 * (8 - index as u64)));
             progress(&format!("item {index} ends"));
             if failing.contains(&index) {
@@ -28,9 +28,7 @@ fn run(workers: usize, failing: &[usize]) -> (Vec<String>, Result<Vec<usize>>) {
     (lines, outputs)
 }
 
-/// With three workers, the outputs, the progress lines, and the returned error equal those of one worker.
-/// Regression: outputs or progress blocks in completion order, or a later error returned in place of
-/// the first error of the item order.
+/// With three workers, the outputs, progress lines, and first error follow the item order of one worker.
 #[test]
 fn parallel_loop_keeps_the_item_order_and_the_first_error() {
     let (serial_lines, serial) = run(1, &[]);

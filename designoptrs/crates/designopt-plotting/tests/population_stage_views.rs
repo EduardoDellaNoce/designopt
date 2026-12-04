@@ -284,16 +284,7 @@ fn named(d: usize) -> PopulationStageOptions {
     }
 }
 
-/// Frame 0 of each stage view has the layers, connectors, arrows, highlight rings and names,
-/// stack notes, legends with survivor counts, and title lines of DesignOptPy.
-///
-/// Fixture: `G101-differential-evolution-stage.json` (six members, three of them on one point,
-/// two accepted trials), `G101-genetic-algorithm-stage.json` (three couples, one without
-/// crossover, two mutated rows), and `G101-particle-swarm-stage.json` (six particles). Points
-/// compare with absolute tolerance `1e-12`; roles, names, legend texts, and title lines exactly.
-///
-/// Regression: swapped donors, trials, offspring, or survivors, a wrong traced decision, or ring
-/// names, counts, or titles that differ from DesignOptPy.
+/// Frame 0 of each stage view matches the DesignOptPy geometry, names, legends, and titles.
 #[test]
 fn stage_geometry_matches_the_reference_vectors() {
     for (file, stage) in [
@@ -350,8 +341,7 @@ fn stage_geometry_matches_the_reference_vectors() {
     }
 }
 
-/// Build the six-member record of the test fixture of DesignOptPy for the pair vector: only the
-/// member count and the iteration enter the checked texts.
+/// Build the six-member DesignOptPy fixture record; only its size and iteration enter the texts.
 fn six_member_history(
     stage: PopulationStage,
     d: usize,
@@ -390,17 +380,7 @@ fn six_member_history(
     )
 }
 
-/// The pair selection, panel grid, and first title line follow DesignOptPy, or the selection is
-/// an input error.
-///
-/// Fixture: `G102-stage-pair-resolution.json`: default pairs of two and four variables (first 3
-/// of 6), one selected pair (two-by-two grid), a reversed and a second selected pair, the
-/// particle-swarm default (first 9 of 10 in a three-by-three grid), one given row, and the error
-/// cases (a grid too small, equal coordinates, an empty selection, grid sizes for differential
-/// evolution). Exact.
-///
-/// Regression: a different default cap, orientation, two-by-two rule, or grid rule than
-/// DesignOptPy.
+/// Pair selection, panel grid, and the first title line follow DesignOptPy or give an input error.
 #[test]
 fn pair_selection_matches_the_reference_vector() {
     for case in vector("G102-stage-pair-resolution.json")["cases"]
@@ -462,19 +442,7 @@ fn svg_size(svg: &str) -> (String, String) {
     (attribute("width"), attribute("height"))
 }
 
-/// The static view zooms a converged population as DesignOptPy does; animation frames keep the
-/// bound limits and one figure size.
-///
-/// Fixture: `G101-static-zoom.json`: a converged differential-evolution population of 20 members
-/// with one outlying trial (both variables zoom with one common half-width; two markers outside),
-/// a population converged in `x1` only (no zoom, because the panels have one screen scale), a
-/// population collapsed below `1e-5` of the range (no zoom), and spans that differ by more than
-/// four (no common scale; `x1` zooms alone). Limits compare with absolute tolerance `1e-12`;
-/// counts and the zoom line exactly. Then two frames of the first case, with different survivor
-/// counts and traced targets, draw SVG documents of one width and height.
-///
-/// Regression: a zoom in animation frames, no zoom in the static view, a zoom that ignores the
-/// equal-scaling rule, or frames whose size depends on their record.
+/// The static view zooms a converged population as DesignOptPy does; frames keep bounds and size.
 #[test]
 fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
     let cases = vector("G101-static-zoom.json");
@@ -571,13 +539,7 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
     assert_eq!(sizes[0], sizes[1]);
 }
 
-/// A legend entry without a marker keeps its slot, faded, in an animation frame and leaves the
-/// static view; the global best is optional before any finite observation.
-///
-/// Fixture: the six-member particle-swarm record of the pair test without a global best position.
-///
-/// Regression: legend entries that move between frames, an absent entry listed in the static
-/// view, a missing faded-entry note, or a pull drawn to a global best that does not exist.
+/// Absent legend entries fade in frames and leave the static view; the global best is optional.
 #[test]
 fn absent_legend_entries_fade_in_frames_and_leave_the_static_view() {
     let (lower, upper, mut swarm) = six_member_history(PopulationStage::ParticleSwarm, 2);
@@ -625,14 +587,6 @@ fn history_of<'a>(
 }
 
 /// Invalid histories, options, and frame indices are input errors before any drawing.
-///
-/// Fixture: the six-member differential-evolution and particle-swarm records of the pair test,
-/// changed one input at a time: a genetic-algorithm record mixed in, a short acceptance mask, an
-/// out-of-range donor index, one-variable bounds, grid sizes for differential evolution, a
-/// particle-swarm grid too small for its pairs, a frame index past the last record, and more
-/// design markers than `plot.max_points`.
-///
-/// Regression: a panic or a misdrawn figure instead of an input error.
 #[test]
 fn invalid_stage_inputs_are_rejected_before_drawing() {
     let (lower, upper, mut records) = six_member_history(PopulationStage::DifferentialEvolution, 3);

@@ -1,22 +1,21 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check positional-only inputs and accepted return forms for public evaluator and mapping
-adapters with the type checker.
+"""Type-check fixture: adapters that satisfy the public evaluator and mapping protocols.
 
-Adapters can use different parameter names because the public protocols require
-positional
-calls.
+mypy checks this file as part of the static checks, without running it. Importing it raises
+TypeError from the keyword calls at the end. A protocol specifies the methods that
+an object must have. An object satisfies it by structural typing: its methods match the
+protocol signatures, without inheritance from the protocol.
 
-Positional-only parameters accept values by argument order and reject those values
-passed by parameter name.
-A protocol specifies required methods and attributes. Type-check fixtures are controlled
-examples checked without executing them.
-The adapters match the protocols' method signatures without inheriting from those protocols.
-This is structural typing: an object's declared interface determines compatibility.
-An adapter supplies the required interface around a concrete implementation.
-The protocols accept every return form that ``coerce_evaluation`` and ``coerce_mapping_result``
-convert, such as a deficit tuple or a bare performance array.
+The fixture checks two contracts:
+
+- The protocol methods take the design sample as a positional-only parameter. Such a
+  parameter accepts a value by position and rejects it by name. Thus an adapter can give
+  the parameter another name. The keyword calls at the end of the file must stay type
+  errors.
+- The protocols accept every return form that ``coerce_evaluation`` and
+  ``coerce_mapping_result`` convert, such as a deficit tuple or a bare performance array.
 """
 
 import numpy as np
@@ -37,107 +36,42 @@ from designoptpy.core.arrays import FloatArray
 
 
 class EvaluatorAdapter:
-    """Provide an evaluator whose positional parameter name differs from the protocol (a
-    required method and attribute interface) name."""
+    """Evaluator whose positional parameter name differs from the protocol's ``design_sample``."""
 
     def evaluate(self, samples: FloatArray, /) -> DesignEvaluation:
-        """Return one performance value and no physical constraints for each input row.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Real floating design matrix of shape (n_samples, n_variables), with at least one
-            column.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with samples[:, :1] as one deficit column and an (n_samples, 0)
-            physical-constraint matrix.
-        """
+        """Return the first column as performance deficit and no physical feasibility columns."""
         return DesignEvaluation(samples[:, :1], np.empty((len(samples), 0)))
 
 
 class MappingAdapter:
-    """Accept a numeric design batch through the public positional-only interface."""
+    """Mapping whose positional parameter name differs from the protocol's ``design_sample``."""
 
     def response(self, samples: FloatArray, /) -> MappingResult:
-        """Return the first input column as one scalar performance measure per row.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Real floating design matrix of shape (n_samples, n_variables), with at least one
-            column.
-
-        Returns
-        -------
-        MappingResult
-            Mapping result containing the first input column as an (n_samples, 1) raw-measure
-            matrix.
-        """
+        """Return the first column as one performance measure per design."""
         return MappingResult(samples[:, :1])
 
 
 class TupleEvaluatorAdapter:
-    """Return the tuple form ``(performance_deficit, physical_feasibility_deficit)``."""
+    """Evaluator that returns the tuple form ``(performance_deficit, None)``."""
 
     def evaluate(self, samples: FloatArray, /) -> tuple[FloatArray, None]:
-        """Return one performance deficit per row and no physical-feasibility group.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Real floating design matrix of shape (n_samples, n_variables), with at least one
-            column.
-
-        Returns
-        -------
-        tuple[FloatArray, None]
-            First input column as an (n_samples, 1) deficit matrix, and None for unavailable
-            physical constraints.
-        """
+        """Return the first column as the performance deficit and None for physical feasibility."""
         return samples[:, :1], None
 
 
 class ArrayMappingAdapter:
-    """Return a bare performance array, which is the performance group alone."""
+    """Mapping that returns a bare performance array, which is the performance group alone."""
 
     def response(self, samples: FloatArray, /) -> FloatArray:
-        """Return the first input column as one scalar performance measure per row.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Real floating design matrix of shape (n_samples, n_variables), with at least one
-            column.
-
-        Returns
-        -------
-        FloatArray
-            First-column array view of shape (n_samples, 1). The type fixture does not copy or
-            validate it.
-        """
+        """Return a view of the first column as the performance array, without a copy."""
         return samples[:, :1]
 
 
 class FunctionalAdapter:
-    """Accept a batch of callable designs through the public positional-only interface."""
+    """Functional mapping that takes a batch of callable designs by position."""
 
     def response(self, samples: FunctionalDesignBatch, /) -> MappingResult:
-        """Return one performance measure for each callable design.
-
-        Parameters
-        ----------
-        samples : FunctionalDesignBatch
-            Batch of callable designs. This fixture reads only its length, without evaluating
-            the callables.
-
-        Returns
-        -------
-        MappingResult
-            Mapping result with an (n_samples, 1) raw-measure matrix of ones.
-        """
+        """Return a performance measure of one for each callable design, without calling it."""
         return MappingResult(np.ones((len(samples), 1)))
 
 

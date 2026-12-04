@@ -3,13 +3,7 @@
 
 """Prepare, run, and summarize component solution space optimization (SSO).
 
-Exploration grows component regions before sampling. Consolidation samples their current geometry.
-Evaluated labels guide trimming of the Cartesian product. Shape and padding rows support its
-construction.
-Retained records preserve selected arrays and timing data for later analysis.
-The Cartesian product combines one local design from every component into a full design.
-Shape rows define region boundaries. Padding rows supplement geometry construction without new model
-evaluation.
+The "Component SSO" section of the :mod:`designoptpy.sso` package docstring explains the method.
 """
 
 from __future__ import annotations
@@ -102,32 +96,21 @@ def _adjust_padding(
     rng: np.random.Generator,
     counts: _SamplerCounts,
 ) -> FloatArray:
-    """Trim padding to its maximum or extend it to its minimum.
+    """Cut padding to its maximum or extend it to its minimum.
 
-    Parameters
-    ----------
-    padding : FloatArray
-        Existing complete padding rows.
-    sampling_box : Box
-        Bounds for supplemental full-design sampling.
-    minimum, maximum : int and int or None
-        Required padding rows and retained-row ceiling.
-    sampler : callable
-        Generates the requested complete rows without model evaluation.
-    rng : numpy.random.Generator
-        Generator advanced by supplemental sampling.
-    counts : _SamplerCounts
-        Sampler-work totals of the complete operation. Supplements count complete rows.
+    Supplemental rows come from ``sampler`` inside ``sampling_box``, without model evaluation. Their
+    work is charged to ``counts`` (one batch per supplement).
 
     Returns
     -------
     FloatArray
-        Retained padding with the requested minimum rows.
+        Kept padding with at least ``minimum`` rows.
 
     Raises
     ------
     ValueError
-        If padding limits conflict or the sampler returns invalid rows.
+        ``minimum`` exceeds ``maximum``, or the sampler returns rows of another count or outside
+        ``sampling_box``.
     """
     if maximum is not None and minimum > maximum:
         raise ValueError("minimum_padding must not exceed maximum_padding")
@@ -156,18 +139,7 @@ _LABEL_FIELDS = (
 
 
 def _concatenate_labels(first: DesignLabels, second: DesignLabels) -> DesignLabels:
-    """Concatenate two aligned label batches along their sample axis.
-
-    Parameters
-    ----------
-    first, second : DesignLabels
-        Label batches; ``first`` rows come first in the result.
-
-    Returns
-    -------
-    DesignLabels
-        Labels with ``n_first + n_second`` rows.
-    """
+    """Concatenate two aligned label batches; the rows of ``first`` come first."""
     return DesignLabels(
         *(np.concatenate((getattr(first, name), getattr(second, name))) for name in _LABEL_FIELDS)
     )
@@ -182,27 +154,9 @@ def _reused_rows(
 ) -> tuple[FloatArray, DesignLabels]:
     """Return the rows that one consolidation iteration considers: reused rows, then its batch.
 
-    The reused rows are ordered from old to new, because each iteration appends its batch. A
-    cap keeps only the newest ``maximum`` reused rows before the batch is appended.
-
-    Parameters
-    ----------
-    samples : FloatArray, shape (n_reused, n_variables)
-        Earlier evaluated rows that consolidation reuses, oldest first.
-    labels : DesignLabels
-        Labels of ``samples``.
-    batch_samples : FloatArray, shape (n_batch, n_variables)
-        Evaluated rows of this iteration.
-    batch_labels : DesignLabels
-        Labels of ``batch_samples``.
-    maximum : int or None
-        Nonnegative cap on the reused rows (``ComponentSsoOptions.maximum_reused_samples``), or
-        ``None`` for no cap.
-
-    Returns
-    -------
-    tuple[FloatArray, DesignLabels]
-        The kept reused rows followed by the batch rows, with their labels.
+    The reused rows are ordered from old to new, because each iteration appends its batch. A cap
+    ``maximum`` (``ComponentSsoOptions.maximum_reused_samples``; None for no cap) keeps only the
+    newest reused rows before the batch is appended.
     """
     if maximum is not None and samples.shape[0] > maximum:
         start = samples.shape[0] - maximum
@@ -214,26 +168,12 @@ def _reused_rows(
 def _unavailable_trim(
     regions: Sequence[CandidateRegion], status: str, measure_options: MeasureOptions
 ) -> ComponentTrimResult:
-    """Return an incomplete no-cut trim that keeps the last accepted component regions.
+    """Return an incomplete no-cut trim that keeps the last accepted regions.
 
-    This result applies when a trimmed region cannot be measured.
-    The orchestrator then keeps regions that already have a measure and continues the run.
-    ``status`` selects the incomplete-trim termination reason.
-
-    Parameters
-    ----------
-    regions : Sequence[CandidateRegion]
-        Last accepted component regions, each with a measure.
-    status : str
-        Geometry-evidence status that records why the trim is unavailable.
-    measure_options : MeasureOptions
-        Measure options of the run.
-
-    Returns
-    -------
-    ComponentTrimResult
-        The unchanged regions with ``passes_completed=0``, ``search_complete=False``, and
-        ``stopped_at_pass_cap=False``.
+    It applies when a trimmed region cannot be measured; the run then continues with the regions
+    that have a measure. ``status`` is the geometry-evidence status that selects the
+    incomplete-trim termination reason. The result has ``passes_completed=0``,
+    ``search_complete=False``, and ``stopped_at_pass_cap=False``.
     """
     return ComponentTrimResult(
         tuple(regions),
@@ -258,22 +198,21 @@ def _trim_with_options(
     *,
     measure_regions: bool = True,
 ) -> tuple[ComponentTrimResult, float]:
-    """Invoke the configured or default component trimmer with one fixed call.
+    """Call the configured or default component trimmer with one fixed set of keywords.
 
-    Every trimmer receives the same keywords. ``controls`` carries the pass cap and the
-    diagnostics retention choice from ``options``, and ``measure_regions``. A caller-supplied
-    trimmer must return regions contained in the input regions. The function then recomputes
-    the exclusion rows and counts and the viable counts of its result from the samples, so its
-    diagnostics cannot overstate a trim.
+    ``controls`` carries the pass cap, the diagnostics retention choice, and ``measure_regions``.
+    A custom trimmer must return regions inside the input regions. The function recounts the
+    residual exclusions and the viable and nonexcluded counts of a custom result from the samples,
+    so its diagnostics cannot overstate a trim.
 
     Parameters
     ----------
     samples : FloatArray, shape (n_samples, n_variables)
-        Full designs considered by the trim.
+        Full designs of the trim.
     viable : BoolArray, shape (n_samples,)
-        True for acceptable and useful samples that the trim keeps.
+        Acceptable and useful samples that the trim keeps.
     acceptable : BoolArray, shape (n_samples,)
-        True for acceptable samples; the others are ordered for removal.
+        Acceptable samples; the others enter the removal order.
     score : FloatArray, shape (n_samples,)
         Ranking score of the removal order.
     regions : Sequence[CandidateRegion]
@@ -286,23 +225,21 @@ def _trim_with_options(
         Generator of a random removal order.
     measure_regions : bool, default=True
         Whether the trimmer measures its regions (see
-        ``ComponentTrimmingControls.measure_regions``). Only the built-in trimmer may skip
-        them; a custom trimmer always measures.
+        ``ComponentTrimmingControls.measure_regions``). Only the built-in trimmer may skip the
+        measures; a custom trimmer always measures.
 
     Returns
     -------
     result : ComponentTrimResult
-        Trimmed regions, component measures, and cut diagnostics. The measures are NaN when
-        ``measure_regions`` is false.
+        Trimmed regions, component measures (NaN when not measured), and cut diagnostics.
     order_seconds : float
-        Wall-clock seconds spent computing the removal order, reported
-        separately so callers can record the trimming-order stage.
+        Seconds of the removal order, for the trimming-order stage time.
 
     Raises
     ------
     ValueError
-        If the trimmer result has the wrong type, invalid measures, a changed domain, a region
-        outside the input region, or invalid work evidence.
+        The trimmer result has the wrong type, invalid measures, a changed domain, a region outside
+        the input region, or invalid work evidence.
     """
     orderer = trimming_order if options.trimming_orderer is None else options.trimming_orderer
     trimmer: Callable[..., ComponentTrimResult] = (
@@ -404,68 +341,16 @@ def _component_iteration_record(
     growth_rate_after_rollback: float | None = None,
     leanness_work: _TrimWork | None = None,
 ) -> ComponentIterationRecord:
-    """Build one retained component trace record from an executed iteration.
+    """Build the read-only record of one executed component iteration.
 
-    The total measures before and after trimming are the products of the component measures.
-    Optional arrays and regions are retained only when their ``save_...`` option is True.
+    The total measures before and after trimming are the products of the component measures. The
+    ``save_...`` options select the retained arrays and regions. A None argument marks a step that
+    did not run.
+
     A consolidation batch that meets ``consolidation_purity`` runs no trim, but it can run
-    iteration leanness; ``leanness_work`` then supplies the candidate counts and any
-    unavailable leanness geometry.
-
-    Parameters
-    ----------
-    phase : OptimizationPhase
-        Phase of the iteration.
-    rate : float | None
-        Growth rate used, or ``None`` when no growth step ran.
-    requested : int
-        Number of evaluated samples.
-    samples, evaluation_data, labels
-        Evaluated designs, their deficits, and their labels.
-    acceptable_count, useful_count, joint_count : int
-        Acceptable, useful, and acceptable-and-useful sample counts.
-    purity : float
-        Acceptable share of the evaluated samples, in ``[0, 1]``.
-    before_measure, after_measure : FloatArray, shape (n_components,)
-        Component measures before and after trimming.
-    padding, padding_used : FloatArray
-        Generated padding rows and the rows used by the trim.
-    shape_samples : FloatArray
-        Shape rows used by the trim.
-    before_box, after_box : Box
-        Sampling boxes before and after trimming.
-    before_regions, after_regions : tuple[CandidateRegion, ...]
-        Component regions before and after trimming.
-    trimming_diagnostics : tuple[CutDiagnostics, ...]
-        Per-cut diagnostics of the trim.
-    timings : IterationTimings
-        Elapsed seconds of the iteration steps.
-    options : ComponentSsoOptions
-        Run options with the retention flags.
-    trimming_result : ComponentTrimResult | None, optional
-        Trim result, or ``None`` when no trim ran.
-    sampler_proposals, sampler_batches : int, optional
-        Sampler work of the iteration.
-    reused_samples : int, optional
-        Number of previous-iteration rows reused by the trim.
-    geometry_evidence : tuple[GeometryEvidence, ...], optional
-        Geometry-comparison evidence of the convergence check.
-    growth_rate_update : GrowthRateUpdate | None, optional
-        Outcome of the exploration growth-rate update, or ``None`` in consolidation.
-    growth_rate_after_rollback : float | None, optional
-        Reduced rate after an adaptive rollback, or ``None``.
-    leanness_work : _TrimWork | None, optional
-        Work of the iteration leanness, or ``None`` when no leanness ran. Its
-        ``rank_deficient_trials`` gives ``leanness_rank_deficient_trials``, and its leanness
-        shortcut and update counts give the ``leanness_*`` counts. Its candidate counts
-        and unavailable geometry are used only when ``trimming_result`` is ``None``, because a
-        trim result already holds them. Unavailable leanness geometry then reports
-        ``trimming_search_complete=False``.
-
-    Returns
-    -------
-    ComponentIterationRecord
-        Read-only record of the iteration.
+    iteration leanness. ``leanness_work`` then supplies the candidate counts and the unavailable
+    leanness geometry, and unavailable geometry reports ``trimming_search_complete=False``. With a
+    trim result, only the ``leanness_*`` counts come from ``leanness_work``.
     """
 
     if trimming_result is None and leanness_work is not None:
@@ -554,10 +439,9 @@ def _component_iteration_record(
 
 @dataclass(frozen=True, slots=True)
 class _PreparedComponentTrim:
-    """Aligned sample groups and timings prepared for component trimming.
+    """Aligned trimming rows, labels, and stage seconds of one component trim.
 
-    ``shape_seconds`` is ``None`` when the phase uses no shape samples, so the shape sampler
-    did not run. ``prepare_seconds`` is always measured.
+    ``shape_seconds`` is None when the phase uses no shape rows, so the shape sampler did not run.
     """
 
     samples: FloatArray
@@ -589,58 +473,23 @@ def _prepare_component_trim(
     shape_controls: ShapeSamplingControls,
     sampler_counts: _SamplerCounts,
 ) -> _PreparedComponentTrim:
-    """Combine current, reused, shape, and padding samples for one trim pass.
+    """Combine the batch, reused, shape, and padding rows of one trim.
 
-    Every shape sampler receives ``shape_controls`` and returns a ``SamplingResult``.
-    Its reported proposals and batches are added to ``sampler_counts``.
-
-    Shape and padding rows are not evaluated by the model, so they receive fixed labels.
-    A shape row is acceptable, has score zero, and is useful when the phase option
-    ``shape_samples_useful_...`` is True. A padding row is acceptable, not useful, and has
-    score -1. Both kinds are marked in ``is_padding``.
-
-    Parameters
-    ----------
-    phase : OptimizationPhase
-        Current phase; it selects the shape and reuse options.
-    samples : FloatArray, shape (n_samples, n_variables)
-        Evaluated samples of this iteration.
-    labels : DesignLabels
-        Labels of ``samples``.
-    padding : FloatArray
-        Padding rows of this iteration.
-    before_regions : tuple[CandidateRegion, ...]
-        Component regions before trimming.
-    layout : ComponentLayout
-        Coordinates of each component.
-    sampling_box : Box
-        Box that every shape row must lie in.
-    options : ComponentSsoOptions
-        Shape, padding, and reuse options.
-    rng : numpy.random.Generator
-        Generator of the shape sampler.
-    previous_samples : FloatArray
-        Earlier evaluated rows that consolidation reuses, oldest first (see
-        ``ComponentSsoOptions.reuse_previous_samples`` and ``maximum_reused_samples``).
-    previous_labels : DesignLabels | None
-        Labels of ``previous_samples``, or ``None`` without a previous iteration.
-    shape_sampler : callable
-        Shape sampler that returns a ``SamplingResult``.
-    shape_controls : ShapeSamplingControls
-        Work controls passed to the shape sampler.
-    sampler_counts : _SamplerCounts
-        Run sampler-work totals; updated in place.
+    Shape and padding rows have no model evaluation, so they get fixed labels. A shape row is
+    acceptable, has score zero, and is useful when the ``shape_samples_useful_...`` option of the
+    phase is True. A padding row is acceptable, not useful, and has score -1. ``is_padding`` marks
+    both kinds. The shape sampler receives ``shape_controls``; its reported proposals and batches
+    are added to ``sampler_counts`` in place.
 
     Returns
     -------
     _PreparedComponentTrim
-        Aligned trimming rows, labels, scores, and padding mask, and the timing of the shape
-        and preparation steps.
+        Aligned trimming rows, labels, scores, padding mask, and stage seconds.
 
     Raises
     ------
     ValueError
-        If the shape sampler returns padding rows or rows outside ``sampling_box``.
+        The shape sampler returns padding rows or rows outside ``sampling_box``.
     """
 
     considered_samples = samples
@@ -746,47 +595,43 @@ def _apply_component_leanness(
 ) -> tuple[tuple[CandidateRegion, ...], FloatArray | None, tuple[CutDiagnostics, ...], float]:
     """Remove region geometry that no kept evaluated design supports.
 
-    Leanness is one pass of component trimming with a different purpose. It removes the
-    evaluated rows that are not useful, in the order ``options.leanness_order`` (ascending
-    score by default), and it protects every evaluated row that is both acceptable and useful.
-    It uses evaluated rows only: padding and shape rows do not enter, so they cannot change a
-    cut. The per-iteration pass (``LeannessPolicy.ALWAYS``) and the final pass (``ALWAYS`` or
-    ``END_ONLY``) both use this function, so both follow one rule.
+    Leanness is one component-trimming pass with another purpose. It removes the evaluated rows
+    that are not useful, in the order ``options.leanness_order``, and it protects every evaluated
+    row that is acceptable and useful. Padding and shape rows (``is_padding``) do not enter.
+    Iteration and final leanness both call this function, so both follow one rule.
 
     Parameters
     ----------
     samples : FloatArray
-        Full-design trimming rows of one iteration, with one design per row.
+        Full-design trimming rows of one iteration, one design per row.
     acceptable, useful, is_padding : BoolArray
-        One label per row: acceptable, useful, and generated padding or shape row.
+        One label per row; ``is_padding`` marks padding and shape rows.
     score : FloatArray
-        Ranking score of each row; finite, or ``+inf`` for a model-rejected row.
+        Ranking score of each row: finite, or ``+inf`` for a model-rejected row.
     regions : sequence of CandidateRegion
         Component regions to make lean, in layout order.
     layout : ComponentLayout
-        Mapping from components to full-design coordinate columns.
+        Map from components to full-design coordinate columns.
     options : ComponentSsoOptions
-        Supplies ``leanness_orderer`` and ``leanness_order``, the diagnostics retention choice,
-        ``defer_leanness_updates``, and ``fast_leanness_diagnostics``.
+        Leanness order and orderer, diagnostics retention, ``defer_leanness_updates``, and
+        ``fast_leanness_diagnostics``.
     rng : numpy.random.Generator
-        Generator passed to the removal orderer.
+        Generator of the removal orderer.
     work : _TrimWork
-        Candidate-work counters. Unavailable geometry is appended to
-        ``work.trimming_unavailable``. A rejected rank-deficient hull trial adds one to
+        Work counters, updated in place. Unavailable geometry is appended to
+        ``work.trimming_unavailable``; a rejected rank-deficient hull trial adds one to
         ``work.rank_deficient_trials`` instead.
 
     Returns
     -------
     regions : tuple of CandidateRegion
-        The leaner regions. When the leaner regions cannot be built or measured, the
-        input regions, which keep their own measures.
+        The lean regions, or the input regions when the lean regions cannot be built or measured.
     measures : FloatArray or None
-        Component measures of the leaner regions, or ``None`` when the input regions are
-        returned.
+        Component measures of the lean regions, or None when the input regions are returned.
     diagnostics : tuple of CutDiagnostics
-        Applied leanness cuts when ``options.save_trimming_diagnostics`` is true.
+        Applied leanness cuts when ``options.save_trimming_diagnostics`` is True.
     measure_seconds : float
-        Wall-clock seconds spent measuring the leaner regions.
+        Seconds of the measurement of the lean regions.
     """
     evaluated = ~is_padding
     samples = samples[evaluated]
@@ -823,24 +668,12 @@ def _custom_geometry_evidence(
     prior: tuple[CandidateRegion, ...],
     current: tuple[CandidateRegion, ...],
 ) -> tuple[GeometryEvidence, ...]:
-    """Return the evidence of the custom component geometry-change metric.
-
-    Parameters
-    ----------
-    options : ComponentSsoOptions
-        Options with a callable ``geometry_change``.
-    prior, current : tuple of CandidateRegion
-        Accepted regions before and after one batch.
-
-    Returns
-    -------
-    tuple[GeometryEvidence, ...]
-        One complete record with the finite nonnegative change of the whole product.
+    """Return one complete evidence record of the custom ``options.geometry_change`` metric.
 
     Raises
     ------
     ValueError
-        If the metric does not return a finite nonnegative real scalar.
+        The metric does not return a finite nonnegative real scalar.
     """
     assert options.geometry_change is not None
     raw = np.asarray(options.geometry_change(prior, current))
@@ -858,36 +691,11 @@ def _component_converged(
     options: ComponentSsoOptions,
     geometry_evidence: Sequence[GeometryEvidence],
 ) -> bool:
-    """Return whether the active optimization phase has converged.
+    """Return True when the phase meets its convergence rule in :class:`ComponentSsoOptions`.
 
-    Purity is the fraction of evaluated designs labeled acceptable.
-    Exploration grows candidate regions; consolidation refines them without growth.
-
-    Parameters
-    ----------
-    phase : OptimizationPhase
-        Phase of the current iteration.
-    performed_trim : bool
-        Whether the iteration completed a trimming search.
-    purity : float
-        Sampled acceptable fraction of the iteration, in ``[0, 1]``.
-    purity_satisfied : bool
-        Whether a consolidation sample met ``consolidation_purity`` before trimming.
-    options : ComponentSsoOptions
-        Supplies the fixed-iteration switches, the purity threshold, and the geometry
-        tolerance.
-    geometry_evidence : sequence of GeometryEvidence
-        One prior-to-current comparison per component, or one record of a custom metric. The
-        caller computes it only when an exploration iteration can converge.
-
-    Returns
-    -------
-    bool
-        Exploration converges after a completed trim, with purity at least
-        ``exploration_purity``, when every component comparison is complete and changes by at
-        most ``exploration_geometry_tolerance``. An unavailable comparison cannot certify
-        convergence. Consolidation converges when its sample met ``consolidation_purity``.
-        Fixed-iteration switches disable both rules.
+    Exploration also needs a completed trim and complete comparisons in ``geometry_evidence``; an
+    unavailable comparison or an empty sequence cannot certify convergence. Consolidation converges
+    when ``purity_satisfied`` is True. The fixed-iteration switches disable both rules.
     """
     if phase is OptimizationPhase.EXPLORATION:
         if (
@@ -915,92 +723,58 @@ def optimize_components(
     options: ComponentSsoOptions | None = None,
     rng: np.random.Generator | int | None = None,
 ) -> ComponentOptimizationResult:
-    """Approximate a Cartesian component solution space by stochastic optimization.
+    """Approximate a component solution space by stochastic growth and trimming.
 
-    Solution space optimization (SSO) estimates a set of acceptable designs.
-    Stochastic means the method draws random samples to estimate acceptable regions.
-    The Cartesian product contains every combination of the component designs.
-    Shape rows describe boundaries; padding rows supplement construction without new model
-    evaluations.
+    The "Component SSO" section of the :mod:`designoptpy.sso` package docstring explains the
+    method. :class:`ComponentSsoOptions` states the schedules, stopping rules, shape and padding
+    rows, and strategies.
 
     Parameters
     ----------
     evaluator : DesignEvaluator or callable
-        Evaluates full design rows, with one sample per row and returns coercible deficits.
+        Evaluates full design rows, one sample per row, and returns a value accepted by
+        :func:`designoptpy.core.coerce_evaluation`.
     initial_design : Box, array-like, or sequence of CandidateRegion
-        Initial full-design point/box or one initialized/uninitialized region
-        per component.  A bound array uses shape ``(2, n_variables)``.
+        Initial full design or box, or one initialized or uninitialized region per component. A
+        point has shape ``(n_variables,)``; a bound array has shape ``(2, n_variables)``.
     design_space : Box
-        Read-only full-design exploration bounds.
+        Full-design bounds of growth.
     component_layout : ComponentLayout
-        Complete zero-based partition mapping local component coordinates into
-        full designs.
-    options : ComponentSsoOptions, optional
-        Sampling, padding, shape, trimming, convergence, and retention policy.
-    rng : numpy.random.Generator | int | None
-        Random number generator (RNG) of the run, converted once by
-        ``numpy.random.default_rng``. A Generator is used directly and advances. An integer seed
-        creates a new generator, so equal seeds reproduce the run. None draws fresh
-        operating-system entropy. The options hold no random state; this keyword is the only
-        source of randomness.
+        Complete zero-based partition of the design variables into components.
+    options : ComponentSsoOptions or None, default=None
+        None uses ``ComponentSsoOptions()``.
+    rng : numpy.random.Generator or int or None, default=None
+        The only source of randomness of the run, converted once by ``numpy.random.default_rng``.
+        A Generator is used directly and advances. An integer seed creates a new generator, so
+        equal seeds reproduce the run. None draws fresh operating-system entropy.
 
     Returns
     -------
     ComponentOptimizationResult
-        Final candidate-region tuple, component indices, initial random number generator (RNG)
-        state, requested and effective options, the optional evaluator snapshot, and
-        chronological iteration records.
+        Final regions after final leanness, the component indices, the initial random state, the
+        requested and effective options, the optional evaluator snapshot, and the iteration records
+        in run order. :class:`SsoTerminationReason` defines each status.
 
     Raises
     ------
     ValueError
-        If the layout, design space, and initial design or regions disagree. Also if a
-        configured strategy (candidate or shape sampler, trimmer, trimming order, growth
-        adaptation, or region factory) returns a result that breaks its documented contract.
-        Also, before any sampling, if a numeric initial design has a zero-width interval, such
-        as a point seed, while ``growth_rate`` is zero and exploration has iterations. The
-        first growth cannot give that interval a width, so exploration cannot start.
+        The layout, design space, and initial design or regions disagree, or a strategy (candidate
+        or shape sampler, trimmer, trimming order, growth adaptation, or region factory) returns a
+        value that breaks its documented rules. Also raised before any sampling when a numeric
+        initial design has a zero-width interval, such as a point seed, while ``growth_rate`` is
+        zero and exploration has iterations: growth cannot give that interval a width.
 
     Notes
     -----
-    Exploration expands regions; consolidation samples without growth. Shape
-    points and optionally reused prior samples supplement candidate samples.
-    Both phases default to fixed iteration counts, subject to other stopping
-    conditions and evaluation caps. A phase admits a scheduled batch only when the whole
-    batch fits every remaining evaluation cap; otherwise that phase stops. Disable a phase's
-    fixed switch to permit its convergence criterion. Exploration needs a completed trim,
-    sufficient purity, and complete small geometry comparisons for every component, or a small
-    ``ComponentSsoOptions.geometry_change`` value. A numeric seed cannot converge in its first
-    accepted batch: it is not evidence for a solution space, so the first accepted regions have
-    no earlier regions to compare. A supplied region sequence can converge at once.
-    Consolidation can accept a suitable pure sample before trimming. Such a batch skips
-    ordinary trimming, but iteration leanness still applies under ``LeannessPolicy.ALWAYS``,
-    and its rows (with reused rows) stay evidence for reuse and final leanness.
+    A numeric seed is not evidence for a solution space, so its first accepted batch has no earlier
+    regions to compare and cannot converge. A supplied region sequence can converge at once.
 
-    Unsuitable samples keep prior geometry. During adaptive exploration,
-    purity below ``minimum_purity_reset`` also triggers this rollback.
-    Each exploration batch then updates the growth rate once. A rollback reduces it. An
-    accepted batch adapts it from purity and the products of the component measures of the
-    grown and accepted regions (see :class:`~designoptpy.sso.GrowthRateUpdate`).
-    After final leanness, the run checks that every returned region still contains an
-    acceptable and useful evaluated row of the latest accepted evidence. A run that evaluated
-    a batch and keeps no such witness reports ``no-valid-sample``.
-    Finite sampled evidence does not certify every design in the product.
-    Retained optional arrays are ``None`` when disabled, not empty sentinels.
-
-    A work budget ends the run with ``work-limit``. The run keeps the last accepted regions
-    and the records of the completed iterations. Two events end the run this way. One is the
-    candidate-sampler proposal cap before a sampler call. The other is a rejection sampler
-    that raises :class:`~designoptpy.sso.regions.SamplingLimitError` while it draws candidate
-    rows or completes shape rows. An iteration that such a stop interrupts has no record.
-    Its sampler proposals still count in ``sampler_proposals``. The configured final
-    leanness applies after every stop reason.
-
-    The result keeps every triggered stopping reason in ``termination_reasons``, in the
-    :class:`~designoptpy.sso.SsoTerminationReason` priority, and ``termination_reason`` is the
-    first one. ``geometry-incomplete`` is appended, and it replaces only a bare
-    ``iteration-limit`` as the status. A run that a cap or a work limit stops before its first
-    evaluation reports ``not-run`` with the stopping cause second.
+    The run stops early and keeps the last accepted regions when a work budget or unavailable
+    geometry ends it. This happens when the candidate sampler would exceed its proposal cap, when a
+    rejection sampler raises :class:`~designoptpy.sso.regions.SamplingLimitError` for candidate or
+    shape rows, or when the grown regions or their measures are unavailable. An iteration that such
+    a stop interrupts has no record, but its sampler proposals still count in
+    ``sampler_proposals``. The configured final leanness applies after every stop reason.
     """
 
     config = ComponentSsoOptions() if options is None else options
@@ -1872,36 +1646,17 @@ def optimize_components(
 def _leanness_total(iteration_counts: Sequence[int | None], final_count: int | None) -> int | None:
     """Return the run total of one leanness count, or None when no leanness ran.
 
-    Parameters
-    ----------
-    iteration_counts : sequence of int or None
-        Count of each iteration record; ``None`` for an iteration without leanness.
-    final_count : int or None
-        Count of the final leanness, or ``None`` when it did not run.
-
-    Returns
-    -------
-    int or None
-        Sum of the available counts, or ``None`` when every count is unavailable. A recorded
-        zero is a count, so a run whose leanness did no such work gives 0.
+    A None entry marks an iteration (or a final pass) without leanness. A recorded zero is a count,
+    so a run whose leanness did no such work gives 0.
     """
     available = [count for count in (*iteration_counts, final_count) if count is not None]
     return sum(available) if available else None
 
 
 def _finite_product(values: FloatArray | None) -> float | None:
-    """Return the product of measures, or None when it is unavailable.
+    """Return the product of the measures, or None for None input or an overflowing product.
 
-    Parameters
-    ----------
-    values : FloatArray or None
-        Nonnegative measures, or ``None``.
-
-    Returns
-    -------
-    float or None
-        Finite product. ``None`` for ``None`` or a product that overflows, so a summary failure
-        keeps the completed run.
+    A summary overflow then keeps the completed run.
     """
     if values is None:
         return None
@@ -1910,7 +1665,7 @@ def _finite_product(values: FloatArray | None) -> float | None:
 
 
 def postprocess_components(result: ComponentOptimizationResult) -> ComponentRunMetrics:
-    """Convert a component optimization trace into aligned cumulative metrics.
+    """Convert a component optimization trace into metric series aligned by iteration.
 
     Parameters
     ----------
@@ -1920,20 +1675,15 @@ def postprocess_components(result: ComponentOptimizationResult) -> ComponentRunM
     Returns
     -------
     ComponentRunMetrics
-        Per-iteration one-dimensional series plus component-measure matrices of
-        shape ``(n_iterations, n_components)``.  Total measures are normalized
-        by the design-space volume and component measures by the design-space
-        volume of their own component.  ``cumulative_time`` and
-        every ``time_elapsed_*`` series are in seconds; ``padding_ratio``,
-        normalized measures, and change ratios are dimensionless. A design-space volume that
-        is not finite makes the matching normalized series ``None``, and the completed run
-        stays available.
-
-    Notes
-    -----
-    Change ratios divide each iteration by its predecessor. A ratio after a zero or nonfinite
-    predecessor, or with a nonfinite quotient, is NaN. The first iteration has a zero
-    predecessor, so the leading entry is NaN.
+        One-dimensional series per iteration, plus component-measure matrices of shape
+        ``(n_iterations, n_components)``. Total measures are divided by the design-space volume,
+        and component measures by the design-space volume of their own component. A design-space
+        volume that is not finite gives None for the matching normalized series; a zero component
+        volume gives NaN. Change ratios divide each iteration by its predecessor. They are NaN after
+        a zero or nonfinite predecessor and for a nonfinite quotient, so the first entry is NaN.
+        ``cumulative_time`` and every ``time_elapsed_*`` series are in seconds; ``padding_ratio``
+        is the used padding rows divided by the evaluated plus used padding rows, zero when both
+        are zero.
     """
 
     records = result.iterations

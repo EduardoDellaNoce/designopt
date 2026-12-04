@@ -486,7 +486,7 @@ pub(super) const WORKFLOW_PARAMS: &[Param] = &[
     ),
     keyword("seed", ParamKind::UInt, "0"),
 ];
-/// Register real native lifecycle defaults and execution handlers.
+/// Register the native lifecycle defaults and execution handlers.
 pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,

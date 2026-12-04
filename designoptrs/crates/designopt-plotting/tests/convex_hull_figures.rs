@@ -16,15 +16,11 @@ fn parse(svg: &str) {
     }
 }
 
-/// A two-coordinate hull draws one separate segment per edge, and a one-coordinate hull its two endpoints.
-///
-/// The unit square has four edges, given out of boundary order, so joined edges would draw diagonal chords.
-/// The figure counts four facets, draws four separate segments (`M` commands of the hull path), and parses.
-/// The one-coordinate hull has two endpoint facets.
-/// Regression: a figure that recomputes, drops, joins, or misindexes facets.
+/// A two-coordinate hull draws one segment per edge, and a one-coordinate hull its endpoints.
 #[test]
 fn convex_hull_svg_draws_one_segment_per_edge() {
     let square = array![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    // The edges are out of boundary order, so joined edges would draw diagonal chords.
     let edges = array![[0_usize, 1], [2, 3], [1, 2], [3, 0]];
     let plot = convex_hull_svg(square.view(), edges.view(), &PlotOptions::default()).unwrap();
     assert_eq!((plot.plotted, plot.skipped), (4, 0));
@@ -51,9 +47,6 @@ fn convex_hull_svg_draws_one_segment_per_edge() {
 }
 
 /// A three-coordinate hull scene holds one translucent triangle per supplied facet.
-///
-/// The four facets of a tetrahedron give four triangles at the face opacity 0.15, with their vertices.
-/// Regression: a scene that drops or misindexes facets, or hides points inside the hull.
 #[test]
 fn convex_hull_scene_has_one_translucent_triangle_per_facet() {
     let tetrahedron = array![
@@ -78,9 +71,7 @@ fn convex_hull_scene_has_one_translucent_triangle_per_facet() {
     );
 }
 
-/// Both hull figures reject a facet index outside the point rows instead of drawing another point.
-///
-/// Regression: a figure that reads past the points or silently skips an invalid facet.
+/// Both hull figures reject a facet index outside the point rows.
 #[test]
 fn hull_figures_reject_an_index_outside_the_points() {
     let square = array![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];

@@ -2,19 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Region-state evolution of one component and iteration of a component SSO run.
-//!
-//! Behavior: [`component_evolution_svg`] draws one panel of one or two coordinates: the region at
-//! the start of the iteration (dashed outline), the region after growth or before trimming
-//! (light fill), the region after trimming (darker fill), and the evaluated samples of the
-//! iteration by class. [`component_evolution_scene`] draws three coordinates as a 3D scene of the
-//! grown and trimmed surfaces with the samples. Both functions draw supplied geometry and supplied
-//! classes only; they query no model and classify nothing.
-//!
-//! Theory: acceptability belongs to the whole design, while the regions belong to one component.
-//! A not acceptable sample can therefore lie inside the trimmed region of this component when
-//! another component's trimmed region excludes it, or when every trimmed region contains it (the
-//! trimming kept a bad design). The sample classes name these cases, so the figure does not
-//! suggest that the region of one component decides acceptability on its own.
 
 use crate::candidate::CandidateSliceData;
 use crate::frame::GlyphPaint;
@@ -55,7 +42,8 @@ impl RegionState {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 4] = [Self::Initial, Self::Grown, Self::BeforeTrim, Self::Trimmed];
 
-    /// Return the state that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
+    /// Return the state that a name selects under the rule of [`designopt_core::choice_names`],
+    /// or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -64,9 +52,9 @@ impl RegionState {
 
     /// Return the legend label of the state: "region at the start", "region after
     /// growth\n(before trimming)", "region before trimming", or "region after trimming". The line
-    /// break starts a second line of the legend entry, as DesignOptPy breaks this key. A single
-    /// figure can merge the keys of equal drawings, and a series names the grown state with the
-    /// label of `BeforeTrim` (see [`EvolutionLegend::states`]).
+    /// break starts a second line of the legend entry. A single figure can merge the keys of equal
+    /// drawings, and a series names the grown state with the label of `BeforeTrim` (see
+    /// [`EvolutionLegend::states`]).
     pub const fn label(self) -> &'static str {
         match self {
             Self::Initial => "region at the start",
@@ -114,7 +102,8 @@ impl EvolutionSampleClass {
         }
     }
 
-    /// Return the class that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
+    /// Return the class that a name selects under the rule of [`designopt_core::choice_names`],
+    /// or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -122,9 +111,8 @@ impl EvolutionSampleClass {
     }
 
     /// Return the legend label of the class. The label of `ExcludedByOtherComponent` has a line
-    /// break before "excluded", as DesignOptPy breaks it, so the legend entry takes two lines. On
-    /// one line, the label is wider than a series panel (305 pixels for two coordinates, 380 for
-    /// three).
+    /// break before "excluded", so the legend entry takes two lines; on one line, the label is
+    /// wider than a series panel (305 pixels for two coordinates, 380 for three).
     pub const fn label(self) -> &'static str {
         match self {
             Self::Acceptable => "acceptable sample",
@@ -280,18 +268,18 @@ pub struct EvolutionPanel {
 /// Legend of an evolution figure.
 #[derive(Clone, Debug, Default)]
 pub struct EvolutionLegend {
-    /// Draw the legend.
+    /// Draw the legend. Default: `false`.
     pub show: bool,
     /// Legend title, such as the acceptability rule and, in a series, the component. A line break
-    /// starts a new line.
+    /// starts a new line. Default: empty.
     pub title: String,
     /// States to name; `None` names the states drawn in this panel and merges the keys of equal
     /// drawings (a single figure). `Some` names these states (a series): the grown and the
     /// before-trim state share one key, "region before trimming", at the place of the first of
     /// them, because a series names that region one way in every panel. A one-coordinate legend
-    /// names no state, because the rows of the panel name them.
+    /// names no state, because the rows of the panel name them. Default: `None`.
     pub states: Option<Vec<RegionState>>,
-    /// Classes to name; `None` names the classes drawn in this panel.
+    /// Classes to name; `None` names the classes drawn in this panel. Default: `None`.
     pub classes: Option<Vec<EvolutionSampleClass>>,
 }
 
@@ -355,7 +343,7 @@ fn same_drawing(a: &CandidateSliceData, b: &CandidateSliceData) -> bool {
 
 /// Return the legend region keys of a panel, with the merges of equal drawings of a single
 /// figure: "region after trimming\n(trimming removed nothing visible)" and "region at the
-/// start\nand before trimming". The line breaks are those of DesignOptPy.
+/// start\nand before trimming".
 ///
 /// A series (`legend.states` is `Some`) names the region before trimming one way in every
 /// panel, "region before trimming", so the grown state of an exploration iteration and the
@@ -469,40 +457,50 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
         )
 }
 
-/// Draw one evolution panel of one or two coordinates as SVG.
+/// Draw one evolution panel of one or two coordinates as SVG: the regions of one component in one
+/// iteration of a component SSO run, and the evaluated samples by class.
 ///
-/// Inputs: `panel`, the supplied region slices, samples, classes, colors, and texts of one
-/// component in one iteration (see [`EvolutionPanel`]); `legend`, the legend switch, title, and the
-/// states and classes to name; `options`, the figure width and height, the record limit
-/// `max_points`, the text sizes, and the interpreter (the axis labels and limits come from the
-/// panel). The note of a first iteration takes `options.text_font_size`, the legend
+/// The panel shows the region at the start of the iteration (dashed outline), the region after
+/// growth or before trimming (light fill), the region after trimming (darker fill), and the
+/// samples. The function draws supplied geometry and classes only; it queries no model and
+/// classifies nothing. [`component_evolution_scene`] draws three coordinates. The axis labels and
+/// limits come from the panel; `options` gives the size, `max_points`, the text sizes, and the
+/// interpreter. The note of a first iteration takes `options.text_font_size`, the legend
 /// `options.legend_font_size`, and the panel title 14/16 of `options.label_font_size`.
 ///
-/// Output: two coordinates draw, in a square data area over the panel limits (the largest square
-/// that fits the figure, centered), each region as its filled slice triangles with its outline (the
+/// Two coordinates draw, in a square data area over the panel limits (the largest square that
+/// fits the figure, centered), each region as its filled slice triangles with its outline (the
 /// edges used by one triangle only), the samples by class, and "no region before the first
 /// iteration" at the top center of a first iteration. One coordinate draws one row per state
 /// (rows 5 to 3: at the start, after growth or before trimming, after trimming) and three sample
 /// rows (2: acceptable; 1: not acceptable outside the trimmed region, or with the trimmed regions
 /// not retained; 0: not acceptable inside the trimmed region), each row named with its count of
 /// samples. The legend above the panel wraps its title to the figure width, then lists the region
-/// keys (two coordinates only) and the sample classes; a key with a line break in its label (see
-/// [`RegionState::label`] and [`EvolutionSampleClass::label`]) takes one legend row per line. The
-/// rows of one coordinate name the region states, so its legend lists only the sample classes, as
-/// DesignOptPy does. A series legend (`legend.states` is `Some`) names the region before trimming
-/// with one key, "region before trimming", also when it lists both the grown and the before-trim
-/// state. `plotted` counts the finite sample rows and `skipped` the others. The legend takes
-/// [`component_evolution_legend_height`] pixels of the fixed figure height.
+/// keys (two coordinates only, because the rows of one coordinate name the states) and the sample
+/// classes; a key with a line break in its label takes one legend row per line. The legend takes
+/// [`component_evolution_legend_height`] pixels of the fixed figure height. `plotted` counts the
+/// finite sample rows and `skipped` the others.
 ///
-/// Errors (`InvalidInput`): three coordinates (`use component_evolution_scene for three
-/// coordinates`), the panel validation (coordinate count 1 to 3 equal to every slice dimension,
-/// label, limit, and sample column count; finite ordered limits; one class and color per sample;
-/// finite positive point size; style opacity in `[0, 1]` and positive edge widths; label checks),
-/// more sample rows than `max_points`, the `PlotOptions::validate` errors, an
-/// `options.x_scale` or `options.y_scale` that is not linear ("this plot draws linear axes only:
-/// set x_scale and y_scale to linear"), and text sizes whose margins leave no data area inside
-/// the figure width or make the figure taller than 4294967295 pixels ("figure is too small for
-/// its text sizes: increase the width or reduce the text sizes").
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for:
+/// - three coordinates (use [`component_evolution_scene`]);
+/// - a panel that fails validation: a coordinate count outside 1 to 3 or other than every slice
+///   dimension, label count, limit count, and sample column count; limits that are not finite and ordered; not one
+///   class and color per sample; a point size that is not finite and positive; a style opacity
+///   outside `[0, 1]` or an edge width that is not positive; a label over 4096 bytes or with a
+///   character that XML 1.0 forbids;
+/// - more sample rows than `options.max_points`, invalid `options`, or a scale that is not linear;
+/// - text sizes whose margins leave no data area inside the figure width or make the figure
+///   taller than 4294967295 pixels ("figure is too small for its text sizes").
+///
+/// # Notes
+///
+/// Acceptability belongs to the whole design, while the regions belong to one component. A not
+/// acceptable sample can therefore lie inside the trimmed region of this component when another
+/// component's trimmed region excludes it, or when every trimmed region contains it (the trimming
+/// kept a bad design). The sample classes ([`EvolutionSampleClass`]) name these cases, so the
+/// figure does not suggest that the region of one component decides acceptability on its own.
 pub fn component_evolution_svg(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
@@ -537,20 +535,18 @@ pub fn component_evolution_svg(
 /// Return the height in pixels that the legend of [`component_evolution_svg`] takes from a figure
 /// of fixed height.
 ///
-/// Inputs: the inputs of `component_evolution_svg(panel, legend, options)`. Output: the height of
-/// the legend rows of that figure, title lines included, from the layout code of the renderer:
-/// each legend row takes 1.5 times `options.legend_font_size` (21 pixels at the default 14) per
-/// line of its entry with the most lines, and the rows wrap at the figure width `options.width`. The result is zero when `legend.show` is false. A figure with
-/// this legend and a height larger by this value has the data height of the same figure without
-/// a legend, within the rounding of the figure height to whole pixels.
+/// The inputs are those of `component_evolution_svg(panel, legend, options)`. The result is the
+/// height of the legend rows of that figure, title lines included, from the layout code of the
+/// renderer: each legend row takes 1.5 times `options.legend_font_size` per line of its entry
+/// with the most lines, and the rows wrap at `options.width`. It is zero when `legend.show` is
+/// false. The figure height is fixed, so the legend reduces the data height by this value: a
+/// series panel that carries the legend and grows by this height keeps the data area of the
+/// other panels, within the rounding of the figure height to whole pixels. A count of label lines
+/// overestimates the height, because the layout packs several keys into one row of a wide figure.
 ///
-/// Theory: the figure height is fixed, and the data area takes the height that the title, the
-/// legend, the axes, and the count note leave. So the legend reduces the data height by its own
-/// height, and a series panel that carries the legend keeps the data area of the other panels
-/// when it grows by this height. The layout packs several keys into one row of a wide figure, so
-/// a count of label lines overestimates the height.
+/// # Errors
 ///
-/// Errors (`InvalidInput`): the input errors of `component_evolution_svg`.
+/// The input errors of [`component_evolution_svg`].
 pub fn component_evolution_legend_height(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
@@ -912,10 +908,8 @@ fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
 
 /// Build the 3D scene of one evolution panel of three coordinates.
 ///
-/// Inputs: `panel` with three coordinates (the vertices and faces of each slice); `legend`, the
-/// legend switch, title, states, and classes.
-///
-/// Output: a scene with the grown (or before-trim) and trimmed surfaces as triangles in the fill
+/// `panel` has three coordinates (the vertices and faces of each slice). The result is a scene
+/// with the grown (or before-trim) and trimmed surfaces as triangles in the fill
 /// color and opacity of their style (the region at the start is not drawn), the finite samples as
 /// points in their colors, `axis_limits` equal to the panel limits (so the box axes span the
 /// design-space range of each coordinate), `title` equal to the panel title, and legend entries
@@ -928,8 +922,10 @@ fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
 /// panel title as the plot title. For a cube, as the two-coordinate panels have a square data
 /// area, render it with `Camera3d::normalize_axes`: each axis then spans the same length.
 ///
-/// Errors (`InvalidInput`): one or two coordinates (`use component_evolution_svg for one or two
-/// coordinates`) and the panel validation of [`component_evolution_svg`].
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for one or two coordinates (use
+/// [`component_evolution_svg`]) and for the panel validation of [`component_evolution_svg`].
 pub fn component_evolution_scene(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,

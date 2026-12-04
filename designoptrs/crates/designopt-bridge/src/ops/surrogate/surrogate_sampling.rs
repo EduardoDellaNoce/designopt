@@ -232,7 +232,7 @@ pub(super) const POOL_PARAMS: &[Param] = &[
     keyword("seed", ParamKind::UInt, "0"),
     keyword("sampler", ParamKind::Optional(&ParamKind::Callback), "None"),
 ];
-/// Register real two-ray and regional-pool handlers with their distinct numerical controls.
+/// Register the two-ray and regional-pool handlers with their distinct numerical controls.
 pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,

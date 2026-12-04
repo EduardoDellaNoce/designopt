@@ -11,19 +11,22 @@ from them, and selects the cheapest verified assignment.
 
 Assumptions: product ``i`` accepts ``x`` when ``s_i(x) = ||x - c_i||^2 - r_i^2 <= 0``, with
 the centers and radii of :data:`CIRCLE_CENTERS` and :data:`CIRCLE_RADII`. Its sampling bounds are
-the box ``[c_i - r_i, c_i + r_i]``. The cost of a family design (:func:`sharing_cost`) adds a
-penalty per distinct component variant to the product-weighted size of the designs. It shows a
-tradeoff; it is not a calibrated manufacturing cost.
+the box ``[c_i - r_i, c_i + r_i]``. The circle lies inside this box, so the box changes no
+membership decision; it is the membership box of the region. The cost of a family design
+(:func:`sharing_cost`) adds a penalty per distinct component variant to the product-weighted size
+of the designs. It shows a tradeoff; it is not a calibrated manufacturing cost.
 
 Steps:
 
 1. Common bounds: the intersection of the declared bounds and the membership boxes of all
-   products. Empty common bounds prove that no design is shared by all products. All-inclusive
-   bounds: the smallest box that contains every sampling box. This envelope is only a sampling
-   region; it proves nothing about sharing.
+   products. Empty common bounds prove that no design is shared by all products: two circles
+   whose boxes do not meet cannot share a design. All-inclusive bounds: the smallest box that
+   contains every sampling box. This envelope is only a sampling region; it proves nothing about
+   sharing.
 2. Commonality validation: search a shared design for each product subset (a commonality
    pattern), level by level from the singletons upward. A subset with empty common bounds is
-   certified infeasible, and its supersets are pruned without a search.
+   certified infeasible, and its supersets are pruned without a search. A search that finds no
+   design for a subset without such a proof leaves the subset unresolved (a search miss).
 3. Assignments: every assignment whose groups are all witnessed patterns, with the pattern
    bounds and witnesses packed as bounds and start of each assignment.
 4. Exhaustive optimization of these assignments with the sharing cost. The workflow verifies the
@@ -31,13 +34,23 @@ Steps:
    with a strictly lower cost.
 5. The best verified assignment: the lowest finite cost.
 
+Limits: local optimization does not find a global minimum, and a search bound alone proves no
+feasibility. The sequential least squares programming (SLSQP) proposals of the cost subproblems
+tend to end on a circle boundary. The exact membership check has no allowance, so it can reject
+such a proposal (``"membership"``) and keep the verified start (``"incumbent"``).
+
 A call of :func:`run`, and also direct execution, prints the circles, the bounds, the validation
 status with one line per checked pattern, each assignment with its verification evidence, and
-the best assignment. It records the console output in a new
-``RESULTS/product_family_component_sharing/<timestamp>`` folder below the current folder and
-saves the figure ``component_sharing.png`` there. At the end it shows the figure and waits until
-the window closes. ``results_folder=None``, or the script option ``--no-save``, writes no file;
-``show_figures=False``, or ``--no-show``, opens no window.
+the best assignment. With the defaults, products 1 and 2 have empty common bounds, so the pair
+``110`` is certified infeasible and the triple ``111`` is pruned without a search. Six checks
+witness ``100``, ``010``, ``001``, ``101``, and ``011``, which give three assignments. With five
+products, eight checks stop the validation: the pair of products 1 and 4 stays unresolved,
+because the circles are disjoint but their boxes touch along ``x_2 = 0.4``, so no proof exists.
+
+The run records the console output in a new ``RESULTS/product_family_component_sharing/<timestamp>``
+folder below the current folder and saves the figure ``component_sharing.png`` there. At the end
+it shows the figure and waits until the window closes. ``results_folder=None``, or the script
+option ``--no-save``, writes no file; ``show_figures=False``, or ``--no-show``, opens no window.
 
 Printed product numbers are one-based ("product 1"). Arrays, pattern masks, and assignment
 group labels are zero-based, as the library returns them; mask ``101`` selects products 1 and 3.
@@ -76,18 +89,7 @@ if TYPE_CHECKING:
 
 
 def _read_only(values: list[list[float]] | list[float]) -> FloatArray:
-    """Return ``values`` as a read-only float array, so a module constant cannot change.
-
-    Parameters
-    ----------
-    values : list[list[float]] | list[float]
-        Nested numbers of one rectangular shape.
-
-    Returns
-    -------
-    FloatArray
-        Read-only float64 copy of ``values``.
-    """
+    """Return ``values`` as a read-only float64 copy, so that a module constant cannot change."""
     array = np.array(values, dtype=np.float64)
     array.setflags(write=False)
     return array
@@ -127,17 +129,7 @@ def circle_score(samples: FloatArray, center: FloatArray, radius: float) -> Floa
 
 
 def _checked_number_variants(number_variants: int) -> int:
-    """Return ``number_variants`` after the kind and domain checks of the lesson.
-
-    Parameters
-    ----------
-    number_variants : int
-        Candidate number of products.
-
-    Returns
-    -------
-    int
-        The value as a built-in integer in ``[1, 5]``.
+    """Return ``number_variants`` as a built-in integer in ``[1, 5]``.
 
     Raises
     ------
@@ -156,8 +148,7 @@ def circle_regions(number_variants: int) -> tuple[AnalyticalRegion, ...]:
     """Return the circular component solution spaces of the first products.
 
     Product ``i`` gets declared bounds ``[0, 1]^2``, the score :func:`circle_score` with its
-    center and radius, and sampling bounds ``[c_i - r_i, c_i + r_i]``. The sampling box also
-    limits membership, so it is the membership box of the region.
+    center and radius, and sampling bounds ``[c_i - r_i, c_i + r_i]``.
 
     Parameters
     ----------
@@ -179,9 +170,6 @@ def circle_regions(number_variants: int) -> tuple[AnalyticalRegion, ...]:
     Notes
     -----
     The center and radius travel in ``score_parameters``, so each region keeps its own values.
-    The circle lies inside its sampling box, so the box changes no membership decision. It
-    makes the box intersection of common bounds a valid proof: two circles whose boxes do not
-    meet cannot share a design.
     """
     count = _checked_number_variants(number_variants)
     domain = Box(np.zeros(2), np.ones(2))
@@ -260,34 +248,12 @@ class ComponentSharingResult(ImmutableArrayRecord):
 
 
 def _mask(pattern: BoolArray) -> str:
-    """Return a pattern row as a text mask such as ``"101"``.
-
-    Parameters
-    ----------
-    pattern : BoolArray
-        One pattern row; entry ``i`` selects product ``i + 1``.
-
-    Returns
-    -------
-    str
-        One digit per product, ``"1"`` for a selected product.
-    """
+    """Return a pattern row as a text mask such as ``"101"``; digit ``i`` is product ``i + 1``."""
     return "".join("1" if selected else "0" for selected in pattern)
 
 
 def _point(values: FloatArray) -> str:
-    """Return a design vector as a short text such as ``"(0.3196, 0.3587)"``.
-
-    Parameters
-    ----------
-    values : FloatArray
-        Finite vector.
-
-    Returns
-    -------
-    str
-        Coordinates with four decimals, in parentheses.
-    """
+    """Return a design vector with four decimals, such as ``"(0.3196, 0.3587)"``."""
     return "(" + ", ".join(f"{value:.4f}" for value in values) + ")"
 
 
@@ -295,18 +261,6 @@ def _check_candidates(
     optimization: ExhaustiveFamilyResult, regions: tuple[AnalyticalRegion, ...]
 ) -> None:
     """Check that each reported design lies inside its circles and has the recomputed cost.
-
-    Parameters
-    ----------
-    optimization : ExhaustiveFamilyResult
-        Exhaustive optimization result of the lesson.
-    regions : tuple[AnalyticalRegion, ...]
-        Regions of the products, in product order.
-
-    Returns
-    -------
-    None
-        No return value.
 
     Raises
     ------
@@ -343,14 +297,10 @@ def _draw_figure(result: ComponentSharingResult, number_variants: int, path: Pat
     -------
     Figure
         The pyplot figure. A figure that fails to draw or save is closed before the error
-        propagates.
-
-    Notes
-    -----
-    Artist identifiers (``gid``): ``product-region-<i>`` for each circle (zero-based ``i``),
-    ``common-bounds`` and ``inclusive-bounds`` for the two boxes, and ``assignment-designs-<k>``
-    for the markers of the ``k``-th processed assignment with a finite verified cost. The axes
-    use one screen scale, because both coordinates are design values of one unit.
+        propagates. Artist identifiers (``gid``): ``product-region-<i>`` for each circle
+        (zero-based ``i``), ``common-bounds`` and ``inclusive-bounds`` for the two boxes, and
+        ``assignment-designs-<k>`` for the markers of the ``k``-th processed assignment with a
+        finite verified cost.
     """
     import matplotlib.pyplot as plt
     from matplotlib.patches import Circle, Rectangle
@@ -474,11 +424,9 @@ def run(
 ) -> ComponentSharingResult:
     """Find the shareable product groups of circular solution spaces and the best assignment.
 
-    The call builds the circles of the first ``number_variants`` products, computes the common
-    and all-inclusive bounds, validates every commonality pattern, builds the assignments of
-    the witnessed patterns, optimizes them with :func:`sharing_cost`, and prints each result.
-    It then draws one figure: the circles, the bound boxes, and the verified group designs of
-    every costed assignment.
+    The call checks every input before it creates the run folder. It follows the steps of the
+    module docstring, prints each result, and draws one figure: the circles, the bound boxes, and
+    the verified group designs of every costed assignment.
 
     Parameters
     ----------
@@ -489,19 +437,20 @@ def run(
         processed assignments of the optimization. Pruned patterns are free. ``0`` checks no
         pattern, so no assignment exists and the optimization is skipped.
     solver_iterations : int, default=5
-        Positive iteration limit of SciPy sequential least squares programming (SLSQP) in the
-        common-design score search and in each cost subproblem.
+        Positive iteration limit of SciPy SLSQP in the common-design score search and in each
+        cost subproblem.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/product_family_component_sharing/<timestamp>`` run
         folder. A relative path starts at the current folder. The run folder receives
-        ``Console Output.txt``, a copy of the console output, and ``component_sharing.png``, a
-        Portable Network Graphics (PNG) file. None writes no file.
+        ``Console Output.txt``, a copy of the console output, and ``component_sharing.png``.
+        None writes no file.
     show_figures : bool, default=True
         Show the figure in a window after the run folder closes. Without ``keep_figures``,
         the call waits until the window closes, and then closes the figure.
     keep_figures : bool, default=False
         Leave the figure open in pyplot after the call returns. With ``show_figures``, the
-        window opens and the call returns without waiting.
+        window opens and the call returns without waiting. With ``results_folder=None`` and
+        both figure options false, no figure is drawn.
 
     Returns
     -------
@@ -511,28 +460,13 @@ def run(
     Raises
     ------
     TypeError
-        If an integer input is not an integer (also a Boolean or a float), before the run
-        folder exists.
+        If an integer input is not an integer (also a Boolean or a float).
     ValueError
         If ``number_variants`` lies outside ``[1, 5]``, ``evaluation_budget`` is negative, or
-        ``solver_iterations`` is below 1, before the run folder exists.
+        ``solver_iterations`` is below 1.
     RuntimeError
         If a reported design lies outside a member circle or its cost differs from the
         recomputed cost. A correct library never raises it.
-
-    Notes
-    -----
-    With the default inputs, products 1 and 2 have empty common bounds, so the pair ``110`` is
-    certified infeasible and the triple ``111`` is pruned without a search. Six checks witness
-    ``100``, ``010``, ``001``, ``101``, and ``011``, which give three assignments. SLSQP
-    proposals of the cost subproblems tend to end on a circle boundary. The exact membership
-    check has no allowance, so such a proposal can be rejected (``"membership"``), and the
-    verified start is kept (``"incumbent"``). With five products, eight checks stop the
-    validation: the pair of products 1 and 4 stays unresolved, because the circles are disjoint
-    but their boxes touch along ``x_2 = 0.4``, so no proof exists.
-
-    Local optimization does not find a global minimum, and a search bound alone proves no
-    feasibility. With ``results_folder=None`` and both figure options false, no figure is drawn.
     """
     count = _checked_number_variants(number_variants)
     budget = validate_integer(evaluation_budget, "evaluation_budget")

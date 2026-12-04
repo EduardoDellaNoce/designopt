@@ -1,11 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check real and integer array validation and immutable value records.
-
-Array validators convert raw input once at a public boundary. Value records own read-only
-snapshots and compare by content.
-"""
+"""Check real and integer array validation, index conversion, and immutable value records."""
 
 from __future__ import annotations
 
@@ -35,24 +31,7 @@ from designoptpy.core.geometry import Box
 def test_real_array_validators_reject_complex_object_entries(
     value: complex | np.complex128,
 ) -> None:
-    """Check real array validators reject complex object entries.
-
-    Parameters
-    ----------
-    value : complex | numpy.complex128
-        Raw input value supplied by the stated valid or invalid parameterized case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Complex values remain outside the real domain even when their imaginary part is zero.
-
-    Regression: Real validators must reject complex object entries before casting.
-    """
+    """Real array validators reject complex object entries, also with a zero imaginary part."""
     samples = np.array([[2, value]], dtype=object)
     with pytest.raises(ValueError, match="response"):
         as_float_array(samples, name="response", ndim=2)
@@ -63,21 +42,7 @@ def test_real_array_validators_reject_complex_object_entries(
 
 
 def test_real_object_array_conversion_preserves_values_and_rank() -> None:
-    """Check real object array conversion preserves values and rank.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    A 2-by-2 real object array converts unchanged, but a rank-one array cannot satisfy ndim=2.
-
-    Regression: Real object arrays must retain values and obey their declared rank.
-    """
+    """Real object arrays convert with unchanged values and must match the declared rank."""
     result = as_float_array(np.array([[1, 2.5], [-3, 0]], dtype=object), name="response", ndim=2)
     assert_allclose(result, [[1, 2.5], [-3, 0]], atol=1e-14)
     with pytest.raises(ValueError, match="response"):
@@ -85,21 +50,7 @@ def test_real_object_array_conversion_preserves_values_and_rank() -> None:
 
 
 def test_nan_and_infinity_markers_are_accepted_only_when_the_caller_allows_them() -> None:
-    """Check NaN and infinity markers are accepted only when the caller allows them.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The permissive path preserves NaN and signed infinities; the finite path rejects the same data.
-
-    Regression: Nonfinite array markers must be accepted only under the caller's explicit policy.
-    """
+    """NaN and infinity markers pass only when the caller allows nonfinite values."""
     samples = np.array([[np.nan, np.inf, -np.inf]], dtype=object)
     result = as_samples(samples, name="limits", finite=False)
     assert np.isnan(result[0, 0])
@@ -110,22 +61,9 @@ def test_nan_and_infinity_markers_are_accepted_only_when_the_caller_allows_them(
 
 
 def test_integer_validator_checks_storage_range_before_cast() -> None:
-    """Check integer validator checks storage range before cast.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The value 2**63 is one above the int64 maximum and cannot wrap into a negative index.
-
-    Regression: Integer validation must reject range overflow before a narrowing cast.
-    """
+    """Integer validation rejects int64 overflow before a narrowing cast can wrap it."""
     with pytest.raises(ValueError, match="indices"):
+        # 2**63 is one above the int64 maximum; a cast would wrap it to a negative index.
         as_integer_array(np.array([2**63], dtype=np.uint64), name="indices")
     with pytest.raises(ValueError, match="indices"):
         as_integer_array([float(2**63)], name="indices")
@@ -153,48 +91,13 @@ def test_integer_validator_checks_storage_range_before_cast() -> None:
 def test_integer_validator_rejects_raw_values_outside_declared_contract(
     value: ArrayLike, options: dict[str, int]
 ) -> None:
-    """Check integer validator rejects raw values outside declared contract.
-
-    Parameters
-    ----------
-    value : ArrayLike
-        Raw input value supplied by the stated valid or invalid parameterized case.
-    options : dict[str, int]
-        Parameterized option mapping or control value for the stated validation case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    String, Boolean, nonfinite, fractional, and complex values are invalid. Rank and explicit
-    minimum and maximum bounds apply before returning indices.
-
-    Regression: Integer validation must reject raw type, rank, range, and integrality violations.
-    """
+    """Integer validation rejects raw values of the wrong type, rank, range, or integrality."""
     with pytest.raises(ValueError, match="indices"):
         as_integer_array(value, name="indices", **options)
 
 
 def test_value_record_equality_compares_shape_content_and_opaque_identity() -> None:
-    """Check value record equality compares shape content and opaque identity.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Equal independent bounds compare equal. Changed bounds or dimensions differ. Borrowed metadata
-    compares by identity, so equal separate dictionaries differ.
-
-    Regression: Value-record equality must retain shape, contents, and opaque-field identity rules.
-    """
+    """Value records compare shape and content by value and opaque metadata by identity."""
     assert Box([0.0, 1.0], [2.0, 3.0]) == Box([0.0, 1.0], [2.0, 3.0])
     assert Box([0.0, 1.0], [2.0, 3.0]) != Box([0.0, 1.0], [2.0, 4.0])
     assert Box([0.0], [2.0]) != Box([0.0, 0.0], [2.0, 2.0])
@@ -208,39 +111,13 @@ def test_value_record_equality_compares_shape_content_and_opaque_identity() -> N
 
 @dataclass(frozen=True, slots=True, eq=False)
 class NestedEvidence(ImmutableArrayRecord):
-    """Store an owned snapshot of a controlled nested payload.
-
-    Parameters
-    ----------
-    payload : object
-        Nested arrays, mappings, sequences, sets, or scalar leaves to snapshot.
-
-    Notes
-    -----
-    Matching NaN markers compare equal at matching positions. Nested mutable values become
-    independent immutable snapshots, including after serialization.
-    """
+    """Store an owned snapshot of a nested payload for equality and ownership checks."""
 
     payload: object
 
 
 def test_value_record_equality_matches_unavailable_nan_markers_exactly() -> None:
-    """Check value record equality matches unavailable NaN markers exactly.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Matching unavailable markers are equal, but changing another value or moving the NaN changes the
-    record.
-
-    Regression: NaN snapshot markers must compare by position without hiding other content changes.
-    """
+    """Value-record equality matches NaN markers by position and still sees other changes."""
     assert NestedEvidence({"factor": float("nan"), "values": np.array([np.nan, 2.0])}) == (
         NestedEvidence({"factor": float("nan"), "values": np.array([np.nan, 2.0])})
     )
@@ -249,22 +126,7 @@ def test_value_record_equality_matches_unavailable_nan_markers_exactly() -> None
 
 
 def test_recursive_snapshot_owns_nested_containers_and_object_array_values() -> None:
-    """Check recursive snapshot owns nested containers and object array values.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Mutating caller lists and arrays must not reach the snapshot. Restored nested arrays remain
-    read-only, including objects stored inside structured fields.
-
-    Regression: Recursive snapshots must own nested object-array and structured-array payloads.
-    """
+    """Recursive snapshots own nested containers, object arrays, and structured object fields."""
     source = {"items": [np.array([1.0, 2.0])], "flags": {"ready"}}
     record = NestedEvidence(source)
     source["items"][0][0] = 7.0
@@ -289,7 +151,10 @@ def test_recursive_snapshot_owns_nested_containers_and_object_array_values() -> 
 
 
 _U = np.nan  # an unavailable destination position
+# Selects the full positions 0, 2, and 4; the full position 1 has no subset position.
 _FIVE = [True, False, True, False, True]
+# Selects the full positions 0, 2, 4, 7, and 8. The subset positions [3, 2, 0, 1, 4]
+# sort the negative values ascending, so they map to [7, 4, 0, 2, 8] in that order.
 _NEGATIVE = np.array([-4, 1, -2, 6, -5, 2, 8, -9, -1, 2, 3]) < 0
 
 
@@ -307,6 +172,7 @@ _NEGATIVE = np.array([-4, 1, -2, 6, -5, 2, 8, -9, -1, 2, 3]) < 0
         ),
         (_NEGATIVE, [[2]], "full-to-subset", [[1]], [[0], [1], [0], [0], [0]]),
         (_FIVE, [[0, 2]], "subset-to-full", [[0, 4]], [[1, 0], [0, 0], [0, 0], [0, 0], [0, 1]]),
+        # An empty subset makes every full position unavailable and has no mask rows.
         ([False, False], [[0], [1]], "full-to-subset", [[_U], [_U]], np.zeros((0, 1))),
         (
             _FIVE,
@@ -343,39 +209,7 @@ def test_index_conversion_maps_both_directions_and_marks_outside_positions(
     positions: ArrayLike,
     mask: ArrayLike,
 ) -> None:
-    """Check position conversions between a full list and its masked subset.
-
-    Parameters
-    ----------
-    is_in_subset : ArrayLike
-        Boolean mask over the full list.
-    index_query : ArrayLike
-        Source positions or a Boolean source mask, one query per column.
-    direction : str
-        ``"subset-to-full"`` or ``"full-to-subset"``.
-    positions : ArrayLike
-        Expected destination positions, NaN where unavailable.
-    mask : ArrayLike
-        Expected destination mask, written with 0 and 1.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The mask ``[T, F, T, F, T]`` selects the full positions 0, 2, and 4, so the subset
-    positions 0 and 2 map to 0 and 4, and the full position 1 has no subset position. The mask
-    of the negative values of ``[-4, 1, -2, 6, -5, 2, 8, -9, -1, 2, 3]`` selects the full
-    positions 0, 2, 4, 7, and 8. The subset positions ``[3, 2, 0, 1, 4]`` sort the negative
-    values ascending, so they map to ``[7, 4, 0, 2, 8]`` in the same order. The full position 2
-    holds the second negative value, subset position 1. A mask with no true entry has no
-    subset, so every full position is unavailable and the destination mask has no row.
-
-    Regression: Reversed order, lost repetitions, or a full position outside the subset
-    reported as a position.
-    """
+    """Index conversion keeps order and repetitions and marks positions outside the subset."""
     converted, destination_mask = convert_index_base(is_in_subset, index_query, direction)
     assert converted.dtype == np.float64
     assert_array_equal(converted, positions)
@@ -384,24 +218,9 @@ def test_index_conversion_maps_both_directions_and_marks_outside_positions(
 
 
 def test_boolean_index_queries_pad_shorter_columns() -> None:
-    """Check that the Boolean columns of a query are padded to the longest column.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The mask ``[T, F, T, T]`` selects the full positions 0, 2, and 3. The three query columns
-    select the subset positions ``{0, 1}``, ``{0}``, and none. The longest column has two
-    positions, so the other columns end with unavailable entries. The destination mask marks
-    the converted full positions of each column.
-
-    Regression: Padding replaced by invented positions.
-    """
+    """Boolean query columns pad to the longest column with unavailable entries."""
+    # The subset holds the full positions 0, 2, and 3. The columns select the subset
+    # positions {0, 1}, {0}, and none, so the longest column has two positions.
     positions, mask = convert_index_base(
         [True, False, True, True],
         [[True, True, False], [True, False, False], [False, False, False]],
@@ -417,11 +236,14 @@ def test_boolean_index_queries_pad_shorter_columns() -> None:
 @pytest.mark.parametrize(
     ("is_in_subset", "index_query", "direction", "error", "token"),
     [
+        # A matrix mask has no unique reading order; a numeric mask is not a selection.
         ([[True, False], [False, True]], [[0]], "subset-to-full", ValueError, "is_in_subset"),
         ([1, 0, 1], [[0]], "subset-to-full", ValueError, "is_in_subset"),
         (np.zeros(0, dtype=bool), [[0]], "subset-to-full", ValueError, "is_in_subset"),
+        # The _FIVE subset has three entries: position 3 and a two-row query do not fit.
         (_FIVE, [[3]], "subset-to-full", ValueError, "outside the source list"),
         (_FIVE, [[True], [False]], "subset-to-full", ValueError, "3 rows"),
+        # The choice-name rule keeps spaces, so this text names no direction.
         (_FIVE, [[0]], "subset to full", ValueError, "direction"),
         (_FIVE, [[0]], 1.0, TypeError, "direction"),
     ],
@@ -442,35 +264,6 @@ def test_index_conversion_rejects_invalid_masks_queries_and_directions(
     error: type[Exception],
     token: str,
 ) -> None:
-    """Check that ambiguous or inconsistent conversion inputs raise.
-
-    Parameters
-    ----------
-    is_in_subset : ArrayLike
-        Candidate subset mask.
-    index_query : ArrayLike
-        Candidate query.
-    direction : str | float
-        Candidate direction; one case passes a float on purpose.
-    error : type[Exception]
-        Expected exception type.
-    token : str
-        Expected regular-expression fragment of the message.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    A matrix mask has no unique reading order, and a numeric mask is not a selection. The
-    subset of ``[T, F, T, F, T]`` has three entries, so the subset position 3 and a Boolean
-    query of two rows do not fit it. A direction name follows the choice-name rule, which
-    folds ASCII letter case and reads ``_`` as ``-`` but keeps spaces, so ``"subset to full"``
-    names no direction.
-
-    Regression: Ambiguous inputs accepted.
-    """
+    """Index conversion rejects ambiguous masks, queries that do not fit, and unknown directions."""
     with pytest.raises(error, match=token):
         convert_index_base(is_in_subset, index_query, direction)  # type: ignore[arg-type]

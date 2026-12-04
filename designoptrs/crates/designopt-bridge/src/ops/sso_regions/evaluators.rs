@@ -1,6 +1,4 @@
 //! Native evaluator factories, their option parsers, and prediction ranges.
-//!
-//! Evaluators report their row counts as diagnostics. Only logical design budgets stop a run.
 
 use super::shared::*;
 use crate::ops::evidence::{array_value, to_value};
@@ -589,6 +587,7 @@ impl CallbackSet {
     }
 }
 /// Canonical bridge-owned evaluator state. Mathematical state stays in concrete native adapters.
+/// An evaluator reports its row counts as diagnostics; only logical design budgets stop a run.
 struct NativeEvaluator {
     node: Node,
     slot: LatchSlot,

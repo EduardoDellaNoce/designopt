@@ -12,8 +12,7 @@
 //! color roles of the figure style (`designopt_plotting::style`), the IBM palette, the Okabe-Ito palette, and the
 //! 18 Tol palettes (`designopt_plotting::palettes`). The colormaps are the two role colormaps of the figure style:
 //! `signed` (`style::diverging_color`) and `magnitude` (`style::sequential_color`), each sampled at
-//! `k / (N - 1)` for `k = 0, ..., N - 1`. The viridis-family and cmocean maps exist in DesignOptPy only.
-//! The positive arm of the signed map is ochre here and purple in DesignOptPy; each gallery shows its own map.
+//! `k / (N - 1)` for `k = 0, ..., N - 1`.
 //!
 //! The run prints the palette count, each palette with its color count, the colormap count, the usage rule, the
 //! role rule of the figure style, and short notes on the color scales. `palettes.svg` (900 x 640 pixels) shows
@@ -21,10 +20,10 @@
 //! of a palette fills `[k + 0.05, k + 0.95] x [row - 0.4, row + 0.4]` with a thin grey edge, and both tiles use the
 //! column count of the longest palette. `colormaps.svg` (900 x 300 pixels) shows one bar per colormap of `N`
 //! rectangles of width `1 / N`, without edges and with the height 0.8. The lesson writes both SVG documents
-//! itself: a swatch figure is a lesson device, and DesignOptPy has no library function for it either. The tile
-//! titles name the Rust calls in a monospace font, because they name code.
+//! itself, because a swatch figure is a lesson device, not a library figure. The tile titles name the Rust calls
+//! in a monospace font, because they name code.
 //!
-//! Theory: use a palette for categories and a colormap for ordered values. The IBM, Okabe-Ito, and Tol palettes
+//! Theory. Use a palette for categories and a colormap for ordered values. The IBM, Okabe-Ito, and Tol palettes
 //! are designed to stay distinguishable for the common forms of color-vision deficiency. A sequential colormap
 //! (`magnitude`) changes in one direction; its lightness falls monotonically, so the order survives grayscale
 //! printing. A diverging colormap (`signed`) has a neutral center for values around a reference, such as a zero

@@ -19,14 +19,7 @@ fn parse(svg: &str) {
     }
 }
 
-/// Contour segments are drawn first and are not counted; the series records are.
-///
-/// Fixture: one dashed layer "level one" of three connected segments at level 1 and one series "path" of four
-/// points with lines and markers. Expected: `plotted = 4` and `skipped = 0`, the count note says so, the legend
-/// holds both labels once, the layer is one path element whose title is its label, and that path comes before the
-/// series path in the SVG, so the series lies on top.
-/// Regression: contour segments or their line breaks counted as records, a lost layer legend entry, or series hidden
-/// beneath the contours.
+/// Contour layers draw beneath the series and are not counted; the series records are.
 #[test]
 fn contour_overlay_draws_layers_beneath_series_and_counts_only_series() {
     let segment = |a: [f64; 2], b: [f64; 2]| ContourSegment {
@@ -81,14 +74,7 @@ fn contour_overlay_draws_layers_beneath_series_and_counts_only_series() {
     assert!(layer < path, "the layer must lie beneath the series");
 }
 
-/// A contour layer keeps the exact caller color in its lines and its legend key, also a light one.
-///
-/// Fixture: one solid layer "objective contours" of one segment in the light grey `FIELD_LINE_COLOR` (`#a3aeba`) at
-/// 0.5 pixels, and one cyan series "path" of two points. Expected: the layer path and its legend key both have the
-/// stroke `#a3aeba`, the darker shade of that grey (80 %, `#828b95`) does not appear, and the series line still has the
-/// darker shade of cyan.
-/// Regression: layer lines or keys darkened by the light-color rule of the series lines, which drew the objective
-/// contours in another grey than the DesignOptPy contour views; or a fix that also stopped darkening the series lines.
+/// A contour layer keeps the exact caller color in its lines and legend key, also a light color.
 #[test]
 fn contour_overlay_draws_layers_in_the_exact_caller_color() {
     let contour = ContourData {
@@ -122,6 +108,7 @@ fn contour_overlay_draws_layers_in_the_exact_caller_color() {
         2,
         "the layer path and its legend key keep the exact color"
     );
+    // Series lines still darken a light color; contour layers must not.
     assert!(!plot.svg.contains(&hex(darker_color(FIELD_LINE_COLOR, 0.8))));
     assert!(plot.svg.contains(&format!(
         "fill=\"none\" stroke=\"{}\"",

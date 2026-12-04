@@ -1,39 +1,78 @@
-//! Typed bridge failures. Algorithm termination remains in native result fields.
+//! Typed bridge failures and their plain error evidence.
+//!
+//! A [`BridgeError`] means that a call could not complete. Algorithm termination is not an error:
+//! a completed call can still report a failed or stopped run. Read the native `status`,
+//! `solver_status`, `success`, `feasible`, and `message` fields of the result.
+//!
+//! # Host failure precedence
+//!
+//! The first host callback failure of a call wins. It keeps its message, the call fails with
+//! [`ErrorKind::CallbackFailed`], and a language wrapper rethrows the original host exception.
+//! A later native error or panic cannot replace it.
+//!
+//! # Error evidence
+//!
+//! An error can carry plain evidence in [`BridgeError::details`]: a [`PlainValue`] record with
+//! the `schema` field [`ERROR_DETAILS_SCHEMA`]. Examples are the `case_id` of a failed batch case,
+//! the `region_operation` of a failed region callback, and the `truss_rejection` flag of a
+//! rejected truss design. The evidence holds no object or callback handle. Malformed evidence
+//! becomes a checked `details_validation_error` text, and it cannot replace an earlier host
+//! failure. A native panic after a host failure adds `native_panic.message`, and the host failure
+//! stays the error.
 
 use crate::PlainValue;
 use std::fmt;
 
-/// The required top-level schema for typed error evidence.
+/// The required value of the top-level `schema` field of error evidence.
 pub const ERROR_DETAILS_SCHEMA: &str = "designopt.error-details/1";
 
-/// Stable bridge failure categories. The discriminants match C ABI version 1.
+/// The stable category of a bridge failure. The discriminants are those of C ABI version 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum ErrorKind {
+    /// An argument breaks its documented domain, shape, or argument-binding rule.
     InvalidInput = 1,
+    /// A value has the wrong variant, for example a Boolean where a real number is required.
     Type = 2,
+    /// A numerical method could not produce its result, or region geometry is unavailable.
     Numerical = 3,
+    /// A model evaluation failed, for example a rejected truss design or a failed region callback.
     Evaluation = 4,
+    /// An input or output operation failed.
     Io = 5,
+    /// A host callback failed. The error of the outer operation has the message of the first host
+    /// failure of the call. A later [`CallbackCell::call`](crate::CallbackCell::call) in the same
+    /// call does not reach the host and has the fixed message "host callback already failed".
     CallbackFailed = 6,
+    /// The operation, class, member, family, or probe service is not registered, or a native
+    /// value has no bridge form.
     Unsupported = 7,
+    /// The object is already in use by this call, for example during callback reentry.
     Busy = 8,
+    /// An object or a callback was used outside its owner thread.
     WrongThread = 9,
+    /// The caller broke the calling protocol, for example with a callback scope used outside its
+    /// one host invocation, or with host state that is no longer available.
     AbiMisuse = 10,
+    /// Native code panicked, or an earlier panic poisoned the object state.
     Panic = 11,
 }
 
-/// A bridge failure with its stable category and human-readable message.
-/// Optional details contain only validated plain data. PartialEq includes those details.
-/// Eq is unavailable because real evidence can contain NaN.
+/// A bridge failure: its category, its message, and optional plain evidence.
+///
+/// `PartialEq` compares the evidence too. `Eq` is not implemented, because evidence can hold NaN.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BridgeError {
+    /// The stable category.
     pub kind: ErrorKind,
+    /// The human-readable message. Native messages pass through unchanged.
     pub message: String,
+    /// Plain evidence under [`ERROR_DETAILS_SCHEMA`], or `None`. Code that sets this field
+    /// directly must keep that contract; [`BridgeError::validate_details`] checks it.
     pub details: Option<Box<PlainValue>>,
 }
 
-/// A completed bridge operation or a typed failure. Success does not imply optimality.
+/// A completed bridge operation or a typed failure. `Ok` does not mean that a run succeeded.
 pub type BridgeResult<T> = Result<T, BridgeError>;
 
 impl BridgeError {
@@ -46,15 +85,25 @@ impl BridgeError {
         }
     }
 
-    /// Attach schema-qualified plain evidence and return the updated error.
-    /// Validate every nested value. Merge top-level fields in order; existing fields win duplicates.
-    /// Require schema Text equal to ERROR_DETAILS_SCHEMA. Preserve unavailable fields as PlainValue::None.
+    /// Attach plain evidence and return the updated error.
+    ///
+    /// The new top-level fields are appended in order. For a repeated field name, the existing
+    /// field wins. A `PlainValue::None` field stays as an unavailable value.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `details` (or the existing evidence) is not a valid record whose
+    /// `schema` field is the text [`ERROR_DETAILS_SCHEMA`].
     pub fn with_details(mut self, details: PlainValue) -> BridgeResult<Self> {
         self.details = merge_details(self.details.as_deref(), Some(&details))?;
         Ok(self)
     }
 
-    /// Check optional details without copying them. Direct public-field construction must satisfy this contract.
+    /// Check the evidence contract of [`BridgeError::details`] without a copy.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`BridgeError::with_details`] for malformed evidence.
     pub fn validate_details(&self) -> BridgeResult<()> {
         if let Some(details) = self.details.as_deref() {
             details_entries(details)?;
@@ -62,8 +111,8 @@ impl BridgeError {
         Ok(())
     }
 
-    /// Return an error safe for publication while preserving its category and original message.
-    /// Keep valid details unchanged. Replace malformed details with checked text explaining their rejection.
+    /// Return the error with publishable evidence. The category and the message stay unchanged.
+    /// Malformed evidence is replaced as described in [`sanitize_error_details`].
     pub fn into_checked(mut self) -> Self {
         self.details = sanitize_error_details(self.details);
         self
@@ -79,8 +128,10 @@ impl BridgeError {
         Self::new(ErrorKind::Type, message)
     }
 
-    /// Convert a caught panic payload into a bridge failure without resuming it.
-    /// Isolate payload destruction. Forget a destructor's panic payload to prevent a second unwind.
+    /// Convert a caught panic payload into a [`ErrorKind::Panic`] failure without resuming the panic.
+    ///
+    /// A text payload becomes the message. A panic in the destructor of the payload is caught and
+    /// its own payload is leaked, so no second unwind starts.
     pub fn from_panic(payload: Box<dyn std::any::Any + Send>) -> Self {
         let message = if let Some(message) = payload.downcast_ref::<String>() {
             message.clone()
@@ -97,9 +148,11 @@ impl BridgeError {
     }
 }
 
-/// Make optional plain evidence safe for publication without changing its owner's error identity.
-/// Keep None and valid evidence unchanged, including every real bit pattern.
-/// Replace malformed evidence with schema and details_validation_error Text; retain no invalid subtrees.
+/// Make optional error evidence safe for publication.
+///
+/// `None` and valid evidence return unchanged, with every real bit pattern. Malformed evidence
+/// becomes the record `{schema, details_validation_error}`, where the second field is the text of
+/// the validation error. No part of the malformed tree is kept.
 pub fn sanitize_error_details(details: Option<Box<PlainValue>>) -> Option<Box<PlainValue>> {
     if let Some(value) = details.as_deref()
         && let Err(error) = details_entries(value)
@@ -157,7 +210,7 @@ pub(crate) fn merge_details(
 }
 
 impl fmt::Display for BridgeError {
-    /// Write the existing message without changing native failure text.
+    /// Write the message unchanged.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.message)
     }
@@ -166,7 +219,7 @@ impl fmt::Display for BridgeError {
 impl std::error::Error for BridgeError {}
 
 impl From<designopt_core::DesignOptError> for BridgeError {
-    /// Preserve the native category and its complete Display message.
+    /// Map the native category to its [`ErrorKind`] and keep the complete `Display` message.
     fn from(error: designopt_core::DesignOptError) -> Self {
         use designopt_core::DesignOptError;
         let kind = match &error {

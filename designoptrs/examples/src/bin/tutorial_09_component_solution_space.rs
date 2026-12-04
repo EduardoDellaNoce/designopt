@@ -1,11 +1,44 @@
 //! Search coupled component regions `{[x1, x3], x2}` inside a sphere of good designs and compare their product with
 //! the analytic disk-times-interval product.
+//!
+//! A design `[x1, x2, x3]` is good when its distance from the origin is at most 5. A component is a group of design
+//! variables that one team or one part owns; each component region holds the values of its own variables. The
+//! combined designs are all combinations of one design from each region, their Cartesian product. The product
+//! condition asks that every combined design is good. Then each team can choose any design of its region without
+//! checking the others, which supports separate component design. The distance couples the variables, so the regions
+//! depend on each other: a longer interval for `x2` leaves a smaller disk for `[x1, x3]`.
+//!
+//! The search starts at `[0, 0, 0]` in `[-6, 6]^3` with 300 samples and 20 + 20 fixed iterations from the seed 19.
+//! Planar trimming (slack 0.5) cuts the two-variable component: it keeps the side of a plane supported by kept
+//! samples, and the slack places the cut halfway through the displacement that the evidence allows. Corner removal
+//! cuts the one-variable component; in one dimension both kinds trim interval ends.
+//!
+//! Analytic product: a disk of radius `r` in `[x1, x3]` times `[-h, h]` in `x2` stays in the ball when
+//! `r^2 + h^2 = 25`. Maximizing `2 * pi * r^2 * h = 2 * pi * (25 - h^2) * h` gives `25 - 3 * h^2 = 0`, so
+//! `h = 5/sqrt(3) = 2.8868`, `r = 5 * sqrt(2/3) = 4.0825`, the disk area 52.3599, the interval length 5.7735, and the
+//! volume 302.2999. The planar region is a polygon, not a disk, so its best possible area differs slightly.
+//!
+//! The product volume multiplies the two component measures. Component `i` (zero-based) estimates its Monte Carlo
+//! measure with the seed `trimming.measure.seed + i`, so the two estimates are independent and their product has no
+//! bias from a shared random stream (`E[XY] = E[X] E[Y]` for independent estimates). Unless both component measures
+//! are exact (`MeasureEstimate::exact`, printed with each standard error), the product is an estimate with sampling
+//! error. A ratio above one then proves nothing: only an exact product volume above the reference would prove that
+//! the product holds bad designs. Sampled purity draws 10000 designs, each component uniformly inside its region,
+//! from their own generator (seed 919). It is a Monte Carlo estimate, and a purity of one does not prove that every
+//! combined design is good.
+//!
 //! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_09_component_solution_space`.
-//! A plain run saves its console lines, `components.svg`, the convergence views in `metrics/`, the evolution of the
-//! first component in `evolution/`, and `Results.json` in a new run folder below `RESULTS`, then opens the figure
-//! index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file. Add `--fast-first-run` for 100
-//! samples and 5 iterations per phase instead of 300 and 20: the default search takes minutes in the debug build, so
-//! start with the fast first run or add `--release`. `--help` lists the options.
+//! Add `--fast-first-run` for 100 samples and 5 iterations per phase instead of 300 and 20: the default search takes
+//! minutes in the debug build, so start with the fast first run or add `--release`. `--help` lists the options.
+//!
+//! A plain run saves its console lines, the figures, and `Results.json` in a new run folder below `RESULTS`, then
+//! opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
+//! `components.svg` draws both component regions with their definition samples and the analytic disk and interval.
+//! `metrics/` holds the convergence views. `evolution/` shows the first component at up to six evenly spaced
+//! iterations: growth expands the region, and trimming removes the parts with bad samples. The evolution needs the
+//! regions and samples of every iteration (about 2 MB for 20 + 20 iterations of 300 samples); retention does not
+//! change the search. Each drawn region is
+//! classified on a grid of 101 x 101 nodes; the grid changes only the drawn boundary detail.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -40,7 +73,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde_json::json;
 
-/// Seed of the component search. Native seeds do not reproduce NumPy samples.
+/// Seed of the component search.
 const SEED: u64 = 19;
 /// Seed of the independent validation generator.
 const VALIDATION_SEED: u64 = 919;
@@ -55,8 +88,8 @@ const SPHERE_RADIUS: f64 = 5.0;
 /// Return the deficit `(distance - 5) / 5` of each finite three-column design row.
 ///
 /// The distance from the origin couples `x1`, `x2`, and `x3`, so no component can be judged alone. A design is good
-/// when its deficit is at most zero. The division by the limit magnitude 5 is the normalization of the DesignOptPy
-/// `MappingEvaluator`. There is no physical feasibility requirement.
+/// when its deficit is at most zero. The division by the limit magnitude 5 normalizes the deficit. There is no
+/// physical feasibility requirement.
 fn sphere_distance(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     let deficits = Array2::from_shape_fn((samples.nrows(), 1), |(row, _)| {
         (samples.row(row).dot(&samples.row(row)).sqrt() - SPHERE_RADIUS) / SPHERE_RADIUS
@@ -66,8 +99,12 @@ fn sphere_distance(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 
 /// Read the command words: `--fast-first-run`, `--help`, and the common options of [`RunOptions::accept`].
 ///
-/// Output: the run options and the fast-first-run choice, or `None` after `--help`, which prints the options before
-/// any run starts. Errors: an input error for an unknown word and the errors of `RunOptions::accept`.
+/// Returns the run options and the fast-first-run choice, or `None` after `--help`, which prints the options before
+/// any run starts.
+///
+/// # Errors
+///
+/// `InvalidInput` for an unknown word, and the errors of [`RunOptions::accept`].
 fn arguments() -> Result<Option<(RunOptions, bool)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -110,48 +147,13 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
     Ok(Some((run, fast_first_run)))
 }
 
-/// Search the coupled components `{[x1, x3], x2}` in the radius-5 sphere and compare their product with the best
-/// disk-times-interval product.
-///
-/// A design `[x1, x2, x3]` is good when its distance from the origin is at most 5. A component is a group of design
-/// variables that one team or one part owns; each component region holds the values of its own variables. The
-/// combined designs are all combinations of one design from each region, their Cartesian product. The product
-/// condition asks that every combined design is good; then each team can choose any design of its region without
-/// checking the others, which supports separate component design. The distance couples the variables, so the regions
-/// depend on each other: a longer interval for `x2` leaves a smaller disk for `[x1, x3]`.
-///
-/// The search starts at `[0, 0, 0]` in `[-6, 6]^3` with 300 samples and 20 + 20 fixed iterations from the seed 19.
-/// Planar trimming (slack 0.5, stated explicitly) cuts the two-variable component: it keeps the side of a plane
-/// supported by kept samples, and the slack places the cut halfway through the displacement that the evidence
-/// allows. Corner removal cuts the one-variable component; in one dimension both kinds trim interval ends.
-///
-/// Analytic product: a disk of radius `r` in `[x1, x3]` times `[-h, h]` in `x2` stays in the ball when
-/// `r^2 + h^2 = 25`. Maximizing `2 * pi * r^2 * h = 2 * pi * (25 - h^2) * h` gives `25 - 3 * h^2 = 0`, so
-/// `h = 5/sqrt(3) = 2.8868`, `r = 5 * sqrt(2/3) = 4.0825`, the disk area 52.3599, the interval length 5.7735, and the
-/// volume 302.2999. The planar region is a polygon, not a disk, so its best possible area differs slightly.
-///
-/// The product volume multiplies the two component measures. Component `i` (zero-based) estimates its Monte Carlo
-/// measure with the seed `trimming.measure.seed + i`, so the two estimates are independent and their product has no
-/// bias from a shared random stream (`E[XY] = E[X] E[Y]` for independent estimates). Unless both component measures
-/// are exact (`MeasureEstimate::exact`, printed with each standard error), the product is an estimate with sampling
-/// error. A ratio above one then proves nothing: only an exact product volume above the reference would prove that
-/// the product holds bad designs. Sampled purity draws 10000 designs, each component uniformly inside its region,
-/// from their own generator (seed 919); it is a Monte Carlo estimate, and a purity of one does not prove that every
-/// combined design is good. Native seeds do not reproduce the NumPy samples of the DesignOptPy lesson.
-///
-/// A saved run draws both component regions with their definition samples and the analytic disk and interval, the
-/// convergence views, and the evolution of the first component (up to six evenly spaced iterations): growth expands
-/// the region, and trimming removes the parts with bad samples. The evolution needs the regions and samples of every
-/// iteration (about 2 MB for 20 + 20 iterations of 300 samples); retention does not change the search. Each drawn
-/// region is classified on a grid of 101 x 101 nodes instead of the library default of the step 0.001 (about one
-/// million nodes), so the view classifies about one percent of the nodes; the grid changes only the drawn boundary
-/// detail.
+/// Run the component search, compare it with the analytic product, and save the figures.
 fn main() -> Result<()> {
     let started = Instant::now();
     let Some((mut run, fast_first_run)) = arguments()? else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so the SSO iteration records appear live here too.
+    // Show INFO records, so the SSO iteration records appear live.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let (number_samples, iterations) = if fast_first_run { (100, 5) } else { (300, 20) };
@@ -189,7 +191,7 @@ fn main() -> Result<()> {
         retain_regions: evolution,
         ..Default::default()
     };
-    // The explicit slack keeps the lesson equal to DesignOptPy if a library default changes.
+    // The explicit slack keeps the lesson unchanged if a library default changes.
     options.trimming.planar.trimming_slack = 0.5;
     say!(
         out,
@@ -357,9 +359,9 @@ fn main() -> Result<()> {
 
 /// Return up to six evenly spaced zero-based iterations of `count` retained iterations.
 ///
-/// The positions are `round(linspace(0, count - 1, min(6, count)))` without repeats, the selection of the DesignOptPy
-/// lesson. With at most six positions, `t * (count - 1) / (k - 1)` never ends in one half, so the rounding rule does
-/// not matter. Input: a positive count. Output: increasing indices that start at 0 and end at `count - 1`.
+/// The positions are `round(linspace(0, count - 1, min(6, count)))` without repeats. With at most six positions,
+/// `t * (count - 1) / (k - 1)` never ends in one half, so the rounding rule does not matter. `count` is positive.
+/// The result holds increasing indices that start at 0 and end at `count - 1`.
 fn evenly_spaced(count: usize) -> Vec<usize> {
     let positions = count.min(6);
     let mut indices: Vec<usize> = (0..positions)
@@ -377,14 +379,17 @@ fn evenly_spaced(count: usize) -> Vec<usize> {
 
 /// Draw both component regions, their definition samples, and the analytic disk and interval.
 ///
-/// Inputs: the two returned regions (`[x1, x3]` and `x2`), the analytic disk radius, and the interval half-width.
-/// Output: a grid of two columns, one row per component. The left panel draws the region from a grid over `[-5, 5]`
-/// in each coordinate of the component (`region_slice`, classified by the region itself). The right panel draws the
-/// definition samples of the region (inside as blue dots, outside as neutral crosses; inside and outside the region
-/// are not good and bad designs) and the analytic reference as dashed neutral lines: the circle of the analytic disk
-/// for component 1, the interval ends for component 2. Component 1 uses one scale on both axes, so the disk stays
-/// round; the vertical axis of component 2 has no meaning, and its samples lie at height 0. A region without a
-/// definition draws no samples. Errors: the classification and drawing errors.
+/// `regions` holds the two returned regions (`[x1, x3]` and `x2`). The result is a grid of two columns, one row per
+/// component. The left panel draws the region from a grid over `[-5, 5]` in each coordinate of the component
+/// (`region_slice`, classified by the region itself). The right panel draws the definition samples of the region
+/// (inside as blue dots, outside as neutral crosses; inside and outside the region are not good and bad designs) and
+/// the analytic reference as dashed neutral lines: the circle of the analytic disk for component 1, the interval ends
+/// for component 2. Component 1 uses one scale on both axes, so the disk stays round. The vertical axis of component 2
+/// has no meaning, and its samples lie at height 0. A region without a definition draws no samples.
+///
+/// # Errors
+///
+/// The classification and drawing errors.
 fn components_figure(
     regions: &[Region],
     disk_radius: f64,
@@ -400,7 +405,7 @@ fn components_figure(
             Array1::from_elem(dimension, -5.0),
             Array1::from_elem(dimension, 5.0),
         )?;
-        // The grid steps of DesignOptPy: a finer grid for one coordinate.
+        // A finer grid for one coordinate.
         let step = if dimension == 1 { 0.001 } else { 0.01 };
         let (title, x_label, y_label) = if component == 0 {
             ("component 1: [x1, x3]", "x1", "x3")

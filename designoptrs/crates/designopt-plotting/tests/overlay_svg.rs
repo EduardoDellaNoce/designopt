@@ -20,8 +20,7 @@ fn parse(svg: &str) {
     }
 }
 
-/// Return the four layers of the overlay fixture: a filled square, a dashed polyline with a NaN break, cross
-/// markers with one NaN point, and a label-only layer.
+/// Return the four overlay layers: square, dashed polyline, cross markers, and a label-only layer.
 fn layers() -> Vec<OverlayLayer> {
     vec![
         OverlayLayer {
@@ -71,16 +70,7 @@ fn layers() -> Vec<OverlayLayer> {
     ]
 }
 
-/// An overlay draws its polygons, polylines, and markers, counts omissions, and keeps legend-only entries.
-///
-/// Fixture: the four layers of `layers`. Expected: 4 square vertices, 4 finite polyline points, and 2 finite
-/// markers are plotted (10); the NaN polyline point and the infinite marker are skipped (2); the count note says
-/// so; the legend holds the four labels, the label-only one included; the square has its fill opacity 0.15; the
-/// polyline has a dash array scaled by its width (3.7 and 1.6 times 2.5 pixels); a polygon with a nonfinite
-/// vertex is omitted whole and counts its vertices as skipped; a logarithmic scale and an opacity above one are
-/// input errors.
-/// Regression: wrong counts, lost legend-only entries, an unscaled or missing dash array, or a silently ignored
-/// axis scale.
+/// An overlay draws its geometry, counts omissions, and keeps legend-only entries.
 #[test]
 fn overlay_draws_polygons_lines_and_markers_and_counts_omissions() {
     let options = PlotOptions {
@@ -90,6 +80,8 @@ fn overlay_draws_polygons_lines_and_markers_and_counts_omissions() {
     };
     let plot = overlay_svg(&layers(), &OverlayOptions::default(), &options).unwrap();
     parse(&plot.svg);
+    // 4 square vertices, 4 finite polyline points, and 2 finite markers; one NaN point and one
+    // infinite marker are skipped.
     assert_eq!((plot.plotted, plot.skipped), (10, 2));
     assert!(
         plot.svg
@@ -103,6 +95,7 @@ fn overlay_draws_polygons_lines_and_markers_and_counts_omissions() {
         );
     }
     assert!(plot.svg.contains("fill=\"#4477aa\" fill-opacity=\"0.15\""));
+    // The dash pattern 3.7 and 1.6 scales with the 2.5-pixel line width.
     assert!(plot.svg.contains("stroke-dasharray=\"9.25 4.00\""));
 
     let mut broken = layers();
@@ -113,6 +106,7 @@ fn overlay_draws_polygons_lines_and_markers_and_counts_omissions() {
         line_width: 1.4,
     };
     let plot = overlay_svg(&broken, &OverlayOptions::default(), &options).unwrap();
+    // A polygon with a nonfinite vertex is omitted whole, so its 3 vertices count as skipped.
     assert_eq!((plot.plotted, plot.skipped), (6, 5));
 
     let logarithmic = PlotOptions {
@@ -131,13 +125,6 @@ fn overlay_draws_polygons_lines_and_markers_and_counts_omissions() {
 }
 
 /// A titled grid draws its title once above the composed panels and keeps every panel.
-///
-/// Fixture: two overlay panels of 420 by 360 pixels in two columns. Expected: at the title size 18, the title text
-/// appears once outside the panels, the grid holds two nested panel roots, is 34 pixels taller than the untitled
-/// grid, and sums the panel counts; at the title size 36, the title is drawn at 36 pixels in a band of 52 pixels;
-/// an empty title gives the untitled grid; a zero or nonfinite title size is an input error.
-/// Regression: a missing or repeated title, a lost panel, a title band that covers the panels, or a title size
-/// that does not reach the title.
 #[test]
 fn svg_grid_with_title_adds_one_title() {
     let options = PlotOptions {

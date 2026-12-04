@@ -1,22 +1,24 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Solve coefficient-based linear programs with the SciPy HiGHS solver.
+"""Solve linear programs with the HiGHS solver of SciPy.
 
-The adapter minimizes c.T*x + constant subject to A*x <= b, E*x = d, and variable bounds. It
-passes validated coefficients, method selection, and solver options to HiGHS, a linear
-programming engine. It returns LinearProgrammingResult with the candidate, objective, normalized
-status, and slack values. The slack values concatenate inequality, lower-bound, and upper-bound
-slack in that order. The Python simplex returns the same slack layout. HiGHS reports one status
-for the whole solve, so both phase statuses are None (unavailable). If the solver returns no
-design, the adapter uses a clipped zero design as a fallback candidate. The failure status
-remains available and prevents a successful result. HiGHS satisfies variable bounds only within
-its primal feasibility tolerance. The adapter snaps a returned coordinate onto its bound when
-the violation is this roundoff.
+A linear program (LP) minimizes ``c @ x + constant`` subject to ``A @ x <= b``, ``E @ x == d``,
+and variable bounds. This adapter passes the coefficients of a :class:`LinearProgram` to
+``scipy.optimize.linprog`` with a HiGHS method and converts the answer to a
+:class:`LinearProgrammingResult`. HiGHS is a compiled LP engine, so it suits large programs. It
+does not expose its pivots or a separate result per simplex phase.
 
-The constant shifts the reported objective without changing the minimizing design. The adapter
-returns an empty pivot history because HiGHS does not expose its internal pivots here. To
-inspect Python dense tableau pivots, use methods/simplex.py.
+HiGHS accepts a constraint as satisfied within its primal feasibility tolerance: the largest
+violation that it treats as zero. A returned coordinate can therefore lie slightly outside its
+bound. The adapter moves such a coordinate onto the bound, so that the reported design, objective,
+and slack describe a point inside the box. A larger violation is not roundoff, and the adapter
+keeps it.
+
+Limit: HiGHS uses absolute tolerances. At a small objective scale it can report a suboptimal
+vertex as optimal: for ``min -1e-8 * x`` on [0, 1] it returns x = 0. :func:`simplex` certifies
+its status with relative checks and a dual certificate, at the cost of dense tableaus. Use it for
+small or badly scaled programs, and this adapter for large ones.
 
 Examples
 --------
@@ -26,8 +28,6 @@ Examples
 >>> result = solve_linear_program(program)
 >>> np.allclose(result.point, [2.0], atol=1e-10)
 True
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -55,16 +55,10 @@ _HIGHS_PRIMAL_FEASIBILITY_TOLERANCE = 1e-7
 def _snap_bound_roundoff(
     point: np.ndarray, lower: np.ndarray, upper: np.ndarray, tolerance: float
 ) -> np.ndarray:
-    """Move coordinates that violate a bound by solver roundoff onto that bound.
+    """Move each coordinate that violates a bound by solver roundoff onto that bound.
 
-    HiGHS satisfies variable bounds only within its primal feasibility tolerance.
-    A returned coordinate can therefore lie slightly outside its bound.
-    The function snaps each coordinate whose violation is at most
-    ``tolerance * (1 + |bound|)``. It leaves a larger violation unchanged, so the caller's bound
-    check still rejects it.
-
-    The relative term keeps the allowance meaningful for bounds far from zero.
-    Feasibility tolerance is the largest constraint violation that a solver accepts as satisfied.
+    The allowance is ``tolerance * (1 + |bound|)``. The relative term keeps it meaningful for a
+    bound far from zero.
 
     Parameters
     ----------
@@ -78,8 +72,8 @@ def _snap_bound_roundoff(
     Returns
     -------
     ndarray
-        Design of the same shape. A coordinate within the allowance lies inside its bounds; a
-        coordinate with a larger violation is unchanged.
+        New design of the same shape. A coordinate within the allowance lies inside its bounds;
+        a coordinate with a larger violation is unchanged.
     """
     below = lower - point
     above = point - upper
@@ -91,29 +85,33 @@ def _snap_bound_roundoff(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LPBackendOptions(ImmutableArrayRecord):
-    """Configure the SciPy HiGHS linear programming (LP) solver.
+    """Options of :func:`solve_linear_program`.
 
-    The defaults are method='highs', max_iterations=100, and no additional solver options. Pass
-    max_iterations=None to retain the solver's own iteration limit. The method chooses automatic,
-    dual-simplex, or interior-point solving. The options validate HiGHS settings here, so
-    unsupported options fail before the solve.
+    The options check every HiGHS setting here, so an unsupported setting fails before the solve.
 
-    Dual simplex changes a coefficient basis while maintaining dual feasibility.
-    Interior-point methods move through the constraint interior.
-    Presolve simplifies redundant or fixed parts before numerical optimization.
-
-    Parameters
+    Attributes
     ----------
-    max_iterations : int | None
-        Nonnegative solver iteration limit, default 100. None retains the
-        HiGHS iteration limit.
-    method : {'highs', 'highs-ds', 'highs-ipm'}
-        Automatic HiGHS selection, dual simplex or interior point.
-    backend_options : Mapping[str, object]
-        Dictionary-like HiGHS setting names and values for
-        presolve, display, time limits, feasibility, optimality,
-        and simplex dual-edge selection. Set ``maxiter`` through max_iterations.
-        Do not also include it in this mapping.
+    max_iterations : int | None, default=100
+        Iteration limit of HiGHS, at least 0. None leaves the limit to HiGHS.
+    method : {'highs', 'highs-ds', 'highs-ipm'}, default="highs"
+        ``'highs'`` lets HiGHS choose. ``'highs-ds'`` is the dual simplex method, which changes
+        the basis while it keeps dual feasibility. ``'highs-ipm'`` is an interior-point method,
+        which moves through the inside of the feasible set.
+    backend_options : Mapping[str, object], default={}
+        Further HiGHS settings for ``scipy.optimize.linprog``. The supported keys are
+        ``presolve`` and ``disp`` (bool); ``time_limit``, ``dual_feasibility_tolerance``,
+        ``primal_feasibility_tolerance``, and ``ipm_optimality_tolerance`` (finite and
+        positive); and ``simplex_dual_edge_weight_strategy`` (None, ``'dantzig'``,
+        ``'devex'``, ``'steepest'``, or ``'steepest-devex'``). Set the iteration limit with
+        ``max_iterations``; the key ``maxiter`` is rejected.
+
+    Raises
+    ------
+    TypeError
+        ``max_iterations`` is not an integer, ``backend_options`` is not a mapping, or a bool
+        setting has another type.
+    ValueError
+        A field or a setting value is outside its domain, or a key is not supported.
     """
 
     max_iterations: int | None = 100
@@ -121,22 +119,7 @@ class LPBackendOptions(ImmutableArrayRecord):
     backend_options: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Validate method, budget, and supported solver settings.
-
-        The method requires a supported HiGHS method and a mapping of recognized HiGHS options.
-        It checks boolean flags, positive numerical controls, and accepted edge-weight
-        strategies. This validation keeps solver configuration errors separate from optimization
-        termination.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`LPBackendOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this LPBackendOptions instance in place. It
-            returns no value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         if self.max_iterations is not None:
             object.__setattr__(
                 self,
@@ -177,19 +160,13 @@ class LPBackendOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
     def as_scipy_options(self) -> dict[str, object]:
-        """Return a new dictionary containing the HiGHS option entries.
-
-        If max_iterations is supplied, the method adds it as maxiter.
-        Otherwise, it omits this control so HiGHS uses its own iteration limit.
-        The method does not modify the stored option mapping.
-
-        The method has no explicit inputs. It reads ``backend_options`` and ``max_iterations``
-        from this LPBackendOptions instance.
+        """Return the ``options`` argument of ``scipy.optimize.linprog``.
 
         Returns
         -------
         dict[str, object]
-            HiGHS settings and the explicit iteration cap when supplied.
+            A new dictionary: ``backend_options``, plus ``maxiter`` when ``max_iterations`` is
+            not None.
         """
         result = dict(self.backend_options)
         if self.max_iterations is not None:
@@ -200,34 +177,32 @@ class LPBackendOptions(ImmutableArrayRecord):
 def solve_linear_program(
     program: LinearProgram, *, options: LPBackendOptions | None = None
 ) -> LinearProgrammingResult:
-    """Solve a coefficient-based linear program (LP) and return explicit termination evidence.
+    """Solve a linear program with HiGHS.
 
-    The function solves inequalities, equalities, and variable bounds with the selected SciPy
-    HiGHS solver. It adds the objective constant after solving and computes slack in caller
-    coordinates. If no design is returned, it exposes a clipped zero candidate with the failure
-    status. It snaps a returned coordinate that violates its bound by solver roundoff onto that
-    bound. The objective and slack are then calculated at the snapped candidate. An optimal
-    solver status controls success; a fallback candidate alone cannot establish feasibility or
-    optimality.
-
-    The adapter converts the coefficient model into SciPy inputs and its output into common result
-    fields. Slack measures the remaining allowance in an inequality or variable bound.
+    The objective, the objective constant included, and the slack are computed at the design
+    after the bound roundoff correction of the module docstring.
 
     Parameters
     ----------
     program : LinearProgram
-        Validated coefficient-form objective, affine (linear terms plus a constant) constraints, and
-        bounds.
+        Objective, constraint rows, and bounds.
     options : LPBackendOptions | None
-        Scoped solver selection, iteration budget and HiGHS options.
+        None uses ``LPBackendOptions()``.
 
     Returns
     -------
     LinearProgrammingResult
-        Returned design, objective, status, and empty pivot history. ``slack_values`` holds
-        ``b - A @ x`` for each inequality row, then ``x - lower`` and ``upper - x`` for each
-        variable. ``phase_one_status`` and ``phase_two_status`` are None, because HiGHS does
-        not report separate phase results. To retain Python pivot records, use simplex.
+        Only status OPTIMAL is a success. HiGHS codes map to OPTIMAL, MAX_ITERATIONS (also for a
+        reached ``time_limit``), INFEASIBLE, UNBOUNDED, and NUMERICAL_ERROR; an unknown code
+        gives NUMERICAL_ERROR. If HiGHS returns no design, ``point`` is a placeholder: the zero
+        design clipped into the bounds. ``history`` is empty, ``counts`` are zero,
+        and ``initial_point`` equals ``point``. The phase, multiplier, and certificate fields
+        keep their unavailable defaults.
+
+    Raises
+    ------
+    TypeError
+        ``options`` is not an :class:`LPBackendOptions`.
     """
 
     options = LPBackendOptions() if options is None else options

@@ -104,11 +104,7 @@ class NativeConstrainedPatternBehavior(unittest.TestCase):
 
 
     def test_ruled_out_candidates_skip_constraints_and_report_unavailable_residuals(self) -> None:
-        """A candidate that cannot beat the feasible incumbent gets no constraint call.
-
-        Protects skip_ruled_out_constraints: the same retained design with fewer residual calls,
-        and None residual evidence in the poll records of the skipped candidates.
-        """
+        """skip_ruled_out_constraints keeps the design with fewer residual calls and None residuals for skipped candidates."""
         def scalar(point: FloatArray) -> float:
             """Return a bowl with its minimum inside the feasible half plane."""
             return float((point[0] - 0.3) ** 2 + (point[1] - 0.4) ** 2)

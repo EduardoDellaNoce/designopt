@@ -28,6 +28,9 @@ Steps:
    the packed lower bounds (:func:`analytic_minimum_cost`) is therefore the exact minimum of an
    assignment. A verified cost below it is impossible, and the lesson raises if it sees one.
 
+Limits: solver termination is no proof of a global optimum; here only the analytic reference
+proves it. The greedy grouping does not optimize the cost.
+
 A call of :func:`run`, and also direct execution, prints the boxes, the patterns and
 assignments of each component, every verified cost beside its analytic minimum, the traversal
 status of each component, and the greedy grouping. It records the console output in a new
@@ -71,18 +74,7 @@ if TYPE_CHECKING:
 
 
 def _read_only(values: list[list[float]]) -> FloatArray:
-    """Return ``values`` as a read-only float array, so a module constant cannot change.
-
-    Parameters
-    ----------
-    values : list[list[float]]
-        Nested numbers of one rectangular shape.
-
-    Returns
-    -------
-    FloatArray
-        Read-only float64 copy of ``values``.
-    """
+    """Return ``values`` as a read-only float64 array, so a module constant cannot change."""
     array = np.array(values, dtype=np.float64)
     array.setflags(write=False)
     return array
@@ -124,7 +116,9 @@ def box_family_cost(design: FloatArray, assignment: AssignmentScheme) -> float:
     """Return the illustrative component cost ``k / 6 + sum_g n_g ||x_g|| / (0.8 sqrt(2))``.
 
     The design holds one block of ``w = len(design) / k`` coordinates per group, in group-label
-    order. ``k`` is the number of groups and ``n_g`` the number of products in group ``g``.
+    order. ``k`` is the number of groups and ``n_g`` the number of products in group ``g``. The
+    group-count term penalizes distinct component variants; the weighted norm term counts each
+    product that uses a design.
 
     Parameters
     ----------
@@ -136,8 +130,7 @@ def box_family_cost(design: FloatArray, assignment: AssignmentScheme) -> float:
     Returns
     -------
     float
-        Nonnegative cost. The group-count term penalizes distinct component variants; the
-        weighted norm term counts each product that uses a design.
+        Nonnegative cost.
     """
     blocks = np.reshape(design, (assignment.number_of_groups, -1))
     counts = np.bincount(np.asarray(assignment.groups), minlength=blocks.shape[0])
@@ -165,8 +158,8 @@ def analytic_minimum_cost(lower: FloatArray, assignment: AssignmentScheme) -> fl
     -----
     Inside a group box with nonnegative coordinates, every coordinate is at least its lower
     bound, so the norm ``||x_g||`` is smallest at the lower corner. The group-count term does
-    not depend on the design. The sum of the group terms is therefore smallest when every block
-    is at its lower corner, and no feasible design of the assignment costs less.
+    not depend on the design. No design of the assignment inside the group boxes therefore
+    costs less.
     """
     return box_family_cost(lower, assignment)
 
@@ -201,59 +194,23 @@ class BoxFamilyResult(ImmutableArrayRecord):
 
 
 def _mask(pattern: BoolArray) -> str:
-    """Return a pattern row as a text mask such as ``"101"``.
-
-    Parameters
-    ----------
-    pattern : BoolArray
-        One pattern row; entry ``i`` selects product ``i + 1``.
-
-    Returns
-    -------
-    str
-        One digit per product, ``"1"`` for a selected product.
-    """
+    """Return a pattern row as a text mask such as ``"101"``; ``"1"`` marks a selected product."""
     return "".join("1" if selected else "0" for selected in pattern)
 
 
 def _point(values: FloatArray) -> str:
-    """Return a vector as text such as ``"(0.2, 0.5)"``.
-
-    Parameters
-    ----------
-    values : FloatArray
-        Finite vector.
-
-    Returns
-    -------
-    str
-        Coordinates in the shortest general format with up to six significant digits.
-    """
+    """Return a vector as text such as ``"(0.2, 0.5)"``, with up to six significant digits."""
     return "(" + ", ".join(f"{value:.6g}" for value in values) + ")"
 
 
 def _draw_figure(result: BoxFamilyResult, path: Path | None) -> Figure:
     """Draw the component-1 product boxes and the verified group designs of component 1.
 
-    Parameters
-    ----------
-    result : BoxFamilyResult
-        Results of the lesson.
-    path : Path | None
-        PNG file to save at 200 dots per inch, or ``None`` to save nothing.
-
-    Returns
-    -------
-    Figure
-        The pyplot figure. A figure that fails to draw or save is closed before the error
-        propagates.
-
-    Notes
-    -----
-    Artist identifiers (``gid``): ``product-box-<i>`` for each box (zero-based ``i``) and
-    ``assignment-designs-<k>`` for the markers of the ``k``-th processed component-1 assignment
-    with a finite verified cost. The axes use one screen scale, because both coordinates are
-    design values of one unit.
+    The figure is saved to ``path`` unless ``path`` is None. A figure that fails to draw or save
+    is closed before the error propagates. The artist identifiers (``gid``) are
+    ``product-box-<i>`` for each box (zero-based ``i``) and ``assignment-designs-<k>`` for the
+    markers of the ``k``-th processed component-1 assignment with a finite verified cost. The
+    axes use one screen scale, because both coordinates are design values of one unit.
     """
     import matplotlib.pyplot as plt
 
@@ -339,11 +296,9 @@ def run(
 ) -> BoxFamilyResult:
     """Find the shareable groups of product boxes and optimize the assignments of two components.
 
-    The call builds the boxes of the first ``number_variants`` products, computes the feasible
-    patterns and assignments of each component, the greedy grouping, and the exhaustive
-    optimization, and checks every verified cost against its analytic minimum. It then draws one
-    figure: the component-1 boxes and the verified group designs of each costed component-1
-    assignment.
+    The call runs the steps of the module docstring on the first ``number_variants`` products.
+    It then draws one figure: the component-1 boxes and the verified group designs of each
+    costed component-1 assignment.
 
     Parameters
     ----------
@@ -365,7 +320,8 @@ def run(
         the call waits until the window closes, and then closes the figure.
     keep_figures : bool, default=False
         Leave the figure open in pyplot after the call returns. With ``show_figures``, the
-        window opens and the call returns without waiting.
+        window opens and the call returns without waiting. With ``results_folder=None`` and
+        both figure options False, no figure is drawn.
 
     Returns
     -------
@@ -394,10 +350,6 @@ def run(
     has 37 assignments; the budget stops it after 4 (``"evaluation-budget"``), and component 2
     gets no assignment of the shared budget: it reports ``"evaluation-budget"`` with 0
     processed assignments.
-
-    The cost is illustrative. Solver termination is no proof of a global optimum; here only the
-    analytic reference proves it. The greedy grouping does not optimize the cost. With
-    ``results_folder=None`` and both figure options false, no figure is drawn.
     """
     count = validate_integer(number_variants, "number_variants")
     if not 1 <= count <= BOX_LOWER.shape[0]:

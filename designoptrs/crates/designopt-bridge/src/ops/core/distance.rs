@@ -28,7 +28,7 @@ pub(super) const METRIC_NAMES: &[&str] = &[
     "mahalanobis",
 ];
 
-/// Parse the canonical metric record. Unused statistical arrays remain uninterpreted, matching Python.
+/// Parse the canonical metric record. Statistical arrays that the metric does not use are not read.
 pub(super) fn metric(value: Option<&Value>) -> BridgeResult<DistanceMetric> {
     let fields = options(
         value,

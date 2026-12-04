@@ -1,7 +1,5 @@
-//! Protect the PNG copies of SVG figures, also of figures with far-out coordinates, and the format names of the saved
-//! figures.
-//! Run with `cargo test -p designopt-plotting --features figure-export`; the manifest builds this file only with the
-//! feature (`required-features`).
+//! PNG copies of SVG figures, also with far-out coordinates, and the names of the figure formats.
+//! Run with `cargo test -p designopt-plotting --features figure-export`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,14 +10,7 @@ use designopt_plotting::{
     SeriesStyle, diagnostic_svg, svg_grid,
 };
 
-/// The exporter writes a PNG file of the figure size times the scale, and the format names follow the build.
-///
-/// Fixture: a 400 x 300 pixel `diagnostic_svg` plot of one line, written into a temporary folder at scale 1.5.
-/// Expected: the file starts with the PNG signature, and its header gives 600 x 450 pixels; a scale of 0 or 9 is an
-/// input error and writes no file; `FigureFormat` round-trips its three names, reads `"PNG"` under the choice-name
-/// rule, and rejects an unknown name; in this build SVG and PNG are available and PDF is not.
-/// Regression: an empty or wrongly sized export, an out-of-range scale that reaches the renderer, or a PDF request
-/// that a build without a PDF writer reports as available.
+/// The exporter writes a PNG of the figure size times the scale, and format names follow the build.
 #[test]
 fn exporter_writes_a_png_of_the_figure() {
     let plot = diagnostic_svg(
@@ -67,8 +58,7 @@ fn exporter_writes_a_png_of_the_figure() {
     assert!(!FigureFormat::Pdf.is_available());
 }
 
-/// Return a 640 x 579 pixel document with a white background and the given drawing; the size of the figure that
-/// first showed the far-coordinate defect.
+/// Return a 640 x 579 pixel document with a white background and the given drawing.
 fn panel_document(drawing: &str) -> designopt_plotting::SvgPlot {
     designopt_plotting::SvgPlot {
         svg: format!(
@@ -80,8 +70,7 @@ fn panel_document(drawing: &str) -> designopt_plotting::SvgPlot {
     }
 }
 
-/// The solid line of the figure on which the renderer panicked: 19 points from (105.03, -239170646850.91) down to
-/// the data area, drawn with round joins.
+/// The solid line on which the renderer panicked: 19 points from far above down to the data area.
 const FAR_SOLID_LINE: [[f64; 2]; 19] = [
     [105.03, -239170646850.91],
     [125.05, -9613754.26],
@@ -118,28 +107,11 @@ fn line_data(points: &[[f64; 2]]) -> String {
     data
 }
 
-/// A figure with a dashed line through a point far above the canvas writes a PNG copy, and its SVG draws the
-/// visible picture as before.
-///
-/// Fixture: a one-panel `svg_grid` of a 640 x 579 document; a figure grid bounds the coordinates of its panels, as
-/// every figure of this crate does. The document holds a dashed line (`stroke-dasharray="5.92 2.56"`, period 8.48,
-/// width 1.6) from (100, 300) up to (130, -3.3e11) and down to (400, 200), and, in a clip group of the data area
-/// [75, 475.42] x [126, 306], the solid line on which the renderer panicked ([`FAR_SOLID_LINE`]). The reference draws
-/// the visible picture without the far points: the dashed line as its first segment up to y = -50 and its second
-/// segment from y = -50 on, as a second path whose `stroke-dashoffset` is the stroked length of the original line up
-/// to that point, modulo 8.48; and the solid line from its point at y = -50 on. All cuts lie above the canvas.
-/// Expected: both PNG copies at scale 1 are written with 640 x 579 pixels; the grid SVG holds no coordinate of
-/// magnitude above 1920 (three figure sides); both dashed segments show dark pixels; and at most 8 pixels differ from
-/// the reference by more than 2 of 255 in a color channel, none by more than 64. Tolerance: the renderer computes
-/// dash positions in 32-bit floats along the stroked length and samples four rows per pixel, so a dash end near a
-/// sample row can move by one row, which changes a pixel by at most a quarter of the color range. A straight dashed
-/// line with the same stroked length renders the same pixels as the clipped line; a shifted dash pattern or a bent
-/// line changes dozens of pixels.
-/// Regression: the renderer (`resvg` with `tiny-skia`) panicked on the far solid line, and gave up the dashes of the
-/// far dashed line, so a PNG request stopped a whole study; a clipping that moved the dashes after the far point or
-/// bent a line.
+/// A dashed line through a far point writes a PNG copy whose pixels match its visible picture.
 #[test]
 fn dashed_line_through_a_far_point_writes_its_visible_picture() {
+    // The reference draws only the visible picture: the far points are cut at y = -50, above the
+    // canvas, and the second dashed segment continues the dash phase of the original line.
     let (start, far, end) = ([100.0_f64, 300.0], [130.0_f64, -3.3e11], [400.0_f64, 200.0]);
     let dashed =
         "fill=\"none\" stroke=\"#444444\" stroke-width=\"1.6\" stroke-dasharray=\"5.92 2.56\"";
@@ -212,6 +184,9 @@ fn dashed_line_through_a_far_point_writes_its_visible_picture() {
         (0..120).any(|y| (x0..x1).any(|x| expected.pixel(x, y).unwrap().red() < 128))
     };
     assert!(dark(95, 106) && dark(394, 405));
+    // The renderer places dash ends in 32-bit floats and samples four rows per pixel.
+    // A dash end can move one row, which changes a pixel by at most 64.
+    // A shifted dash pattern or a bent line changes dozens of pixels.
     let differences: Vec<u8> = drawn
         .data()
         .chunks(4)
@@ -225,18 +200,7 @@ fn dashed_line_through_a_far_point_writes_its_visible_picture() {
     );
 }
 
-/// A line between two distant points on opposite sides of the canvas keeps its visible part exactly.
-///
-/// Fixture: for the endpoint magnitudes m = 1e20 and m = 1e28 (the documented limit of exact clipping), a one-panel
-/// `svg_grid` of a 640 x 579 document with one solid line (width 1.6) from (-m, -m) to (m, m): the line y = x. The reference draws
-/// the same line from (-50, -50) to (700, 700); both cuts lie outside the canvas.
-/// Expected: the grid SVG writes the line with every point on y = x within 0.002 (the three decimals of the written
-/// path data) and no coordinate of magnitude above 1920 (three figure sides); the PNG copy at scale 1 shows the line
-/// (more than 500 pixels darker than 128 in red); and no color channel of a pixel differs from the reference by more
-/// than 2 of 255. Tolerance: the renderer computes the edges of the stroke in 32-bit floats from the drawn endpoints,
-/// which differ between the two documents.
-/// Regression: the crossing with a band edge was interpolated from the far endpoints, whose terms cancelled: the
-/// line was clipped to `M-640,0L579,1219` instead of a piece of y = x, and the PNG copy showed none of it.
+/// A line between distant points on opposite sides of the canvas keeps its visible part exactly.
 #[test]
 fn distant_line_across_the_canvas_keeps_its_visible_part() {
     let solid = "fill=\"none\" stroke=\"#444444\" stroke-width=\"1.6\"";
@@ -247,6 +211,8 @@ fn distant_line_across_the_canvas_keeps_its_visible_part() {
         exporter.write_png(plot, &path, 1.0).unwrap();
         resvg::tiny_skia::Pixmap::load_png(&path).unwrap()
     };
+    // The reference draws the same line y = x with both cuts outside the canvas.
+    // 1e28 is the documented limit of exact clipping.
     let reference = svg_grid(
         &[panel_document(&format!(
             "<path d=\"M-50,-50L700,700\" {solid}/>"
@@ -285,6 +251,7 @@ fn distant_line_across_the_canvas_keeps_its_visible_part() {
             .filter(|&(x, y)| drawn.pixel(x, y).unwrap().red() < 128)
             .count();
         assert!(dark > 500, "{far}: {dark} dark pixels");
+        // The renderer computes stroke edges in 32-bit floats from endpoints that differ.
         let largest = drawn
             .data()
             .iter()

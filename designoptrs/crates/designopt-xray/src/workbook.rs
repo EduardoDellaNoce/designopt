@@ -1,7 +1,60 @@
-//! Read the five-sheet Box X-Ray schema and optional stored observations through the bounded XLSX and ODS reader.
-//! The file suffix selects the format: `.ods` in any letter case is an OpenDocument spreadsheet, every other path XLSX.
-//! Native workbooks add a configuration sheet for settings absent from the shared five-sheet schema.
-//! A blank violation color reads the fill of its cell, because the fill is the author's data.
+//! Read and write Box X-Ray workbooks: one [`XRayConfig`] as the sheets of an XLSX or ODS file.
+//!
+//! A workbook lets a person set up an X-Ray session in a spreadsheet program.
+//! DesignOptPy reads and writes the same five shared sheets, so one workbook serves both implementations.
+//! The file suffix selects the format: `.ods` in any letter case is an OpenDocument spreadsheet (ODS).
+//! Every other path is an Office Open XML workbook (XLSX).
+//! The reader of [`designopt_io::workbook`] bounds the file structure before it parses a value.
+//!
+//! # Sheets
+//!
+//! | Sheet | One row holds |
+//! | --- | --- |
+//! | `Design Variables` | A design variable: name, display name, description, unit, design space bounds, and solution box bounds. |
+//! | `Constant Parameters` | A constant parameter: name, display name, description, unit, and value. |
+//! | `Quantities of Interest` | A performance quantity: name, display name, description, unit, critical lower and upper values, violation text and color, and an optional `Active` flag. |
+//! | `Desired Plots` | A pair of design variables to project, by name. |
+//! | `Other Options` | An option: its name in the `Description` column and its value in the `Value` column. |
+//! | `Stored Samples` (optional) | A stored observation: one column for each design variable, performance quantity, and physical quantity. |
+//! | `Native Configuration` (optional) | The JSON record of the settings that the shared sheets cannot hold, such as the physical quantities and the deficit options. |
+//!
+//! A workbook with a `Stored Samples` sheet needs no registered model.
+//! A shared setting always comes from the shared sheets: a blank cell gives its default,
+//! even when the `Native Configuration` sheet holds another value.
+//! The `Native Configuration` sheet supplies only the other settings.
+//!
+//! # Reading rules
+//!
+//! - Sheet names and `Stored Samples` column names are exact.
+//!   Other column headings match after the reader keeps only ASCII letters and digits and ignores letter case.
+//!   Extra columns and blank rows are ignored.
+//! - The reader never evaluates formulas or Python literals.
+//! - Number text in the numeric sheets is one number token after each comma becomes a period.
+//!   A comma is therefore always a decimal separator. The text `nan` means that the value is not given.
+//! - Other Options names are exact. An unknown or repeated name fails, even with a blank value.
+//!   The values use the shared spreadsheet literal grammar of [`designopt_io::literals`],
+//!   such as `'mass'`, `{'mass','cost'}`, or `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`.
+//!   `physical_feasibility_columns` is one name or a one-row or one-column cell of names.
+//!   `optimization_options` is a name-value cell whose names are the box batch-table columns of
+//!   [`designopt_sso::batch`].
+//! - A violation color is color text, such as `#ff0000` or `red`, or an RGB triple in `[0, 1]` in one row or one
+//!   column, such as `[1 0 0]` or `[1;0;0]`. A quoted text, such as `'red'`, and a cell, such as `{1,0,0}`, fail.
+//!   Color text, without its surrounding white space, takes the first of these rules that matches:
+//!   1. Hexadecimal: an optional `#`, then a nonzero multiple of three hexadecimal digits in any letter case.
+//!      Each channel takes one third of the digits, so `abc`, `#ff0000`, and `#123456789` are colors.
+//!   2. Cycle: `C` and one or more ASCII digits `n` select color `n mod 10` of the default Matplotlib property
+//!      cycle (`C0` is `#1f77b4`). Rule 1 comes first, so `C13` is the hexadecimal color `#cc1133`, and `C3`
+//!      is a cycle color.
+//!   3. `none` in any letter case fails, because it draws nothing.
+//!   4. Name: a name of the Matplotlib color table, such as `red` or `tab:blue`. A text of more than one
+//!      character also matches in lowercase. A one-character text must be one of the lowercase codes `b`, `c`,
+//!      `g`, `k`, `m`, `r`, `w`, or `y`.
+//!   5. `#rgba` or `#rrggbbaa`: the opacity digits are ignored.
+//!   6. Gray level: a decimal number `v` in `[0, 1]` gives the gray `(v, v, v)`.
+//!   7. Any other text fails.
+//!
+//!   A blank color cell uses the fill of its cell, because the fill is the author's data.
+//!   An ODS cell gives the background color of its cell style chain, without theme or tint.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -35,9 +88,8 @@ const STORED_SAMPLES_SHEET: &str = "Stored Samples";
 /// Name of the sheet that holds the performance quantities and their violation colors.
 const QUANTITIES_SHEET: &str = "Quantities of Interest";
 
-/// Other Options names that this reader implements, compared exactly.
-/// The first 24 names are shared with DesignOptPy. `retain_raw_measures` is native only.
-/// Any other name is an error, even with a blank value.
+/// Other Options names that this reader implements, compared exactly. Any other name fails, even with a blank value.
+/// The first 24 names belong to the shared sheets. `retain_raw_measures` exists only in DesignOptRs workbooks.
 const OTHER_OPTION_NAMES: [&str; 25] = [
     "number_samples_per_plot",
     "monitor",
@@ -84,16 +136,20 @@ const LEGEND_KEYS: [&str; 1] = ["fontsize"];
 /// The portable keys of `patch_options` (`Patch`), in the order of `PatchStyleOptions`.
 const PATCH_KEYS: [&str; 3] = ["facecolor", "edgecolor", "linewidth"];
 
-/// A workbook source with explicit compiled model identity and independent XLSX and ODS structural limits.
+/// A workbook file as a [`ConfigurationSource`], read with [`read_xray_workbook`].
 pub struct WorkbookSource {
+    /// Path of the XLSX or ODS file.
     pub path: PathBuf,
+    /// ID of the registered evaluator. Blank selects the `Stored Samples` sheet.
     pub evaluator_id: String,
+    /// Version of the registered evaluator. Ignored for stored observations.
     pub evaluator_version: String,
+    /// Structural bounds of the file read.
     pub workbook_limits: WorkbookLimits,
 }
 
 impl ConfigurationSource for WorkbookSource {
-    /// Read and validate a complete domain configuration without importing or running model code.
+    /// Read and validate the configuration. The reader never imports or runs model code.
     fn read_configuration(&self, limits: &XRayResourceLimits) -> Result<XRayConfig> {
         read_xray_workbook(
             &self.path,
@@ -105,33 +161,29 @@ impl ConfigurationSource for WorkbookSource {
     }
 }
 
-/// Return whether the workbook has a Stored Samples sheet, so that it needs no registered model.
+/// Return whether the workbook has a `Stored Samples` sheet, so that it needs no registered model.
 pub fn has_stored_samples(data: &WorkbookData) -> bool {
     data.sheets
         .iter()
         .any(|sheet| sheet.name == STORED_SAMPLES_SHEET)
 }
 
-/// Read an XLSX or ODS workbook and bind it to a registered Rust evaluator or its Stored Samples sheet.
-/// A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet, which passes the bounded
-/// OpenDocument preflight of `designopt_io::workbook`; every other path is an Office Open XML workbook.
-/// A blank evaluator ID selects stored rows. Supplying both a model ID and stored rows fails.
-/// Sheet names are exact. Column headings match after removing ASCII punctuation and case.
-/// Other Options names in the Description column are exact, such as `monitor` and `initial_view`.
-/// An unknown or repeated name fails, even with a blank value. A blank, `[]`, or `[ ]` value keeps the default.
-/// Other Options values use the shared spreadsheet literal grammar of `designopt_io::literals`, as in DesignOptPy.
-/// `physical_feasibility_columns` is one name, such as `'mass'`, or a one-row or one-column cell of names, such as
-/// `{'mass','cost'}`. `optimization_options` is a name-value cell with box batch-table column names, such as
-/// `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`, over the defaults of the source.
-/// Number text in the numeric sheets is one number token after each comma becomes a period. The text `nan` means not given.
-/// Formula evaluation and Python literals are unavailable.
-/// A blank `Color of points where violated` cell uses its cell fill, and red when it has no fill. An `.ods` cell gives
-/// the background color of its cell style chain; it has no theme or tint.
+/// Read an XLSX or ODS workbook and bind it to a registered evaluator or to its `Stored Samples` sheet.
 ///
-/// Provenance: the result holds `XRayConfig::source_workbook`, the path, size, modification time, and SHA-256 digest
-/// of the file. The reader computes it after the bounded workbook read and before it builds the configuration, so
-/// a rejected archive costs no digest. The digest reads the file a second time, in chunks of 1 MiB, bounded by
-/// `workbook_limits.zip.max_file_bytes`; a file that changes between the two reads is not detected.
+/// The values follow the [module rules](self#reading-rules) and the defaults of [`configuration_from_workbook`].
+/// A blank `evaluator_id` selects the stored observations. A blank violation color uses the fill of its cell, and
+/// red when the cell has no fill. The result holds the file identity in [`XRayConfig::source_workbook`]. The digest
+/// reads the file a second time, after the bounded read, so a rejected file costs no digest.
+///
+/// # Errors
+///
+/// - The errors of [`configuration_from_workbook_with_samples`], also when both an evaluator ID and a
+///   `Stored Samples` sheet are present.
+/// - [`XRayError::Core`] with the error of [`designopt_io::workbook::read_workbook_with_cell_fills`] when the
+///   bounded read fails, for example when the file breaks a bound of `workbook_limits`.
+/// - [`XRayError::Io`] when the second read cannot resolve, open, or read the file.
+/// - [`XRayError::InvalidInput`] when the file grows beyond `workbook_limits.zip.max_file_bytes` between the two
+///   reads. Other changes between the two reads are not detected.
 pub fn read_xray_workbook(
     path: impl AsRef<Path>,
     evaluator_id: &str,
@@ -148,13 +200,14 @@ pub fn read_xray_workbook(
     )
 }
 
-/// Read a workbook as `read_xray_workbook` does, and choose the evaluator ID from its sheets.
+/// Read a workbook as [`read_xray_workbook`] does, and choose the evaluator ID from its sheets.
 ///
-/// Input: `choose_evaluator` receives whether the workbook has a Stored Samples sheet (see
-/// `has_stored_samples`) and returns the evaluator ID, for example the blank ID of stored rows or a
-/// registered model. The other inputs are those of `read_xray_workbook`.
-/// Output: the configuration of `read_xray_workbook` with the chosen ID and the file identity.
-/// The file is read, bounded, and parsed once, for its values and for the cell fills of the quantity sheet.
+/// `choose_evaluator` receives the result of [`has_stored_samples`] and returns the evaluator ID: blank for the
+/// stored observations, or the ID of a registered model. The file is parsed once.
+///
+/// # Errors
+///
+/// The errors of [`read_xray_workbook`].
 pub fn read_xray_workbook_choosing_evaluator<'a>(
     path: impl AsRef<Path>,
     choose_evaluator: impl FnOnce(bool) -> &'a str,
@@ -173,11 +226,15 @@ pub fn read_xray_workbook_choosing_evaluator<'a>(
     Ok(config)
 }
 
-/// Read a workbook and use `sample_data` as the stored observations, without reading its Stored Samples sheet.
-/// The sheet may be large or malformed. The `physical_feasibility_columns` value is not parsed, so a malformed value does not fail.
-/// The configuration sheets must still be valid. The evaluator ID must be blank.
-/// The file-level structural preflight of the XLSX or ODS reader still counts every sheet.
-/// The result holds the file identity `XRayConfig::source_workbook`, as `read_xray_workbook` computes it.
+/// Read a workbook and use `sample_data` as the stored observations, without reading its `Stored Samples` sheet.
+///
+/// Use it when that sheet is large or malformed. The other sheets must be valid. The reader skips the
+/// `physical_feasibility_columns` value, so a malformed value does not fail. The structural bounds of
+/// `workbook_limits` still count every sheet. The result holds the file identity, as for [`read_xray_workbook`].
+///
+/// # Errors
+///
+/// The errors of [`read_xray_workbook`].
 pub fn read_xray_workbook_with_samples(
     path: impl AsRef<Path>,
     limits: &XRayResourceLimits,
@@ -200,14 +257,11 @@ pub fn read_xray_workbook_with_samples(
 /// The last whole second that Python `datetime` represents, 9999-12-31T23:59:59Z, in seconds after the Unix epoch.
 const LAST_UTC_SECOND: u64 = 253_402_300_799;
 
-/// Return the path, size, modification time, and SHA-256 digest of one workbook file.
+/// Return the [`SourceWorkbook`] record of a file that passed the bounded workbook read.
 ///
-/// Inputs: the path of a file that passed the bounded workbook read, and the byte bound of that read.
-/// Output: the `SourceWorkbook` record. The path is `std::fs::canonicalize` of `path` with a Windows verbatim
-/// prefix removed (see `SourceWorkbook::path`). The size and the time come from the metadata of the opened file.
 /// The digest streams the file in chunks of 1 MiB, so the memory does not grow with the file.
-/// Errors: `Io` when the path cannot be resolved or the file cannot be opened or read; `InvalidInput` when the
-/// file holds more than `max_file_bytes` bytes, because it grew after the workbook read.
+/// Errors: `Io` when the file cannot be resolved, opened, or read; `InvalidInput` when the file holds more than
+/// `max_file_bytes` bytes, because it grew after the workbook read.
 fn source_workbook(path: &Path, max_file_bytes: usize) -> Result<SourceWorkbook> {
     use std::io::Read;
     let file_error = |error: std::io::Error| XRayError::Io(format!("workbook identity: {error}"));
@@ -243,8 +297,7 @@ fn source_workbook(path: &Path, max_file_bytes: usize) -> Result<SourceWorkbook>
 /// Return a canonical path as text without a Windows verbatim prefix.
 ///
 /// `\\?\C:\...` becomes `C:\...`, and `\\?\UNC\server\share\...` becomes `\\server\share\...`, the form
-/// that Python `Path.resolve()` gives. Any other path is unchanged. A part that is not valid Unicode becomes the
-/// replacement character U+FFFD.
+/// that Python `Path.resolve()` gives. Any other path is unchanged. See [`SourceWorkbook::path`].
 fn identity_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
@@ -258,16 +311,12 @@ fn identity_path(path: &Path) -> String {
 
 /// Format a time as `YYYY-MM-DDTHH:MM:SS.fffffffffZ` in UTC, with exact nanoseconds.
 ///
-/// Input: a file time. Output: the text, or `None` for a time before 1970-01-01 or after
-/// 9999-12-31T23:59:59.999999999Z, the last instant of Python `datetime`, so DesignOptPy gives `None` for the
-/// same files. The whole seconds go through the date conversion; the fraction stays an integer, so no rounding
-/// changes a digit.
+/// Return `None` outside the range of [`SourceWorkbook::modified_utc`]. The fraction stays an integer, so no
+/// rounding changes a digit.
 ///
-/// Theory: the conversion counts whole days since 1970-01-01 and converts the day count to a calendar date. The
-/// date step starts each year on March 1, so the leap day is the last day of a year. Leap years then follow from
-/// whole 400-year eras of 146,097 days and the 4/100/400 year rules of the proleptic Gregorian calendar. This
-/// method is the days-to-civil algorithm of Howard Hinnant. Leap seconds are not counted, which is the convention
-/// of the system clock and of Python `datetime`.
+/// The date step is the days-to-civil algorithm of Howard Hinnant. It counts whole days since 1970-01-01 and
+/// starts each year on March 1, so the leap day is the last day of a year. Leap years then follow from whole
+/// 400-year eras of 146,097 days and the 4/100/400 year rules of the proleptic Gregorian calendar.
 fn utc_text(time: std::time::SystemTime) -> Option<String> {
     let elapsed = time.duration_since(std::time::UNIX_EPOCH).ok()?;
     let seconds = elapsed.as_secs();
@@ -299,9 +348,29 @@ fn utc_text(time: std::time::SystemTime) -> Option<String> {
     ))
 }
 
-/// Parse native workbook values into a validated domain, with explicit evaluator identity and independently bounded input parsing.
-/// A blank solution bound is the one-quarter (lower) or three-quarter (upper) point of the design interval,
-/// computed with `DesignBox::interpolate`. Blank quantity limits disable their respective sides.
+/// Parse the values of a workbook into a validated configuration.
+///
+/// `data` is the value tree of a bounded read, such as [`designopt_io::workbook::read_workbook`]. The values follow
+/// the [module rules](self#reading-rules). A blank `evaluator_id` selects the `Stored Samples` sheet.
+/// `evaluator_version` names the version of the registered evaluator. `limits` become [`XRayConfig::limits`].
+/// A value tree has no cell fills; [`read_xray_workbook`] reads them.
+///
+/// Values that are not given take these defaults:
+///
+/// - A solution box bound is the one-quarter (lower) or three-quarter (upper) point of the design interval, with
+///   the interpolation rule of [`DesignBox::interpolate`](designopt_core::DesignBox::interpolate).
+/// - A critical value is `-inf` (lower) or `+inf` (upper), so that side of the requirement is inactive.
+/// - A violation color is red. An `Active` flag is `true`.
+/// - An empty `Desired Plots` sheet selects every unordered pair of design variables.
+/// - A blank, `[]`, or `[ ]` Other Options value keeps the default of [`XRayConfig::new`]. For
+///   `retain_raw_measures`, it keeps the value of the `Native Configuration` sheet, when that sheet exists.
+/// - The `optimization_options` cell sets its fields over [`XRayConfig::effective_optimization_options`].
+///
+/// # Errors
+///
+/// [`XRayError::InvalidInput`] or [`XRayError::Core`] when `limits` are invalid, a sheet or a required column is
+/// missing, a value is malformed or out of its domain, an Other Options name is unknown or repeated, a nonblank
+/// `evaluator_id` meets stored observations, or the result fails [`XRayConfig::validate`].
 pub fn configuration_from_workbook(
     data: &WorkbookData,
     evaluator_id: &str,
@@ -311,11 +380,15 @@ pub fn configuration_from_workbook(
     configuration_from_workbook_with_samples(data, evaluator_id, evaluator_version, limits, None)
 }
 
-/// Parse a bounded workbook value tree with optional replacement observations.
-/// A blank evaluator ID selects an available stored source. A nonblank ID and stored source conflict.
-/// Replacement observations ignore the Stored Samples values and their physical-column option.
-/// To avoid reading a large Stored Samples sheet from a file, use `read_xray_workbook_with_samples`.
-/// A value tree has no cell fills, so a blank violation color is red. `read_xray_workbook` reads the fills.
+/// Parse the values of a workbook as [`configuration_from_workbook`] does, with optional replacement observations.
+///
+/// `Some(sample_data)` replaces the `Stored Samples` sheet and its `physical_feasibility_columns` value, which the
+/// reader then ignores. To skip reading a large `Stored Samples` sheet from a file, use
+/// [`read_xray_workbook_with_samples`].
+///
+/// # Errors
+///
+/// The errors of [`configuration_from_workbook`].
 pub fn configuration_from_workbook_with_samples(
     data: &WorkbookData,
     evaluator_id: &str,
@@ -448,7 +521,7 @@ fn configuration_with_fills(
             })?;
         let mut config: XRayConfig = serde_json::from_str(&cell_text(text)?)
             .map_err(|e| invalid(format!("invalid native configuration JSON: {e}")))?;
-        // The shared Other Options take their values only from the Other Options sheet, as in DesignOptPy.
+        // The shared Other Options take their values only from the Other Options sheet.
         // A blank or absent shared row then gives the default, also when the native sheet holds another value.
         config.reset_shared_workbook_options();
         config
@@ -648,9 +721,9 @@ fn configuration_with_fills(
 /// Set the field of one shared or native Other Options value, other than the two cells that need the whole workbook.
 ///
 /// `literal` is the value under the shared literal grammar. `cell` is the raw cell, which the real-scalar options need
-/// for the decimal-comma rule of the numeric sheets. The checks are the DesignOptPy checks:
-/// counts are positive integers, `marker_colors_criterion` and `initial_view` ignore surrounding white space and
-/// ASCII letter case, and a Boolean is a Boolean, the number 0 or 1, or the text `true` or `false`.
+/// for the decimal-comma rule of the numeric sheets. Counts are positive integers, `marker_colors_criterion` and
+/// `initial_view` ignore surrounding white space and ASCII letter case, and a Boolean is a Boolean, the number 0 or
+/// 1, or the text `true` or `false`.
 fn apply_other_option(
     config: &mut XRayConfig,
     name: &str,
@@ -663,7 +736,7 @@ fn apply_other_option(
             config.maximum_number_of_plots_per_row = positive_integer(&real_scalar(cell, literal))?
         }
         "number_samples_per_plot" => {
-            // A quoted empty text selects the automatic count, as `None` does in DesignOptPy.
+            // A quoted empty text selects the automatic count.
             config.samples_per_pair = match real_scalar(cell, literal) {
                 SpreadsheetValue::Text(text) if text.is_empty() => {
                     XRayConfig::DEFAULT_SAMPLES_PER_PAIR
@@ -684,7 +757,7 @@ fn apply_other_option(
             );
         }
         "initial_view" => {
-            // Text that is empty after trimming gives the default view, as in DesignOptPy.
+            // Text that is empty after trimming gives the default view.
             let word = option_word(&literal)?;
             config.projection_view = match designopt_core::choice!(&word, ["normal", "matrix"]) {
                 Some("normal") => ProjectionView::Normal,
@@ -916,8 +989,8 @@ impl StyleKeys<'_> {
 /// Read one style color: color text with the rules of `colors::color_from_text`, or a one-row numeric literal of
 /// three entries in `[0, 1]`, such as `[1 0 0]`. Output: the channels `round(255 * value)`.
 ///
-/// A one-column literal, such as `[1;0;0]`, fails: DesignOptPy passes the parsed three-by-one matrix to Matplotlib,
-/// which rejects it as a color. The violation color accepts both forms, because DesignOptPy reshapes that value.
+/// A one-column literal, such as `[1;0;0]`, fails, because the Matplotlib style keywords reject a three-by-one
+/// matrix. The violation color (see `parse_color`) accepts both forms.
 fn style_color(value: &BatchOptionValue) -> Result<[u8; 3]> {
     match value {
         BatchOptionValue::Text(text) => color_bytes(crate::colors::color_from_text(text)?),
@@ -1008,8 +1081,8 @@ fn apply_physical_limits(config: &mut XRayConfig, limits: [Option<Vec<f64>>; 2])
 
 /// Convert a `sampling_options` name-value cell to the JSON object of `ProjectionSampling::options`.
 ///
-/// Each value follows the rule of DesignOptPy `_table_value`: a finite whole number with magnitude at most `2^53`
-/// is a JSON integer, another finite number a JSON float, text a string, and a Boolean a Boolean. A numeric matrix
+/// A finite whole number with magnitude at most `2^53` is a JSON integer, another finite number a JSON float, text a
+/// string, and a Boolean a Boolean. A numeric matrix
 /// with one row or one column is an array of its converted entries; a matrix with several rows and columns is an
 /// array of row arrays; an empty matrix is `null`. A one-row cell is an array of its converted entries, and a cell
 /// with several rows is an array of row arrays. A nonfinite number fails, because strict JSON has no form for it.
@@ -1271,7 +1344,7 @@ fn core_input(error: designopt_core::DesignOptError) -> XRayError {
 /// form is the nested `growth_adaptation_options` cell, which this writer does not write. The "Native Configuration"
 /// sheet keeps the full options record with the exponent. `requirement_space` equals `XRayConfig::requirement_space` for valid options.
 /// `save_labels` gives the five label columns. `None` caps and empty schedules are `[]`. Enumerated values and
-/// `growth_adaptation` are quoted text. DesignOptPy and this reader read the cell back to the same fields.
+/// `growth_adaptation` are quoted text. Both implementations read the cell back to the same fields.
 /// A count above 2^53 has no exact spreadsheet number, so it fails instead of changing.
 fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
     let exact = |value: usize| -> Result<f64> {
@@ -1429,15 +1502,29 @@ fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
         .map_err(core_input)
 }
 
-/// Convert a valid configuration to shared five-sheet values plus a native configuration extension.
-/// Explicit hex colors avoid dependence on spreadsheet formatting. Native settings retain their full JSON representation.
-/// The `Other Options` sheet holds the six shared display and sampling rows, then `optimization_options` when the
-/// configuration holds optimization options or a requirement space other than `Omega2`, then
-/// `maximum_evaluation_batch_size`, then the rows of `shared_option_rows` (`sampling_options` when the sampler holds
-/// options, each display option that is set, and `physical_lower` and `physical_upper` when physical quantities
-/// exist), then `physical_feasibility_columns` for stored data. These rows use the
-/// shared spreadsheet literal grammar, so DesignOptPy reads the same values.
-/// Errors: `InvalidInput` for an invalid configuration, a count above 2^53, or a sampler option without a
+/// Convert a valid configuration to the values of a workbook: the five shared sheets, the `Native Configuration`
+/// sheet, and the `Stored Samples` sheet when the configuration holds stored observations.
+///
+/// Violation colors are `#rrggbb` text, so they do not depend on cell formatting. The `Native Configuration` sheet
+/// holds the full JSON record without the stored observations. The `Other Options` rows use the shared spreadsheet
+/// literal grammar, so both implementations read the same values. [`configuration_from_workbook`] reads the result
+/// back, given the same evaluator identity and limits.
+///
+/// The `Other Options` sheet holds, in this order:
+///
+/// 1. the rows `monitor`, `maximum_number_of_plots_per_row`, `number_samples_per_plot`,
+///    `marker_colors_criterion` (when set), `initial_view`, and `reuse_transposed_pair_samples`;
+/// 2. `optimization_options`, when the configuration holds optimization options or a requirement space other than
+///    `Omega2`;
+/// 3. `maximum_evaluation_batch_size`;
+/// 4. `sampling_options` when the sampler holds options, each display option that differs from its default, and
+///    `physical_lower` and `physical_upper` when physical quantities exist;
+/// 5. `physical_feasibility_columns`, for stored observations.
+///
+/// # Errors
+///
+/// [`XRayError::InvalidInput`] or [`XRayError::Core`] when the configuration fails [`XRayConfig::validate`], a
+/// count exceeds 2^53, the stored design and measure names are not distinct, or a sampler option has no
 /// spreadsheet literal that reads back to the same JSON value.
 pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
     config.validate()?;
@@ -1988,7 +2075,12 @@ fn samples_from_sheet(
     )
 }
 
-/// Write a native X-Ray workbook to a new path. Refuse to overwrite an existing file.
+/// Write the [`configuration_workbook`] of `config` as a new XLSX file.
+///
+/// # Errors
+///
+/// [`XRayError::Io`] when `path` already exists, so the writer never overwrites a file. The errors of
+/// [`configuration_workbook`], and [`XRayError::Core`] when the XLSX write fails or breaks a bound of `limits`.
 pub fn write_xray_workbook(
     path: impl AsRef<Path>,
     config: &XRayConfig,
@@ -2152,14 +2244,13 @@ fn sheet_number(cell: &CellValue) -> Result<Option<f64>> {
 fn parse_bool(cell: &CellValue) -> Result<bool> {
     literal_bool(&cell_literal(cell)?)
 }
-/// Parse a violation color text with the color rules of DesignOptPy.
+/// Parse the text of a violation color into RGB channels.
 ///
 /// Surrounding white space is removed. The text is parsed with the shared spreadsheet literal grammar first, and a
 /// malformed literal fails. A numeric matrix with three entries in one row or one column, such as `[1 0 0]` or
 /// `[1;0;0]`, is the RGB triple; each entry must lie in `[0, 1]`. Every other parsed value, such as text, a number,
-/// or a cell, sends the trimmed original text to `colors::color_from_text`: hexadecimal codes, `C<n>` cycle colors,
-/// the Matplotlib color names, `#rgba` forms, and gray levels in `[0, 1]`. The text `none` fails, because it would
-/// draw nothing. So the quoted text `'red'` and the cell `{1,0,0}` fail, as in DesignOptPy.
+/// or a cell, sends the trimmed original text to `colors::color_from_text`, which applies the color text rules of
+/// the module docs. So the quoted text `'red'` and the cell `{1,0,0}` fail.
 /// Output: channels `round(255 * value)`. Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
 fn parse_color(text: &str) -> Result<[u8; 3]> {
     let text = text.trim();

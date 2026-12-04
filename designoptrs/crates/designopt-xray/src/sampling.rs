@@ -1,5 +1,4 @@
-//! Select native projection samplers and validate every returned design before model work.
-//! Sampling policies change numerical evidence. Their IDs, versions, and options belong to numerical configuration.
+//! Projection samplers: the built-in policies, the custom-sampler interface, and its registry.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,7 +27,7 @@ impl BuiltinSampler {
     /// Both built-in samplers, in the order that registries list them.
     pub const ALL: [Self; 2] = [Self::Uniform, Self::LatinHypercube];
 
-    /// Return the sampler ID, spelled with hyphens as in the other DesignOpt interfaces.
+    /// Return the sampler ID: `uniform` or `latin-hypercube`.
     pub const fn id(self) -> &'static str {
         match self {
             Self::Uniform => "uniform",
@@ -42,16 +41,22 @@ impl BuiltinSampler {
     }
 }
 
-/// Declared projection-sampling code and its result-affecting options. This record never loads executable code.
+/// The projection sampler of a configuration: its ID, version, and options.
+///
+/// A sampler changes the samples, so all three fields are numerical inputs. The record names compiled code; it
+/// loads none. Default: `uniform`, version `1`, no options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectionSampling {
+    /// A built-in ID ([`BuiltinSampler::id`]) or the ID of a registered custom sampler. Not blank.
     pub id: String,
+    /// The sampler version, compared exactly. The built-in samplers have version `1`.
     pub version: String,
+    /// A JSON object of options. `uniform` takes none. `latin-hypercube` takes `scramble`: true (the default)
+    /// draws a random point inside each stratum, false uses the stratum midpoints. A custom sampler defines its own.
     pub options: Value,
 }
 
 impl Default for ProjectionSampling {
-    /// Use native independent uniform box sampling with no additional options.
     fn default() -> Self {
         Self {
             id: BuiltinSampler::Uniform.id().into(),
@@ -62,7 +67,12 @@ impl Default for ProjectionSampling {
 }
 
 impl ProjectionSampling {
-    /// Require named compiled code and a JSON object of options. Validate supported built-in options before any model call.
+    /// Check the record and the options of a built-in sampler.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a blank ID or version, options that are not a JSON object, a built-in sampler with a
+    /// version other than `1`, or built-in options that the sampler does not accept.
     pub fn validate(&self) -> Result<()> {
         if self.id.trim().is_empty() || self.version.trim().is_empty() || !self.options.is_object()
         {
@@ -97,7 +107,7 @@ impl ProjectionSampling {
         Ok(())
     }
 
-    /// Report whether the ID names code provided by this crate. Other IDs require an explicit native callback or registry entry.
+    /// Return whether the ID names a built-in sampler. Another ID needs a registered custom sampler.
     pub fn is_builtin(&self) -> bool {
         self.builtin().is_some()
     }
@@ -108,7 +118,7 @@ impl ProjectionSampling {
     }
 }
 
-/// Bounded Latin-hypercube projection controls. Every coordinate uses each equal-width stratum exactly once.
+/// The options of the built-in Latin hypercube sampler. Every coordinate uses each equal-width stratum exactly once.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct LatinProjectionOptions {
@@ -121,11 +131,14 @@ impl Default for LatinProjectionOptions {
     }
 }
 
-/// Actual completed predictor work inside a sampler, when the sampler can report it.
-/// Unknown work stays `None`; it never becomes a fabricated zero count.
+/// The completed predictor work inside a sampler, for a sampler that calls a predictor (for example a surrogate).
+///
+/// A sampler that cannot report its work returns `None` instead, never a zero count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PredictionWork {
+    /// The rows that the predictor evaluated.
     pub rows: usize,
+    /// The predictor calls.
     pub batches: usize,
 }
 
@@ -145,13 +158,15 @@ impl PredictionWork {
     }
 }
 
-/// One complete sampler return. The engine validates shape, finiteness, and bounds before evaluation.
+/// One sampler return. The run checks shape, finiteness, and bounds before the model sees a sample.
 pub struct SamplingOutcome {
+    /// The samples: the requested row count, one column per variable.
     pub samples: Array2<f64>,
+    /// The predictor work of this call, or `None` when unknown.
     pub prediction_work: Option<PredictionWork>,
 }
 impl SamplingOutcome {
-    /// Wrap samples whose internal predictor work is unavailable. This does not claim that no predictor ran.
+    /// Wrap samples whose predictor work is unknown. This does not claim that no predictor ran.
     pub fn untracked(samples: Array2<f64>) -> Self {
         Self {
             samples,
@@ -160,11 +175,14 @@ impl SamplingOutcome {
     }
 }
 
-/// Actual projection-sampling work. Model evaluator batches remain separate from optional sampler predictor work.
+/// The sampler work of one projection run, separate from the model evaluations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SamplingDiagnostics {
+    /// The sampler calls that returned.
     pub calls: usize,
+    /// The rows that the calls returned.
     pub returned_rows: usize,
+    /// The sum of the predictor work, or `None` when some call did not report it.
     pub prediction_work: Option<PredictionWork>,
 }
 impl SamplingDiagnostics {
@@ -187,10 +205,23 @@ impl SamplingDiagnostics {
     }
 }
 
-/// Produce full finite designs inside the supplied mixed projection/solution box.
-/// Check `control` inside long custom policies. In-process callback code cannot be interrupted by the engine.
+/// A projection sampler: draw the samples of one pair inside its sampling box.
+///
+/// The sampling box of a pair spans the design space in the two shown coordinates and the box in every hidden
+/// coordinate. A fixed coordinate (zero box width) must keep its exact value. The run draws the samples of a pair
+/// before its first model call and rejects a return with the wrong shape, a nonfinite value, or a design outside the
+/// sampling box. The random generator is stream 0 of the run seed, so a deterministic sampler replays its draws.
+///
+/// A sampler changes the evidence, so its ID, version, options, and declared inputs are numerical inputs. A long
+/// custom sampler should call [`JobControl::check`]; X-Ray cannot interrupt it. A closure
+/// `FnMut(&DesignBox, usize, &mut dyn RngCore, &ProjectionSampling, &JobControl) -> Result<Array2<f64>>` is also
+/// a sampler, with unknown predictor work.
 pub trait ProjectionSampler {
-    /// Return exactly `count` rows and `bounds.dimension()` columns, plus optional actual predictor counts.
+    /// Return exactly `count` rows and `bounds.dimension()` columns inside `bounds`.
+    ///
+    /// # Errors
+    ///
+    /// Any sampler failure, and the errors of `control`. The run stops and commits no result.
     fn sample(
         &mut self,
         bounds: &DesignBox,
@@ -211,7 +242,7 @@ where
         &JobControl,
     ) -> Result<Array2<f64>>,
 {
-    /// Forward a native sample callback. A plain matrix return leaves internal predictor work unavailable.
+    /// Call the closure. The predictor work stays unknown.
     fn sample(
         &mut self,
         bounds: &DesignBox,
@@ -230,10 +261,14 @@ where
     }
 }
 
-/// Native uniform and Latin-hypercube sampling without evaluator or predictor work.
+/// The built-in samplers ([`BuiltinSampler`]). They call no predictor, so they report zero predictor work.
 pub struct BuiltinProjectionSampler;
 impl ProjectionSampler for BuiltinProjectionSampler {
-    /// Sample requested coordinates and retain exact fixed coordinates. Validate options before generation.
+    /// Draw `count` samples with the built-in sampler that `configuration` names.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for invalid options or a custom sampler ID, and the errors of `control`.
     fn sample(
         &mut self,
         bounds: &DesignBox,
@@ -270,11 +305,11 @@ impl ProjectionSampler for BuiltinProjectionSampler {
     }
 }
 
-/// Build an independent sampler from its copied configuration. Factories never load source text.
+/// A factory of independent custom sampler instances, one per job.
 pub type SamplerFactory =
     Arc<dyn Fn(&ProjectionSampling) -> Result<Box<dyn ProjectionSampler + Send>> + Send + Sync>;
 
-/// Construct a sampler from copied options and frozen declared collaborator inputs.
+/// A factory that builds an independent custom sampler from its options and a frozen input declaration.
 pub type InputSamplerFactory = Arc<
     dyn Fn(&ProjectionSampling, &InputSnapshot) -> Result<Box<dyn ProjectionSampler + Send>>
         + Send
@@ -296,13 +331,17 @@ struct SamplerEntry {
     factory: SamplingFactory,
 }
 
-/// Compiled custom projection policies. Built-in uniform and Latin-hypercube IDs remain reserved.
+/// A registry of custom projection samplers by ID and version. The built-in IDs are reserved.
 #[derive(Clone, Default)]
 pub struct ProjectionSamplerRegistry {
     entries: BTreeMap<String, SamplerEntry>,
 }
 impl ProjectionSamplerRegistry {
-    /// Register a unique custom ID/version and a factory that copies numerical options into an independent job instance.
+    /// Register a factory of independent sampler instances under `id` and `version`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a blank ID or version, a built-in ID, or an ID that is already registered.
     pub fn register(
         &mut self,
         id: impl Into<String>,
@@ -329,7 +368,12 @@ impl ProjectionSamplerRegistry {
         );
         Ok(())
     }
-    /// Register a custom sampler whose independent job instances copy values from a live input declaration.
+    /// Register a live input observer and a factory that builds a sampler from a frozen declaration.
+    ///
+    /// # Errors
+    ///
+    /// As [`register`](Self::register), and the errors of one call of `inputs` and of
+    /// [`InputSnapshot::validate`].
     pub fn register_with_inputs(
         &mut self,
         id: impl Into<String>,
@@ -358,7 +402,14 @@ impl ProjectionSamplerRegistry {
         );
         Ok(())
     }
-    /// Bind registered custom input declarations. Preserve manually attached live observers for plain callback factories.
+    /// Attach the input observer of the selected custom sampler to `domain`.
+    ///
+    /// A built-in sampler removes any sampler observer. A plain entry keeps a live observer that the caller
+    /// attached and removes an imported record.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an unregistered custom ID or a version mismatch, and the errors of the observer.
     pub fn bind_domain(&self, domain: &mut XRayDomain) -> Result<()> {
         if domain.config().projection_sampling.is_builtin() {
             return domain.set_sampler_input_provider(None);
@@ -372,7 +423,7 @@ impl ProjectionSamplerRegistry {
             SamplingFactory::Plain(_) => domain.set_sampler_input_provider(None),
         }
     }
-    /// Return compiled policy IDs and versions, including the two built-in policies, in name order.
+    /// Return the sampler IDs and versions, the built-in samplers included, sorted by ID.
     pub fn policies(&self) -> Vec<(&str, &str)> {
         let mut policies: Vec<(&str, &str)> = BuiltinSampler::ALL
             .into_iter()
@@ -386,7 +437,12 @@ impl ProjectionSamplerRegistry {
         policies.sort_unstable();
         policies
     }
-    /// Create the exact configured native sampler. Reject missing IDs and mismatched versions before model calls.
+    /// Build the sampler that `configuration` names. An input-aware entry builds it from the current inputs.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ProjectionSampling::validate`], `InvalidInput` for an unregistered ID or a version mismatch,
+    /// and the errors of the input observer and of the factory.
     pub fn create(
         &self,
         configuration: &ProjectionSampling,
@@ -405,7 +461,11 @@ impl ProjectionSamplerRegistry {
             }
         }
     }
-    /// Construct a custom policy from the domain's captured values. Plain factories keep their explicit unknown-state limit.
+    /// Build the sampler of `domain` from the inputs that the domain holds, frozen or live.
+    ///
+    /// # Errors
+    ///
+    /// As [`create`](Self::create), and `InvalidInput` for an input-aware entry without bound inputs.
     pub fn create_for_domain(
         &self,
         domain: &XRayDomain,

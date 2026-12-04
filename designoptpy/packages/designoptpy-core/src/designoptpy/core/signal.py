@@ -3,15 +3,53 @@
 
 """Smooth sampled signals and calculate filtered derivatives.
 
-First-order filters use trapezoidal integration. Spencer smoothing combines fixed interior
-weights with polynomial edge filters. These rules reduce short-scale variation while preserving
-the documented initial values and endpoint behavior. A :class:`FilterState` continues a filter
-recurrence over a later chunk of the same signal.
+First-order filters
+-------------------
+The first-order low-pass filter solves ``tau * y' + y = x`` for the filtered value ``y`` of
+the signal ``x``. The time constant ``tau`` sets the time scale below which variation is
+damped. The derivative filter solves ``tau * d' + d = x'``, which gives a smoothed derivative
+``d`` without differencing the noise of single samples.
 
-Supported numeric domain: ordinary engineering magnitudes in double precision. The filters use
-their plain formulas. Each time ratio divides by the time constant first, and Spencer
-smoothing applies predivided weights. An output that is not finite raises ValueError that
-names its sample.
+Both filters use the implicit trapezoidal rule, which accepts unequal time steps. For a step
+``h``, let ``r = (h / tau) / 2``. The recurrences are::
+
+    y_i = ((1 - r) * y_(i-1) + r * (x_i + x_(i-1))) / (1 + r)
+    d_i = (1 - r) / (1 + r) * d_(i-1) + ((x_i - x_(i-1)) / tau) / (1 + r)
+
+The derivative filter treats ``x`` as piecewise linear between samples, so an affine signal
+keeps its exact slope on an irregular grid, up to rounding. Its initial derivative comes from
+the polynomial through the first samples, on their actual times. These points form a
+finite-difference stencil: points whose weighted values approximate a derivative.
+
+The trapezoidal rule is A-stable: the recurrence stays bounded for every positive ``tau``. The
+part of the output set by the initial value, the homogeneous transient, is multiplied by
+``(1 - r) / (1 + r)`` at each step. For ``tau < h / 2`` this weight is negative, and the
+transient changes sign from one sample to the next. A constant input then gives an output that
+alternates around it. The time-constant clamp ``tau >= max(h)`` keeps ``r <= 1/2``, so the
+weight stays at or above ``1/3``. The clamp prevents this alternation, not instability. It is
+conservative, because ``tau >= h / 2`` already keeps the weight nonnegative.
+
+A :class:`FilterState` holds the last output, input, and time, which is all that a
+first-order recurrence needs. A continuation prepends this saved sample to the next chunk (a
+consecutive portion of the signal) and keeps the saved time constant, because the clamp cannot
+revise the history already processed. When every chunk uses the same effective time constant,
+chunked filtering gives the values of one call over the whole signal.
+
+Spencer smoothing
+-----------------
+Spencer's 15-point rule is a symmetric moving average. Symmetric weights cancel the odd-power
+terms about each center, and the weights preserve cubic trends while they damp short-scale
+variation. Near the ends, where the full neighborhood is missing, a five-point local quadratic
+least-squares fit evaluated at its center (a Savitzky--Golay filter) replaces it. The first and
+last samples, outside that rule, stay unchanged.
+
+Numeric domain
+--------------
+The functions support ordinary engineering magnitudes in double precision and use the plain
+formulas. Each time ratio divides by ``tau`` first, so no product such as ``2 * tau`` is formed;
+that product could overflow and turn a finite ratio into zero. Spencer smoothing applies
+predivided weights that sum to one, so every partial sum stays near the size of the samples.
+An output that leaves the float64 range raises ValueError that names its sample.
 """
 
 from __future__ import annotations
@@ -31,34 +69,27 @@ type TimeConstantPolicy = Literal["clamp", "error"]
 
 @dataclass(frozen=True, slots=True)
 class FilterState:
-    """Store the last filter sample so that a later signal chunk continues the recurrence.
+    """Last sample of a first-order filter, used to continue the recurrence on a later chunk.
 
-    A chunk is one consecutive portion of a signal. :func:`low_pass_filter_first_order` and
-    :func:`derivative_with_low_pass_filter` return this state with ``return_state=True`` and
-    accept it as ``continuation``.
+    :func:`low_pass_filter_first_order` and :func:`derivative_with_low_pass_filter` return it with
+    ``return_state=True`` and accept it as ``continuation``. The state does not record which filter
+    produced it, so pass it back to the same function.
 
     Parameters
     ----------
     value : float
-        Last filter output: the filtered value of the low-pass filter, or the filtered
-        derivative of the derivative filter.
+        Last filter output: the filtered value or the filtered derivative.
     signal_value : float
         Last input signal sample.
     time : float
         Time of the last sample.
     time_constant : float
-        Effective time constant of the processed chunk. A continuation keeps it.
+        Effective time constant of the processed chunks, positive. A continuation keeps it.
 
     Raises
     ------
     ValueError
-        If a field is not a finite real scalar, or if ``time_constant`` is not positive.
-
-    Notes
-    -----
-    A first-order recurrence needs only the last output, the last input, and the last time to
-    continue. Keeping the saved time constant keeps the filter dynamics of the earlier chunks.
-    The state does not record which filter produced it; pass it back to the same function.
+        A field is not a finite real scalar, or ``time_constant`` is not positive.
     """
 
     value: float
@@ -67,23 +98,7 @@ class FilterState:
     time_constant: float
 
     def __post_init__(self) -> None:
-        """Validate scalar fields needed to continue a filter recurrence.
-
-        No input arguments. The method reads ``value``, ``signal_value``, ``time``, and
-        ``time_constant`` from this state record.
-
-        Returns
-        -------
-        None
-            The method stores built-in finite real floats. Invalid scalars or a nonpositive
-            time constant raise ``ValueError``.
-
-        Notes
-        -----
-        The prior filtered value, raw signal, and time define the next recurrence step.
-        A positive effective time constant keeps its decay factor defined. This method
-        validates the state alone. A continuing call checks compatibility with its samples.
-        """
+        """Store the fields as finite floats; the class docstring states their domains."""
 
         for name in ("value", "signal_value", "time", "time_constant"):
             object.__setattr__(self, name, _finite_scalar(getattr(self, name), name))
@@ -102,38 +117,7 @@ def low_pass_filter_first_order(
     continuation: FilterState | None = None,
     return_state: Literal[False] = False,
 ) -> FloatArray:
-    """Smooth a signal with a first-order filter without returning state.
-
-    Parameters
-    ----------
-    signal_values, time_values : array_like
-        Equal-length finite real vectors with at least two samples and strictly increasing
-        times. A continuation receives new samples strictly after its saved time.
-    filter_time_constant : float, default=0.01
-        Positive finite time constant. A continuation keeps its saved constant after this
-        supplied value passes validation.
-    time_constant_policy : {"clamp", "error"}, default="clamp"
-        Raise a new run's time constant to the largest interval, or reject that adjustment.
-        A continued run rejects intervals larger than its saved constant.
-    initial_value : float or None, optional
-        Finite initial filtered value. None uses the first signal sample.
-        A continuation overrides this value after validation.
-    continuation : FilterState or None, optional
-        Prior state from this same filter. None starts a new recurrence.
-    return_state : Literal[False], default=False
-        Select this overload's array-only return.
-
-    Returns
-    -------
-    numpy.ndarray
-        One filtered signal value per supplied sample.
-
-    Notes
-    -----
-    Implicit trapezoidal integration supports unequal time intervals. The time-constant clamp
-    keeps the recurrence's previous-output weight nonnegative. The implementation documents
-    startup, continuation, rounding limits, and rejected nonfinite results.
-    """
+    """Return the filtered signal only; the implementation documents the parameters."""
     ...
 
 
@@ -148,38 +132,7 @@ def low_pass_filter_first_order(
     continuation: FilterState | None = None,
     return_state: Literal[True],
 ) -> tuple[FloatArray, FilterState]:
-    """Smooth a signal with a first-order filter and return continuation state.
-
-    Parameters
-    ----------
-    signal_values, time_values : array_like
-        Equal-length finite real vectors with at least two samples and strictly increasing
-        times. A continuation receives new samples strictly after its saved time.
-    filter_time_constant : float, default=0.01
-        Positive finite time constant. A continuation keeps its saved constant after this
-        supplied value passes validation.
-    time_constant_policy : {"clamp", "error"}, default="clamp"
-        Raise a new run's time constant to the largest interval, or reject that adjustment.
-        A continued run rejects intervals larger than its saved constant.
-    initial_value : float or None, optional
-        Finite initial filtered value. None uses the first signal sample.
-        A continuation overrides this value after validation.
-    continuation : FilterState or None, optional
-        Prior state from this same filter. None starts a new recurrence.
-    return_state : Literal[True]
-        Select this overload's array-and-state tuple.
-
-    Returns
-    -------
-    tuple of numpy.ndarray and FilterState
-        The filtered signal vector and its final continuation state.
-
-    Notes
-    -----
-    Implicit trapezoidal integration supports unequal time intervals. The time-constant clamp
-    keeps the recurrence's previous-output weight nonnegative. The implementation documents
-    startup, continuation, rounding limits, and rejected nonfinite results.
-    """
+    """Return the filtered signal and its state; the implementation documents the parameters."""
     ...
 
 
@@ -195,80 +148,48 @@ def low_pass_filter_first_order(
 ) -> FloatArray | tuple[FloatArray, FilterState]:
     """Smooth a signal with a first-order low-pass filter.
 
-    Implicit trapezoidal integration supports irregular sample times. By default, the filter
-    starts from the first signal value. The effective time constant is the larger of
-    ``filter_time_constant`` and the largest sample interval, so a smaller requested value is
-    replaced. Options set a known initial value, refuse a too-small time constant, or continue
-    the recurrence of a previous signal chunk.
+    The module docstring explains the recurrence, the time-constant clamp, and continuation.
 
     Parameters
     ----------
     signal_values, time_values : array_like
-        Equal-length finite vectors with at least two samples. Times must be strictly
-        increasing but need not be equally spaced. With ``continuation``, supply only the new
-        samples, after the saved time.
+        Equal-length finite vectors with at least two samples. Times increase strictly but need
+        not be equally spaced. With ``continuation``, supply only the new samples, after the saved
+        time.
     filter_time_constant : float, default=0.01
-        Positive filter time constant in the same units as ``time_values``. Under the
-        ``"clamp"`` policy, a value below the largest sample interval has the same effect as
-        that interval. A continuation keeps its saved constant after this value passes
-        positive-finite validation.
+        Time constant, positive and finite, in the units of ``time_values``. Under ``"clamp"``, a
+        value below the largest sample interval acts as that interval: on a grid with spacing 0.1,
+        the values 0.01 and 0.1 give the same output. A continuation keeps its saved constant; this
+        value is still validated.
     time_constant_policy : {"clamp", "error"}, default="clamp"
-        Response to a requested constant below the largest sample interval: ``"clamp"``
-        raises it to that interval, and ``"error"`` raises ValueError.
+        Response to a time constant below the largest sample interval. ``"clamp"`` raises it to
+        that interval. ``"error"`` raises ValueError instead of changing the filter dynamics
+        silently. A continuation rejects every interval larger than its saved constant.
     initial_value : float, optional
-        Finite initial filtered value. None starts from the first signal value. A supplied
-        value must pass validation even when a continuation overrides it.
+        Finite initial filtered value. None starts from the first signal value. A continuation
+        overrides it; it is still validated.
     continuation : FilterState, optional
-        State returned by a previous call of this function. It sets the initial value and the
-        time constant, and it overrides ``initial_value`` and ``filter_time_constant``.
+        State returned by an earlier call of this function. It sets the initial value and the time
+        constant. None starts a new recurrence.
     return_state : bool, default=False
         Also return the :class:`FilterState` of the last sample.
 
     Returns
     -------
     numpy.ndarray or tuple of numpy.ndarray and FilterState
-        Filtered signal with one value per supplied sample. Without a continuation, the first
-        value is the initial value. With ``return_state=True``, the result is
-        ``(filtered, state)``.
+        One filtered value per supplied sample, or ``(filtered, state)`` with
+        ``return_state=True``. Without a continuation, the first value is the initial value.
 
     Raises
     ------
     TypeError
-        If ``continuation`` is not a FilterState or None, or ``return_state`` is not Boolean.
+        ``continuation`` is not a FilterState or None, or ``return_state`` is not a bool.
     ValueError
-        If ``filter_time_constant`` is not positive and finite, or the signal and times are
-        invalid. Also if ``time_constant_policy`` is unknown, ``initial_value`` is not a finite
-        real scalar, or the ``"error"`` policy rejects the requested constant. Also if the
-        continued times do not advance or contain an interval larger than the saved constant.
-        Also if a filtered value is not finite.
-
-    Notes
-    -----
-    The implicit trapezoidal recurrence solves ``tau * y' + y = signal`` from the initial
-    value ``y[0]``. For a step ``h``, let ``r = (h / tau) / 2`` and ``w = r / (1 + r)``. Each
-    output is ``(1 - 2 * w) * y_previous + w * (signal + signal_previous)``. This equals
-    ``((1 - r) * y_previous + r * (signal + signal_previous)) / (1 + r)``. The ratio divides
-    by ``tau`` before halving, so the product ``2 * tau`` is never formed. That product can
-    overflow to infinity and turn a finite ratio into zero.
-
-    The clamp ``tau >= max(h)`` keeps ``r <= 1/2``, so the weight ``(1 - r) / (1 + r)`` of the
-    previous output stays at or above ``1/3``. A time constant below ``h / 2`` gives
-    ``r > 1`` and a negative weight. Each step multiplies the part of the output set by the
-    initial value, called the homogeneous transient, by this weight. A negative weight
-    therefore changes the sign of the transient from one sample to the next. For a constant
-    input, the output then alternates around that input. The trapezoidal rule is A-stable:
-    the recurrence stays bounded for every positive ``tau``. The clamp therefore prevents this
-    sign alternation, not instability. The bound ``tau >= h`` is conservative, because
-    ``tau >= h / 2`` already keeps the weight nonnegative. For example, on a grid with
-    spacing 0.1, the requested constants 0.01 and 0.1 give the same output. The ``"error"``
-    policy refuses this silent change of the filter dynamics.
-
-    A continuation prepends the saved sample to the new chunk and keeps the saved time
-    constant, so the filter dynamics do not change between chunks. A new interval larger than
-    that constant raises ValueError, because the clamp cannot revise the history already
-    processed. When every chunk uses the same effective constant, chunked filtering gives the
-    values of one call over the whole signal. Outputs that leave the float64 range raise
-    ValueError instead of returning infinity or NaN.
+        ``filter_time_constant`` is not positive and finite, the signal or times are invalid,
+        ``time_constant_policy`` is unknown, ``initial_value`` is not a finite real scalar, or the
+        ``"error"`` policy rejects the time constant. Also raised when continued times do not
+        advance past the saved time or contain an interval larger than the saved constant, and when
+        a filtered value is not finite.
     """
 
     signal, times = _signal_and_times(signal_values, time_values)
@@ -321,41 +242,7 @@ def derivative_with_low_pass_filter(
     continuation: FilterState | None = None,
     return_state: Literal[False] = False,
 ) -> FloatArray:
-    """Differentiate a sampled signal with a first-order filter without returning state.
-
-    Parameters
-    ----------
-    function_values, time_values : array_like
-        Equal-length finite real vectors with at least two samples and strictly increasing
-        times. A continuation receives new samples strictly after its saved time.
-    filter_time_constant : float, default=0.01
-        Positive finite time constant. A continuation keeps its saved constant after this
-        supplied value passes validation.
-    startup_polynomial_degree : int, default=3
-        Positive degree of the polynomial used to estimate the initial derivative.
-        The available sample count limits the degree.
-    time_constant_policy : {"clamp", "error"}, default="clamp"
-        Raise a new run's time constant to the largest interval, or reject that adjustment.
-        A continued run rejects intervals larger than its saved constant.
-    initial_derivative : float or None, optional
-        Finite initial derivative. None uses the startup interpolation derivative.
-        A continuation overrides this value after validation.
-    continuation : FilterState or None, optional
-        Prior state from this same filter. None starts a new recurrence.
-    return_state : Literal[False], default=False
-        Select this overload's array-only return.
-
-    Returns
-    -------
-    numpy.ndarray
-        One filtered derivative value per supplied sample.
-
-    Notes
-    -----
-    Implicit trapezoidal integration supports unequal time intervals. The time-constant clamp
-    keeps the recurrence's previous-output weight nonnegative. The implementation documents
-    startup, continuation, rounding limits, and rejected nonfinite results.
-    """
+    """Return the filtered derivative only; the implementation documents the parameters."""
     ...
 
 
@@ -371,41 +258,7 @@ def derivative_with_low_pass_filter(
     continuation: FilterState | None = None,
     return_state: Literal[True],
 ) -> tuple[FloatArray, FilterState]:
-    """Differentiate a sampled signal with a first-order filter and return continuation state.
-
-    Parameters
-    ----------
-    function_values, time_values : array_like
-        Equal-length finite real vectors with at least two samples and strictly increasing
-        times. A continuation receives new samples strictly after its saved time.
-    filter_time_constant : float, default=0.01
-        Positive finite time constant. A continuation keeps its saved constant after this
-        supplied value passes validation.
-    startup_polynomial_degree : int, default=3
-        Positive degree of the polynomial used to estimate the initial derivative.
-        The available sample count limits the degree.
-    time_constant_policy : {"clamp", "error"}, default="clamp"
-        Raise a new run's time constant to the largest interval, or reject that adjustment.
-        A continued run rejects intervals larger than its saved constant.
-    initial_derivative : float or None, optional
-        Finite initial derivative. None uses the startup interpolation derivative.
-        A continuation overrides this value after validation.
-    continuation : FilterState or None, optional
-        Prior state from this same filter. None starts a new recurrence.
-    return_state : Literal[True]
-        Select this overload's array-and-state tuple.
-
-    Returns
-    -------
-    tuple of numpy.ndarray and FilterState
-        The filtered derivative vector and its final continuation state.
-
-    Notes
-    -----
-    Implicit trapezoidal integration supports unequal time intervals. The time-constant clamp
-    keeps the recurrence's previous-output weight nonnegative. The implementation documents
-    startup, continuation, rounding limits, and rejected nonfinite results.
-    """
+    """Return the filtered derivative and its state; the implementation documents the parameters."""
     ...
 
 
@@ -422,81 +275,56 @@ def derivative_with_low_pass_filter(
 ) -> FloatArray | tuple[FloatArray, FilterState]:
     """Calculate a filtered derivative of a sampled signal.
 
-    The function estimates the initial derivative from actual sample coordinates, then
-    integrates the first-order derivative-filter equation with trapezoidal updates. Options
-    set a known initial derivative, refuse a too-small time constant, or continue the
-    recurrence of a previous signal chunk.
-
-    The initial evaluation coordinates form a finite-difference stencil: the points whose
-    weighted values approximate a derivative. Using their actual locations preserves the
-    derivative of a constant-slope signal when sampling intervals differ.
+    The module docstring explains the recurrence, the initial derivative, the time-constant clamp,
+    and continuation.
 
     Parameters
     ----------
     function_values, time_values : array_like
-        Equal-length finite vectors with at least two samples and strictly increasing times.
-        With ``continuation``, supply only the new samples, after the saved time.
+        Equal-length finite vectors with at least two samples. Times increase strictly. With
+        ``continuation``, supply only the new samples, after the saved time.
     filter_time_constant : float, default=0.01
-        Positive time constant. Under the ``"clamp"`` policy, it is raised to at least the
-        largest time step. A continuation keeps its saved constant after this value passes
-        positive-finite validation.
+        Time constant, positive and finite, in the units of ``time_values``. Under ``"clamp"``, it
+        is raised to at least the largest time step. A continuation keeps its saved constant; this
+        value is still validated.
     startup_polynomial_degree : int, default=3
-        Positive degree of the polynomial used to estimate the initial derivative.
-        The available sample count limits the degree to at most ``n_samples - 1``.
+        Degree of the polynomial through the first samples that gives the initial derivative, at
+        least 1. The sample count limits it to ``n_samples - 1``.
     time_constant_policy : {"clamp", "error"}, default="clamp"
-        Response to a requested constant below the largest sample interval: ``"clamp"``
-        raises it to that interval, and ``"error"`` raises ValueError.
+        Response to a time constant below the largest sample interval. ``"clamp"`` raises it to
+        that interval. ``"error"`` raises ValueError. A continuation rejects every interval larger
+        than its saved constant.
     initial_derivative : float, optional
-        Finite initial derivative. None uses the derivative of the interpolating polynomial
-        through the first samples. A supplied value must pass validation even when a
-        continuation overrides it.
+        Finite initial derivative. None uses the startup polynomial. A continuation overrides it;
+        it is still validated.
     continuation : FilterState, optional
-        State returned by a previous call of this function. It sets the initial derivative and
-        the time constant, and it overrides ``initial_derivative`` and
-        ``filter_time_constant``.
+        State returned by an earlier call of this function. It sets the initial derivative and the
+        time constant. None starts a new recurrence.
     return_state : bool, default=False
         Also return the :class:`FilterState` of the last sample.
 
     Returns
     -------
     numpy.ndarray or tuple of numpy.ndarray and FilterState
-        Filtered derivative estimate at every supplied time. With ``return_state=True``, the
-        result is ``(derivative, state)``.
+        One filtered derivative per supplied time, or ``(derivative, state)`` with
+        ``return_state=True``.
 
     Raises
     ------
     TypeError
-        If ``continuation`` is not a FilterState or None, or ``return_state`` is not Boolean.
+        ``continuation`` is not a FilterState or None, or ``return_state`` is not a bool.
     ValueError
-        If ``startup_polynomial_degree`` is not a positive integer, or
-        ``filter_time_constant`` is not positive and finite. Also if the signal and times are
-        invalid, ``time_constant_policy`` is unknown, or ``initial_derivative`` is not a finite
-        real scalar. Also if the ``"error"`` policy rejects the requested constant. Also if the
-        continued times do not advance or contain an interval larger than the saved constant.
-        Also if a derivative is not finite.
+        ``startup_polynomial_degree`` is not a positive int, ``filter_time_constant`` is not
+        positive and finite, the signal or times are invalid, ``time_constant_policy`` is unknown,
+        ``initial_derivative`` is not a finite real scalar, or the ``"error"`` policy rejects the
+        time constant. Also raised when continued times do not advance past the saved time or
+        contain an interval larger than the saved constant, and when a derivative is not finite.
 
     Notes
     -----
-    The initial derivative is the derivative of the polynomial through the first samples, on
-    their actual coordinates. Its weights sum to zero, so the first sample value is subtracted
-    from the initial samples before the weights apply. This keeps the exact result and removes
-    a large constant offset, which otherwise cancels with large rounding error.
-
-    Subsequent values solve ``tau * d' + d = function'`` with an implicit trapezoidal
-    recurrence and piecewise-linear function increments. For a step ``h``, let
-    ``r = (h / tau) / 2``. Each value is ``(1 - r) / (1 + r) * d_previous + ((signal -
-    signal_previous) / tau) / (1 + r)``. Each quotient divides by ``tau`` first, so no product
-    such as ``2 * tau`` is formed. Thus an affine signal (a constant slope plus an offset)
-    retains its constant derivative on irregular grids, subject to floating-point error. The
-    weight ``(1 - r) / (1 + r)`` of the previous derivative uses the same clamp
-    ``tau >= max(h)`` as :func:`low_pass_filter_first_order`. The clamp keeps this weight at
-    or above ``1/3``. It thereby prevents a homogeneous transient (the part set by the initial
-    derivative) that alternates sign from sample to sample. The clamp is not needed for
-    stability.
-
-    A continuation prepends the saved sample to the new chunk and keeps the saved time
-    constant, as in :func:`low_pass_filter_first_order`. Derivatives that leave the float64
-    range raise ValueError instead of returning infinity or NaN.
+    The startup weights sum to zero, so the code subtracts the first sample value from the
+    startup samples before it applies them. The result is the same in exact arithmetic, but a
+    large constant offset does not cancel with a large rounding error.
     """
 
     signal, times = _signal_and_times(function_values, time_values)
@@ -553,39 +381,26 @@ def derivative_with_low_pass_filter(
 def spencer_smoothing(signal_values: ArrayLike) -> FloatArray:
     """Smooth a signal with Spencer's 15-point rule and Savitzky--Golay edge filters.
 
-    The function preserves the first and last three samples. The edge filters use quadratic
-    polynomial fits.
+    The module docstring explains both rules.
 
     Parameters
     ----------
     signal_values : array_like
-        Finite one-dimensional signal containing at least nine samples.
+        Finite one-dimensional signal with at least nine samples.
 
     Returns
     -------
     numpy.ndarray
-        Smoothed signal. The first and last three values are retained, nearby boundary
-        values use a five-point quadratic rule, and points with a full neighborhood use
-        Spencer's 15-point weights.
+        Smoothed signal of the same length. The first and last three values are unchanged. The
+        next four values at each end, where they exist, use the five-point quadratic rule with
+        weights ``[-3, 12, 17, 12, -3] / 35``. Points with a full 15-point neighborhood use
+        Spencer's weights ``[-3, -6, -5, 3, 21, 46, 67, 74, 67, 46, 21, 3, -5, -6, -3] / 320``.
 
     Raises
     ------
     ValueError
-        If the signal is not a finite one-dimensional vector with at least nine samples, or if
-        a smoothed value is not finite.
-
-    Notes
-    -----
-    Symmetric weighted neighborhoods cancel odd-power terms about each center. Their
-    polynomial moments preserve smooth cubic trends while suppressing short-scale variation.
-    The five-point edge rule is a local quadratic least-squares fit evaluated at its center,
-    commonly called a Savitzky--Golay filter. Endpoint values outside that rule remain unchanged.
-
-    Each rule is one dot product of a predivided weight vector with the individual samples:
-    ``[-3, 12, 17, 12, -3] / 35`` at the edges and ``[-3, -6, -5, 3, 21, 46, 67, 74, 67, 46,
-    21, 3, -5, -6, -3] / 320`` in the interior. This is the textbook form of the filter. The
-    weights of each rule sum to one, so every partial sum stays near the size of the samples.
-    Integer weights applied before the final division could overflow for large finite samples.
+        The signal is not a finite one-dimensional vector with at least nine samples, or a
+        smoothed value is not finite.
     """
 
     signal = as_vector(signal_values, name="signal_values")
@@ -616,23 +431,13 @@ def spencer_smoothing(signal_values: ArrayLike) -> FloatArray:
 def _signal_and_times(
     signal_values: ArrayLike, time_values: ArrayLike
 ) -> tuple[FloatArray, FloatArray]:
-    """Require equal-length finite signal and time vectors with strictly increasing times.
-
-    Parameters
-    ----------
-    signal_values, time_values : array_like
-        Candidate signal and time vectors.
-
-    Returns
-    -------
-    signal, times : numpy.ndarray
-        Validated ``float64`` vectors with at least two entries each.
+    """Return the signal and times as float64 vectors after the common checks.
 
     Raises
     ------
     ValueError
-        If a vector is not finite and one-dimensional, the lengths differ, fewer than two
-        samples exist, or the times do not increase strictly.
+        A vector is not finite and one-dimensional, the lengths differ, there are fewer than two
+        samples, or the times do not increase strictly.
     """
     signal = as_vector(signal_values, name="signal_values")
     times = as_vector(time_values, name="time_values", size=signal.size)
@@ -644,22 +449,11 @@ def _signal_and_times(
 def _finite_scalar(value: object, name: str) -> float:
     """Return a finite real scalar as a built-in float.
 
-    Parameters
-    ----------
-    value : object
-        Candidate scalar.
-    name : str
-        Argument or field name used in errors.
-
-    Returns
-    -------
-    float
-        The finite value.
-
     Raises
     ------
     ValueError
-        If ``value`` is Boolean, complex, not zero-dimensional, NaN, or infinite.
+        ``value`` is a bool, complex, not zero-dimensional, NaN, or infinite. ``name`` appears in
+        the message.
     """
     if isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} must be a finite real scalar")
@@ -672,27 +466,14 @@ def _finite_scalar(value: object, name: str) -> float:
 def _continued_signal(
     signal: FloatArray, times: FloatArray, continuation: FilterState | None
 ) -> tuple[FloatArray, FloatArray]:
-    """Prepend the saved sample of a continuation to a new signal chunk.
-
-    Parameters
-    ----------
-    signal, times : numpy.ndarray
-        Validated samples and strictly increasing times of the new chunk.
-    continuation : FilterState or None
-        Saved state of the previous chunk, or None for a fresh signal.
-
-    Returns
-    -------
-    signal, times : numpy.ndarray
-        The chunk unchanged without a continuation; otherwise the chunk preceded by the saved
-        signal value and time.
+    """Prepend the saved sample of ``continuation`` to a new chunk; None changes nothing.
 
     Raises
     ------
     TypeError
-        If ``continuation`` is neither a FilterState nor None.
+        ``continuation`` is neither a FilterState nor None.
     ValueError
-        If the first new time does not advance past the saved time.
+        The first new time does not advance past the saved time.
     """
     if continuation is None:
         return signal, times
@@ -712,37 +493,30 @@ def _select_time_constant(
     policy: str,
     continuation: FilterState | None,
 ) -> float:
-    """Select the effective filter time constant.
+    """Return the effective time constant of a filter run.
 
     Parameters
     ----------
     requested : float
-        Validated positive finite requested time constant.
+        Validated positive, finite time constant.
     times : numpy.ndarray
         Strictly increasing times, including a prepended continuation time.
     policy : {"clamp", "error"}
-        Rule for a requested constant below the largest sample interval.
+        Response to a time constant below the largest sample interval.
     continuation : FilterState or None
-        Saved state whose time constant a continuation keeps.
+        Saved state of an earlier chunk.
 
     Returns
     -------
     float
-        For a fresh signal, ``max(requested, largest interval)`` under ``"clamp"``, or
-        ``requested`` when the ``"error"`` policy accepts it. For a continuation, the saved
-        time constant.
+        The saved time constant for a continuation. Otherwise ``max(requested, largest
+        interval)``; under ``"error"`` this is ``requested``.
 
     Raises
     ------
     ValueError
-        If ``policy`` is unknown, the ``"error"`` policy rejects the requested constant, or a
-        continued interval exceeds the saved constant.
-
-    Notes
-    -----
-    A continuation keeps the saved constant, because the earlier chunks already used it, and
-    the recurrence cannot revise that history. A larger interval therefore raises instead of
-    changing the constant.
+        ``policy`` is unknown, the ``"error"`` policy rejects ``requested``, or a continued
+        interval exceeds the saved time constant.
     """
     policy = parse_choice(policy, ("clamp", "error"), name="time_constant_policy")
     interval = float(np.max(np.diff(times)))
@@ -762,29 +536,10 @@ def _select_time_constant(
 
 
 def _require_finite_output(values: FloatArray, quantity: str) -> None:
-    """Raise ValueError that names the first output sample that is not finite.
+    """Raise ValueError that names the first output sample that is NaN or infinite.
 
-    Parameters
-    ----------
-    values : numpy.ndarray
-        Filter output with one value per returned sample.
-    quantity : str
-        Output description used in the message.
-
-    Returns
-    -------
-    None
-        Return when all output entries are finite. Empty arrays also pass. No value is changed.
-
-    Raises
-    ------
-    ValueError
-        If an entry is NaN or infinite.
-
-    Notes
-    -----
-    Finite inputs can still give such an entry, because a sum or a quotient of the plain
-    formula can leave the float64 range. The functions report it instead of returning it.
+    Finite inputs can still give such a value, because a sum or a quotient of the plain formula
+    can leave the float64 range.
     """
     nonfinite = np.flatnonzero(~np.isfinite(values))
     if nonfinite.size:

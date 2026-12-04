@@ -1,11 +1,11 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Save batch and individual figures within selected output folders.
+"""Save the figures of batch and individual plots inside a selected output folder.
 
-The exporter resolves the requested file formats before it saves. Apply formatting before
-saving. If closing is requested, the exporter closes figures after all requested saves succeed.
-The shared exporter keeps output paths under the selected save folder.
+The exporter checks the requested file formats before it saves, and it keeps every output
+path inside the save folder. Apply formatting before saving. When closing is requested, the
+exporter closes a figure only after all its saves succeed.
 """
 
 from __future__ import annotations
@@ -32,31 +32,18 @@ def _retain_figure(
     close_after_saving: bool,
     save_options: PlotOptions,
 ) -> None:
-    """Retain, optionally save, and optionally close one figure.
+    """Retain one figure, and save and close it on request.
 
-    The figure is saved through :func:`designoptpy.core.plotting.figures.save_figure`: raster
-    images at :data:`designoptpy.core.plotting.style.RASTER_DPI` (200 dots per inch) unless
-    ``save_options`` gives ``"dpi"``, the whole figure without a tight crop unless
-    ``save_options`` gives ``"bbox_inches"``, and the editable figure file
-    ``<name>.pickle.gz`` next to the images.
-
-    ``save_options`` may carry a ``"formats"`` entry (an iterable of format suffixes, or a
-    single suffix string) requesting more than one saved file per figure. It defaults to
-    ``("png",)`` and is not forwarded to :meth:`Figure.savefig`. An iterable is a collection
-    whose entries Python can read one at a time. A ``"pickle_file"`` entry set to False
-    leaves out the editable figure file; it is not forwarded either.
-
-    Closing the figure releases its graphical resources. This is resource cleanup; only close when
-    the caller requests it.
-
-    A save never replaces an existing file: when any file of the figure would replace one,
-    all its files receive the suffix ``_1``, ``_2``, and so on. Path parts ``.`` and ``..``
-    and characters that Windows forbids in file names become ``_``.
+    The figure is saved with :func:`designoptpy.core.plotting.figures.save_figure`, with the
+    whole figure and no tight crop unless ``save_options`` gives ``"bbox_inches"``. A save
+    never replaces an existing file: when any file of the figure would replace one, all its
+    files receive the suffix ``_1``, ``_2``, and so on. Path parts ``.`` and ``..`` and the
+    characters that Windows forbids in file names become ``_``.
 
     Parameters
     ----------
     figures : list[Figure]
-        Figures returned to the caller; ``figure`` is appended once.
+        Figures returned to the caller. ``figure`` is appended unless it is already there.
     figure : Figure
         Figure to retain and save.
     save_folder : Path | None
@@ -64,15 +51,13 @@ def _retain_figure(
     relative_name : str
         File name without suffix, relative to ``save_folder``; ``/`` separates folders.
     close_after_saving : bool
-        If True, close the figure through pyplot after saving.
+        If True, close the figure through pyplot after saving. Without a ``save_folder``, the
+        figure stays open.
     save_options : PlotOptions
-        Keywords for :meth:`Figure.savefig`, plus the optional ``"formats"`` and
-        ``"pickle_file"`` entries.
-
-    Returns
-    -------
-    None
-        No return value.
+        Keywords for :meth:`Figure.savefig`, plus two entries that are not forwarded:
+        ``"formats"`` (one format suffix, or an iterable of them; default ``"png"``) and
+        ``"pickle_file"`` (default True; False leaves out the editable figure file
+        ``<name>.pickle.gz``).
 
     Raises
     ------

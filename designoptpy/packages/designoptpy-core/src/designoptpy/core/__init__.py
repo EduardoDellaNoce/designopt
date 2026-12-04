@@ -3,8 +3,9 @@
 
 """Evaluate design requirements and compose design mappings.
 
-The public interfaces use sample-major arrays: each row represents one design. Deficits describe
-requirement satisfaction. Mapping objects convert designs into measures before evaluation.
+The public interfaces use sample-major arrays: each row is one design. Mapping objects
+(:mod:`designoptpy.core.mapping`) convert designs into measures. Deficits
+(:mod:`designoptpy.core.evaluation`) describe requirement satisfaction.
 """
 
 from designoptpy.core.arrays import snapshot_value

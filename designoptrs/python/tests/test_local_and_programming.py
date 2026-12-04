@@ -40,10 +40,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
         self.assertIsNotNone(stopped["preparation_result"])
 
     def test_householder_tangent_basis_reaches_the_same_quadratic_optimum(self) -> None:
-        """Protect the tangent_basis option: both bases reach the analytic optimum; other names fail.
-
-        The iteration counts can differ by rounding, so the test compares only the qualified optimum.
-        """
+        """Both tangent_basis choices reach the analytic optimum, and an unknown name fails."""
         quadratic = QuadraticProgram([[1.0, 0.0], [0.0, 1.0]], [-2.0, -2.0], [0.0, 0.0], [3.0, 3.0],
             constraints={"inequality_matrix": [[1.0, 1.0]], "inequality_rhs": [1.0]})
         results = [
@@ -108,12 +105,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
                     self.assertIsNone(record["line_search"])
 
     def test_gradient_methods_with_constraints_minimize_the_merit_and_qualify_the_design(self) -> None:
-        """A constraints callable switches the three gradient entry points to the merit and its qualification.
-
-        Regression: the constraints keyword or the evaluation options key does not reach the native constrained entry
-        points, the default merit hides an infeasible minimum, the residuals do not decide feasible and success, or
-        evaluation without constraints is accepted.
-        """
+        """A constraints callable switches the three gradient entry points to the merit function and its qualification."""
         def objective(point: FloatArray) -> float:
             """Return a smooth scalar whose unconstrained minimum violates the constraint."""
             return float((point[0] - 1.0) ** 2)
@@ -154,11 +146,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
                 options=cast(TrustRegionOptions, {"evaluation": {"penalty": 1.0}}))
 
     def test_convergence_callback_receives_both_designs_and_the_method_tolerance(self) -> None:
-        """A custom gradient stop rule receives one ConvergenceState record.
-
-        Regression: the callback receives the former positional scalars, the record omits a design, the tolerance is
-        not objective_tolerance, or an unconstrained method passes residuals.
-        """
+        """A custom gradient stop rule receives one ConvergenceState record with both designs and objective_tolerance."""
         states: list[ConvergenceState] = []
 
         def displacement_rule(state: ConvergenceState) -> bool:

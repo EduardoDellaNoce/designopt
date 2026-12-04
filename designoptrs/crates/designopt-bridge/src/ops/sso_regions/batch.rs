@@ -1,6 +1,4 @@
-//! Native comparison batches, actual executed options, and scientific summaries.
-//!
-//! The initial bridge scope excludes table IO. Every included batch executes native algorithms.
+//! Comparison batches, their executed options, and their statistical summaries. No table file IO.
 
 use super::components::{layout, prepared_regions};
 use super::evaluators::Evaluator;
@@ -238,7 +236,7 @@ fn paired(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
         args.required("pairs")?
     )?)?)
 }
-/// Register native batch execution and scientific summaries. File/table IO remains outside initial scope.
+/// Register native batch execution and statistical summaries. Table file IO is not part of the bridge.
 pub(super) fn register(registry: &mut Registry) {
     use ParamKind::*;
     registry.register_class(const { Class{name:"BatchCaseLimits",doc:"Checked native common batch limits. Sample count must be positive. Iteration and evaluation caps may be zero.",constructor:Some(Operation{name:"BatchCaseLimits",family:"sso_regions",doc:"Construct optional strict integer limits.",params:&[k("sample_count",Optional(&UInt),"None"),k("maximum_iterations",Optional(&UInt),"None"),k("maximum_function_evaluations",Optional(&UInt),"None")],run:limits_new}),methods:&[],getters:&[Getter{name:"sample_count",doc:"Common phase sample-count cap or None.",get:sample_count},Getter{name:"maximum_iterations",doc:"Resolved phase iteration cap or None.",get:maximum_iterations},Getter{name:"maximum_function_evaluations",doc:"Per-case model-row cap or None.",get:maximum_function_evaluations}]} }).expect("unique batch limits class");

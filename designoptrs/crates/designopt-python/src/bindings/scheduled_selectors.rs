@@ -1,4 +1,4 @@
-//! Configure complete native regional selectors for scheduled requests without exporting borrowed predictors into Python.
+//! Bind `ScheduledSelector`, the regional sampler configuration of scheduled learning requests.
 
 use super::acquisition::{PyResponseLimits, optimizer_options};
 use super::bayesian_learning::{require_callable, sample_box};
@@ -21,7 +21,7 @@ use pyo3::types::PyDict;
 use rand::RngCore;
 use std::{cell::RefCell, rc::Rc};
 
-/// Keep distinct native algorithms and their own options visible; optimal sampling retains its native trial-count setting.
+/// The selected regional algorithm and its options.
 enum SelectorSettings {
     Random {
         candidate_count: Option<usize>,
@@ -36,7 +36,27 @@ enum SelectorSettings {
     },
 }
 
-/// Own a native selector configuration and optional Python collaborators without thread-transfer requirements.
+/// A regional sampler configuration for the scheduled limit and exploration requests of a learning
+/// workflow.
+///
+/// The workflow runs the selected sampler for each request with the request's model, bounds, and
+/// target. A selector stays on its creating thread.
+///
+/// Parameters:
+/// - `method` (str): "random" (see `sample_limit_random`), "line-search" (see
+///   `sample_limit_line_search`), or "optimal" (see `sample_limit_optimal_acquisition`). Default
+///   "random".
+/// - `candidate_count` (int or None): "random" only; None uses the dimension-based default.
+/// - `ray_count` (int or None): "line-search" only. None uses the default pool count divided by 85
+///   (limit) or 84 (exploration) rows per ray, at least one.
+/// - `options` (dict or None): the options of the selected sampler.
+/// - `sampler` (callable or None): "random" and "optimal" only.
+/// - `start_selector`, `direction_sampler` (callable or None): "line-search" only.
+/// - `acquisition`, `optimizer` (callable or None): "optimal" only.
+///
+/// Raises:
+/// - `ValueError`: an unknown method, a control of another method, or an unknown option key.
+/// - `TypeError`: a callback that is not callable.
 #[pyclass(name = "ScheduledSelector", unsendable, module = "designoptrs")]
 pub(super) struct PyScheduledSelector {
     settings: SelectorSettings,
@@ -47,7 +67,7 @@ pub(super) struct PyScheduledSelector {
     optimizer: Option<Py<PyAny>>,
 }
 
-/// Parse optimal controls through the existing strict scalar boundary while preserving native defaults and explicit nonconvergence policy.
+/// Read the options of the "optimal" method; `sample_limit_optimal_acquisition` documents the keys.
 fn optimal_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<OptimalSamplingOptions> {
     let mut options = OptimalSamplingOptions::default();
     if let Some(dictionary) = dictionary {
@@ -87,10 +107,7 @@ fn optimal_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<OptimalSa
 
 #[pymethods]
 impl PyScheduledSelector {
-    /// Configure native random, two-ray line-search, or optimal acquisition sampling for future scheduled limit/exploration requests.
-    /// Random and line search use dimension-based counts when omitted. Optimal keeps its separate trial-count default ten.
-    /// An omitted ray count is the default pool count divided by 85 (limit) or 84 (exploration) rows per ray, at least one.
-    /// Inputs use owned-copy callback protocols. Native numerical validation and actual work evidence remain with each selected algorithm.
+    /// Check the method, its controls, and the callables.
     #[new]
     #[pyo3(signature=(method="random", *, candidate_count=None, ray_count=None, options=None, sampler=None, start_selector=None, direction_sampler=None, acquisition=None, optimizer=None))]
     #[allow(
@@ -182,7 +199,7 @@ impl PyScheduledSelector {
         })
     }
 
-    /// Return the configured native algorithm name without running prediction or sampling work.
+    /// The sampler method: "random", "line-search", or "optimal".
     #[getter]
     fn method(&self) -> &'static str {
         match self.settings {
@@ -194,7 +211,7 @@ impl PyScheduledSelector {
 }
 
 impl PyScheduledSelector {
-    /// Borrow a complete selector during one synchronous native workflow; callback failures share its first original Python error slot.
+    /// Return the adapter of one workflow call; all callbacks share its first Python error slot.
     pub(super) fn adapter(&self, errors: Rc<RefCell<Option<PyErr>>>) -> SelectorAdapter<'_> {
         SelectorAdapter {
             configuration: self,
@@ -203,14 +220,14 @@ impl PyScheduledSelector {
     }
 }
 
-/// Borrow only owned configuration and Python handles; the native request predictor never escapes this adapter call.
+/// A selector borrowed for one workflow call; the request predictor never reaches Python.
 pub(super) struct SelectorAdapter<'a> {
     configuration: &'a PyScheduledSelector,
     errors: Rc<RefCell<Option<PyErr>>>,
 }
 
 impl ScheduledRegionalSelector for SelectorAdapter<'_> {
-    /// Run the configured native regional algorithm against the original counted CandidateRequest and retain its complete evidence.
+    /// Run the configured sampler for one scheduled request and keep its complete record.
     fn select(
         &mut self,
         request: &ScheduledRegionalRequest<'_, '_>,
@@ -413,7 +430,7 @@ impl ScheduledRegionalSelector for SelectorAdapter<'_> {
     }
 }
 
-/// Register the complete scheduled native selector configuration; the coordinator wires optional lifecycle keywords at the same boundary.
+/// Register `ScheduledSelector`.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyScheduledSelector>()?;
     Ok(())

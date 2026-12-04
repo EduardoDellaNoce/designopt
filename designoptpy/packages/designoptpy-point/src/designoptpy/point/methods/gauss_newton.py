@@ -1,59 +1,34 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize a bounded residual sum of squares with Gauss-Newton steps.
+"""Bounded Gauss-Newton minimization of a residual sum of squares.
 
-The solver accepts a LeastSquaresProblem with one initial point, optional analytic residual
-Jacobian, optional design bounds, and an optional residual row budget. It returns the accepted
-design, final residual vector, half-squared cost, counts, and retained step records. It
-backtracks along the bounded Gauss-Newton direction until the cost satisfies the Armijo
-sufficient-decrease inequality.
+The cost is ``F(x) = 0.5 * ||r(x)||**2`` with the residual vector r and its Jacobian J, the
+matrix of first derivatives. Gauss-Newton linearizes the residuals, ``r(x + p) ≈ r + J p``, and
+takes the step p that minimizes ``||J p + r||``. This model approximates the Hessian of F by
+``J.T @ J``, so it needs only first derivatives of r. Near a solution with small residuals the
+convergence is fast. The model can fail when the residuals are large and strongly curved, or
+when the start is far from a solution.
 
-Only ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` certifies the first-order
-convergence check. Here ``pg`` is the projected gradient (``J.T @ r`` with each component zero
-whose descent an active bound blocks) and ``pg0`` its value at the initial design. The method
-tests it at the start of every pass, before the step. A small accepted step requests one more
-pass, which tests the new design: ``CONVERGED`` when the test passes, ``STALLED`` otherwise.
+The solver solves the linear least-squares model directly instead of forming the normal
+equations ``J.T J p = -J.T r``, because the product ``J.T J`` squares the condition number. The
+minimum-norm solution, the shortest step among equally good model steps, also supports a
+rank-deficient Jacobian, whose columns are linearly dependent.
 
-For ``F(x) = 0.5 ||r(x)||²``, linearize ``r(x+p) ≈ r + Jp`` and solve ``min_p
-||Jp+r||``.
-Here, r is the residual vector and J is its Jacobian of first derivatives.
-The solver solves this least-squares model directly instead of forming normal equations.
-The minimum-norm solution supports rank-deficient Jacobians.
-The local approximation can fail when residual curvature is large or the
-initial point is unsuitable.
-Each record distinguishes starting derivatives, full direction, final trial,
-and accepted endpoint.
+Bounds use an active-set step (the projected-Newton step of Bertsekas). A coordinate whose
+descent an active bound blocks keeps ``p_i = 0``, and the model is solved on the free columns
+``J_F``. The bound projection of :mod:`designoptpy.point.methods` then removes outward
+components. Removing an outward component cannot remove descent, because each removed term
+``g_i * p_i`` is at least 0. In exact arithmetic, ``g @ p`` equals minus the squared norm of the
+projection of r on the range of ``J_F``, which is negative at a nonstationary design. Rank
+truncation or rounding can still give ``g @ p >= 0``; the descent fallback then uses the
+projected negative gradient.
 
-A minimum-norm solution has the shortest Euclidean step among equally good least-squares solutions.
-Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
-Normal equations multiply by J.T and can worsen numerical conditioning. Ill-conditioning means
-small input errors can cause large solution changes.
-
-Bounds use an active-set step (Bertsekas projected Newton). Coordinates whose descent an active
-bound blocks keep ``p_i = 0``, and the model is solved on the free columns ``J_F``. The shared
-bound projection then removes outward components at active bounds. Removing an outward component
-cannot remove descent, because each removed term ``g_i * p_i`` is nonnegative. In exact
-arithmetic ``g @ p = -||projection of r on range(J_F)||**2 < 0`` at a nonstationary design.
-
-Rank truncation in the minimum-norm solve or rounding can still give ``g @ p >= 0``. The
-direction is then replaced by the projected negative gradient, which descends at every
-nonstationary design, and the record sets ``descent_fallback``.
-
-The Armijo search (``backtracking_search``) limits the step to the box and clips each trial into
-it. It accepts a trial when ``F(x + t p) <= F(x) + c t (g @ p)``. A trial that meets this
-inequality with an equal cost, as when ``c t (g @ p)`` is below the cost resolution, is
-accepted. The stationarity test still decides success, so this cannot give a false
-``CONVERGED``. A rejected search keeps the design and stops with ``NO_FEASIBLE_STEP``. An
-accepted step that cannot change the stored design stops with ``NO_REPRESENTABLE_PROGRESS``.
-
-``LeastSquaresProblem.evaluation_budget`` caps the residual callback rows, including the
-finite-difference probes; analytic Jacobian calls cost no row. A row that does not fit ends the
-run with ``MAX_EVALUATIONS`` at the last accepted design; a denied initial evaluation returns the
-initial design, objective NaN, and ``final_residuals=None``. No accounting boundary wraps the
-solver: its own evaluator counts the residual and Jacobian work and enforces the cap.
-``max_iterations`` limits the attempts. The result's ``elapsed_seconds`` is the wall-clock time of
-this solver loop.
+Armijo backtracking along the bounded direction selects the step, starting at the full step.
+The stationarity test is that of the other gradient methods, applied to ``g = J.T @ r``;
+:class:`~designoptpy.point.least_squares.LeastSquaresOptions` states it and the step-size stop
+rule. The solver has its own residual evaluator, which counts the work and enforces
+``LeastSquaresProblem.evaluation_budget``.
 
 Examples
 --------
@@ -106,19 +81,29 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class GaussNewtonOptions(LeastSquaresOptions):
-    """Configure Gauss-Newton backtracking and inherited least-squares controls.
+    """Options of :func:`gauss_newton`: the Armijo search and the inherited least-squares fields.
 
-    The default sufficient_decrease_fraction=1e-4 requires that fraction of predicted
-    first-order decrease in the Armijo inequality ``F(x + t p) <= F(x) + c t (g @ p)``. A trial
-    that meets it is accepted even when its cost equals ``F(x)``. ``backtracking_search`` applies
-    this one rule for Gauss-Newton and limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS).
-    The default step_contraction_factor=0.5 halves a rejected step.
-    Both factors must lie strictly between zero and one.
-    max_backtracks=30 permits 30 reductions after the first full-step attempt, so each search
-    evaluates at most ``max_backtracks + 1`` trials. The first trial is the full step, or the box
-    limit when that is shorter.
-    LeastSquaresOptions supplies the default 100 iterations, gradient_tolerance=1e-8 relative to
-    the initial gradient, step_tolerance=1e-12, and numerical Jacobian controls.
+    :class:`~designoptpy.point.least_squares.LeastSquaresOptions` documents the inherited
+    fields.
+
+    Attributes
+    ----------
+    sufficient_decrease_fraction : float, default=1e-4
+        Armijo fraction c in (0, 1). A trial step t is accepted when
+        ``F(x + t p) <= F(x) + c t (g @ p)``. A trial that meets this inequality is accepted
+        even when its cost equals ``F(x)``, as when ``c t (g @ p)`` is below the cost
+        resolution; the stationarity test still decides success.
+    step_contraction_factor : float, default=0.5
+        Factor of the step after a rejected trial, in (0, 1).
+    max_backtracks : int, default=30
+        Largest number of step reductions after the first trial, at least 0, so each search
+        evaluates at most ``max_backtracks + 1`` trials. The first trial is the full step, or
+        the box limit when that is shorter.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain.
     """
 
     sufficient_decrease_fraction: float = 1e-4
@@ -126,28 +111,7 @@ class GaussNewtonOptions(LeastSquaresOptions):
     max_backtracks: int = 30
 
     def __post_init__(self) -> None:
-        """Validate inherited residual controls and the Armijo backtracking settings.
-
-        The method requires a nonnegative backtrack count and both search factors strictly
-        between zero and one.
-        Contraction shortens rejected steps.
-        The decrease fraction compares actual and predicted improvement.
-
-        No explicit inputs. The initialized fields are documented on :class:`GaussNewtonOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this GaussNewtonOptions instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError
-            If integer controls or inherited policy objects have incompatible types.
-        ValueError
-            If the inherited controls, backtrack count, or search factors are invalid.
-        """
+        """Validate the fields; the class docstrings state their domains."""
         _normalize_real_fields(self)
         LeastSquaresOptions.__post_init__(self)
         validate_integer(self.max_backtracks, "max_backtracks", minimum=0)
@@ -158,20 +122,32 @@ class GaussNewtonOptions(LeastSquaresOptions):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GaussNewtonIteration(GradientIteration):
-    """Record a residual linearization, its search trials, and the retained endpoint.
+    """One Gauss-Newton step: the residual linearization, its search, and the retained design.
 
-    residuals, jacobian, gradient, and search_direction belong to starting_point. search_direction
-    is the bounded direction of the line search: the free-set Gauss-Newton direction after the
-    bound projection, or the projected negative gradient when ``descent_fallback`` is True.
-    trial_point and trial_objective describe the final trial, including a rejected trial; they
-    equal the start when the search evaluated no trial. step_size is zero on failure and
-    otherwise scales search_direction. line_search starts with the start record (step zero) and
-    retains all Armijo trials, including rejections before an accepted step. jacobian_rank is the
-    rank of the free Jacobian columns in the minimum-norm least-squares solve. These separate
-    fields keep sparse step histories interpretable. jacobian_record is the finite-difference
-    record of jacobian with ``retain_derivative_records=True`` (its ``values[0]`` equals
-    jacobian), else None; it is None for an analytic Jacobian. The inherited gradient_record
-    stays None, because the gradient is ``J.T @ r``.
+    ``residuals``, ``jacobian``, ``gradient``, and ``search_direction`` belong to
+    ``starting_point``. ``search_direction`` is the bounded direction of the line search: the
+    free-set Gauss-Newton direction after the bound projection, or the projected negative
+    gradient when ``descent_fallback`` is True. ``step_size`` is zero after a rejected search.
+    ``line_search`` holds the start record (step zero) and every Armijo trial. The inherited
+    ``gradient_record`` stays None, because the gradient is ``J.T @ r``.
+
+    Attributes
+    ----------
+    residuals : FloatArray
+        Residual vector at ``starting_point``, shape (n_residuals,).
+    jacobian : FloatArray
+        Jacobian at ``starting_point``, shape (n_residuals, n_variables). Shape (0, 0) when
+        ``retain_derivatives`` is False.
+    trial_point, trial_objective : FloatArray, float
+        Last evaluated trial and its cost, a rejected trial included. They equal the start
+        when the search evaluated no trial.
+    step_accepted : bool
+        True when the search accepted its step.
+    jacobian_rank : int
+        Rank of the free Jacobian columns in the minimum-norm solve.
+    jacobian_record : DerivativeResult | None
+        Finite-difference record of ``jacobian`` with ``retain_derivative_records=True``; its
+        ``values[0]`` equals ``jacobian``. None otherwise and for an analytic Jacobian.
     """
 
     residuals: FloatArray
@@ -186,10 +162,9 @@ class GaussNewtonIteration(GradientIteration):
 class _ResidualTrials:
     """Evaluate line-search trials of the cost and keep the residuals of the last trial.
 
-    ``backtracking_search`` calls an instance as its scalar objective. Each call evaluates the
-    residual vector at the trial design and returns the cost ``0.5 * r @ r``. The instance keeps
-    the last design and its residuals, so the accepted endpoint reuses them when it equals that
-    trial exactly and needs no new residual call.
+    ``backtracking_search`` calls an instance as its scalar objective. The accepted endpoint
+    reuses the kept residuals when it equals the last trial exactly, so it needs no new
+    residual call.
 
     Parameters
     ----------
@@ -200,35 +175,12 @@ class _ResidualTrials:
     __slots__ = ("_evaluator", "_last")
 
     def __init__(self, evaluator: _LeastSquaresEvaluator) -> None:
-        """Initialize reusable residual evidence for the latest line-search trial.
-
-        Parameters
-        ----------
-        evaluator : _LeastSquaresEvaluator
-            Residual evaluator that validates residual widths and owns callback-row counts.
-
-        Returns
-        -------
-        None
-            The constructor initializes an empty last-trial cache. It does not evaluate the
-            residual callback.
-        """
+        """Start with no kept trial; the class docstring describes the parameters."""
         self._evaluator = evaluator
         self._last: tuple[FloatArray, FloatArray] | None = None
 
     def __call__(self, point: FloatArray) -> float:
-        """Evaluate one trial design and return its cost.
-
-        Parameters
-        ----------
-        point : FloatArray
-            Trial design inside the bounds, shape (n_variables,).
-
-        Returns
-        -------
-        float
-            Finite cost ``0.5 * r @ r`` at ``point``.
-        """
+        """Evaluate one trial design, keep a copy and its residuals, and return ``0.5 * r @ r``."""
         design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
         residuals = self._evaluator.residual(design)
         self._last = (design, residuals)
@@ -257,43 +209,27 @@ def gauss_newton(
 ) -> LeastSquaresResult:
     """Minimize half the squared residual norm with bounded Gauss-Newton steps.
 
-    The function uses the supplied GaussNewtonOptions or its defaults and the problem's analytic
-    or numerical residual Jacobian. It solves the residual linearization on the free coordinates
-    directly, projects the direction onto the bounds, then backtracks for Armijo sufficient
-    decrease inside the box. It returns the accepted endpoint and final residuals with exact
-    callback counts and retained search records. Only a sufficiently small projected residual
-    gradient reports convergence; a small nonstationary step reports ``STALLED``.
-
-    Each pass linearizes the residuals at the current design and tests
-    ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` before its step, with ``pg`` the
-    projected gradient of ``J.T @ r``. A small accepted step (``step_tolerance``) requests one
-    more pass, also after the last permitted iteration, so the test runs at the new design.
-    Without that request the run ends with ``MAX_ITERATIONS`` after the last permitted step and
-    evaluates no further Jacobian.
-
-    The residual Jacobian contains first derivatives.
-    Linearization replaces residual change with J times the step.
-    The minimum-norm solve selects the shortest equally good model step when derivative columns are
-    dependent. A blocked coordinate lies at a bound with its descent pointing out of the box; the
-    free coordinates are the others with positive bound width.
+    The module docstring explains the method and its limits. Status meanings are on
+    :class:`~designoptpy.point.OptimizationStatus`. Without a stop, the run ends with
+    MAX_ITERATIONS after the last permitted step and evaluates no further Jacobian; a small
+    last step still gets its stationarity pass.
 
     Parameters
     ----------
     problem : LeastSquaresProblem
-        Explicit residual model, optional analytic Jacobian, optional ``bounds`` (outward
-        infinite limits allowed), and optional ``evaluation_budget`` on the residual rows.
+        Residual model with one initial design, optional analytic Jacobian, optional bounds
+        (outward infinite limits allowed), and optional residual row budget.
     options : GaussNewtonOptions | None
-        Residual-gradient convergence, finite-difference, history, and backtracking controls.
+        Solver controls; None uses the defaults.
 
     Returns
     -------
     LeastSquaresResult
-        Final residual vector, half-squared cost, callback accounting, elapsed time, and
-        read-only residual-linearization histories. Status ``CONVERGED`` (the only success),
-        ``STALLED``, ``NO_FEASIBLE_STEP`` (rejected search), ``NO_REPRESENTABLE_PROGRESS``,
-        ``MAX_ITERATIONS``, ``MAX_EVALUATIONS`` (a denied residual row; the last accepted
-        design and its residuals stay, and a denied initial evaluation gives objective NaN and
-        ``final_residuals=None``), ``STOPPED``, or ``NUMERICAL_ERROR``.
+        Final design and residuals, cost, status, counts, wall-clock ``elapsed_seconds`` of the
+        solver loop, and the retained :class:`GaussNewtonIteration` records. The status is
+        CONVERGED (the only success), STALLED, NO_FEASIBLE_STEP, NO_REPRESENTABLE_PROGRESS,
+        MAX_ITERATIONS, MAX_EVALUATIONS, STOPPED, or NUMERICAL_ERROR (an overflowed gradient, or
+        a direction or directional derivative that is not finite).
 
     Raises
     ------

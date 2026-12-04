@@ -1,8 +1,4 @@
-//! Exact Pareto hypervolume and the hypervolume target stop of Pareto search.
-//!
-//! These tests protect the measure of the union of dominated boxes, its unavailable signal on
-//! overflow, its scaling against underflow, and the success signal of a target stop that a final
-//! physical check can withdraw.
+//! Exact Pareto hypervolume, its unavailable signal and scaling, and the hypervolume target stop of Pareto search.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,8 +17,7 @@ use ndarray::{Array1, Array2, ArrayView1, array};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-/// Two objectives give the staircase area; dominated rows and rows beyond the reference add nothing.
-/// It protects against double counting of overlapping rectangles.
+/// Two objectives give the staircase area, and dominated rows and rows beyond the reference add nothing.
 #[test]
 fn two_objective_hypervolume_sums_the_covered_rectangles() {
     let reference = array![4.0, 4.0];
@@ -50,8 +45,7 @@ fn two_objective_hypervolume_sums_the_covered_rectangles() {
     );
 }
 
-/// Slicing gives hand values in three objectives and the exact count of integer grid cells.
-/// It protects against a wrong slice order or a lost cross-section in three or four objectives.
+/// Slicing gives hand values in three objectives and the exact count of integer grid cells in three and four.
 #[test]
 fn sliced_hypervolume_matches_hand_values_and_grid_counts() {
     let single = array![[0.0, 0.0, 0.0]];
@@ -93,11 +87,7 @@ fn sliced_hypervolume_matches_hand_values_and_grid_counts() {
     }
 }
 
-/// A hypervolume beyond the floating-point range is unavailable, not infinite or zero. So is a
-/// measure whose contribution the scaling loses: the boxes 1e300 by 1e-300 and 1e-300 by 1e300
-/// cover about 2, but each small side is about 2^-1993 times the largest distance of its objective.
-/// It protects against an overflowed measure that could reach any target, and against a lost
-/// contribution reported as a smaller finite measure.
+/// A hypervolume beyond the floating-point range, or one whose contribution the scaling loses, is unavailable.
 #[test]
 fn overflowed_hypervolume_is_unavailable() {
     let wide = array![[0.0, 0.0]];
@@ -110,6 +100,7 @@ fn overflowed_hypervolume_is_unavailable() {
         pareto_hypervolume(distant.view(), array![1e308, 1.0].view()).unwrap(),
         None
     );
+    // The boxes cover about 2, but each small side is about `2^-1993` times the largest distance of its objective.
     let crossed = array![[-1e300, -1e-300], [-1e-300, -1e300]];
     assert_eq!(
         pareto_hypervolume(crossed.view(), array![0.0, 0.0].view()).unwrap(),
@@ -117,8 +108,7 @@ fn overflowed_hypervolume_is_unavailable() {
     );
 }
 
-/// Nonfinite values, a reference of another width, zero objectives, and an invalid target fail.
-/// It protects against a measure or a target stop computed from inputs outside the domain.
+/// Nonfinite values, a reference of another width, zero objectives, and an invalid target are errors.
 #[test]
 fn invalid_hypervolume_inputs_raise_errors() {
     let rows = array![[0.0, 1.0]];
@@ -141,9 +131,7 @@ fn invalid_hypervolume_inputs_raise_errors() {
     }
 }
 
-/// The dominated-row filter keeps the measure and removes contained rows before the slicing, so a
-/// contained row with a distance below the normal range no longer makes the value unavailable.
-/// It protects the default, which keeps every row, and the filter of contained and equal rows.
+/// The dominated-row filter keeps the measure and removes contained rows that would make the value unavailable.
 #[test]
 fn dominated_row_filter_keeps_the_measure() {
     let filter = HypervolumeOptions {
@@ -168,9 +156,7 @@ fn dominated_row_filter_keeps_the_measure() {
     );
 }
 
-/// Top-level slices on three threads give the same value, bit for bit, and the same unavailable
-/// signal as the serial slicing, for four and five objectives.
-/// It protects against slice volumes added out of order or a lost unavailable slice.
+/// Threaded top-level slices give the serial value bit for bit and the same unavailable signal.
 #[test]
 fn threaded_slices_keep_the_value_and_the_unavailable_signal() {
     let threads = HypervolumeOptions {
@@ -217,13 +203,7 @@ fn threaded_slices_keep_the_value_and_the_unavailable_signal() {
     );
 }
 
-/// The dimension sweep and the contained-row shortcut keep the exact measure of integer fronts,
-/// stay within rounding of the default on real fronts, and do not depend on the worker count.
-/// A removed staircase term below the normal range makes the swept value unavailable, also when
-/// the term rounds to zero.
-/// It protects the two optional slicing shortcuts against a lost or doubled staircase term, a
-/// wrong cross-section list, threaded slices that read another list than the serial slicing, and
-/// a lost positive term that the unavailable rule of the sweep misses.
+/// The dimension sweep and the contained-row shortcut keep the measure and the unavailable signal of the default slicing.
 #[test]
 fn optional_slicing_shortcuts_keep_the_measure() {
     let sweep = HypervolumeOptions {
@@ -294,9 +274,7 @@ fn optional_slicing_shortcuts_keep_the_measure() {
     }
 }
 
-/// A reference point of another width fails at the first evaluated objective vector, also when
-/// the physically feasible archive stays empty, so a wrong target costs one objective call.
-/// It protects against a wrong target found only after the whole initial population, or never.
+/// A reference point of another width fails at the first evaluated objective vector, also with an empty archive.
 #[test]
 fn reference_width_fails_at_the_first_objective_vector() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -350,7 +328,6 @@ fn reference_width_fails_at_the_first_objective_vector() {
 }
 
 /// A thin box keeps its measure when the product of its narrow sides alone would underflow.
-/// It protects the power-of-two scaling of each objective.
 #[test]
 fn thin_box_hypervolume_survives_underflow() {
     let point = array![[0.0, 0.0, 0.0]];
@@ -374,9 +351,7 @@ fn line_front_options(target: f64) -> ParetoSearchOptions {
     }
 }
 
-/// A target that the initial archive reaches stops the search with a success; an unreachable
-/// target leaves the other stops, the archive stall or the iteration limit.
-/// It protects the target stop of Pareto search with a free coordinate.
+/// A target that the initial archive reaches stops Pareto search with a success; an unreachable target leaves the other stops.
 #[test]
 fn hypervolume_target_stops_with_a_checked_success() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -428,8 +403,7 @@ fn hypervolume_target_stops_with_a_checked_success() {
     );
 }
 
-/// The final physical check removes an archive row, so the checked archive no longer reaches the
-/// target that stopped the search. It protects against a success claim for unchecked rows.
+/// A final physical check that removes an archive row below the target withdraws the success of the target stop.
 #[test]
 fn final_check_below_the_target_withdraws_the_success() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();

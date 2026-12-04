@@ -1,6 +1,6 @@
 //! The structured results file of a run folder, `Results.json`, and the helpers that build its values.
 //!
-//! Behavior: a lesson that saves its run writes one strict JSON file, [`RUN_RESULTS_FILE`], into its
+//! A lesson that saves its run writes one strict JSON file, [`RUN_RESULTS_FILE`], into its
 //! run folder with [`RunOutput::write_results`](crate::RunOutput::write_results). The file has a fixed
 //! envelope: the keys `schema` ([`RUN_RESULTS_SCHEMA`]), `run_name`, `implementation` (`"DesignOptRs"`),
 //! `elapsed_seconds`, `settings`, and `results`. A lesson builds `settings` and `results` as
@@ -9,23 +9,22 @@
 //! [`unavailable`], never zero. [`run_results_document`] builds the envelope and checks the whole tree
 //! before anything is written.
 //!
-//! Theory: JSON has no NaN, no infinity, and no separate marker for a missing value. The format therefore
+//! JSON has no NaN, no infinity, and no separate marker for a missing value. The format therefore
 //! writes them as tagged objects: `{"state": "unavailable"}` for a missing value, and
 //! `{"state": "nonfinite", "value": "nan" | "positive_infinity" | "negative_infinity"}` for a NaN or an
 //! infinity. A tagged value keeps NaN apart from an unavailable value, which strict JSON cannot do with
 //! numbers alone. The key `state` is reserved for these two tags. Integers carry no fraction and floats
 //! always carry a fraction or an exponent (`serde_json` writes the `f64` 1 as `1.0`), so a reader keeps
 //! the two kinds apart; `serde_json::Value` equality also separates the integer `4` from the float `4.0`.
-//! DesignOptPy writes the same format with `designoptpy.core.io.write_run_results`. The two writers need
-//! not give the same bytes (DesignOptPy writes `1e-07` and escapes non-ASCII text, `serde_json` writes
-//! `1e-7`); the contract is the equality of the parsed values.
+//! DesignOptPy writes the same format. Two writers need not give the same bytes (`1e-07` and `1e-7`, escaped
+//! and unescaped non-ASCII text); the contract is the equality of the parsed values.
 //!
 //! Pitfall: `serde_json` turns a nonfinite `f64` into `null` (`Value::from(f64::NAN)` and
 //! `json!(f64::INFINITY)` both give `null`). The format has no `null`, so [`run_results_document`]
 //! rejects it. Build every float with the helpers of this module.
 //!
-//! [`read_run_results`] reads a results file back with the checks of the DesignOptPy reader
-//! `designoptpy.core.io.read_run_results`: a size limit, strict JSON, the envelope, and the tags.
+//! [`read_run_results`] reads a results file back with checks: a size limit, strict JSON, the envelope, and the
+//! tags.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -43,8 +42,7 @@ pub const RUN_RESULTS_FILE: &str = "Results.json";
 /// Schema name in the `schema` key of every results file of this format.
 pub const RUN_RESULTS_SCHEMA: &str = "designopt.run-results/1";
 
-/// Largest results file that [`read_run_results`] reads, in bytes: 50 MiB, the DesignOptPy default
-/// `InputLimits().maximum_file_bytes`.
+/// Largest results file that [`read_run_results`] reads, in bytes: 50 MiB.
 pub const MAXIMUM_RUN_RESULTS_BYTES: u64 = 52_428_800;
 
 /// The six keys of the envelope of a results file, in the order of the reader checks.
@@ -68,7 +66,7 @@ const NONFINITE_NAMES: [&str; 3] = ["nan", "positive_infinity", "negative_infini
 
 /// Return one float as a results-file value.
 ///
-/// Input: any `f64`. Output: a JSON number with the shortest round-trip text for a finite value, and the
+/// The result is a JSON number with the shortest round-trip text for a finite value, and the
 /// nonfinite tag `{"state": "nonfinite", "value": "nan" | "positive_infinity" | "negative_infinity"}`
 /// for NaN, positive infinity, and negative infinity. The function never returns `null`.
 pub fn number(value: f64) -> Value {
@@ -92,16 +90,15 @@ pub fn number(value: f64) -> Value {
 
 /// Return an optional float as a results-file value.
 ///
-/// Input: `Some(value)` with any `f64`, or `None` for a missing value. Output: [`number`] of the value, or
-/// the unavailable tag `{"state": "unavailable"}` for `None`. Zero never stands for a missing value.
+/// The result is [`number`] of the value, or the unavailable tag `{"state": "unavailable"}` for `None`. Zero
+/// never stands for a missing value.
 pub fn optional_number(value: Option<f64>) -> Value {
     value.map_or_else(unavailable, number)
 }
 
 /// Return an optional count as a results-file value.
 ///
-/// Input: `Some(count)` or `None` for a missing count. Output: the JSON integer of the count, or the
-/// unavailable tag `{"state": "unavailable"}` for `None`.
+/// The result is the JSON integer of the count, or the unavailable tag `{"state": "unavailable"}` for `None`.
 pub fn optional_count(value: Option<usize>) -> Value {
     value.map_or_else(unavailable, Value::from)
 }
@@ -115,16 +112,16 @@ pub fn unavailable() -> Value {
 
 /// Return floats as a results-file list.
 ///
-/// Input: any floats, in order. Output: a JSON array with [`number`] of each value, so a NaN or an
-/// infinity becomes its nonfinite tag.
+/// The result is a JSON array with [`number`] of each value, in order, so a NaN or an infinity becomes its
+/// nonfinite tag.
 pub fn numbers(values: impl IntoIterator<Item = f64>) -> Value {
     Value::Array(values.into_iter().map(number).collect())
 }
 
 /// Return a matrix as a results-file value: one nested list per row, in row-major order.
 ///
-/// Input: a matrix of any shape, also with zero rows. Output: a JSON array that holds one array of
-/// [`number`] values per row.
+/// Any shape is accepted, also zero rows. The result is a JSON array that holds one array of [`number`] values
+/// per row.
 pub fn matrix(values: ArrayView2<'_, f64>) -> Value {
     Value::Array(
         values
@@ -137,15 +134,19 @@ pub fn matrix(values: ArrayView2<'_, f64>) -> Value {
 
 /// Build and check the document of a results file.
 ///
-/// Inputs: `run_name`, the nonempty run name (by convention the binary name, which is also the name of the
-/// run-folder parent); `elapsed_seconds`, the finite, nonnegative run time up to the write; `settings` and
-/// `results`, two JSON objects that the lesson built with the helpers of this module.
+/// `run_name` is the nonempty run name (by convention the binary name, which is also the name of the run-folder
+/// parent). `elapsed_seconds` is the finite, nonnegative run time up to the write. `settings` and `results` are two
+/// JSON objects that the lesson built with the helpers of this module.
 ///
-/// Output: the envelope object with the keys `schema` ([`RUN_RESULTS_SCHEMA`]), `run_name`,
+/// The result is the envelope object with the keys `schema` ([`RUN_RESULTS_SCHEMA`]), `run_name`,
 /// `implementation` (`"DesignOptRs"`), `elapsed_seconds` (a float), `settings`, and `results`. The objects
-/// of `serde_json::Value` are sorted maps, so the written keys are sorted.
+/// of `serde_json::Value` are sorted maps, so the written keys are sorted. The checks keep the file truthful:
+/// `serde_json` writes a nonfinite `f64` as `null`, which would erase the difference between NaN and a missing
+/// value.
 ///
-/// Errors (`InvalidInput`), checked before anything is written:
+/// # Errors
+///
+/// `InvalidInput`, checked before anything is written, for:
 /// - an empty `run_name`; a negative or nonfinite `elapsed_seconds`;
 /// - `settings` or `results` that is not an object;
 /// - a `null` anywhere in `settings` or `results`
@@ -153,9 +154,6 @@ pub fn matrix(values: ArrayView2<'_, f64>) -> Value {
 ///   where `<path>` is the key path, such as `results.values[1]`;
 /// - an object with the key `state` that is not one of the two tags (the unavailable tag with only the key
 ///   `state`, or the nonfinite tag with the keys `state` and `value` and one of the three value names).
-///
-/// The checks keep the file truthful: `serde_json` writes a nonfinite `f64` as `null`, which would erase the
-/// difference between NaN and a missing value.
 pub fn run_results_document(
     run_name: &str,
     elapsed_seconds: f64,
@@ -188,12 +186,15 @@ pub fn run_results_document(
 
 /// Read a results file and return its document with the tags kept.
 ///
-/// Input: the path of a results file, such as `<run folder>/Results.json` or a checkpoint of a study.
-/// Output: the document object with the keys `schema`, `run_name`, `implementation`, `elapsed_seconds`,
-/// `settings`, and `results`. The unavailable and nonfinite tags stay tagged objects; a caller decodes the
-/// values that it reads.
+/// `path` names a results file, such as `<run folder>/Results.json` or a checkpoint of a study. The result is the
+/// document object with the keys `schema`, `run_name`, `implementation`, `elapsed_seconds`, `settings`, and
+/// `results`. The unavailable and nonfinite tags stay tagged objects; a caller decodes the values that it reads.
+/// The reader checks the schema, the required envelope keys, the object payloads, and the tags, so a file of
+/// another format is never read as run results, and a missing value never reads as zero.
 ///
-/// Behavior and checks, in this order, with the texts of the DesignOptPy reader:
+/// # Errors
+///
+/// `Io` when the file cannot be opened or read. `InvalidInput` for a failed check, in this order:
 /// - the file size is at most [`MAXIMUM_RUN_RESULTS_BYTES`] before the read, and the read stops after the limit
 ///   plus one byte, so a file that grows during the read is rejected too
 ///   (`run results file exceeds maximum_file_bytes (52428800 bytes)`);
@@ -207,11 +208,6 @@ pub fn run_results_document(
 /// - no value is `null` (`run results file holds null at <path>; expected a tag`), and every object with the key
 ///   `state` is one of the two tags (`run results file holds an unknown tag at <path>`), where `<path>` is the key
 ///   path such as `results.values[1]`.
-///
-/// Theory: the reader accepts only what a writer of the format produces, so a file of another format is never
-/// read as run results, and a missing value never reads as zero.
-///
-/// Errors: `Io` when the file cannot be opened or read; `InvalidInput` with the texts above.
 pub fn read_run_results(path: &Path) -> Result<Value> {
     let io =
         |error: std::io::Error| DesignOptError::Io(format!("read {}: {error}", path.display()));
@@ -270,7 +266,7 @@ pub fn read_run_results(path: &Path) -> Result<Value> {
 
 /// Check one read value and its children: no `null`, and every object with the key `state` is a tag.
 ///
-/// Inputs: the value and its key path. Errors: the `InvalidInput` texts of [`read_run_results`].
+/// `path` is the key path of the value. Returns the `InvalidInput` texts of [`read_run_results`].
 fn check_read_value(value: &Value, path: &str) -> Result<()> {
     match value {
         Value::Null => Err(invalid(format!(
@@ -298,8 +294,8 @@ fn check_read_value(value: &Value, path: &str) -> Result<()> {
 
 /// Return the float of a read value: a JSON number, or the value of a nonfinite tag.
 ///
-/// Input: a value of a document that [`read_run_results`] returned. Output: the number, also for a JSON integer;
-/// NaN, `+inf`, or `-inf` for a nonfinite tag; `None` for any other value, also the unavailable tag.
+/// `value` comes from a document that [`read_run_results`] returned. The result is the number, also for a JSON
+/// integer; NaN, `+inf`, or `-inf` for a nonfinite tag; `None` for any other value, also the unavailable tag.
 pub fn read_number(value: &Value) -> Option<f64> {
     if let Some(number) = value.as_f64() {
         return Some(number);
@@ -330,9 +326,9 @@ fn invalid(message: String) -> DesignOptError {
 
 /// Check one value of a results document and its children.
 ///
-/// Inputs: the value and its key path, such as `results.sphere.box`. Output: `Ok` when the value holds no
+/// `path` is the key path of the value, such as `results.sphere.box`. The check passes when the value holds no
 /// `null` and every object with the key `state` is one of the two tags. A tag is a leaf, so its children
-/// are not visited. Errors: the `InvalidInput` texts of [`run_results_document`].
+/// are not visited. Returns the `InvalidInput` texts of [`run_results_document`].
 fn check_value(value: &Value, path: &str) -> Result<()> {
     match value {
         Value::Null => Err(invalid(format!(

@@ -14,14 +14,42 @@ geometries:
    displacement design of problem 1.
 
 The requirement limits of the combined problem are the responses of the initial truss: a good
-design is neither more flexible nor heavier than the initial truss. The score of a good design
-is the negative geometric mean of its two margins, so the best combined design improves both
-responses together.
+design is neither more flexible nor heavier than the initial truss.
 
-After each problem, the run prints its optimum with one status line. It draws the initial truss,
-its deformation, and each optimal truss beside the initial truss, with and without the
-deformations; these are the summary figures. A spatial truss also gets a rotating view of each
-figure.
+Score. :func:`truss_movable_node_figures.movable_node_requirement_limits` returns the limits,
+and the module docstring of ``truss_movable_node_figures`` defines the relative deficits: near
+the initial truss, a response ``y`` with the limit ``y0`` has the deficit ``y / y0 - 1``. A
+margin is a negative deficit taken with a positive sign; a margin of 0.1 means a response 10
+percent below the initial one. A good design (both deficits at most zero) gets the score
+``-sqrt(margin_d * margin_m)``, the negative geometric mean of its margins, so the best combined
+design improves both responses together. A bad design gets the Euclidean norm of its positive
+deficits, and a rejected design ``+inf``. The stress columns have no limits, so they are
+neutral. This is the default scoring of :func:`designoptpy.point.optimize_performance_score`.
+
+Why the combined problem starts at the displacement design. At the initial truss both margins
+are zero, so the score is 0. Near it, the score falls only along directions that lower
+displacement and mass together, and rises in proportion to the step along any other
+direction. The score has no gradient there; such a point is called a kink. A gradient method
+with finite differences can step out of the improving directions, shorten its step below its
+tolerance, and stop at the initial truss with score 0, although the initial truss is not a
+local minimum. The displacement design has a positive displacement margin; near it only the
+mass limit can be violated, the score equals the smooth mass deficit, and it keeps falling
+into the good region. The limits stay at the initial responses, so a good combined design is
+never more flexible or heavier than the initial truss.
+
+Limits. Each result is a search candidate and can stop before it reaches a local optimum; a
+termination status does not certify a global optimum. Stresses are diagnostics without
+limits. Check that the combined score is negative: if the displacement solve does not leave
+the initial truss, the combined solve starts at the kink and can stop there with score 0;
+the run then prints a note. Minimum-mass designs approach ill-conditioned geometries with
+short or nearly parallel bars; the truss model then warns ("truss conditioning"). The
+warning is a truthful model signal and is not filtered.
+
+Output. After each problem, the run prints its optimum with one status line. It draws the
+initial truss, its deformation, and each optimal truss beside the initial truss, with and
+without the deformations; these are the summary figures. A spatial truss also gets a rotating
+view of each figure. A design whose truss analysis rejects the geometry is drawn without
+deformation, with a printed note.
 
 The default topology ``16-coordinate-planar`` with the default sequential quadratic programming
 (SQP) solver runs each problem to its solver default of 100 iterations, a medium run (see
@@ -125,10 +153,9 @@ class MovableNodeOptimizationSettings(TypedDict, total=False):
     """Name the lesson keywords of :func:`run`.
 
     Each key is a keyword of :func:`run`, with the same meaning. A typed dictionary declares the
-    value type of each key, so ``**settings`` passes type-checked keywords. The lesson record
-    :class:`MovableNodeOptimization` stores every key after the defaults are applied. The output
-    keywords ``results_folder``, ``show_figures``, and ``keep_figures`` are not keys; the record
-    holds their effect in ``run_folder`` and ``figures``.
+    value type of each key, so ``**settings`` passes type-checked keywords. The output keywords
+    ``results_folder``, ``show_figures``, and ``keep_figures`` are not keys; the record
+    :class:`MovableNodeOptimization` holds their effect in ``run_folder`` and ``figures``.
     """
 
     topology: MovableNodeTrussStudyName
@@ -211,9 +238,8 @@ def run(
 
     The function evaluates the initial truss, minimizes the displacement and the mass from the
     initial truss, and then minimizes the combined performance score from the displacement
-    design. After each problem, it prints the optimum and a status line. Then it draws the
-    figures: the initial truss, its deformation, and each optimal truss beside the initial truss
-    without and with both deformations. With a run folder, it saves the figures and
+    design. The module docstring explains the score, the start of the combined problem, and
+    the printed output. With a run folder, the function saves the figures and
     ``Summary.csv``. After the run folder closes, it shows the figures (``show_figures``) and
     then keeps them open (``keep_figures``) or closes them. When no file, no window, and no
     returned record uses a figure, the function draws none.
@@ -269,40 +295,6 @@ def run(
         folder opens, so an invalid call writes no file.
     TypeError
         If a Boolean keyword is not a Boolean, or ``solver`` is not text.
-
-    Notes
-    -----
-    Score. With the limits ``[0, y0]`` of a response ``y``, the relative deficit is
-    ``max(-y / y0, y / y0 - 1)``: ``y / y0 - 1`` while ``y >= y0 / 2``. A margin is a negative
-    deficit taken with a positive sign; a margin of 0.1 means a response 10 percent below the
-    initial one. A good design (both deficits at most zero) gets the score
-    ``-sqrt(margin_d * margin_m)``, the negative geometric mean of its margins. A bad design
-    gets the Euclidean norm of its positive deficits, and a rejected design ``+inf``. The stress
-    columns have no limits, so they are neutral. This is the default scoring of
-    :func:`designoptpy.point.optimize_performance_score`.
-
-    Why the combined problem starts at the displacement design. At the initial truss both
-    margins are zero, so the score is 0. Near it, the score falls only along directions that
-    lower displacement and mass together, and rises in proportion to the step along any other
-    direction. The score has no gradient there; such a point is called a kink. A gradient
-    method with finite differences can step out of the improving directions, shorten its step
-    below its tolerance, and stop at the initial truss with score 0, although the initial truss
-    is not a local minimum. The displacement design has a positive displacement margin; near it
-    only the mass limit can be violated, the score equals the smooth mass deficit, and it keeps
-    falling into the good region. The limits stay at the initial responses, so a good combined
-    design is never more flexible or heavier than the initial truss.
-
-    Limits. Each result is a local optimum; a termination status does not certify a global
-    optimum. Stresses are diagnostics without limits. Check that the combined score is
-    negative: if the displacement solve does not leave the initial truss, the combined solve
-    starts at the kink and can stop there with score 0; the run then prints a note. Minimum-mass
-    designs approach ill-conditioned geometries with short or nearly parallel bars; the truss
-    model then warns ("truss conditioning"). The warning is a truthful model signal and is not
-    filtered.
-
-    Output. The figures are summary figures: they are saved, shown, and kept as the examples
-    README describes. A design whose truss analysis rejects the geometry is drawn without
-    deformation, with a printed note.
     """
 
     started = time.perf_counter()
@@ -486,11 +478,7 @@ def _checked_settings(
 ) -> tuple[MovableNodeOptimizationSettings, object | None, EvaluationBudget | None]:
     """Check the keywords of :func:`run` and build the solver options and the budget.
 
-    Parameters
-    ----------
-    topology, solver, max_iterations, max_evaluations, seed, rotating_views, rotation_video,
-    show_figures, keep_figures
-        Keywords of :func:`run`, with the domains that its documentation states.
+    The keywords have the domains that :func:`run` states.
 
     Returns
     -------
@@ -513,9 +501,8 @@ def _checked_settings(
 
     Notes
     -----
-    :func:`designoptpy.point.describe_solver` finds the options record of a solver name
-    without running the solver. The options record checks its own fields, so an iteration
-    limit outside the solver domain raises here, before the run folder opens.
+    The options record checks its own fields, so an iteration limit outside the solver
+    domain raises here, before the run folder opens.
     """
     if topology not in MOVABLE_NODE_TRUSS_STUDY_NAMES:
         raise ValueError(
@@ -571,57 +558,19 @@ def _checked_settings(
 
 
 def _displacement_column(performance: FloatArray, physical_feasibility: FloatArray) -> FloatArray:
-    """Return the displacement column of a response batch as the objective.
-
-    Parameters
-    ----------
-    performance : FloatArray
-        Performance rows of the truss model, shape ``(n_samples, n_performance)``.
-    physical_feasibility : FloatArray
-        Physical feasibility rows; not used, because the displacement is the whole objective.
-
-    Returns
-    -------
-    FloatArray
-        Displacement of each row, shape ``(n_samples,)``.
-    """
+    """Return the displacement column of a response batch as the objective."""
     del physical_feasibility
     return performance[:, 0]
 
 
 def _mass_column(performance: FloatArray, physical_feasibility: FloatArray) -> FloatArray:
-    """Return the mass column of a response batch as the objective.
-
-    Parameters
-    ----------
-    performance : FloatArray
-        Performance rows of the truss model, shape ``(n_samples, n_performance)``.
-    physical_feasibility : FloatArray
-        Physical feasibility rows; not used, because the mass is the whole objective.
-
-    Returns
-    -------
-    FloatArray
-        Mass of each row, shape ``(n_samples,)``.
-    """
+    """Return the mass column of a response batch as the objective."""
     del physical_feasibility
     return performance[:, 1]
 
 
 def _print_status(result: MappedOptimizationResult) -> None:
-    """Print the status line of one problem.
-
-    Parameters
-    ----------
-    result : MappedOptimizationResult
-        Result of one problem.
-
-    Returns
-    -------
-    None
-        No return value. The line holds the qualified status, the success flag, and the number
-        of model rows.
-    """
+    """Print the qualified status, the success flag, and the model row count of one problem."""
     optimization = result.optimization
     print(
         f"  status {optimization.status.value}, success {optimization.success}, "
@@ -637,6 +586,11 @@ def _draw_figures(
 ) -> None:
     """Draw the initial truss, its deformation, and each optimal truss beside it.
 
+    The figures are, in this order: ``InitialTruss``, ``InitialTrussDeformation``,
+    ``InitialOptimizedTruss<Label>`` for each problem, and
+    ``InitialOptimized<Label>TrussDeformation`` for each problem, with the labels
+    ``Displacement``, ``Mass``, and ``DisplacementAndMass``.
+
     Parameters
     ----------
     study : MovableNodeTrussStudy
@@ -646,14 +600,6 @@ def _draw_figures(
     figures : list of tuple
         List that receives each new ``(figure, stem)`` pair as soon as the figure exists, so
         the caller can close it after a failure.
-
-    Returns
-    -------
-    None
-        No return value. The figures are, in this order: ``InitialTruss``,
-        ``InitialTrussDeformation``, ``InitialOptimizedTruss<Label>`` for each problem, and
-        ``InitialOptimized<Label>TrussDeformation`` for each problem, with the labels
-        ``Displacement``, ``Mass``, and ``DisplacementAndMass``.
     """
     initial = study.initial_design
     initial_motion = movable_node_displacements(study, initial, "The initial truss")
@@ -696,6 +642,12 @@ def _write_summary_table(
 ) -> None:
     """Write one comma-separated row per problem.
 
+    The columns are the problem, the objective, the displacement and the mass of the design,
+    the status, the success flag (``true`` or ``false``), the model row count, and one column
+    ``x<i>`` per design coordinate. An unavailable objective (NaN after a denied first batch)
+    is an empty field; a rejected design has the objective ``inf``. Floats use the shortest
+    round-trip text.
+
     Parameters
     ----------
     path : pathlib.Path
@@ -704,15 +656,6 @@ def _write_summary_table(
         Displacement, mass, and combined results, in this order.
     performance : FloatArray
         Model responses of the three designs, one row per result.
-
-    Returns
-    -------
-    None
-        No return value. The columns are the problem, the objective, the displacement and the
-        mass of the design, the status, the success flag (``true`` or ``false``), the model row
-        count, and one column ``x<i>`` per design coordinate. An unavailable objective (NaN
-        after a denied first batch) is an empty field; a rejected design has the objective
-        ``inf``. Floats use the shortest round-trip text.
     """
     coordinates = len(results[0].design)
     with path.open("w", newline="", encoding="utf-8") as stream:

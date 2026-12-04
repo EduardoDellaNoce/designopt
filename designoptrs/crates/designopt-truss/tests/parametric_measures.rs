@@ -103,8 +103,7 @@ fn invalid_tube_rows_reject_and_material_conditions_still_run() {
     assert_eq!(result.physical_feasibility[[1, 2]], f64::NEG_INFINITY);
 }
 
-/// A material model that evaluates every design row in one batch call and counts its calls.
-/// `short` makes the batch result one row too short.
+/// A batch material model that counts its calls; `short` makes its result one row too short.
 struct BatchMaterial {
     batch_calls: usize,
     rows: usize,
@@ -136,12 +135,11 @@ impl MaterialFeasibilityEstimator for BatchMaterial {
     }
 }
 
-/// A batch material model gets one call with every row, including rejected rows.
-/// A batch result of the wrong shape is an input error, not a set of material deficits.
-/// This regression protects the one-call contract that vectorized host models rely on.
+/// A batch material model gets one call with every row, and a result of the wrong shape is an input error.
 #[test]
 fn batch_material_model_gets_one_call_with_every_row() {
     let definition = axial_definition(false);
+    // Row 0 has a wall thicker than its radius, so the one call includes a rejected row.
     let designs = array![[0.2, 0.3, 100.0, 3.0, 50.0], [0.2, 0.05, 100.0, 4.0, 50.0]];
     let mut material = BatchMaterial {
         batch_calls: 0,
@@ -441,9 +439,6 @@ fn assert_same_batch(serial: &TrussMappingResult, parallel: &TrussMappingResult)
 }
 
 /// Solving design rows on three threads keeps every output and the first error in row order.
-///
-/// Regression: a parallel row loop that stores rows out of order, loses a rejection, or reports
-/// the error of a later row than the serial loop does.
 #[test]
 fn row_threads_keep_every_output_and_the_first_row_error() {
     let serial = TrussEvaluationOptions {

@@ -1,8 +1,4 @@
-//! Thirteen-variable quadrotor responses and empirical component/fleet costs.
-//!
-//! The crate README lists the model equations, units, and assumptions in "Physical algorithm".
-//! Designs use rpm/V, amperes, grams, inches, and milliampere-hours. Ideal hover time is conditional:
-//! it is meaningful only when the available thrust supports the weight.
+//! Thirteen-variable quadrotor responses and empirical component and fleet costs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,7 +10,9 @@ use designopt_core::{DesignOptError, MappingResponse, Result};
 use ndarray::{Array1, Array2, ArrayView2, Axis, Slice};
 use serde::Serialize;
 
-use crate::applications::{CatalogueBoundarySource, CatalogueTolerance, QuadrotorCatalogues, QuadrotorComponent};
+use crate::applications::{
+    CatalogueBoundarySource, CatalogueTolerance, QuadrotorCatalogues, QuadrotorComponent,
+};
 
 /// Performance column names for the model's five physical responses.
 pub const QUADROTOR_PERFORMANCE_NAMES: [&str; 5] = [
@@ -28,7 +26,9 @@ pub const QUADROTOR_PERFORMANCE_NAMES: [&str; 5] = [
 /// Physical feasibility and fleet-cost component column order.
 pub const QUADROTOR_COMPONENT_NAMES: [&str; 5] = ["motor", "frame", "esc", "battery", "propeller"];
 
-/// Validated shared carried payload. Listed component masses do not include this payload.
+/// Validated payload and supply voltage shared by every design row.
+///
+/// Listed component masses do not include the payload.
 #[derive(Debug, Clone, Copy)]
 pub struct QuadrotorConfig {
     payload_mass_grams: f64,
@@ -36,7 +36,11 @@ pub struct QuadrotorConfig {
 }
 
 impl QuadrotorConfig {
-    /// Construct a model configuration from finite nonnegative payload mass in grams.
+    /// Construct a model configuration from a payload mass in grams, with the supply voltage 24 V.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a negative or nonfinite payload mass.
     pub fn new(payload_mass_grams: f64) -> Result<Self> {
         if !payload_mass_grams.is_finite() || payload_mass_grams < 0.0 {
             return Err(DesignOptError::InvalidInput(
@@ -54,8 +58,13 @@ impl QuadrotorConfig {
         self.payload_mass_grams
     }
 
-    /// Set the positive finite supply voltage in volts and return this configuration.
-    /// Voltage bounds motor speed and sets stored battery energy. The constructor defaults to 24 V.
+    /// Set the supply voltage in volts and return this configuration.
+    ///
+    /// The voltage bounds motor speed and sets stored battery energy. Default: 24 V.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a nonpositive or nonfinite voltage.
     pub fn with_battery_voltage(mut self, battery_voltage: f64) -> Result<Self> {
         if !battery_voltage.is_finite() || battery_voltage <= 0.0 {
             return Err(DesignOptError::InvalidInput(
@@ -72,12 +81,13 @@ impl QuadrotorConfig {
     }
 }
 
-/// Explicit catalogue projection allowance and optional intermediate numerical evidence.
+/// Catalogue projection allowance and the choice to keep diagnostics.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QuadrotorOptions {
-    /// Retain elapsed time, catalogue origins/counts, and physical intermediate values per design.
+    /// Retain elapsed time, catalogue sources and facet counts, and physical intermediate values per design
+    /// ([`QuadrotorDiagnostics`]). Default: `false`.
     pub keep_diagnostics: bool,
-    /// Default local roundoff allowances match the source facet-normal membership model.
+    /// Allowance of the catalogue scores. Default: [`CatalogueTolerance::LocalRoundoff`].
     pub catalogue_tolerance: CatalogueTolerance,
 }
 
@@ -114,14 +124,14 @@ pub struct QuadrotorSampleDiagnostics {
     pub conditional_ideal_hover_power_w: f64,
 }
 
-/// Optional evidence for the complete batch. No catalogue product data are embedded in this record.
+/// Optional diagnostics of the complete batch. The record holds no catalogue product data.
 #[derive(Debug, Clone, Serialize)]
 pub struct QuadrotorDiagnostics {
     /// Elapsed evaluation time, excluding catalogue construction or explicit file loading.
     pub elapsed_seconds: f64,
     /// Number of evaluated design rows, including zero for an empty valid batch.
     pub design_count: usize,
-    /// Number of inward half-space constraints per component, in documented component order.
+    /// Number of inward half-space constraints per component, in [`QUADROTOR_COMPONENT_NAMES`] order.
     pub component_facet_counts: [usize; 5],
     /// Whether each boundary came from supplied facets or native point fitting.
     pub component_boundary_sources: [CatalogueBoundarySource; 5],
@@ -129,7 +139,8 @@ pub struct QuadrotorDiagnostics {
     pub samples: Vec<QuadrotorSampleDiagnostics>,
 }
 
-/// Owned motor-speed evidence with one entry per design row.
+/// Motor-speed bounds with one entry per design row.
+///
 /// Torque balance and motor back electromotive force independently bound speed.
 /// The model uses their minimum. Equality leaves the voltage-bound flag false.
 #[derive(Debug, Clone, Serialize)]
@@ -144,12 +155,14 @@ pub struct QuadrotorSpeedDiagnostics {
     pub accepted_rotational_speed: Array1<f64>,
 }
 
-/// Checked finite system responses and independent caller-catalogue membership scores.
+/// Finite system responses and catalogue membership scores of a batch of quadrotor designs.
 ///
 /// Performance has five columns: thrust/weight, conditional ideal hover minutes, speed `[m/s]`,
 /// collision clearance `[m]`, and package size `[inch]`. Physical feasibility has five component scores.
+/// A negative clearance means that the frame and the propellers overlap.
+/// The responses stay finite for a design outside a catalogue; only its score rejects it.
 /// Nonpositive component scores satisfy the supplied inequalities. They do not establish product availability.
-/// Hover time is achievable only when `can_hover` is true; below that threshold speed is exactly zero.
+/// Hover time is achievable only when `can_hover` is true; otherwise the speed is exactly zero.
 #[derive(Debug, Clone, Serialize)]
 pub struct QuadrotorResult {
     performance: Array2<f64>,
@@ -160,12 +173,12 @@ pub struct QuadrotorResult {
 }
 
 impl QuadrotorResult {
-    /// Return five finite performance measures per design in `QUADROTOR_PERFORMANCE_NAMES` order.
+    /// Return five finite performance measures per design in [`QUADROTOR_PERFORMANCE_NAMES`] order.
     pub fn performance(&self) -> &Array2<f64> {
         &self.performance
     }
 
-    /// Return finite motor/frame/controller/battery/propeller catalogue scores, with nonpositive membership.
+    /// Return the finite catalogue scores in [`QUADROTOR_COMPONENT_NAMES`] order; a nonpositive score is inside.
     pub fn physical_feasibility(&self) -> &Array2<f64> {
         &self.physical_feasibility
     }
@@ -176,17 +189,23 @@ impl QuadrotorResult {
     }
 
     /// Return the two speed bounds, active-bound flags, and accepted frequencies for every row.
-    /// These compact arrays remain available when full numerical diagnostics are disabled.
+    /// These arrays are kept also without [`QuadrotorOptions::keep_diagnostics`].
     pub fn speed_diagnostics(&self) -> &QuadrotorSpeedDiagnostics {
         &self.speed_diagnostics
     }
 
-    /// Return optional timing, catalogue evidence, and physical intermediate values.
+    /// Return the diagnostics, or `None` without [`QuadrotorOptions::keep_diagnostics`].
     pub fn diagnostics(&self) -> Option<&QuadrotorDiagnostics> {
         self.diagnostics.as_ref()
     }
 
-    /// Consume this result and return shared sample-major mapping groups; optional diagnostic data are omitted.
+    /// Consume this result and return its performance and physical feasibility as a [`MappingResponse`].
+    ///
+    /// The diagnostics are dropped.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`MappingResponse::new`].
     pub fn into_mapping_response(self) -> Result<MappingResponse> {
         MappingResponse::new(self.performance, self.physical_feasibility)
     }
@@ -203,11 +222,15 @@ pub struct FleetConfig {
 }
 
 impl FleetConfig {
-    /// Validate payload grams, positive integer aircraft count, and finite quantity exponent.
+    /// Construct a fleet configuration from a payload mass in grams, an aircraft count, and a quantity exponent.
     ///
-    /// Component quantities are `4*N, N, N, N, 4*N` for motor/frame/controller/battery/propeller.
-    /// Each cost multiplier is `quantity * quantity^exponent`, retaining the source quantity formula.
-    /// Reject overflow or underflow to zero in a multiplier, even for empty evaluation batches.
+    /// Component quantities are `4*N, N, N, N, 4*N` for motor, frame, controller, battery, and propeller.
+    /// Each cost multiplier is `quantity * quantity^exponent`. The supply voltage is 24 V.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`QuadrotorConfig::new`]. `InvalidInput` for a zero count or a nonfinite exponent.
+    /// `Numerical` when a multiplier overflows or underflows to zero.
     pub fn new(
         payload_mass_grams: f64,
         number_units: usize,
@@ -242,8 +265,13 @@ impl FleetConfig {
         &self.system
     }
 
-    /// Set a positive finite voltage in volts for every aircraft and return this fleet configuration.
-    /// The default remains 24 V. Fleet quantities and cost multipliers do not change.
+    /// Set the supply voltage in volts for every aircraft and return this fleet configuration.
+    ///
+    /// Fleet quantities and cost multipliers do not change.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`QuadrotorConfig::with_battery_voltage`].
     pub fn with_battery_voltage(mut self, battery_voltage: f64) -> Result<Self> {
         self.system = self.system.with_battery_voltage(battery_voltage)?;
         Ok(self)
@@ -260,7 +288,7 @@ impl FleetConfig {
     }
 }
 
-/// Optional fleet scaling evidence together with the physical model's retained evidence.
+/// Optional fleet scaling diagnostics together with the physical diagnostics of the same rows.
 #[derive(Debug, Clone, Serialize)]
 pub struct FleetDiagnostics {
     /// Elapsed complete fleet evaluation time.
@@ -269,15 +297,16 @@ pub struct FleetDiagnostics {
     pub number_units: usize,
     /// Applied empirical quantity exponent.
     pub economies_of_scale_factor: f64,
-    /// Component quantities, in documented component order.
+    /// Component quantities, in [`QUADROTOR_COMPONENT_NAMES`] order.
     pub component_quantities: [f64; 5],
     /// Component multipliers `quantity * quantity^exponent`.
     pub component_cost_multipliers: [f64; 5],
-    /// Physical intermediate evidence for the same rows and catalogues.
+    /// Physical diagnostics for the same rows and catalogues.
     pub system: QuadrotorDiagnostics,
 }
 
-/// Checked fleet component costs followed by the five system response columns.
+/// Fleet component costs followed by the five system responses of a batch of quadrotor designs.
+///
 /// Every row is an alternative design used for the entire configured fleet.
 #[derive(Debug, Clone, Serialize)]
 pub struct IndividualDesignResult {
@@ -309,57 +338,100 @@ impl IndividualDesignResult {
         &self.speed_diagnostics
     }
 
-    /// Return optional fleet scaling and physical intermediate evidence.
+    /// Return the fleet diagnostics, or `None` without [`QuadrotorOptions::keep_diagnostics`].
     pub fn diagnostics(&self) -> Option<&FleetDiagnostics> {
         self.diagnostics.as_ref()
     }
 
-    /// Consume this result and return shared sample-major mapping groups without diagnostic metadata.
+    /// Consume this result and return its performance and physical feasibility as a [`MappingResponse`].
+    ///
+    /// The diagnostics are dropped.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`MappingResponse::new`].
     pub fn into_mapping_response(self) -> Result<MappingResponse> {
         MappingResponse::new(self.performance, self.physical_feasibility)
     }
 }
 
 /// Estimate one motor's cost from positive finite `[speed_constant rpm/V, current A, mass g]` rows.
-/// Return source monetary units from `159220*kv^-1.3409 + 578.5293*kv^-0.4142`; current and mass remain required.
+///
+/// The fit is `159220*kv^-1.3409 + 578.5293*kv^-0.4142`, in the monetary units of the supplier data.
+/// Current and mass are required but do not enter the fit.
+///
+/// # Errors
+///
+/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
+/// `Numerical` when a cost is not positive and finite.
 pub fn motor_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     component_cost(designs, 3, "motor", |value| {
         1.5922e5 * value.powf(-1.3409) + 578.5293 * value.powf(-0.4142)
     })
 }
 
-/// Estimate one frame's source-unit cost from positive finite `[size inch, mass g]` rows.
-/// The fit is `2.7722*size^2 + 18.855`, least squares on the supplier frame rows, with no linear term;
-/// mass is required but does not enter the fit.
+/// Estimate one frame's cost from positive finite `[size inch, mass g]` rows.
+///
+/// The fit is `2.7722*size^2 + 18.855`, least squares on the supplier frame rows, with no linear term.
+/// Mass is required but does not enter the fit.
+///
+/// # Errors
+///
+/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
+/// `Numerical` when a cost is not positive and finite.
 pub fn frame_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     component_cost(designs, 2, "frame", |value| 2.7722 * value.powi(2) + 18.855)
 }
 
-/// Estimate one electronic speed controller's source-unit cost from `[current A, mass g]` rows.
-/// Require positive finite inputs and return `54.4346*exp(0.0177*current)`.
+/// Estimate one electronic speed controller's cost from positive finite `[current A, mass g]` rows.
+///
+/// The fit is `54.4346*exp(0.0177*current)`. Mass is required but does not enter the fit.
+///
+/// # Errors
+///
+/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
+/// `Numerical` when a cost is not positive and finite.
 pub fn esc_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     component_cost(designs, 2, "electronic speed controller", |value| {
         54.4346 * (0.0177 * value).exp()
     })
 }
 
-/// Estimate one battery's source-unit cost from positive finite `[capacity mAh, current A, mass g]` rows.
-/// The fit is `0.0255*capacity + 16.5971`; current and mass remain required but do not enter the fit.
+/// Estimate one battery's cost from positive finite `[capacity mAh, current A, mass g]` rows.
+///
+/// The fit is `0.0255*capacity + 16.5971`. Current and mass are required but do not enter the fit.
+///
+/// # Errors
+///
+/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
+/// `Numerical` when a cost is not positive and finite.
 pub fn battery_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     component_cost(designs, 3, "battery", |value| 0.0255 * value + 16.5971)
 }
 
-/// Estimate one propeller's source-unit cost from positive finite `[diameter inch, pitch inch, four-set mass g]` rows.
-/// Divide the fitted four-propeller cost `4.6038*exp(0.1687*diameter)` by four.
+/// Estimate one propeller's cost from positive finite `[diameter inch, pitch inch, four-set mass g]` rows.
+///
+/// The cost is the fitted four-propeller cost `4.6038*exp(0.1687*diameter)` divided by four.
+///
+/// # Errors
+///
+/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
+/// `Numerical` when a cost is not positive and finite.
 pub fn propeller_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     component_cost(designs, 3, "propeller", |value| {
         4.6038 * (0.1687 * value).exp() / 4.0
     })
 }
 
-/// Evaluate positive finite 13-variable component rows against explicitly supplied catalogue boundaries.
-/// Return five checked physical responses, five signed catalogue scores, and explicit hover-support labels.
-/// See `quadrotor_uav_model_with_options` and the component README for units, assumptions, and numerical limits.
+/// Evaluate positive finite 13-variable component rows against the supplied catalogue boundaries.
+///
+/// This is [`quadrotor_uav_model_with_options`] with the default [`QuadrotorOptions`].
+/// That function states the units and the errors; the [`applications`](crate::applications) module states the
+/// physics.
+///
+/// # Errors
+///
+/// The errors of [`quadrotor_uav_model_with_options`].
 pub fn quadrotor_uav_model(
     designs: ArrayView2<'_, f64>,
     config: &QuadrotorConfig,
@@ -368,20 +440,19 @@ pub fn quadrotor_uav_model(
     quadrotor_uav_model_with_options(designs, config, catalogues, &QuadrotorOptions::default())
 }
 
-/// Evaluate the source quadrotor model with optional physical and catalogue diagnostics.
+/// Evaluate the quadrotor model with optional physical and catalogue diagnostics.
 ///
 /// Each row is `[motor kv,current,mass, frame size,mass, controller current,mass,
 /// battery capacity,current,mass, propeller diameter,pitch,four-set mass]`.
-/// Source units are `rpm/V`, amperes, grams, inches, and milliampere-hours, as applicable.
+/// The units are `rpm/V`, amperes, grams, inches, and milliampere-hours, as applicable.
 /// Mass includes four motors, one frame, one controller, one battery, one propeller set, and payload.
-/// Current limits are motor, controller, and one quarter of battery discharge current.
-/// The accepted speed is the smaller of the torque-balance speed and `Kv*V/60`.
-/// A turning motor generates back electromotive force. At its no-load speed this voltage equals the supply.
-/// This upper bound prevents overstated thrust for low speed constants. It does not model winding resistance.
-/// Momentum theory gives conditional ideal hover power; energy divided by power gives ideal duration.
-/// Thrust below weight leaves this conditional duration positive but forces maximum speed to zero.
-/// The empirical drag-area fit uses frame size in inches, because the fit coefficients assume inches.
-/// Reject invalid inputs and nonfinite or nonpositive required physical intermediates; never invent catalogue membership.
+/// The [`applications`](crate::applications) module states the physics, its assumptions, and its limits.
+///
+/// # Errors
+///
+/// `InvalidInput` for a row without 13 positive finite values and for an invalid catalogue tolerance.
+/// The errors of catalogue classification. `Numerical` for a nonfinite or nonpositive required physical
+/// intermediate value, or a nonfinite response.
 pub fn quadrotor_uav_model_with_options(
     designs: ArrayView2<'_, f64>,
     config: &QuadrotorConfig,
@@ -423,8 +494,8 @@ fn component_block(
 /// Evaluate the per-row physics of validated 13-variable designs with their five catalogue scores.
 ///
 /// `designs` passed `validate_samples`. `physical_feasibility` holds one score per design row and component,
-/// in `QUADROTOR_COMPONENT_NAMES` order, classified with `catalogues` and `options.catalogue_tolerance`.
-/// Return the complete `QuadrotorResult`; diagnostics use `catalogues` and the time since `started`.
+/// in [`QUADROTOR_COMPONENT_NAMES`] order, classified with `catalogues` and `options.catalogue_tolerance`.
+/// Return the complete [`QuadrotorResult`]; diagnostics use `catalogues` and the time since `started`.
 fn quadrotor_physics(
     designs: ArrayView2<'_, f64>,
     config: &QuadrotorConfig,
@@ -586,7 +657,12 @@ fn quadrotor_physics(
 }
 
 /// Evaluate one alternative aircraft design per row and scale its component costs for the configured fleet.
-/// Return five fleet costs followed by five system responses; catalogue scores retain their original meaning.
+///
+/// This is [`drone_individual_design_model_with_options`] with the default [`QuadrotorOptions`].
+///
+/// # Errors
+///
+/// The errors of [`drone_individual_design_model_with_options`].
 pub fn drone_individual_design_model(
     designs: ArrayView2<'_, f64>,
     config: &FleetConfig,
@@ -602,10 +678,14 @@ pub fn drone_individual_design_model(
 
 /// Evaluate finite positive 13-variable alternatives and optionally retain fleet and physical diagnostics.
 ///
-/// Scale each empirical single-component cost by `quantity * quantity^exponent`.
-/// Quantities are four motors and propellers, but one frame, controller, and battery per aircraft.
+/// Each empirical single-component cost is scaled by `quantity * quantity^exponent` ([`FleetConfig::new`]).
 /// Each row represents a complete fleet alternative, not a different individual aircraft in one heterogeneous fleet.
 /// Fleet scaling changes costs only. It never changes per-aircraft performance or catalogue scores.
+///
+/// # Errors
+///
+/// The errors of [`quadrotor_uav_model_with_options`] and of the component cost functions, such as
+/// [`motor_cost`]. `Numerical` when a scaled cost is not positive and finite.
 pub fn drone_individual_design_model_with_options(
     designs: ArrayView2<'_, f64>,
     config: &FleetConfig,
@@ -666,9 +746,10 @@ type ScoredBlock = Option<(Array1<f64>, f64)>;
 
 /// A quadrotor model bound to one configuration, one set of catalogues, and fixed options.
 ///
-/// It returns the results of `quadrotor_uav_model_with_options` and `drone_individual_design_model_with_options`,
-/// but it reuses a catalogue score when a component block repeats. Searches often repeat blocks:
-/// a fixed shared design in every row, or a probe that changes one coordinate of one component.
+/// It returns the results of [`quadrotor_uav_model_with_options`] and
+/// [`drone_individual_design_model_with_options`], but it reuses a catalogue score when a component block
+/// repeats. Searches often repeat blocks: a fixed shared design in every row, or a probe that changes one
+/// coordinate of one component.
 /// A catalogue score depends only on the block coordinates, the catalogue, and the tolerance, so a block
 /// that equals an earlier block bit for bit has the same score. The physics still runs for every row.
 ///
@@ -680,12 +761,12 @@ pub struct QuadrotorModel<'a> {
     config: QuadrotorConfig,
     catalogues: &'a QuadrotorCatalogues,
     options: QuadrotorOptions,
-    /// Last classified block of each component and its score, in `QUADROTOR_COMPONENT_NAMES` order.
+    /// Last classified block of each component and its score, in [`QUADROTOR_COMPONENT_NAMES`] order.
     last_blocks: [ScoredBlock; 5],
 }
 
 impl<'a> QuadrotorModel<'a> {
-    /// Bind a physical configuration, explicitly supplied catalogues, and options. No design is evaluated.
+    /// Bind a physical configuration, catalogues, and options. No design is evaluated.
     pub fn new(
         config: QuadrotorConfig,
         catalogues: &'a QuadrotorCatalogues,
@@ -704,8 +785,13 @@ impl<'a> QuadrotorModel<'a> {
         &self.config
     }
 
-    /// Evaluate positive finite 13-variable rows like `quadrotor_uav_model_with_options` with the bound inputs.
-    /// Return the same responses, scores, labels, and errors. Only the timing diagnostics can differ.
+    /// Evaluate positive finite 13-variable rows like [`quadrotor_uav_model_with_options`] with the bound inputs.
+    ///
+    /// Return the same responses, scores, and labels. Only the timing diagnostics can differ.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`quadrotor_uav_model_with_options`].
     pub fn evaluate(&mut self, designs: ArrayView2<'_, f64>) -> Result<QuadrotorResult> {
         let started = Instant::now();
         validate_samples(designs, 13, "quadrotor designs")?;
@@ -727,8 +813,12 @@ impl<'a> QuadrotorModel<'a> {
         )
     }
 
-    /// Evaluate fleet alternatives like `drone_individual_design_model_with_options` with the bound inputs.
-    /// `fleet` must hold the bound physical configuration; otherwise this returns an input error.
+    /// Evaluate fleet alternatives like [`drone_individual_design_model_with_options`] with the bound inputs.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `fleet` does not hold the bound payload and voltage, bit for bit.
+    /// The errors of [`drone_individual_design_model_with_options`].
     pub fn evaluate_fleet(
         &mut self,
         designs: ArrayView2<'_, f64>,
@@ -810,7 +900,8 @@ impl<'a> QuadrotorModel<'a> {
     }
 }
 
-/// Return the one-row reference design of the quadrotor example in its documented 13-variable units.
+/// Return the one-row reference design of the quadrotor example in the 13-variable units of
+/// [`quadrotor_uav_model_with_options`].
 /// This is a mathematical example, not catalogue or procurement evidence.
 pub fn reference_quadrotor_design() -> Array2<f64> {
     ndarray::array![[

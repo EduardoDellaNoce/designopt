@@ -7,13 +7,7 @@ use crate::population_stages::marker_area;
 use serde_json::Value;
 use std::path::Path;
 
-/// Every marker-area case of `G129-population-matrix-pairs.json` gives the recorded current and
-/// next marker areas (square points) for its initial population size: 30 up to 40 members, then
-/// `max(8, 30 sqrt(40 / count))`, and 0.8 of it for the next population.
-///
-/// Fixture: the counts 10, 40, 41, 400, and 10000 of the file. Relative tolerance `1e-12`.
-/// Regression: markers that crowd a large population or shrink a small one, or a second copy of
-/// the rule that drifts from the stage views.
+/// Population marker areas match the recorded areas for every initial population size.
 #[test]
 fn marker_areas_match_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

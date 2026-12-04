@@ -60,15 +60,13 @@ compared with the analytical minimum.
 
 What a run prints, saves, and shows: a call of :func:`run`, and also direct execution, prints
 the lesson, one table row per method, the start Hessian, the augmented-Lagrangian multiplier
-beside its analytical value 1, and the elapsed time. It records the console output in
-``Console Output.txt`` and saves two figures as Portable Network Graphics (PNG) files in a new
-``RESULTS/point_constrained_search/<timestamp>`` folder below the current folder:
-``search_paths.png`` (every path on the objective contours with the constraint boundary) and
-``objective_error.png``. As its last file, it writes ``Results.json``: the settings, the
-analytical minimum, the checked runs, and the final multiplier in one strict JSON file. Then it
-shows the figures and waits until their windows close. ``results_folder=None``, or the script
-option ``--no-save``, writes no file.
-``show_figures=False``, or ``--no-show``, shows no window.
+beside its analytical value 1, and the elapsed time. It records the console output, two
+figures, and ``Results.json`` in a new ``RESULTS/point_constrained_search/<timestamp>`` folder
+below the current folder. ``search_paths.png`` shows every path on the objective contours with
+the constraint boundary; ``objective_error.png`` shows ``|f - f*|`` over the iterations. Then
+it shows the figures and waits until their windows close. ``results_folder=None``, or the
+script option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows no
+window.
 
 Limits: a finite iteration limit can stop a search before the minimum. One start illustrates
 each mechanism; it does not rank the methods in general. "Feasible" in this lesson refers to the
@@ -164,35 +162,12 @@ class ConstrainedLessonResult(PointLessonResult):
 
 
 def x1_at_most_half(points: FloatArray) -> FloatArray:
-    """Return the inequality residual ``x1 - 0.5`` (feasible at or below zero).
-
-    Parameters
-    ----------
-    points : FloatArray
-        Finite design matrix of shape (n_samples, 2).
-
-    Returns
-    -------
-    FloatArray
-        Residuals, shape (n_samples, 1).
-    """
+    """Return the inequality residual ``x1 - 0.5``, shape (n_samples, 1); feasible at most zero."""
     return points[:, [0]] - 0.5
 
 
 def _positive(value: float, name: str) -> float:
-    """Return a positive, finite lesson setting.
-
-    Parameters
-    ----------
-    value : float
-        Candidate setting.
-    name : str
-        Keyword name used in the error message.
-
-    Returns
-    -------
-    float
-        ``value`` as a built-in float.
+    """Return a positive, finite lesson setting as a built-in float.
 
     Raises
     ------
@@ -283,12 +258,13 @@ def run(
 
     Notes
     -----
-    The searches use no random numbers. The penalty and barrier inner searches are
-    ``functools.partial`` objects of ``quasi_newton``. The barrier gives ``+inf`` outside the
-    constraint, so its partial declares ``supports_infinite_objective = True``, the documented
-    way to state that the inner search handles such values. The views are shown only after the
-    run folder closes, because the run folder copies the console output of the whole process
-    while it is open. An error while the views are drawn or saved closes them.
+    The searches use no random numbers. The barrier gives ``+inf`` outside the constraint, so
+    its inner ``functools.partial`` of ``quasi_newton`` declares
+    ``supports_infinite_objective = True``, the documented way to state that the inner search
+    handles such values. The
+    views are shown only after the run folder closes, because the run folder copies the console
+    output of the whole process while it is open. An error while the views are drawn or saved
+    closes them.
     """
     start_design = np.asarray(initial_design, dtype=np.float64)
     if (

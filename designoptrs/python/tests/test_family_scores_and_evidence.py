@@ -29,11 +29,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
     """Check that the native family controls reach Python and that evidence keeps the shared names."""
 
     def test_linear_program_evidence_uses_the_shared_names(self) -> None:
-        """The linear-program witness reports the DesignOptPy reason value and the LP status name.
-
-        Regression: an old reason value (`"linear-program-witness"`), an old evidence key (`number_rows`,
-        `program_status`, `certificate_regions`), or the old option key `physical_linear_rows` reaches Python.
-        """
+        """The linear-program witness reports the DesignOptPy reason value and the linear program status name."""
         right = CandidateRegion.planar(square(), [([0.5, 0.5], [1.0, 0.0], [1.0, 1.0])])
         left = CandidateRegion.planar(square(), [([0.5005, 0.5], [-1.0, 0.0], [1.0, 1.0])])
         options: CommonDesignOptions[float, float] = {
@@ -53,14 +49,9 @@ class FamilyScoresAndEvidence(unittest.TestCase):
             find_common_design([right, left], options={"physical_linear_rows": None})
 
     def test_variant_good_callback_ranks_the_retained_designs(self) -> None:
-        """A variant_good callback replaces the built-in rule of the cumulative retained-row ranking.
-
-        Two known designs lie inside the box region. A callback that prefers one row and the opposite callback
-        select different witnesses; the built-in policy keys and weights are accepted.
-        Regression: the callbacks or the policy keys do not reach the native search, or a callback without
-        `use_variant_score` is ignored instead of raising.
-        """
+        """A variant_good callback replaces the built-in rule of the cumulative retained-row ranking."""
         region = CandidateRegion.box_region(square())
+        # Both known designs lie inside the region, so the callback alone decides the witness.
         known = [[0.5, 0.5], [0.2, 0.2]]
         options: CommonDesignOptions[float, float] = {
             "known_designs": known, "check_score_optimization": False, "check_with_linear_program": False,
@@ -71,10 +62,8 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         calls: list[int] = []
 
         def prefer(first: bool) -> Callable[[FloatArray, FloatArray], FloatArray]:
-            """Return a callback that ranks the rows by the magnitude of their region score, or by its inverse.
-
-            Membership fixes the sign of the variant score, so only the magnitude can rank the rows.
-            """
+            """Return a callback that ranks the rows by the magnitude of their region score, or by its inverse."""
+            # Membership fixes the sign of the variant score, so only the magnitude can rank the rows.
             def score(scores: FloatArray, weights: FloatArray) -> FloatArray:
                 """Record the call and return one magnitude per row."""
                 calls.append(scores.shape[0])
@@ -94,11 +83,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
             find_common_design([region], options={**options, "use_variant_score": False}, variant_good=prefer(True))
 
     def test_budgeted_enumeration_reports_its_prefix_and_state_count(self) -> None:
-        """The budgeted enumeration counts entered search states and stops with a truthful flag.
-
-        Regression: the enumeration is missing from Python, the state count differs from the native unit, or the
-        stub order literal accepts the removed spelling `"rgs"`.
-        """
+        """The budgeted enumeration counts entered search states and stops with a truthful flag."""
         complete = enumerate_assignment_schemes(3)
         self.assertTrue(complete["complete"])
         self.assertEqual(len(complete["schemes"]), 5)
@@ -112,10 +97,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
             enumerate_assignment_schemes(3, order="rgs")  # type: ignore[arg-type]
 
     def test_exhaustive_family_result_has_no_final_status(self) -> None:
-        """The exhaustive family search reports no final status and no custom selection.
-
-        Regression: the typed keys `final_status`, `selected_assignment`, and `metaheuristic_output` are missing.
-        """
+        """The exhaustive family search reports no final status and no custom selection."""
         boxes = [DesignBox([0.0], [0.6]), DesignBox([0.4], [1.0])]
         result = optimize_product_family(lambda design, assignment: float(np.sum(design)), boxes=boxes)
         self.assertIsNone(result["final_status"])
@@ -124,12 +106,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         self.assertEqual(result["diagnostics"]["pooled_rows"] >= 0, True)
 
     def test_custom_assignment_search_drives_a_generator_with_native_costs(self) -> None:
-        """A Python generator searches the assignment labels and receives each native cost through send.
-
-        Regression: the custom search does not reach the native outer-search hook, the bounds or the keyword options
-        do not reach the callable, the costs differ from the exhaustive search, the selection or its output text is
-        not reported, or a generator exception loses its identity.
-        """
+        """A Python generator searches the assignment labels and receives each native cost through send."""
         boxes = [DesignBox([0.0], [1.0]), DesignBox([0.5], [1.5]), DesignBox([0.8], [2.0])]
 
         def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
@@ -178,11 +155,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
             optimize_product_family(cost, boxes=boxes, options=options)  # type: ignore[arg-type]
 
     def test_supplied_metaheuristic_selects_the_custom_search(self) -> None:
-        """A metaheuristic without an assignment_search key runs the custom search; another explicit search is an error.
-
-        Regression: the binding keeps the exhaustive default and rejects the call, or it silently ignores a
-        metaheuristic beside an explicit built-in search.
-        """
+        """A metaheuristic selects the custom assignment search, and an explicit built-in search beside it is an error."""
         boxes = [DesignBox([0.0], [1.0]), DesignBox([0.5], [1.5])]
 
         def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
@@ -203,15 +176,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
                                     options={"assignment_search": "exhaustive"})
 
     def test_common_design_linear_rows_reach_the_search_and_its_checks(self) -> None:
-        """The common-design options take hard linear rows, and the checks report them with the shared names.
-
-        Fixture: the regions `[0, 2]` and `[1, 3]` of the domain `[0, 4]` (common bounds `[1, 2]`), no known design,
-        no linear program, and the row `x <= 1.1`. The score search keeps its proposal inside the row; the start, the
-        bound midpoint 1.5, is rejected with `"linear-inequality"` and the residual 0.4. Rows of another width and a
-        row record without `rhs` are input errors before any search.
-        Regression: the keys `linear_inequalities` and `linear_equalities` are unknown options or are ignored, the
-        new rejection reason or the residual fields do not reach Python, or a malformed row reaches the search.
-        """
+        """Common-design linear rows constrain the search, and the checks report them with the shared names."""
         domain = DesignBox([0.0], [4.0])
         regions = [CandidateRegion.box_region(domain, DesignBox([0.0], [2.0])),
                    CandidateRegion.box_region(domain, DesignBox([1.0], [3.0]))]
@@ -219,12 +184,14 @@ class FamilyScoresAndEvidence(unittest.TestCase):
             "check_existing_samples": False, "check_with_linear_program": False,
             "linear_inequalities": {"matrix": [[1.0]], "rhs": [1.1]},
         }
+        # The common bounds are [1, 2], and the row x <= 1.1 cuts them.
         result = find_common_design(regions, options=options, seed=3)
         self.assertEqual(result["outcome"], "feasible")
         assert result["design"] is not None and result["evidence"] is not None
         self.assertLessEqual(float(result["design"][0]), 1.1 + 1e-6)
         incumbent = result["evidence"]["incumbent"]
         assert incumbent is not None and incumbent["linear_inequality"] is not None
+        # The start is the bound midpoint 1.5, which violates the row by 0.4.
         np.testing.assert_array_equal(incumbent["design"], [1.5])
         self.assertEqual(incumbent["rejection_reason"], "linear-inequality")
         self.assertAlmostEqual(incumbent["linear_inequality"][0], 0.4, places=12)
@@ -240,15 +207,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
             find_common_design(regions, options={"linear_inequalities": {"matrix": [[1.0]]}})  # type: ignore[typeddict-item]
 
     def test_prepared_linear_rows_constrain_their_assignment_only(self) -> None:
-        """Prepared family inputs take hard linear rows of the packed design; common-design rows are rejected.
-
-        Fixture: the reference case of the native family tests: two variant boxes `[0, 1]`, the cost `sum(design)`,
-        the row `x >= 0.8` for the shared assignment `[0, 0]`, and `x0 + x1 >= 1.2` for `[0, 1]`. The shared
-        assignment costs 0.8 and is the best; its start 0.5 is rejected with the residual 0.3. Linear rows in
-        `options["common_design"]` and a prepared row of another packed width raise before any solve.
-        Regression: the prepared keys are unknown fields or are ignored, the rows of one assignment reach another,
-        or a family search silently accepts common-design rows.
-        """
+        """Prepared linear rows constrain only their own assignment, and common-design linear rows are rejected."""
         boxes = [DesignBox([0.0], [1.0]), DesignBox([0.0], [1.0])]
         prepared: list[PreparedFamilyAssignment] = [
             {"assignment": [0, 0], "linear_inequalities": {"matrix": [[-1.0]], "rhs": [-0.8]}},
@@ -265,6 +224,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         best = result["best"]
         assert best is not None and best["cost"] is not None and result["candidates"] is not None
         self.assertEqual(best["assignment"].groups, [0, 0])
+        # The shared assignment needs x >= 0.8, so it costs 0.8; its start 0.5 violates the row by 0.3.
         self.assertAlmostEqual(best["cost"], 0.8, delta=1e-6)
         incumbent = best["evidence"]["incumbent"]
         assert incumbent is not None and incumbent["linear_inequality"] is not None
@@ -272,6 +232,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         self.assertAlmostEqual(incumbent["linear_inequality"][0], 0.3, places=12)
         separate = [entry for entry in result["candidates"] if entry["assignment"].groups == [0, 1]]
         assert separate[0]["cost"] is not None
+        # The separate assignment needs x0 + x1 >= 1.2.
         self.assertGreaterEqual(separate[0]["cost"], 1.2 - 1e-6)
         with self.assertRaisesRegex(ValueError, "^set linear rows per assignment in PreparedFamilyAssignment"):
             optimize_product_family(cost, boxes=boxes, options={

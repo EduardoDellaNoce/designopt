@@ -37,8 +37,6 @@ fn numbers<'a>(
 }
 
 /// Box records hold the metadata of their batch with `save_evaluation_metadata` or `save_evaluation`, else `None`.
-///
-/// Regression: Rust box records drop the evaluator metadata that DesignOptPy keeps.
 #[test]
 fn box_records_keep_the_batch_metadata_under_the_shared_switch() -> Result<()> {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
@@ -90,8 +88,6 @@ fn box_records_keep_the_batch_metadata_under_the_shared_switch() -> Result<()> {
 }
 
 /// Component records hold the metadata of their batch with `save_evaluation_metadata`, else `None`.
-///
-/// Regression: Rust component records drop the evaluator metadata that DesignOptPy keeps.
 #[test]
 fn component_records_keep_the_batch_metadata_under_the_shared_switch() -> Result<()> {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;

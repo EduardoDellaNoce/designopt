@@ -1,7 +1,4 @@
-//! Direct native evidence conversion. Numerical values never pass through JSON.
-//!
-//! Enum tags keep the spelling that the native type serializes. Native option values are hyphenated.
-//! Native field names, nonfinite reals, absent values, array rank, and row order remain unchanged.
+//! Conversion of serializable native evidence into bridge values, without JSON.
 
 use crate::{BridgeError, BridgeResult, Value};
 use ndarray::{ArrayBase, Data, Dimension};
@@ -12,7 +9,11 @@ use serde::ser::{
 };
 use std::fmt;
 
-/// Copy serializable native evidence into typed records and arrays without real-number serialization loss.
+/// Copy serializable native evidence into typed records and arrays.
+///
+/// Numbers never pass through JSON text, so every real bit pattern survives. Field names, absent
+/// values (None), array rank, and row order stay unchanged. An enum tag keeps the spelling that
+/// the native type serializes; native option values are hyphenated.
 pub(crate) fn to_value<T: Serialize + ?Sized>(value: &T) -> BridgeResult<Value> {
     value.serialize(Serializer(&[])).map_err(|error| error.0)
 }

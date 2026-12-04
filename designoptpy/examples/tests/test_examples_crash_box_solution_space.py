@@ -1,14 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the exact good share of a crash box and the crash box solution space lesson.
-
-The two-variable crash has a known convex polygon of good designs, so the share of a box that
-holds good designs has an exact value. The lesson searches a box with Solution Space
-Optimization (SSO) and reports that share. Every lesson call passes ``show_figures=False``;
-calls that check no record pass ``results_folder=None``, and the recording call passes pytest's
-temporary folder. No test writes into the repository tree.
-"""
+"""Check the exact good share of a crash box and the crash box solution space lesson."""
 
 from __future__ import annotations
 
@@ -31,34 +24,19 @@ _LIMIT = 32.0 * 9.81
 
 
 def test_good_area_fraction_matches_hand_computed_shares() -> None:
-    """The exact share of five boxes equals its hand-computed value.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    With the default parameters, the good region is the triangle with the corners
-    ``(405600, 405600)``, ``(627840, 627840)``, and ``(183360, 627840)``. The largest good box
-    lies inside it, so its share is one. In the square ``[405600, 627840]^2`` every design
-    absorbs the energy and stays below the permitted force, and the order line ``F1 = F2``
-    halves the square. The box ``[1e5, 2e5]^2`` lies below the energy line, so no design in
-    it is good. A box with a zero-width side has no area, so its share is unavailable. The
-    cases are part of the reference vector ``G232-good-area-fraction.json``.
-
-    Regression: a clipping or area error, or a zero-area box reported as a number.
-    """
+    """Good shares match hand calculations; a flat box gives None; wrong dimensions raise."""
+    # Cases of the reference vector G232-good-area-fraction.json. The good region is the triangle
+    # (405600, 405600), (627840, 627840), (183360, 627840); the largest good box lies inside it.
     geometry = car_crash_good_geometry(_PARAMETERS, _LIMIT)
     largest = Box(geometry.box[0], geometry.box[1])
     assert good_area_fraction(geometry, largest) == pytest.approx(1.0, abs=1e-12)
+    # The square meets the energy and force limits; the order line F1 = F2 halves it.
     square = Box(np.array([405600.0, 405600.0]), np.array([627840.0, 627840.0]))
     assert good_area_fraction(geometry, square) == pytest.approx(0.5, abs=1e-12)
+    # This box lies below the energy line.
     below = Box(np.array([1e5, 1e5]), np.array([2e5, 2e5]))
     assert good_area_fraction(geometry, below) == 0.0
+    # A zero-width side has no area, so the share is unavailable.
     flat = Box(np.array([4e5, 6e5]), np.array([5e5, 6e5]))
     assert good_area_fraction(geometry, flat) is None
     with pytest.raises(ValueError, match="two force coordinates"):
@@ -66,25 +44,8 @@ def test_good_area_fraction_matches_hand_computed_shares() -> None:
 
 
 def test_crash_box_lesson_reports_a_box_and_its_exact_good_share() -> None:
-    """The lesson reports the area ratio and the exact share of the box that it returns.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The start is the center of the largest good box, so a small sample holds good designs.
-    The exact share must agree with the good share of a 201 x 201 grid of cell centers in the
-    returned box. Each of the three straight borders crosses at most ``2 * 201`` cells, so it
-    changes the grid share by at most ``2/201``; the tolerance 0.03 covers all three.
-
-    Regression: a share that does not describe the returned box, or an area ratio to the wrong
-    reference.
-    """
+    """The lesson reports the area ratio and the exact good share of the box that it returns."""
+    # The start is the center of the largest good box, so a small sample holds good designs.
     result = run(
         initial_design=(405600.0, 572280.0),
         iterations_per_phase=2,
@@ -101,6 +62,8 @@ def test_crash_box_lesson_reports_a_box_and_its_exact_good_share() -> None:
     assert result.area_ratio == pytest.approx(expected_ratio, rel=1e-12)
     assert result.initial_design_is_good
     assert result.good_area_fraction is not None
+    # Each of the three straight borders crosses at most 2 * 201 grid cells and so moves the grid
+    # share by at most 2/201; the tolerance 0.03 covers all three.
     fractions = (np.arange(201) + 0.5) / 201
     grid_f1, grid_f2 = np.meshgrid(
         box.lower[0] + fractions * (box.upper[0] - box.lower[0]),
@@ -114,27 +77,7 @@ def test_crash_box_lesson_reports_a_box_and_its_exact_good_share() -> None:
 
 
 def test_crash_box_lesson_saves_the_reference_and_metric_figures(tmp_path: Path) -> None:
-    """A saved run holds its console record, the figures, and the results file.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary folder that receives the run folder.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The run folder is ``<tmp_path>/crash_box_solution_space/<timestamp>``. The metric views
-    are saved in its subfolder ``metrics``, one file per view. ``Results.json`` keeps the box
-    bounds at the shortest round-trip text, so they read back exactly.
-
-    Regression: a saved run that loses its console record, a figure, or ``Results.json``, or a
-    results file whose box differs from the returned box.
-    """
+    """A saved run holds its console record, the figures, and the results file."""
     result = run(
         initial_design=(405600.0, 572280.0),
         iterations_per_phase=2,
@@ -154,6 +97,7 @@ def test_crash_box_lesson_saves_the_reference_and_metric_figures(tmp_path: Path)
     results = document["results"]
     assert isinstance(results, dict)
     box = result.solution_space.candidate_box
+    # The shortest round-trip text of the bounds reads back exactly.
     assert results["solution_box"] == {"lower": box.lower.tolist(), "upper": box.upper.tolist()}
 
 
@@ -164,33 +108,14 @@ def test_crash_box_lesson_saves_the_reference_and_metric_figures(tmp_path: Path)
         ("samples_per_iteration", 0),
         ("growth_rate", -0.1),
         ("design_space_upper", (1e5, 1e6)),
+        # 100 m/s^2 permits 2e5 N, below the 405600 N that absorbs the energy: no design is good.
         ("maximum_acceleration", 100.0),
     ],
 )
 def test_crash_box_lesson_rejects_invalid_inputs_without_a_run_folder(
     tmp_path: Path, keyword: str, value: object
 ) -> None:
-    """An invalid keyword raises ``ValueError`` before the run folder exists.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary folder passed as the parent of the run folder.
-    keyword : str
-        Name of the invalid keyword.
-    value : object
-        Its invalid value: a start outside the design space, no samples, a negative growth
-        rate, an upper bound that is not above the lower bound, or an acceleration limit of
-        100 m/s^2. That limit permits the force 2e5 N, below the 405600 N that absorbs the
-        energy with equal forces, so no design is good.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Regression: invalid input that creates a run folder or reaches the search.
-    """
+    """An invalid keyword raises ``ValueError`` before the run folder exists."""
     with pytest.raises(ValueError):
         run(**{keyword: value}, results_folder=tmp_path, show_figures=False)  # type: ignore[arg-type]
     assert list(tmp_path.iterdir()) == []

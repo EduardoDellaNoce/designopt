@@ -1,11 +1,20 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Provide analytical candidate regions for tests and demonstrations.
+"""Analytical candidate region for tests and demonstrations.
 
-A caller-supplied score function classifies each point. Nonpositive scores indicate inside points.
-Optional proposal-box checks constrain membership. These controlled examples do not support geometry
-updates or expansion.
+An analytical region takes its membership from a caller-supplied score function. A point is
+inside when its score is at most zero. ``-inf`` and ``+inf`` are definite scores: inside and
+outside. An optional box check intersects this set with the sampling box.
+
+Without the box check, the score alone decides membership, also outside the declared bounds.
+The bounds then guide sampling proposals only, and the region has no membership box (see
+:class:`~designoptpy.sso.regions.base.RegionQuery`). A product-family search still requires a
+shared design inside the declared bounds of every member, because a product's solution space
+lies inside its declared design space.
+
+The region has no update or expansion rule, so component solution space optimization (SSO)
+cannot use it. It supports membership queries, sampling, plotting, and product-family tests.
 """
 
 from __future__ import annotations
@@ -32,41 +41,37 @@ type AnalyticalScoreFunction = Callable[..., object]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class AnalyticalRegion(ImmutableArrayRecord):
-    """Analytical candidate region for tests and demonstrations only.
+    """Candidate region defined by a score function, for tests and demonstrations only.
 
-    The score function receives a point matrix followed by ``score_parameters``.
-    Each row is one sample. The score function returns one score per row. Nonpositive scores
-    are inside. The optional sampling box also constrains membership when
-    ``consider_sampling_box`` is true.
-    If this option is false, the score alone determines membership, including outside ``bounds``.
-    Declared bounds then guide proposals rather than imposing a membership condition, and the
-    region has no membership box (see :class:`RegionQuery`). A product-family search still
-    requires a shared design inside the declared bounds of every member, because a product's
-    solution space lies inside its declared design space.
-
-    This class cannot update or expand its geometry. Do not use it in component solution space
-    optimization (SSO).
-    Its :class:`CandidateRegion` interface supports query, sampling, plotting, and product-family
-    controlled test examples.
+    Construction does not sample the score function, so it does not check that the region is
+    nonempty.
 
     Parameters
     ----------
     bounds : Box
-        Read-only outer design-space bounds.
-    score_function : callable, optional
-        Analytical function returning one score per sample row. An omitted
-        function makes every point inside before optional box classification.
-    score_parameters : tuple[object, ...]
-        Positional arguments forwarded after the sample matrix.
-    sampling_bounds : Box, optional
-        Proposal and optional membership bounds. Values are clipped to
-        ``bounds``; the full design space is used when omitted.
-    definition : RegionDefinition, optional
-        Retained sample, membership, and boundary evidence for generic
-        candidate-region consumers.
-    consider_sampling_box : bool
-        Whether the clipped sampling box contributes to membership and score.
-        False leaves both decisions entirely to the analytical score.
+        Declared design domain, with positive width in every coordinate.
+    score_function : AnalyticalScoreFunction | None, default=None
+        Called as ``score_function(points, *score_parameters)`` with a point matrix of one
+        sample per row. It returns one real score per row, without NaN. None makes every
+        point inside before the box check.
+    score_parameters : tuple[object, ...], default=()
+        Positional arguments passed after the point matrix.
+    sampling_bounds : Box | None, default=None
+        Proposal box. Construction clips it to ``bounds``. None selects ``bounds``.
+    definition : RegionDefinition | None, default=None
+        Retained evidence for generic candidate-region consumers. It does not change
+        membership.
+    consider_sampling_box : bool, default=True
+        True intersects the score set with :attr:`sampling_box`. False lets the score alone
+        decide membership.
+
+    Raises
+    ------
+    ValueError
+        ``bounds`` has a zero-width coordinate, ``definition`` or ``sampling_bounds`` has
+        another dimension, or ``sampling_bounds`` does not overlap ``bounds``.
+    TypeError
+        ``consider_sampling_box`` is not a Boolean.
     """
 
     bounds: Box
@@ -77,22 +82,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
     consider_sampling_box: bool = True
 
     def __post_init__(self) -> None:
-        """Validate dimensions, options, and retained definition evidence.
-
-        No call-time inputs.
-
-        The method reads bounds, definition evidence, score parameters, and optional sampling
-        bounds. It requires matching component dimensions and a Boolean sampling-box flag. It
-        clips an overlapping sampling box to the domain and rejects a disjoint one. It stores
-        score parameters and retained arrays independently. Membership remains the score
-        callback contract; construction does not sample or prove the analytical region
-        nonempty.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields and clip ``sampling_bounds`` to ``bounds``."""
 
         _validate_region_fields(self.bounds, self.definition)
         parameters = tuple(self.score_parameters)
@@ -114,96 +104,66 @@ class AnalyticalRegion(ImmutableArrayRecord):
 
     @property
     def sampling_box(self) -> Box:
-        """Return the clipped sampling bounds or the full design space.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        Box
-            Proposal bounds in design-variable order.
-        """
+        """Proposal box: the clipped ``sampling_bounds``, or ``bounds`` when it is None."""
 
         return self.bounds if self.sampling_bounds is None else self.sampling_bounds
 
     @property
     def membership_box(self) -> Box | None:
-        """Return the box outside which :meth:`classify` accepts no point, if one exists.
-
-        No call-time inputs.
+        """Box outside which :meth:`classify` accepts no point, or None.
 
         Returns
         -------
         Box | None
-            :attr:`sampling_box` when ``consider_sampling_box`` is true, because classification
-            then requires it. ``None`` otherwise: the score alone decides membership, so the
-            region can accept points outside every box, also outside ``bounds``.
+            :attr:`sampling_box` when ``consider_sampling_box`` is true. None otherwise: the
+            score alone decides membership, so the region can accept points outside every
+            box, also outside ``bounds``.
         """
         return self.sampling_box if self.consider_sampling_box else None
 
     @property
     def plot_envelope(self) -> Box:
-        """Return the box that the candidate-space plotters cover with their grid.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        Box
-            :attr:`sampling_box` when ``consider_sampling_box`` is true, otherwise ``bounds``.
-            Retained ``definition`` evidence never changes the envelope.
+        """Plotting box: :attr:`sampling_box` with the box check, otherwise ``bounds``.
 
         Notes
         -----
-        With the box check, membership requires :attr:`sampling_box`, which construction clips
-        to ``bounds``. Without it, the score function alone decides membership, which can
-        reach any point of the domain. Evidence does not determine the analytical geometry,
-        so an evidence box could cut the drawn region short.
+        Retained ``definition`` evidence never changes the envelope. The evidence does not
+        determine the analytical geometry, so an evidence box could cut the drawn region short.
         """
         return self.sampling_box if self.consider_sampling_box else self.bounds
 
     @property
     def measure(self) -> None:
-        """Return ``None`` because analytical test-region measure is unavailable.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        None
-            Analytical test regions do not compute a geometric measure.
-        """
+        """None: an analytical region computes no geometric measure."""
 
         return None
 
     def classify(self, samples: ArrayLike) -> RegionClassification:
-        """Classify sample rows using the analytical and optional box scores.
+        """Classify sample rows with the score function and the optional box check.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Finite point matrix with one sample per row and one column per design variable.
 
         Returns
         -------
         RegionClassification
-            Inclusive membership and one signed score per sample row.
+            Inclusive membership and one score per row. With the box check, the score is the
+            larger of the analytical score and the box score. Without a score function, it is
+            the box score. Without both, every row is inside and every score is NaN.
 
         Raises
         ------
         ValueError
-            ``score_function`` returns a result that is not real and numeric, such as a complex
-            or text array. A score is NaN. The result is not one score per sample. Positive and
-            negative infinity are valid scores.
+            ``score_function`` returns a result that is not real and numeric, such as a
+            complex or text array, a NaN score, or not one score per row.
 
         Notes
         -----
-        Nonpositive scores define the analytical set. When enabled, box membership intersects that
-        set with the clipped proposal envelope. This intersection keeps boundary rules visible.
-        A NaN score means that the callback did not evaluate its requirement. Labeling that row
+        A NaN score means that the score function did not evaluate its requirement. A label
         outside would turn a failed evaluation into a membership claim, so the region raises
-        instead. An infinite
-        score is a definite signal: ``-inf`` is inside and ``+inf`` is outside.
+        an error instead.
         """
 
         points = _points(samples, self.bounds.dimension)
@@ -234,26 +194,12 @@ class AnalyticalRegion(ImmutableArrayRecord):
         is_inside: object,
         update_data: object | None = None,
     ) -> AnalyticalRegion:
-        """Report that analytical test regions do not define update behavior.
-
-        Parameters
-        ----------
-        design_samples : object
-            Sample rows that a production region would use for an update.
-        is_inside : object
-            Membership labels aligned with ``design_samples``.
-        update_data : object, optional
-            Representation-specific update data.
-
-        Returns
-        -------
-        AnalyticalRegion
-            Never returned because this operation is unsupported.
+        """Raise NotImplementedError: an analytical region has no update rule.
 
         Raises
         ------
         NotImplementedError
-            Always, because analytical controlled test examples have no update rule.
+            Always.
         """
 
         del design_samples, is_inside, update_data
@@ -263,22 +209,12 @@ class AnalyticalRegion(ImmutableArrayRecord):
         )
 
     def expanded(self, growth_rate: float) -> AnalyticalRegion:
-        """Report that analytical test regions do not define expansion behavior.
-
-        Parameters
-        ----------
-        growth_rate : float
-            Growth request that a production region would apply.
-
-        Returns
-        -------
-        AnalyticalRegion
-            Never returned because this operation is unsupported.
+        """Raise NotImplementedError: an analytical region has no expansion rule.
 
         Raises
         ------
         NotImplementedError
-            Always, because analytical controlled test examples have no expansion rule.
+            Always.
         """
 
         del growth_rate

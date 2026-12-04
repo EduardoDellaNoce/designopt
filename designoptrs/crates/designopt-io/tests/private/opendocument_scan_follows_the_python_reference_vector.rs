@@ -18,8 +18,7 @@ fn reference_vector(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// Build the archive of one vector case: `mimetype` first and stored, then the other members with deflate.
-/// A `null` member text writes no member.
+/// Build the archive of one vector case, with `mimetype` first and stored; a `null` member is not written.
 fn archive(case: &Value) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let stored =
@@ -54,12 +53,7 @@ fn position(coordinate: &str) -> (usize, usize) {
     (digits.parse::<usize>().unwrap() - 1, column - 1)
 }
 
-/// The preflight of each valid case of `G332-opendocument-cells.json` gives the sheet names in document order,
-/// the extent (`maximum_row`, `maximum_column`), and the error positions of DesignOptPy, with the default limits.
-/// Fixture: the hand-written archives of the vector. Comparison: exact. Formula coordinates are not compared,
-/// because no reader of this crate uses them.
-/// Regression: the preflight extent or error positions differ from DesignOptPy, so a reader marks other cells
-/// as errors or pads a grid that the parser did not build.
+/// The preflight of each valid `G332-opendocument-cells.json` case gives the DesignOptPy extents and error positions.
 #[test]
 fn opendocument_scan_follows_the_python_reference_vector() {
     let vector = reference_vector("G332-opendocument-cells.json");
@@ -77,6 +71,7 @@ fn opendocument_scan_follows_the_python_reference_vector() {
         let scan = preflight(&archive(case), &WorkbookLimits::default(), fill_sheet).unwrap();
         let sheets = expected["sheets"].as_array().unwrap();
         assert_eq!(scan.sheets.len(), sheets.len(), "{name}");
+        // Formula coordinates are not compared, because no reader of this crate uses them.
         for (scanned, sheet) in scan.sheets.iter().zip(sheets) {
             assert_eq!(scanned.name, sheet["name"].as_str().unwrap(), "{name}");
             assert_eq!(

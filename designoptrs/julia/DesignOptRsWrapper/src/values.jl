@@ -1,4 +1,4 @@
-# Owned native values, thread-affine objects, and logical array conversion.
+# Owned native values and objects, the release queue, and the conversion between Julia and native values.
 
 const _release_lock = ReentrantLock()
 const _release_queue = Dict{Int,Vector{Tuple{Symbol,Ptr{Cvoid}}}}()
@@ -6,11 +6,22 @@ const _release_queue = Dict{Int,Vector{Tuple{Symbol,Ptr{Cvoid}}}}()
 """
     Value(input)
 
-Copy a supported Julia value into an owned native value. Read it with fetch(value).
-Close it explicitly on its owner thread. A finalizer only queues its release.
-Supported inputs include nothing, Bool, 64-bit integers, reals, text, arrays,
-tuples, NamedTuple records, string/symbol-keyed dictionaries, objects, and callbacks.
-Missing values and complex numbers are rejected. Native None and NaN remain distinct.
+Copy a Julia value into an owned native value. Read it back with `fetch(value)`, and `close` it.
+
+Each input becomes one native kind:
+- `nothing` becomes None.
+- `Bool` stays Boolean; it never becomes a number.
+- An integer that fits `Int64` or `UInt64` stays an integer. Another real becomes `Float64`.
+- A string becomes UTF-8 text.
+- A real or Boolean array becomes a dense array of the same shape. An `IndexArray` becomes an index array.
+- A tuple or another vector becomes a list.
+- A `NamedTuple`, or a dictionary with string or symbol keys, becomes a record in iteration order.
+- An `Object` or a `Value` is shared or cloned, and a `Function` or a `Callback` becomes a callback.
+
+# Throws
+- `TypeError`: the input is `missing`. Use `nothing` for None.
+- `ValueTypeError`: the type is not supported, for example a complex number, or an integer is out of range.
+- `InvalidInputError`: the native side rejects the value, for example a string that is not valid UTF-8.
 """
 mutable struct Value
     pointer::Ptr{Cvoid}
@@ -26,10 +37,10 @@ end
 """
     Object
 
-Own one reference to a native class instance. Construct it with new_object.
-Methods return copied Julia values or independently owned Object references.
-Native getters use object.name. Native methods use object.name(args...; kwargs...).
-Call close(object) on its owner thread. Native instances cannot move between Julia threads.
+One owned reference to a native class instance. Construct it with `new_object` or a native factory.
+`object.name` reads a native getter, and `object.name(args...; kwargs...)` calls a native method.
+A method returns a copied result or a new `Object` reference. Use the object only on its owner thread,
+and `close` it there.
 """
 mutable struct Object
     pointer::Ptr{Cvoid}
@@ -47,10 +58,13 @@ end
 """
     IndexArray(array::AbstractArray{<:Integer})
 
-Copy nonnegative integer data to the native unsigned index-array kind.
-Values must fit UInt64. Boolean data is rejected. Shape and logical order are preserved.
-Indices retain native zero-based meaning. This wrapper does not subtract one from Julia indices.
-Ordinary real Julia arrays use the native Float64-array kind instead.
+Copy integer data to the native index-array kind, with the same shape.
+Pass an `IndexArray` where a native operation expects indices. Other integer arrays become `Float64` arrays.
+The indices keep their native zero-based meaning: the wrapper does not subtract one.
+
+# Throws
+- `ValueTypeError`: the data is Boolean.
+- `InvalidInputError`: a value is negative or does not fit `UInt64`.
 """
 struct IndexArray{N}
     data::Array{UInt64,N}
@@ -67,7 +81,7 @@ struct IndexArray{N}
     end
 end
 
-"""Check a live handle's Julia owner thread before returning its borrowed native pointer."""
+"""Return the native pointer of an open handle. Throw `WrongThreadError` off the owner thread."""
 function _owner_pointer(handle::Union{Value,Object})::Ptr{Cvoid}
     getfield(handle, :owner) == Threads.threadid() ||
         throw(WrongThreadError("native handle belongs to Julia thread $(getfield(handle, :owner))"))
@@ -76,7 +90,7 @@ function _owner_pointer(handle::Union{Value,Object})::Ptr{Cvoid}
     return pointer
 end
 
-"""Queue an owner-thread release without waiting. Re-register the finalizer if its queue lock is busy."""
+"""Finalizer: queue the release for the owner thread. Re-register itself if the queue lock is busy."""
 function _queue_release!(handle::Union{Value,Object})
     try
         pointer = getfield(handle, :pointer)
@@ -108,15 +122,19 @@ end
 """
     drain_releases!()::Int
 
-Release finalizer-queued handles owned by the current Julia thread. Return the release count.
-Other threads' queues remain pending. Every public native call drains the current queue first.
-Use explicit close before leaving an owner thread or shutting down the application.
+Release the handles that finalizers queued for the current thread, and return their count.
+A finalizer can run on any thread, but a native release must run on the owner thread, so finalizers only queue it.
+Every public native call drains the queue of its thread first. The queues of other threads stay pending,
+so `close` each handle before its owner thread stops working with the package.
+
+# Throws
+The first release error, after all queued releases have run.
 """
 function drain_releases!()::Int
     return _on_thread(_drain_releases!)
 end
 
-"""Drain only the current thread's pending native references while its calling task is pinned."""
+"""Release the queue of the current thread while the task is pinned."""
 function _drain_releases!()::Int
     queued = lock(_release_lock) do
         pop!(_release_queue, Threads.threadid(), Tuple{Symbol,Ptr{Cvoid}}[])
@@ -136,9 +154,12 @@ end
 """
     close(handle::Union{Value,Object})
 
-Release a native value or object on its owner thread. Repeated closes do nothing.
-Wrong-thread close throws WrongThreadError and leaves the reference owned.
-The function also drains earlier finalizer releases for this thread.
+Release a native value or object on its owner thread. A second `close` does nothing.
+The function also drains the release queue of the thread; see `drain_releases!`.
+
+# Throws
+- `WrongThreadError`: the call is not on the owner thread. The reference stays owned.
+- `BusyError`: the object is running a native method.
 """
 function Base.close(handle::Union{Value,Object})
     return _on_thread() do
@@ -156,12 +177,12 @@ function Base.close(handle::Union{Value,Object})
     end
 end
 
-"""Report whether a Julia wrapper still owns a native reference. Do not access native state."""
+"""Return true while the handle owns a native reference. Does not call native code."""
 function Base.isopen(handle::Union{Value,Object})::Bool
     return getfield(handle, :pointer) != C_NULL
 end
 
-"""Copy a Julia input to a native Value on the calling thread."""
+"""Copy `input` to a new `Value` owned by the calling thread."""
 function Value(input)
     return _on_thread() do
         drain_releases!()
@@ -172,9 +193,14 @@ end
 """
     fetch(value::Value)
 
-Copy a live native value to Julia on its owner thread.
-Records become ordered NamedTuple values. Arrays keep logical dimensions and nonfinite bit patterns.
-Native objects become new owned references. Native callbacks become retained opaque values or scope-bound callables.
+Copy a native value to a new Julia value, on the owner thread of `value`.
+Records become `NamedTuple` values with the same key order. Arrays keep their shape and the NaN bit patterns.
+An unsigned integer that fits `Int64` becomes `Int64`. A native object becomes a new `Object` reference.
+A native callback becomes a `NativeCallback` inside a callback, and an opaque `Value` elsewhere.
+
+# Throws
+- `WrongThreadError`: the call is not on the owner thread.
+- `ABIMisuseError`: `value` is closed.
 """
 function Base.fetch(value::Value)
     return _on_thread() do
@@ -186,7 +212,7 @@ function Base.fetch(value::Value)
     end
 end
 
-"""Read a native class name and adopt an already-owned object reference, cleaning up on failure."""
+"""Wrap an owned native object reference as an `Object`. Release it on failure."""
 function _adopt_object(pointer::Ptr{Cvoid})::Object
     pointer == C_NULL && throw(ABIMisuseError("native constructor returned a null object"))
     try
@@ -201,25 +227,25 @@ function _adopt_object(pointer::Ptr{Cvoid})::Object
     end
 end
 
-"""Reject an unsupported Julia input without coercing missing, complex, or arbitrary objects."""
+"""Encode a vector as a list. Throw `ValueTypeError` for any other unsupported type."""
 function _encode(input)::Ptr{Cvoid}
     input isa AbstractVector && return _encode_list(input)
     throw(ValueTypeError("unsupported Julia value: $(typeof(input)); use Callback for callable structs"))
 end
 
-"""Encode nothing as native None. Return one owned native value."""
+"""Encode `nothing` as native None."""
 function _encode(::Nothing)::Ptr{Cvoid}
     out = Ref{Ptr{Cvoid}}(C_NULL)
     _check(@capi dopt_value_new_none Int32 (Ref{Ptr{Cvoid}},) out)
     return out[]
 end
 
-"""Reject missing. Native None has the explicit Julia spelling nothing."""
+"""Throw `TypeError`: native None is `nothing`, not `missing`."""
 function _encode(::Missing)::Ptr{Cvoid}
     throw(TypeError(:Value, "use nothing for native None", Nothing, missing))
 end
 
-"""Encode a strict Boolean scalar without converting it to a real or integer."""
+"""Encode a Boolean as a native Boolean, not as a number."""
 function _encode(input::Bool)::Ptr{Cvoid}
     out = Ref{Ptr{Cvoid}}(C_NULL)
     error = Ref{Ptr{Cvoid}}(C_NULL)
@@ -228,7 +254,10 @@ function _encode(input::Bool)::Ptr{Cvoid}
     return out[]
 end
 
-"""Encode a bounded signed or unsigned integer exactly. Reject integers outside the C value domains."""
+"""
+Encode an unsigned integer or an integer above `typemax(Int64)` exactly as `UInt64`, and another integer as `Int64`.
+Throw `ValueTypeError` out of range.
+"""
 function _encode(input::Integer)::Ptr{Cvoid}
     out = Ref{Ptr{Cvoid}}(C_NULL)
     if input isa Unsigned || input > typemax(Int64)
@@ -241,14 +270,14 @@ function _encode(input::Integer)::Ptr{Cvoid}
     return out[]
 end
 
-"""Encode a real scalar as Float64. Preserve Float64 nonfinite values without arithmetic."""
+"""Encode a real as `Float64`. A `Float64` keeps its bits, NaN payloads included."""
 function _encode(input::Real)::Ptr{Cvoid}
     out = Ref{Ptr{Cvoid}}(C_NULL)
     _check(@capi dopt_value_new_real Int32 (Float64, Ref{Ptr{Cvoid}}) Float64(input) out)
     return out[]
 end
 
-"""Copy a length-delimited UTF-8 string, including embedded NUL bytes, to an owned native value."""
+"""Encode a string as native text with its length, so embedded NUL bytes stay."""
 function _encode(input::AbstractString)::Ptr{Cvoid}
     text = String(input)
     out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -258,7 +287,7 @@ function _encode(input::AbstractString)::Ptr{Cvoid}
     return out[]
 end
 
-"""Clone a live native value. The returned handle owns its native copy."""
+"""Clone a native value."""
 function _encode(input::Value)::Ptr{Cvoid}
     pointer = _owner_pointer(input)
     out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -270,7 +299,7 @@ function _encode(input::Value)::Ptr{Cvoid}
     return out[]
 end
 
-"""Retain a live native object inside a fresh native value. Return that owned value handle."""
+"""Encode a new native reference to the object."""
 function _encode(input::Object)::Ptr{Cvoid}
     pointer = _owner_pointer(input)
     out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -282,14 +311,14 @@ function _encode(input::Object)::Ptr{Cvoid}
     return out[]
 end
 
-"""Copy Boolean arrays to dense UInt8 storage. Preserve rank zero, logical shape, and Boolean kind."""
+"""Encode a Boolean array as a native Boolean array of the same shape, rank zero included."""
 function _encode(input::AbstractArray{Bool})::Ptr{Cvoid}
     return _encode_array(Array{UInt8}(input), :bool)
 end
 
 """
-Copy real arrays to dense Float64 storage. Reject mixed Boolean elements instead of coercing them.
-A dense `Array{Float64}` passes directly: the native layer copies its elements during the call.
+Encode a real array as a native `Float64` array. Throw `ValueTypeError` for a Boolean element.
+A dense `Array{Float64}` needs no Julia copy, because the native layer copies its elements.
 """
 function _encode(input::AbstractArray{<:Real})::Ptr{Cvoid}
     input isa Array{Float64} && return _encode_array(input, :real)
@@ -298,12 +327,12 @@ function _encode(input::AbstractArray{<:Real})::Ptr{Cvoid}
     return _encode_array(Array{Float64}(input), :real)
 end
 
-"""Copy explicitly typed unsigned index data to the native index-array kind."""
+"""Encode an `IndexArray` as a native index array."""
 function _encode(input::IndexArray)::Ptr{Cvoid}
     return _encode_array(input.data, :index)
 end
 
-"""Copy one dense column-major array through explicit positive element strides."""
+"""Copy one dense column-major array to native storage, with its shape and element strides."""
 function _encode_array(storage::Array{T}, kind::Symbol)::Ptr{Cvoid} where {T<:Union{Float64,UInt8,UInt64}}
     ndims(storage) <= 32 || throw(InvalidInputError("native arrays support at most 32 dimensions"))
     shape = Csize_t[size(storage)...]
@@ -323,12 +352,12 @@ function _encode_array(storage::Array{T}, kind::Symbol)::Ptr{Cvoid} where {T<:Un
     return out[]
 end
 
-"""Copy a tuple or nonnumeric vector to a native list. Numeric arrays use the typed array methods."""
+"""Encode a tuple as a native list."""
 function _encode(input::Tuple)::Ptr{Cvoid}
     return _encode_list(input)
 end
 
-"""Copy a tuple or nonnumeric vector to a native list, consuming each fresh native child once."""
+"""Encode a tuple or a vector as a native list. The list takes ownership of each child."""
 function _encode_list(input::Union{Tuple,AbstractVector})::Ptr{Cvoid}
     out = Ref{Ptr{Cvoid}}(C_NULL)
     _check(@capi dopt_value_new_list Int32 (Ref{Ptr{Cvoid}},) out)
@@ -347,7 +376,7 @@ function _encode_list(input::Union{Tuple,AbstractVector})::Ptr{Cvoid}
     end
 end
 
-"""Copy ordered NamedTuple entries or string/symbol dictionary entries to a native record."""
+"""Encode a `NamedTuple`, or a dictionary with string or symbol keys, as a native record in iteration order."""
 function _encode(input::Union{NamedTuple,AbstractDict})::Ptr{Cvoid}
     out = Ref{Ptr{Cvoid}}(C_NULL)
     _check(@capi dopt_value_new_record Int32 (Ref{Ptr{Cvoid}},) out)
@@ -368,7 +397,7 @@ function _encode(input::Union{NamedTuple,AbstractDict})::Ptr{Cvoid}
     end
 end
 
-"""Copy a borrowed native value to Julia. Plain-only decoding rejects objects and callbacks before retaining them."""
+"""Copy a borrowed native value to Julia. With `plain_only`, throw `ABIMisuseError` for an object or a callback."""
 function _decode(pointer::Ptr{Cvoid}, plain_only::Bool=false)
     pointer == C_NULL && throw(ABIMisuseError("cannot decode a null native value"))
     kind = @capi dopt_value_kind Int32 (Ptr{Cvoid},) pointer
@@ -414,7 +443,7 @@ function _decode(pointer::Ptr{Cvoid}, plain_only::Bool=false)
     throw(ABIMisuseError("unknown native value kind: $kind"))
 end
 
-"""Copy a borrowed list to a Julia vector. Propagate plain-only decoding to every child."""
+"""Copy a borrowed native list to a Julia vector."""
 function _decode_list(pointer::Ptr{Cvoid}, plain_only::Bool=false)
     count = Ref{Csize_t}(0)
     _check(@capi dopt_value_list_len Int32 (Ptr{Cvoid}, Ref{Csize_t}) pointer count)
@@ -428,7 +457,7 @@ function _decode_list(pointer::Ptr{Cvoid}, plain_only::Bool=false)
     return output
 end
 
-"""Copy an ordered record to a NamedTuple. Preserve dynamic keys and propagate plain-only decoding."""
+"""Copy a borrowed native record to a `NamedTuple` with the same key order."""
 function _decode_record(pointer::Ptr{Cvoid}, plain_only::Bool=false)::NamedTuple
     count = Ref{Csize_t}(0)
     _check(@capi dopt_value_record_len Int32 (Ptr{Cvoid}, Ref{Csize_t}) pointer count)
@@ -446,7 +475,7 @@ function _decode_record(pointer::Ptr{Cvoid}, plain_only::Bool=false)::NamedTuple
     return NamedTuple{Tuple(names)}(Tuple(values))
 end
 
-"""Copy row-major native storage to a Julia array with the same logical indices and shape."""
+"""Copy a borrowed native array to a Julia array with the same shape and element positions."""
 function _decode_array(pointer::Ptr{Cvoid}, kind::Int32)
     rank = Ref{Csize_t}(0)
     native_shape = Ref{Ptr{Csize_t}}(C_NULL)
@@ -468,10 +497,9 @@ function _decode_array(pointer::Ptr{Cvoid}, kind::Int32)
 end
 
 """
-Copy borrowed row-major native storage with element type `S` into a new Julia array with element type `T`.
+Copy row-major native storage of element type `S` to a new Julia array of element type `T`.
 Boolean storage (`S == UInt8`) must hold only the bytes 0 and 1.
-The element types and the rank `N` are type parameters. This function barrier compiles one copy loop
-for each combination, so the loop has no dynamic dispatch. The result is the only copy of the data.
+`S`, `T`, and the rank `N` are type parameters, so Julia compiles one copy loop per combination without dynamic dispatch.
 """
 function _copy_row_major(::Type{S}, ::Type{T}, data::Ptr{Cvoid}, shape::NTuple{N,Int}, count::Int) where {S,T,N}
     result = Array{T,N}(undef, shape)

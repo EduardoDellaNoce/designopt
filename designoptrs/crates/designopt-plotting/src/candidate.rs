@@ -1,7 +1,4 @@
-//! Draw candidate-region slices from authoritative membership labels and signed scores.
-//!
-//! A slice fixes omitted coordinates. Scores locate boundaries between differently labeled grid nodes.
-//! Thin features can be missed. This sampled display does not certify unqueried designs.
+//! Candidate-region slices from authoritative membership labels and signed scores.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,14 +21,18 @@ use std::fmt::Write;
 /// coarse-to-fine classification.
 #[derive(Debug, Clone)]
 pub struct CandidatePlotOptions {
-    /// Finite fraction in (0,1]. None selects 0.001 in 1D/2D and 0.01 in 3D.
+    /// Grid spacing as a fraction of the envelope span, finite in (0, 1]. Default: `None`, which
+    /// selects 0.001 in 1D and 2D and 0.01 in 3D.
     pub step_size: Option<f64>,
-    /// Cap on the nodes of the full grid. None removes this cap. Synthetic outside nodes do not count.
-    /// The cap applies to the full grid also with `coarse_grid_stride`, because every node keeps a label.
+    /// Cap on the nodes of the full grid; `None` removes the cap. Synthetic outside nodes do not
+    /// count. The cap applies to the full grid also with `coarse_grid_stride`, because every node
+    /// keeps a label. Default: `Some(2_000_000)`.
     pub maximum_grid_points: Option<usize>,
-    /// Positive rows per classification call. None queries every grid node in one call.
+    /// Positive rows per classification call; `None` queries every grid node in one call.
+    /// Batching changes only memory and timing, provided that each row's label does not depend on
+    /// the other rows of its batch. Default: `Some(10_000)`.
     pub membership_batch_size: Option<usize>,
-    /// Optional coarse-to-fine classification with this positive node stride. None, the default,
+    /// Coarse-to-fine classification with this positive node stride. Default: `None`, which
     /// classifies every node of the full grid.
     ///
     /// With `Some(s)`, the classifier first labels the coarse grid: every `s`-th node along each
@@ -45,8 +46,7 @@ pub struct CandidatePlotOptions {
 }
 
 impl Default for CandidatePlotOptions {
-    /// Admit two million queried nodes, classify at most ten thousand designs per call, and
-    /// classify every node of the full grid.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             step_size: None,
@@ -57,19 +57,28 @@ impl Default for CandidatePlotOptions {
     }
 }
 
-/// Exact grid counts before any envelope coordinate, sample, or membership array is allocated.
+/// Exact grid counts, known before any envelope coordinate, sample, or membership array is
+/// allocated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateGridPlan {
+    /// Equal segments per displayed axis: `ceil(1 / step_size)`.
     pub segments_per_axis: usize,
+    /// Nodes per displayed axis, both envelope endpoints included: `segments_per_axis + 1`.
     pub nodes_per_axis: usize,
+    /// Nodes of the full grid: `nodes_per_axis ^ displayed_dimensions`.
     pub node_count: usize,
+    /// Number of displayed coordinates, 1 to 3.
     pub displayed_dimensions: usize,
 }
 
 impl CandidatePlotOptions {
     /// Count and admit the queried grid for one, two, or three displayed coordinates.
-    /// Each axis has ceil(1/step_size) equal segments and includes both envelope endpoints.
-    /// Reject invalid options and unrepresentable counts before allocating any grid array.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::DesignOptError::InvalidInput`], before any grid array is allocated, for
+    /// `displayed_dimensions` outside 1 to 3, an option outside its domain, a node count that is
+    /// not representable, or a node count above `maximum_grid_points`.
     pub fn plan(&self, displayed_dimensions: usize) -> Result<CandidateGridPlan> {
         if !(1..=3).contains(&displayed_dimensions) {
             return Err(invalid(
@@ -118,9 +127,12 @@ impl CandidatePlotOptions {
 }
 
 /// Detached candidate slice geometry and exact classification counts.
-/// Exactly one geometry group is used: intervals in 1D, filled triangles in 2D, indexed triangles in 3D.
+///
+/// Exactly one geometry group is filled: `intervals` in 1D, `filled_triangles` in 2D, and
+/// `vertices` with `faces` in 3D. The others are empty.
 #[derive(Debug, Clone, Default)]
 pub struct CandidateSliceData {
+    /// Zero-based design coordinates on the display axes, in display order.
     pub dimensions: Vec<usize>,
     /// Queried plot envelope of each displayed coordinate as `[lower, upper]`, in display order.
     /// Rendering uses it as the default axis range and draws it as a dashed frame.
@@ -128,11 +140,18 @@ pub struct CandidateSliceData {
     /// The full design row of the slice: displayed entries hold the envelope center, all other
     /// entries hold the fixed values of the slice. Rendering states the fixed values in a note.
     pub fixed_variables: Vec<f64>,
+    /// Grid nodes that the classifier labeled. With coarse-to-fine classification it can be less
+    /// than the full node count.
     pub query_count: usize,
+    /// Classifier calls.
     pub classification_batches: usize,
+    /// 1D: accepted intervals `[low, high]` on the displayed coordinate, in increasing order.
     pub intervals: Vec<[f64; 2]>,
+    /// 2D: triangles of the accepted region, in physical coordinates.
     pub filled_triangles: Vec<[[f64; 2]; 3]>,
+    /// 3D: surface vertices in physical coordinates.
     pub vertices: Vec<[f64; 3]>,
+    /// 3D: triangle faces as zero-based indices into `vertices`.
     pub faces: Vec<[usize; 3]>,
     /// True when `vertices` and `faces` form a closed surface with outward winding: every edge of a
     /// face belongs to exactly two faces, which traverse it in opposite directions, and the normal
@@ -148,24 +167,55 @@ pub struct CandidateSliceData {
     pub closed_surface: bool,
 }
 
-/// Classify and draw one candidate-region slice without opening a figure.
+/// Classify one candidate-region slice on a grid and return its geometry, without opening a
+/// figure.
 ///
-/// Inputs are finite ordered design bounds, a finite plot envelope of the same dimension,
-/// one to three distinct displayed coordinates, and one fixed value per original coordinate.
-/// Displayed entries in fixed_variables are replaced. Other entries must be finite and inside bounds.
-/// The classifier returns one authoritative label and one signed score per row. NaN and infinite scores are permitted.
-/// Return detached geometry plus actual queried-node and classification-batch counts. A callback error returns no partial result.
+/// A candidate region is the set of designs that a classifier accepts. A slice fixes the omitted
+/// coordinates and varies one to three displayed coordinates over the plot envelope. `bounds` are
+/// finite ordered design bounds; `plot_envelope` is a finite box of the same dimension, which can
+/// be smaller than the bounds. `dimensions` names one to three distinct displayed coordinates.
+/// `fixed_variables` holds one value per design coordinate; displayed entries are replaced, and
+/// the other entries must be finite and inside `bounds`. `classifier` receives design rows and
+/// returns one authoritative label (true inside) and one signed score per row; NaN and infinite
+/// scores are permitted. Draw the result with [`candidate_slice_svg`] (1D, 2D) or
+/// [`candidate_slice_scene`] (3D).
 ///
-/// 1D joins inside runs and interpolates endpoints only from finite sign-consistent neighbor scores.
-/// 2D fills a marching-squares interpolant. Saddle connectivity uses the sign of the mean corner score.
-/// Consecutive cells with four accepted corners in one grid row become one rectangle of two triangles.
-/// 3D reuses native marching tetrahedra on a unit grid, clips an outside layer, then maps the vertices to physical coordinates.
-/// Affine scores are exact where preprocessing preserves their values. In 2D/3D an accepted exact zero becomes -spacing(border).
-/// Its crossing toward a positive score s moves by e/(e+s) of the edge, where e=spacing(border).
-/// This displacement can approach one grid step for scores much smaller than one.
-/// Each 3D vertex stays within one grid step per coordinate of a membership change. Triangle interiors are not certified.
-/// The outside layer makes the 3D surface closed, and its faces wind outward. `closed_surface` is true when the
-/// returned faces are still closed after the physical map. A planar 3D envelope gives one open sheet. A line or point envelope gives no triangles and is never widened.
+/// 1D joins inside runs into intervals and interpolates their endpoints only from finite,
+/// sign-consistent neighbor scores. 2D fills a marching-squares interpolant; saddle connectivity
+/// uses the sign of the mean corner score, and consecutive cells with four accepted corners in one
+/// grid row become one rectangle of two triangles. 3D runs marching tetrahedra on a unit grid,
+/// clips an outside layer, and maps the vertices to physical coordinates. Each 3D vertex stays
+/// within one grid step per coordinate of a membership change. Triangle interiors are not
+/// certified, thin features between grid nodes can be missed, and the slice does not certify
+/// unqueried designs. A planar 3D envelope gives one open sheet; a line or point envelope gives no
+/// triangles and is never widened.
+///
+/// # Errors
+///
+/// - [`crate::DesignOptError::InvalidInput`] for options that [`CandidatePlotOptions::plan`]
+///   rejects, misaligned bounds, envelope, dimensions, or fixed values, a fixed value that is not
+///   finite or lies outside `bounds`, a classifier result without one label and one score per
+///   row, or an overflowing 3D vertex count.
+/// - The error of `classifier`, unchanged. No partial result is returned.
+///
+/// # Notes
+///
+/// Labels decide membership; scores only place a crossing on a grid edge whose end labels differ.
+/// Before 2D and 3D contouring, every score is made to agree with its label: an inside node keeps a
+/// nonpositive score and an outside node a positive one. A wrong-sign score or NaN becomes a tiny
+/// value with the label's sign, and signed infinity becomes the finite border
+/// `max(1, max|finite scores|)`. Linear interpolation is then exact for affine scores wherever
+/// this preprocessing kept the values. An accepted exact zero becomes `-e`, with
+/// `e = spacing(border)`; its crossing toward a positive score `s` moves by `e / (e + s)` of the
+/// edge, which can approach one grid step for scores much smaller than one. An outside node layer
+/// closes the boundary at the envelope without widening it, so the 3D surface is closed and its
+/// faces wind outward ([`CandidateSliceData::closed_surface`] states when that survives the
+/// physical map).
+///
+/// Coarse-to-fine classification ([`CandidatePlotOptions::coarse_grid_stride`]) relies on one
+/// fact: two adjacent coarse cells whose corners all share one label share that label, and
+/// interpolated scores there never exceed the corner magnitudes, so the contour does not change.
+/// Only features inside such cells are lost, which is why the option is off by default.
 pub fn candidate_slice<F>(
     bounds: &DesignBox,
     plot_envelope: &DesignBox,
@@ -1044,19 +1094,25 @@ fn is_closed_surface<T: Ord + Copy>(faces: &[[T; 3]]) -> bool {
     !faces.is_empty() && directed.iter().all(|&(a, b)| directed.contains(&(b, a)))
 }
 
-/// Render detached 1D or 2D candidate geometry with native scalable vector graphics (SVG).
-/// The candidate region holds the accepted designs, so it is green, named in the legend.
-/// The queried envelope (`data.envelope`) sets the default axes and is drawn as a dashed frame (as
-/// in `candidate_slice_scene`), so rejected parts of the slice stay visible. A note names the fixed coordinates of the slice
-/// with `variable_names` (one name per design coordinate, such as "x3 (mm)", giving
-/// "x3 = 1.2 mm"), or one-based as "x3 = 1.2" for the zero-based `dimensions` index 2 when
-/// `variable_names` is empty. A 2D region has a
-/// dark-green boundary.
-/// When both axis labels end with the same unit in parentheses, both axes use one screen scale.
-/// In 1D, intervals are thick green bars on one line, with end marks; the vertical axis carries
-/// no meaning and is not drawn. In 2D, filled triangles use their original physical coordinates
-/// with one opaque light-green fill, so shared triangle edges leave no seams. No model query occurs.
-/// Appearance comes from PlotOptions. Its generic max_points field does not add a candidate-output admission rule.
+/// Draw detached 1D or 2D candidate geometry as an SVG figure, without a model query.
+///
+/// The candidate region holds the accepted designs, so it is green and named in the legend. The
+/// queried envelope (`data.envelope`) sets the default axes and is drawn as a dashed frame, so
+/// rejected parts of the slice stay visible. A note names the fixed coordinates of the slice with
+/// `variable_names` (one name per design coordinate, such as "x3 (mm)", giving "x3 = 1.2 mm"), or
+/// one-based as "x3 = 1.2" for the zero-based index 2 when `variable_names` is empty. In 1D,
+/// intervals are thick green bars on one line, with end marks; the vertical axis carries no
+/// meaning and is not drawn. In 2D, filled triangles use their physical coordinates with one
+/// opaque light-green fill, so shared triangle edges leave no seams, and the region has a
+/// dark-green boundary. [`PlotOptions::equal_aspect`] states the screen-scale rule. Appearance
+/// comes from `options`; its `max_points` field does not limit the candidate geometry.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, `variable_names` that is not
+/// empty and does not name every design coordinate, a name over 4096 bytes or with a character
+/// that XML 1.0 forbids, a slice that does not have one or two displayed coordinates, or geometry
+/// that is not finite.
 pub fn candidate_slice_svg(
     data: &CandidateSliceData,
     variable_names: &[String],
@@ -1244,14 +1300,20 @@ pub(crate) fn region_fill() -> [u8; 3] {
     GOOD_COLOR.map(|channel| (channel as f64 * 0.4 + 255.0 * 0.6).round() as u8)
 }
 
-/// Copy a detached 3D slice into a native scene without a model query or a hidden triangle-count cap.
-/// The triangles take the good color (green), because the candidate region holds accepted designs.
-/// Each triangle copies `data.closed_surface` into [`Triangle3d::closed_surface`], so a translucent
-/// closed region skips its back faces when it is drawn.
-/// A valid queried envelope (`data.envelope`, three finite ordered intervals) adds its twelve box
-/// edges as dashed grey reference lines, named "queried envelope" in the legend, so the scene
-/// shows the region inside the queried domain and its axes span that domain.
-/// Require valid face indices, finite vertices, and opacity in `[0,1]`. Rendering retains its separate explicit PlotOptions.
+/// Copy a detached 3D slice into a native scene, without a model query or a hidden triangle cap.
+///
+/// The triangles take the good color (green), because the candidate region holds accepted
+/// designs. Each triangle copies `data.closed_surface` into [`Triangle3d::closed_surface`], so a
+/// translucent closed region skips its back faces when it is drawn. A valid queried envelope
+/// (`data.envelope`, three finite ordered intervals) adds its twelve box edges as dashed grey
+/// reference lines, named "queried envelope" in the legend, so the axes span the queried domain.
+/// `opacity` is in `[0, 1]`. Draw the scene with [`crate::scene3d_svg`] and its own
+/// [`PlotOptions`].
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for a slice without three displayed coordinates, a
+/// nonfinite vertex, a face index out of range, or an opacity outside `[0, 1]`.
 pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<Scene3d> {
     if data.dimensions.len() != 3
         || !opacity.is_finite()

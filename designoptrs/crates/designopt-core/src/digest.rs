@@ -1,18 +1,4 @@
-//! SHA-256 digests of byte messages, for identifiers that must stay distinct and reproducible.
-//!
-//! Behavior: [`Sha256`] adds message bytes in any pieces and returns the 32-byte digest of all
-//! added bytes. [`sha256_hex`] returns the digest of one message as 64 lowercase hexadecimal
-//! digits. Equal messages always give equal digests, on every platform and in every run.
-//! DesignOptRs uses the digest to identify stored X-Ray observations and to shorten long export
-//! folder names of batch figures without losing their distinction.
-//!
-//! Theory: SHA-256 (Secure Hash Algorithm 2 with a 256-bit output, defined in FIPS 180-4) maps a
-//! byte message of any length to 32 bytes. Two different messages give the same digest only by
-//! a collision. No SHA-256 collision is known, and the chance of an accidental collision among
-//! `n` different messages is below `n * n / 2^257`, which is negligible for any number of
-//! messages that a computer can store. Equal digests therefore identify equal messages in
-//! practice. The digest is not a signature: a person who changes a message can also compute its
-//! new digest, so a digest proves no origin and no integrity against an author.
+//! SHA-256 digests of byte messages.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -36,17 +22,36 @@ const ROUND_CONSTANTS: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-/// An incremental SHA-256 hash (FIPS 180-4).
+/// An incremental SHA-256 hash, for identifiers that must stay distinct and reproducible.
 ///
-/// Behavior: [`Sha256::update`] adds message bytes in any pieces, and [`Sha256::finish`] returns
-/// the 32-byte digest of all added bytes. The digest does not depend on how the message is split
-/// into pieces. `Default` and [`Sha256::new`] both start the hash of an empty message.
+/// SHA-256 (Secure Hash Algorithm 2 with a 256-bit output, defined in FIPS 180-4) maps a byte message of
+/// any length to 32 bytes. Equal messages give equal digests on every platform and in every run. Two
+/// different messages give the same digest only by a collision. No SHA-256 collision is known, and the
+/// chance of an accidental collision among `n` different messages is below `n * n / 2^257`. Equal digests
+/// therefore identify equal messages in practice.
 ///
-/// Theory: SHA-256 splits the message into 64-byte blocks. A compression function mixes each
-/// block into an eight-word state, starting from `INITIAL_STATE`. The last block is padded with
-/// one `1` bit, zero bits, and the message length in bits, so that messages of different lengths
-/// never share a padded form. The final state is the digest. This construction is called the
-/// Merkle-Damgard construction.
+/// The hash splits the message into 64-byte blocks. A compression function mixes each block into an
+/// eight-word state. The last block is padded with one `1` bit, zero bits, and the message length in bits,
+/// so that messages of different lengths never share a padded form. The final state is the digest. This
+/// construction is called the Merkle-Damgard construction.
+///
+/// [`update`](Self::update) adds message bytes in any pieces; the digest does not depend on the split.
+/// `Default` and [`new`](Self::new) both start the hash of an empty message.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::{Sha256, sha256_hex};
+///
+/// let mut hash = Sha256::new();
+/// hash.update(b"design");
+/// hash.update(b"opt");
+/// assert_eq!(hash.finish().len(), 32);
+/// assert_eq!(
+///     sha256_hex(b"abc"),
+///     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+/// );
+/// ```
 #[derive(Debug, Clone)]
 pub struct Sha256 {
     /// The eight 32-bit words of the hash state after all complete blocks.
@@ -67,10 +72,8 @@ impl Default for Sha256 {
 }
 
 impl Sha256 {
-    /// Start the hash of an empty message.
-    ///
-    /// Output: a hash whose [`Sha256::finish`] without any update returns the digest of the
-    /// empty message, `e3b0c442...b855`.
+    /// Start the hash of an empty message. Without an update, [`finish`](Self::finish) returns
+    /// `e3b0c442...b855`.
     pub fn new() -> Self {
         Self {
             state: INITIAL_STATE,
@@ -80,10 +83,9 @@ impl Sha256 {
         }
     }
 
-    /// Add the next bytes of the message.
+    /// Add the next bytes of the message. An empty slice is valid.
     ///
-    /// Input: any byte slice, also an empty one. The message length is counted modulo `2^64`
-    /// bytes, as FIPS 180-4 counts it in bits modulo `2^64`.
+    /// The message length is counted modulo `2^64` bytes, as FIPS 180-4 counts it in bits modulo `2^64`.
     pub fn update(&mut self, mut bytes: &[u8]) {
         self.message_length = self.message_length.wrapping_add(bytes.len() as u64);
         if self.pending_length > 0 {
@@ -107,9 +109,7 @@ impl Sha256 {
         self.pending_length = rest.len();
     }
 
-    /// Pad the message and return its digest.
-    ///
-    /// Output: the 32 digest bytes, the eight state words in big-endian byte order.
+    /// Pad the message and return its 32 digest bytes: the eight state words in big-endian byte order.
     pub fn finish(mut self) -> [u8; 32] {
         let bit_length = self.message_length.wrapping_mul(8);
         // One `1` bit, then zero bits up to 8 bytes before a block end, then the bit length.
@@ -131,10 +131,11 @@ impl Sha256 {
     }
 }
 
-/// Return the SHA-256 digest of one message as 64 lowercase hexadecimal digits.
+/// Return the [`Sha256`] digest of one message as 64 lowercase hexadecimal digits, two per byte.
 ///
-/// Input: the message bytes, such as the UTF-8 bytes of a name. Output: the digest text, two
-/// digits per byte, as Python `hashlib.sha256(bytes).hexdigest()` writes it.
+/// The text equals Python `hashlib.sha256(bytes).hexdigest()`. The digest identifies a message; it is not a
+/// signature. A person who changes a message can also compute its new digest, so a digest proves no origin and
+/// no integrity against an author.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut hash = Sha256::new();

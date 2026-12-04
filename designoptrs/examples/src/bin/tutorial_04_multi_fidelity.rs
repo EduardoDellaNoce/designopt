@@ -17,13 +17,13 @@
 //! validation designs. The lesson prints one line as each stage starts, the cost table, and the comparison table.
 //!
 //! A plain run saves its console lines, `boxes.svg` (the three boxes, the sphere, and the cube in 3-D),
-//! `projections.svg` (their outlines in the three coordinate planes), and `Results.json` (the settings, the costs,
-//! the calibration, the search records, and the comparison) in a new run folder below `RESULTS`, then opens the
-//! figure index `index.html`. A saved run retains the iteration history of the three searches for their records
-//! in `Results.json`; the retention changes no search result. `--no-show` keeps the viewer closed, `--no-save` writes no file, and
-//! `--output DIRECTORY` replaces `RESULTS`. The default run trains with one million candidates per acquisition
-//! request, so it is long; `--fast-first-run` starts from 5 iterations, 100000 candidates, and 10000 validation
-//! designs wherever it appears, and every explicit option then replaces one value.
+//! `projections.svg` (their outlines in the three coordinate planes), and `Results.json` (the settings, the costs, the
+//! calibration, the search records, and the comparison) in a new run folder below `RESULTS`, then opens the figure
+//! index `index.html`. A saved run retains the iteration history of the three searches for their records in
+//! `Results.json`; the retention changes no search result. `--no-show` keeps the viewer closed, `--no-save` writes no
+//! file, and `--output DIRECTORY` replaces `RESULTS`. The default run trains with one million candidates per
+//! acquisition request, so it is long; `--fast-first-run` starts from 5 iterations, 100000 candidates, and 10000
+//! validation designs wherever it appears, and every explicit option then replaces one value.
 //!
 //! Options (`--help` lists them): `--seed N` (4), `--surrogate-model polynomial|cascade-forward-network`
 //! (`polynomial`), `--surrogate-degree N` (2; only with the polynomial), `--training-method
@@ -46,8 +46,7 @@
 //! distance function by a method; the high-fidelity search costs `2 * 30 * 100 = 6000` rows by default and the
 //! default active learning `10 + 30 = 40`. A box larger than the analytical cube must contain bad designs, so a
 //! larger box is not a better box; the sampled purity is a check whose evaluations are not a method cost.
-//! Limits: an error-free calibration does not prove the untested predictions. The native optimizers and seeds
-//! differ from DesignOptPy (NumPy), so the numbers differ from the DesignOptPy lesson.
+//! Limits: an error-free calibration does not prove the untested predictions.
 //!
 //! Measured with the default run (seed 4, quadratic, active learning) on one development computer: training
 //! evaluated 40 designs; calibration observed 5 wrong labels in 500 checked designs and returned the score threshold
@@ -55,8 +54,7 @@
 //! evaluations), the low-fidelity box the ratio 1.03 and the purity 0.9995 (40 evaluations), and the multi-fidelity
 //! box the ratio 1.18 and the purity 0.9991 (862 evaluations: 40 + 500 + 322 replaced predictions). Every ratio
 //! exceeds 1, so every box holds bad designs. Most of a saved run goes to the active learning with one million
-//! candidates per request. The run-time tables of the crate README give the saved run as a multiple of
-//! `tutorial_02_box_solution_space` in each build.
+//! candidates per request.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -114,8 +112,7 @@ enum SurrogateModelName {
 }
 
 impl SurrogateModelName {
-    /// Return the command-line spelling of the surrogate class, which equals the DesignOptPy value:
-    /// `polynomial` or `cascade-forward-network`.
+    /// Return the command-line spelling of the surrogate class: `polynomial` or `cascade-forward-network`.
     fn name(self) -> &'static str {
         match self {
             Self::Polynomial => "polynomial",
@@ -134,8 +131,7 @@ enum TrainingMethod {
 }
 
 impl TrainingMethod {
-    /// Return the command-line spelling of the training method, which equals the DesignOptPy value:
-    /// `active-learning` or `latin-hypercube`.
+    /// Return the command-line spelling of the training method: `active-learning` or `latin-hypercube`.
     fn name(self) -> &'static str {
         match self {
             Self::ActiveLearning => "active-learning",
@@ -383,7 +379,7 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
 ///
 /// Input: finite designs, one per row with three columns. Output: one column of Euclidean norms `|x|`,
 /// nonnegative: the single performance measure. Each norm is the square root of the left-to-right sum of
-/// squares, the calculation of the DesignOptPy lesson (`numpy.linalg.norm`).
+/// squares.
 fn distance_from_center(designs: ArrayView2<'_, f64>) -> Array2<f64> {
     Array2::from_shape_fn((designs.nrows(), 1), |(row, _)| {
         designs
@@ -613,7 +609,8 @@ where
         counter.set(counter.get() + designs.nrows());
         true_evaluation(designs)
     };
-    // Every row is trusted (`Unrestricted`), as in the DesignOptPy `FastForwardEvaluator`.
+    // Every row is trusted (`Unrestricted`): the predictions count at every finite design, also outside the
+    // training box. This is an explicit extrapolation policy.
     let surrogate_group = || {
         PredictionGroup::new(
             |designs: ArrayView2<'_, f64>| Ok(surrogate.predict(designs)?.mean),
@@ -884,9 +881,8 @@ where
         "Elapsed time: {:.1} s.",
         started.elapsed().as_secs_f64()
     );
-    // Step 8: the results file of a saved run. The calibration status text differs between DesignOptRs and
-    // DesignOptPy, so the file holds the Boolean `errors_observed`. The training designs and the surrogate stay in
-    // memory.
+    // Step 8: the results file of a saved run. The file holds the Boolean `errors_observed` instead of the
+    // calibration status text. The training designs and the surrogate stay in memory.
     if out.folder().is_some() {
         let comparison_records: Vec<Value> = comparison
             .iter()
@@ -957,8 +953,8 @@ where
 /// cube; the comparison rows in the same order, for the sampled purity in the legend. Output: a 480 x 480 square
 /// figure, the scene below the figure title `Radius-five sphere: exact, surrogate, and multi-fidelity boxes` (a title
 /// band inside the square), with the scene title
-/// `purity: sampled fraction of good designs` (a figure has one title line, so the two lines of the DesignOptPy
-/// title become the grid title and the scene title). The sphere is a translucent neutral surface (opacity 0.1),
+/// `purity: sampled fraction of good designs` (a figure has one title line, so the two title lines become the grid
+/// title and the scene title). The sphere is a translucent neutral surface (opacity 0.1),
 /// each box a translucent box (face opacity 0.1, edge width 1.5), and the cube has neutral dashed edges and no
 /// fill. The axes span `[-6, 6]`. Errors: the input errors of the scene builders and the renderer.
 fn boxes_figure(
@@ -1129,7 +1125,7 @@ fn main() -> Result<()> {
     let Some((settings, mut run)) = arguments()? else {
         return Ok(());
     };
-    // The DesignOptPy lesson displays INFO records, so the training and search records appear live here too.
+    // Show INFO records, so the training and search records appear live in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     match settings.surrogate_degree {

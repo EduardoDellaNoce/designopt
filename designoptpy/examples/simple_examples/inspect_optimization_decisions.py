@@ -4,12 +4,49 @@
 """Solve known point-optimization problems and print selected decisions from nine methods.
 
 Run from designoptpy with ``python examples/simple_examples/inspect_optimization_decisions.py``.
-The bounded quadratic has minimum [0.25, -0.5]. An equality fixes the constrained design at one.
-The one-variable Forrester function ``(6x - 2)**2 * sin(12x - 4)`` on ``[0, 1]`` has its
-global minimum near x = 0.7572 with value -6.0207. It has a second, local minimum near
-x = 0.14.
-The residual problem fits a line with slope two and intercept one.
-These formula-based results let the histories illustrate each method's decisions.
+Read tutorial 06 and ``steepest_descent.py`` first.
+
+Problems. Each has a known answer, so the histories can illustrate the decisions of each method:
+
+- The bounded quadratic ``|x - [0.25, -0.5]|^2`` has its minimum at ``[0.25, -0.5]``.
+- The constrained problem minimizes ``(x - 2)**2`` subject to the equality ``x = 1``.
+- The one-variable Forrester function ``(6x - 2)**2 * sin(12x - 4)`` on ``[0, 1]`` has its
+  global minimum near x = 0.7572 with value -6.0207. Its second, local minimum near x = 0.14
+  can attract a purely local search.
+- The residual problem fits a line with slope two and intercept one to three observations.
+
+Decisions. Each printed line shows one decision of one method:
+
+- Trust region: the predicted reduction is the decrease that the local quadratic model expects;
+  the actual reduction is the observed decrease. Their ratio measures model agreement. When the
+  prediction is positive, it decides acceptance and the next region radius.
+- Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS): curvature describes how the
+  gradient changes as the design moves. L-BFGS stores curvature as vector pairs (a design step
+  and its gradient change), and it keeps a pair only when it gives usable positive curvature.
+- Nelder-Mead moves a simplex, a set of dimension-plus-one vertices, through reflection,
+  expansion, contraction, or shrinkage to replace poor vertices without derivatives.
+- Covariance matrix adaptation evolution strategy (CMA-ES) adapts the sampling distribution of
+  its population. The covariance eigenvalues give the relative squared spread along the
+  principal sampling axes. The global step size also scales that spread, so the eigenvalues
+  alone are not physical variances.
+- Differential evolution builds each trial from a donor: one population member plus the scaled
+  difference of two others. A trial replaces its target only when it is strictly better; the
+  accepted count shows how many trials survived selection.
+- Bayesian optimization fits a Gaussian-process surrogate to the observed objective values. It
+  evaluates next where the expected improvement over the best value is largest. The expected
+  improvement averages the possible improvements under the surrogate prediction. It is large
+  where the prediction is low or uncertain, so the search balances the use of the current model
+  against the exploration of unknown regions.
+- Augmented Lagrangian: the equality multiplier balances the objective gradient against the
+  constraint gradient. Here it holds the design at one, although the unconstrained minimum is
+  two.
+- Gauss-Newton: a residual is the predicted line value minus its observed value. The Jacobian
+  holds the first derivative of each residual with respect to each parameter. Gauss-Newton
+  solves the linearized residual problem; Jacobian rank two means that the observations
+  determine both line parameters.
+- Levenberg-Marquardt adds damping to this solve. More damping gives a more cautious step. The
+  values before and after a trial show how the damping responds to the agreement of the trial
+  with the residual model.
 
 A call of :func:`run`, and also direct execution, prints the decisions and draws two library
 views: the population stages of differential evolution and the Bayesian frames. It records the
@@ -82,24 +119,12 @@ def run(
 ) -> dict[str, OptimizationResult]:
     """Return nine optimizer results, print selected retained decisions, and draw two views.
 
-    The function uses known bounded, constrained, and least-squares problems to explain the
-    histories.
-    Covariance matrix adaptation evolution strategy (CMA-ES), differential evolution, and
-    Bayesian optimization draw random numbers. Each starts its own generator from a fixed
-    seed, so every run prints the same decisions.
-    Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) retains curvature
-    information through vector pairs: design steps and their gradient changes.
-    Curvature describes how the gradient changes as the design moves.
-    A residual is the predicted line value minus its observed value.
-    The Jacobian stores each residual's first derivative with respect to each parameter.
-    NumPy pairs every parameter row with every observation through broadcasting,
-    which expands compatible length-one array axes. This vectorized residual callback
-    computes a complete batch through array arithmetic.
-
-    The function draws two library views. The population-stage view shows the mutation,
-    donor, recombination, and selection stages of the last differential-evolution generation.
-    The Bayesian frames show the surrogate, its uncertainty, and the expected improvement
-    before and after each Bayesian iteration; frame 0 shows the initial data.
+    The problems and decisions are described in the module docstring. CMA-ES, differential
+    evolution, and Bayesian optimization each start their own generator from a fixed seed, so
+    every run prints the same decisions. The population-stage view shows the mutation, donor,
+    recombination, and selection stages of the last differential-evolution generation. The
+    Bayesian frames show the surrogate, its uncertainty, and the expected improvement before
+    and after each Bayesian iteration; frame 0 shows the initial data.
 
     Parameters
     ----------
@@ -125,31 +150,7 @@ def run(
 
     Notes
     -----
-    Trust-region predicted reduction is the local quadratic model's expected objective decrease.
-    Actual reduction is the observed decrease. Their ratio measures model agreement and guides
-    acceptance and the next region radius when the prediction is positive.
-    L-BFGS stores a step and its gradient change when they provide usable positive curvature.
-    Nelder-Mead moves a simplex, a set of dimension-plus-one vertices, through reflection,
-    expansion, contraction, or shrinkage to replace poor vertices without derivatives.
-    CMA-ES covariance eigenvalues describe relative squared spread along principal sampling axes.
-    The global step size also scales that spread; eigenvalues alone are not physical variances.
-    The equality multiplier balances the objective gradient against the constraint gradient.
-    Here it enforces the design value one even though the unconstrained minimum is two.
-    Gauss-Newton solves the linearized residual problem. Jacobian rank two means both line
-    parameters can be determined from these observations.
-    Levenberg-Marquardt adds damping to this solve. More damping gives a more cautious step;
-    the before/after values show the response to the trial's agreement with the residual model.
-    Differential evolution builds each trial from a donor, the sum of one population member
-    and the scaled difference of two others. A trial replaces its target only when it is
-    strictly better; the accepted count shows how many trials survived selection.
-    Bayesian optimization fits a Gaussian-process surrogate to the observed objective values
-    and evaluates next where the expected improvement over the best value is largest. The
-    expected improvement averages the possible improvements under the surrogate prediction.
-    It is large where the prediction is low or uncertain, so the search balances the use of
-    the current model against the exploration of unknown regions. The Forrester function has a
-    local minimum that can attract a purely local search.
     The surrogate views need ``retain_surrogates=True``, the default of ``BayesianOptions``.
-
     The views are shown only after the run folder closes. While the run folder is open, it
     copies the console output of the whole process, so a waiting window must not hold it open.
     An error while the views are drawn or saved closes them.
@@ -164,22 +165,7 @@ def run(
             print(f"Run folder: {archive.path}", flush=True)
 
         def bounded_objective(points: FloatArray) -> FloatArray:
-            """Return squared distance to [0.25, -0.5] as an (n_samples,) objective vector.
-
-            Parameters
-            ----------
-            points : FloatArray
-                Finite real design matrix of shape (n_samples, 2), one design per row.
-
-            Returns
-            -------
-            FloatArray
-                squared distance to [0.25, -0.5] as an (n_samples,) objective vector.
-
-            Notes
-            -----
-            The sum of squared coordinate errors is nonnegative and vanishes only at that center.
-            """
+            """Return the squared distance of each design row to [0.25, -0.5]."""
             return np.sum((points - [0.25, -0.5]) ** 2, axis=1)
 
         box_problem = OptimizationProblem.from_bounds(
@@ -198,41 +184,11 @@ def run(
 
         # The original objective is retained separately from each augmented objective.
         def equality_objective(points: FloatArray) -> FloatArray:
-            """Return (x - 2)**2 as an (n_samples,) objective vector.
-
-            Parameters
-            ----------
-            points : FloatArray
-                Finite real design matrix of shape (n_samples, 1).
-
-            Returns
-            -------
-            FloatArray
-                (x - 2)**2 as an (n_samples,) objective vector.
-
-            Notes
-            -----
-            The independent equality constraint fixes x at one, away from this objective's minimum.
-            """
+            """Return ``(x - 2)**2`` for each design row."""
             return (points[:, 0] - 2.0) ** 2
 
         def unit_equality(points: FloatArray) -> FloatArray:
-            """Return x - 1 as an (n_samples, 1) equality-residual matrix.
-
-            Parameters
-            ----------
-            points : FloatArray
-                Finite real design matrix of shape (n_samples, 1).
-
-            Returns
-            -------
-            FloatArray
-                x - 1 as an (n_samples, 1) equality-residual matrix.
-
-            Notes
-            -----
-            A zero residual fixes each design coordinate at one.
-            """
+            """Return ``x - 1`` as an equality-residual matrix of shape (n_samples, 1)."""
             return points[:, :1] - 1.0
 
         constrained_problem = OptimizationProblem.from_bounds(
@@ -250,23 +206,7 @@ def run(
 
         # The Forrester et al. (2008) function; a fine grid locates its minimum at 0.7572.
         def forrester_objective(points: FloatArray) -> FloatArray:
-            """Return Forrester objective values as an (n_samples,) vector.
-
-            Parameters
-            ----------
-            points : FloatArray
-                Finite real design matrix of shape (n_samples, 1), with coordinates in [0, 1].
-
-            Returns
-            -------
-            FloatArray
-                Forrester objective values as an (n_samples,) vector.
-
-            Notes
-            -----
-            Its oscillation creates distinct local and global minima for the Bayesian-search
-            demonstration.
-            """
+            """Return the Forrester function of each design row."""
             return (6.0 * points[:, 0] - 2.0) ** 2 * np.sin(12.0 * points[:, 0] - 4.0)
 
         line_problem = OptimizationProblem.from_bounds(
@@ -292,41 +232,18 @@ def run(
         observation_times: FloatArray = np.array([0.0, 1.0, 2.0])
 
         def line_residuals(parameters: FloatArray) -> FloatArray:
-            """Return predicted-minus-observed line residuals with shape (n_samples, 3).
+            """Return predicted-minus-observed line residuals of shape (n_samples, 3).
 
-            Parameters
-            ----------
-            parameters : FloatArray
-                Finite real matrix of shape (n_samples, 2), containing slope then intercept.
-
-            Returns
-            -------
-            FloatArray
-                predicted-minus-observed line residuals with shape (n_samples, 3).
-
-            Notes
-            -----
-            The captured three times and observations define y = 2*t + 1.
+            Each parameter row holds the slope, then the intercept. Broadcasting (expansion of
+            length-one array axes) pairs every parameter row with every observation, so one
+            array expression computes the complete batch.
             """
             return parameters[:, :1] * observation_times + parameters[:, 1:] - observations
 
         def line_jacobian(point: FloatArray) -> FloatArray:
-            """Return the line-residual Jacobian with shape (3, 2).
+            """Return the line-residual Jacobian of shape (3, 2): columns time and one.
 
-            Parameters
-            ----------
-            point : FloatArray
-                Finite real slope/intercept vector of shape (2,). Its value does not affect this
-                linear Jacobian.
-
-            Returns
-            -------
-            FloatArray
-                the line-residual Jacobian with shape (3, 2).
-
-            Notes
-            -----
-            Columns contain derivatives with respect to slope and intercept: time and one.
+            The residuals are linear, so the Jacobian does not depend on ``point``.
             """
             return np.column_stack((observation_times, np.ones(3)))
 

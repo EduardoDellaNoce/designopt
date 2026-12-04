@@ -118,7 +118,7 @@ fn direct_update_damps_weak_and_negative_curvature() -> Result<()> {
     Ok(())
 }
 
-/// Zero displacement and nonpositive model curvature keep the model. Overflow is a numerical error.
+/// A zero displacement or nonpositive curvature keeps the secant model, and overflow is a numerical error.
 #[test]
 fn skipped_model_updates_and_nonfinite_arithmetic_have_distinct_signals() -> Result<()> {
     for (matrix, step) in [(array![[1.0]], array![0.0]), (array![[-1.0]], array![1.0])] {
@@ -211,18 +211,7 @@ fn invalid_secant_and_step_inputs_return_errors() -> Result<()> {
     Ok(())
 }
 
-/// The inverse BFGS update record names each skip reason and rebuilds the reference terms.
-///
-/// The cases come from `tests/data/reference-vectors/G078-bfgs-inverse-update-record.json`, which
-/// DesignOptPy wrote: applied updates with and without terms, `no-change` for a zero step and a zero
-/// gradient change, `curvature` for negative and relatively small curvature, and `nonfinite` for an
-/// overflowing curvature. Tolerances: matrix entries `1e-12 * max(1, |b|)`; `curvature` and
-/// `curvature_threshold` relative `1e-12`, nonfinite tags exactly; `applied` and `skip_reason` exactly.
-/// `bfgs_inverse_update` returns the same matrix and flag bit for bit. A native case adds an update whose
-/// arithmetic overflows (`s = (1e150, 0)`, `y = (1e-160, 0)`): it is `nonfinite` and keeps its terms.
-///
-/// Regression: a skipped update without a truthful reason, terms that differ from DesignOptPy, terms for a
-/// skip before the update arithmetic, or a changed matrix or flag of the plain update.
+/// The inverse BFGS update record names each skip reason and rebuilds the DesignOptPy reference terms.
 #[test]
 fn bfgs_inverse_update_record_matches_reference_vectors() -> Result<()> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -281,6 +270,7 @@ fn bfgs_inverse_update_record_matches_reference_vectors() -> Result<()> {
         assert_eq!(plain, updated, "{name}");
         assert_eq!(applied, record.applied, "{name}");
     }
+    // The curvature `s . y` of this native case is finite, but the matrix update overflows, so the update is `nonfinite` and keeps its terms.
     let (unchanged, record) = bfgs_inverse_update_with_record(
         &Array2::eye(2),
         array![1e150, 0.0].view(),

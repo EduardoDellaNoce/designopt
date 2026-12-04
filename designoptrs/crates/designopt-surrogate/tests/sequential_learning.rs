@@ -1,4 +1,4 @@
-//! Behavioral qualification of acquisition, classification, and evaluation budgets.
+//! Sequential learning: acquisition, classification, and evaluation budgets.
 
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::*;
@@ -90,10 +90,7 @@ fn acquisition_search_finds_a_bounded_maximum_and_reports_nonconvergence() {
     assert_eq!(limited.predictor_rows, 1);
 }
 
-/// With `refined_starts = Some(2)`, only the two best-scored starts are searched; a tie keeps the first start.
-/// The other rows keep their start and start score with `NotRefined`, and the searched rows equal a full run.
-/// The Bayesian batch optimizer applies the same ranking after one batched start score.
-/// Protects the row alignment, the tie rule, the truthful terminations, and the default of refining every start.
+/// With `refined_starts`, only the best-scored starts are searched, a tie keeps the first, and the rest are `NotRefined`.
 #[test]
 fn acquisition_search_refines_only_the_best_scored_starts_when_requested() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -174,6 +171,7 @@ fn acquisition_search_refines_only_the_best_scored_starts_when_requested() {
     .unwrap();
     assert_ne!(zero_tie.terminations[0], AcquisitionTermination::NotRefined);
     assert_eq!(zero_tie.terminations[1], AcquisitionTermination::NotRefined);
+    // The Bayesian batch optimizer applies the same ranking after one batched start score.
     let mut gain = objective;
     let batch = native_bayesian_batch_optimizer(
         &mut BayesianOptimizationProblem {
@@ -306,9 +304,7 @@ fn exhausted_initialization_keeps_model_unavailable() {
     assert_eq!(result.stop_reason, LearningStopReason::NoNovelDesigns);
 }
 
-/// Native support-vector training separates binary labels and retains one-class support regions with oriented scores.
-/// The one-class query 0.05 lies inside the region between training points. The training points themselves lie on the
-/// boundary, where the margin is zero within the solver tolerance, so their sign does not show the orientation.
+/// Native support-vector training separates binary labels and keeps one-class support regions with oriented scores.
 #[test]
 fn support_vector_models_expose_binary_and_one_class_boundaries() {
     let mut binary = SvmClassifier::new(SvmClassifierOptions {
@@ -342,6 +338,8 @@ fn support_vector_models_expose_binary_and_one_class_boundaries() {
         Some(false)
     );
     assert!(one.classify(array![[100.0]].view()).unwrap().labels[0]);
+    // The training points lie on the boundary, where the margin is zero within the solver tolerance, so the
+    // orientation shows only at a query inside the region.
     assert!(one.classify(array![[0.05]].view()).unwrap().decision[0] < 0.0);
 }
 
@@ -466,7 +464,6 @@ impl SurrogateModel for FlatUncertaintyModel {
 }
 
 /// Equal uncertainty at every start selects the first start, as `argmax` does in DesignOptPy.
-/// This protects against a last-wins tie rule that would pick a different design.
 #[test]
 fn bayesian_uncertainty_tie_selects_the_first_start() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -494,8 +491,7 @@ fn bayesian_uncertainty_tie_selects_the_first_start() {
     assert_eq!(selection.designs.row(0), starts.row(0));
 }
 
-/// Repeated designs inside one batch and against the ledger are removed. Positive and negative zero are equal.
-/// This protects the exact-equality rule that a hashed comparison must keep.
+/// `novel_rows` removes repeats inside a batch and against the ledger, with positive and negative zero equal.
 #[test]
 fn novel_rows_removes_ledger_rows_and_batch_repeats_including_signed_zero() {
     let ledger = array![[1.0, 2.0], [3.0, 4.0]];
@@ -506,8 +502,7 @@ fn novel_rows_removes_ledger_rows_and_batch_repeats_including_signed_zero() {
     assert_eq!(all.len(), 5);
 }
 
-/// A positive-infinite observation rejects its row through the returned policy, with all limits disabled.
-/// This protects against a rule that only the function applies and the returned policy cannot reproduce.
+/// The returned frozen policy reproduces the rejection of a positive-infinite observation, with all limits disabled.
 #[test]
 fn uncertainty_validation_policy_reproduces_positive_infinity_rejection() {
     use designopt_core::{DeficitConversionPolicy, DeficitScoringPolicy, measure_to_deficit};
@@ -573,9 +568,7 @@ impl SurrogateModel for OppositeScaleModel {
     }
 }
 
-/// One Bayesian round evaluates the maximum of each output, in output order, with the default batch size of one.
-/// This protects against ranking raw deviations across outputs with different scales and truncating to `batch_size`,
-/// which kept only the large-scale output's proposal.
+/// One Bayesian round evaluates the maximum of each output, in output order, despite the default batch size of one.
 #[test]
 fn bayesian_uncertainty_evaluates_one_proposal_per_output_in_output_order() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -595,6 +588,7 @@ fn bayesian_uncertainty_evaluates_one_proposal_per_output_in_output_order() {
         None,
     )
     .unwrap();
+    // A ranking of raw deviations across outputs truncated to `batch_size` keeps only the large-scale output.
     assert_eq!(result.evaluated_rows, 2);
     let designs = &result.history.unwrap()[0].selection.designs;
     assert!(designs[[0, 0]] < 0.25 && designs[[1, 0]] > 0.75);

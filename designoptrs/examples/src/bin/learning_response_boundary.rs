@@ -2,7 +2,23 @@
 //! From `designoptrs`: `cargo run -p designopt-examples --bin learning_response_boundary -- --diagnostics`.
 //! A plain run saves its console lines and `learned_boundary.svg` in a new run folder below `RESULTS`,
 //! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
-//! `--help` lists the options.
+//! `--diagnostics` retains the learning history and prints one line per round. `--help` lists the options.
+//!
+//! Problem: learn the dimensionless response `y = x^2` on `[-1, 1]` with the requirement `y <= 0.25`. The exact
+//! acceptable interval is `[-0.5, 0.5]`, so the requirement boundary lies at `x = -0.5` and `x = 0.5`.
+//!
+//! Method: active learning fits a Gaussian-process surrogate to three initial observations at `x = -1, 0, 1`. Each
+//! of six rounds predicts a fresh random pool of 128 candidates, ranks the uncertain locations near the limit,
+//! evaluates one selected design, and refits. The run uses at most nine response rows. The surrogate keeps one
+//! kernel and one trend family, so the lesson isolates the boundary sampling.
+//!
+//! Output: the stop reason, the completed rounds, the response rows, the model fits, and the elapsed time. Then the
+//! root-mean-square error and the classification errors of the surrogate mean on a fixed grid of 200 midpoints. The
+//! figure compares the predicted and the true responses on that grid, with the predicted standard deviation.
+//!
+//! Limits: acquisition scores guide the learning; they do not certify the classification. A finite random pool can
+//! miss a better acquisition location, and a larger pool spends more prediction work. Change `candidate_count` or
+//! `iterations` and compare the classification errors.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,9 +39,7 @@ use rand_chacha::ChaCha8Rng;
 const USAGE: &str = "Add native model observations near an uncertain \
      requirement boundary and retain explicit learning work.";
 
-/// Learn the dimensionless response `y=x^2` on `[-1, 1]`, with the requirement `y <= 0.25`.
-/// Three initial observations and six one-row updates use at most nine expensive response rows.
-/// The exact acceptable interval is `[-0.5, 0.5]`. Acquisition scores guide learning and do not certify classification.
+/// Learn the boundary of the file-header problem, then validate the surrogate on a fixed grid.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -56,8 +70,6 @@ fn main() -> Result<()> {
         retain_training_snapshots: out.diagnostics(),
         ..Default::default()
     };
-    // Each round predicts a fresh candidate pool, ranks uncertain boundary locations, evaluates selected rows, and refits.
-    // A finite random pool can miss a better acquisition location. Increasing it spends more prediction work.
     let result = train_active(
         || {
             // Keep one kernel and trend family so this lesson isolates boundary sampling.

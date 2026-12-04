@@ -41,11 +41,7 @@ fn assert_same_panels(left: &ProjectionResult, right: &ProjectionResult) {
     }
 }
 
-/// A relabel after an activation edit, and then after a limit edit of a model with
-/// limit-independent measures, gives the labels of a new model run on the same samples, with no
-/// model call. The record keeps the counts and configuration of the model run, the session accepts
-/// it as current evidence, and a saved session restores it. This protects the reuse of the raw
-/// deficits and raw measures, and the truthful description of the earlier model run.
+/// A relabel after an activation or limit edit gives the labels of a new model run without a model call, with a truthful record.
 #[test]
 fn relabel_after_activation_and_limit_edits_matches_a_new_model_run() {
     let mut session = XRaySession::new(XRayDomain::new(small_demo()).unwrap());
@@ -116,9 +112,7 @@ fn relabel_after_activation_and_limit_edits_matches_a_new_model_run() {
     );
 }
 
-/// A bound edit changes the sampling box, so the retained samples cannot describe it, and a
-/// relabel is refused with a reason. This protects against labels for samples that the current
-/// inputs would not draw.
+/// A bound edit changes the sampling box, so a relabel is refused with a reason.
 #[test]
 fn relabel_refuses_an_edit_that_needs_new_samples() {
     let mut domain = XRayDomain::new(small_demo()).unwrap();

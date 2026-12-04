@@ -1,11 +1,4 @@
 //! Decide the intersection of planar and box regions with one linear program.
-//!
-//! The test returns an interior point (the Chebyshev center of the intersection) or a checked
-//! Farkas certificate of emptiness. It trusts no solver output: the interior point is checked like
-//! every other witness, and the certificate is checked in original units with rounding allowances.
-//! Every program optimum also keeps its point, the minimax-residual point (`minimax_point`), for every
-//! decision. The common-design search checks the point of an undecided test like any witness.
-//! Caller equality rows can make the program infeasible; the decision is then undecided.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,13 +13,13 @@ use designopt_regions::MembershipHalfSpace;
 
 /// Caller inequality rows `matrix * x <= rhs` in physical design coordinates.
 ///
-/// The common-design search uses this record in two roles. As `CommonDesignOptions::physical_linear_inequalities`
-/// it is an outer linear description of the physical feasibility constraint, for example catalogue hull
-/// facets: every physically feasible design satisfies the rows within the feasibility tolerance. Only the
-/// linear program uses them; the constraint callback stays authoritative for every witness. As
-/// `CommonDesignOptions::linear_inequalities` (and `PreparedFamilyAssignment::linear_inequalities` of a family
-/// cost search) the rows are hard requirements of every returned design: every step checks them, the solver
-/// receives them, and the linear program holds them before the physical rows.
+/// The record has two roles. As [`CommonDesignOptions::physical_linear_inequalities`], it is an outer
+/// linear description of physical feasibility, for example catalogue hull facets: every physically
+/// feasible design meets the rows within the feasibility tolerance. Only the linear program uses them,
+/// and the constraint callback still decides every witness. As
+/// [`CommonDesignOptions::linear_inequalities`] or [`PreparedFamilyAssignment::linear_inequalities`], the
+/// rows are hard requirements of every returned design: every check applies them, and the solver and the
+/// linear program receive them.
 #[derive(Debug, Clone, Serialize)]
 pub struct LinearInequalities {
     /// Finite coefficients, one row per inequality and one column per design coordinate.
@@ -37,10 +30,10 @@ pub struct LinearInequalities {
 
 /// Caller equality rows `matrix * x = rhs` in physical design coordinates.
 ///
-/// Every accepted design satisfies each row within the feasibility tolerance:
-/// `|matrix_row · x - rhs| <= feasibility_tolerance`. As `CommonDesignOptions::linear_equalities` (and
-/// `PreparedFamilyAssignment::linear_equalities`) they are hard requirements that every check applies; the
-/// linear program holds them as its caller equality rows.
+/// Every accepted design meets each row within the feasibility tolerance:
+/// `|matrix_row · x - rhs| <= feasibility_tolerance`. As [`CommonDesignOptions::linear_equalities`] or
+/// [`PreparedFamilyAssignment::linear_equalities`], they are hard requirements that every check applies,
+/// and the linear program holds them as its caller equality rows.
 #[derive(Debug, Clone, Serialize)]
 pub struct LinearEqualities {
     /// Finite coefficients, one row per equality and one column per design coordinate.
@@ -88,9 +81,8 @@ pub struct PolyhedralEvidence {
     pub program_solves: usize,
     /// Status name of the last linear program (LP) solve, or `None` when no program ran.
     ///
-    /// The values are the names of `designopt_point::OptimizationStatus` that the simplex solve gives:
-    /// `"optimal"`, `"max_iterations"`, `"infeasible"`, `"unbounded"`, and `"numerical_error"`.
-    /// DesignOptPy `PolyhedralIntersection.solver_status` holds the same names.
+    /// The values are the names of [`OptimizationStatus`] that the simplex solve gives: `"optimal"`,
+    /// `"max_iterations"`, `"infeasible"`, `"unbounded"`, and `"numerical_error"`.
     pub solver_status: Option<String>,
     /// Optimal value `s` of the last solved program: the largest normalized residual of its rows at its point.
     /// With constraint generation that program holds `active_rows` of the rows. An `Interior` outcome also
@@ -393,8 +385,11 @@ fn farkas_residual(
 
 /// Decide whether the regions, the common bounds, and optional caller inequality rows share a point.
 ///
-/// This is `polyhedral_intersection_with_equalities` without caller equality rows; see there for the
-/// inputs, the outputs, the method, and its theory.
+/// This is [`polyhedral_intersection_with_equalities`] without caller equality rows.
+///
+/// # Errors
+///
+/// The errors of [`polyhedral_intersection_with_equalities`].
 pub fn polyhedral_intersection(
     regions: &[&dyn CandidateRegion],
     bounds: &DesignBox,
@@ -406,28 +401,49 @@ pub fn polyhedral_intersection(
 
 /// Decide whether the regions, the common bounds, and optional caller rows share a point.
 ///
-/// Inputs: regions of one coordinate width, their finite common bounds (an intersection of their
-/// domains and membership boxes), optional caller inequality rows `A x <= b` and equality rows
-/// `E x = e`, and the nonnegative feasibility tolerance that applies to the caller rows: every
-/// physically feasible design satisfies `A x - b <= feasibility_tolerance` and
-/// `|E x - e| <= feasibility_tolerance`. Output: the outcome, the interior point, the minimax-residual
-/// point, and the evidence. Errors: an input error for rows of another width or nonfinite rows.
+/// `regions` share the coordinate width of `bounds`, their finite common bounds (an intersection of their
+/// domains and membership boxes). `rows` holds optional caller rows `A x <= b`, and `equalities` holds
+/// optional caller rows `E x = e`. `feasibility_tolerance` (finite, nonnegative) applies to the caller
+/// rows: every physically feasible design meets `A x - b <= feasibility_tolerance` and
+/// `|E x - e| <= feasibility_tolerance`. The result
+/// gives an interior point, a checked certificate of emptiness, or neither ([`PolyhedralOutcome`]). No
+/// solver output is trusted: [`PolyhedralEvidence`] holds the point, the minimax-residual point, and the
+/// evidence of the decision.
 ///
-/// Behavior: every planar cut gives one row `-c · x <= -c · a`, and every box adds no row, because
-/// the common bounds already hold its membership box. Another region class gives `NotApplicable`.
-/// In domain-normalized coordinates `u = (x - lower) / (upper - lower)`, each row is divided by its
-/// Euclidean norm (after a scale by its largest coefficient, so no norm overflows). The program
-/// minimizes `s` subject to every normalized inequality residual `<= s`, every box-face distance `<= s`,
-/// and every normalized equality row exactly (no `s` term): without equality rows its point is the
-/// Chebyshev center, the center of the largest inscribed ball; with them, the ball lies in the plane of
-/// the equality rows. `s < 0` gives `Interior`. Otherwise the multipliers `y >= 0` of the inequality
-/// rows and `z` (any sign) of the equality rows are checked as a Farkas certificate in original units:
-/// `g = y'A + z'E`, `R = y'(b + delta) + z'e + |z|'delta_e`, `M = sum(min(g .* lower, g .* upper))`.
-/// `R - M + rounding < 0` proves `Empty`. Anything else, including a nonfinite normalized value, is
-/// `Undecided`. With equality rows, the program needs its feasibility phase and can be infeasible (for
-/// example `x = 3` in the box `[0, 1]`); the decision is then `Undecided` without a point.
-/// Every program optimum keeps its point in `minimax_point`, for every decision; it equals `point` for
-/// `Interior`. The common-design search checks the point of an `Undecided` test like any witness.
+/// # Errors
+///
+/// `InvalidInput` for an invalid `feasibility_tolerance`, and for caller rows of another width, with a
+/// right-hand side count other than the row count, or with nonfinite values.
+///
+/// # Notes
+///
+/// Every planar cut gives one row `-c · x <= -c · a`. A box adds no row, because the common bounds hold
+/// its membership box. Another region class gives `NotApplicable`. In domain-normalized coordinates
+/// `u = (x - lower) / (upper - lower)` of `bounds`, each row is divided by its Euclidean norm, after a
+/// scale by its largest coefficient so that no norm overflows. The program minimizes `s` subject to every normalized
+/// inequality residual `<= s`, every box-face distance `<= s`, and every normalized equality row exactly.
+/// Without equality rows, its point is the Chebyshev center: the center of the largest inscribed ball.
+/// Equality rows constrain only the center. The inequality and box-face distances keep their formulas.
+/// `s < 0` gives `Interior`. The Chebyshev center lies far from every boundary, so a thin overlap still
+/// gives a robust witness.
+///
+/// Otherwise the multipliers `y >= 0` of the inequality rows and `z` (any sign) of the equality rows are
+/// checked as a Farkas certificate in original units: `g = y'A + z'E`,
+/// `R = y'(b + delta) + z'e + |z|'delta_e`, and `M = sum(min(g .* lower, g .* upper))`. Every accepted
+/// point satisfies `g · x <= R` and `g · x >= M`, so `R - M + rounding < 0` proves `Empty`. Anything
+/// else, including a nonfinite normalized value, is `Undecided`. With equality rows, the program needs
+/// its feasibility phase and can be infeasible (for example `x = 3` in the box `[0, 1]`). The decision is
+/// then `Undecided` without a point. The common-design search checks the minimax point of an `Undecided`
+/// test like any witness.
+///
+/// The allowance `delta` of a planar row covers its membership allowance and the rounding of its
+/// membership test and of `c · a`: `delta = t + 2 K Lmax + K sum(|c .* a|)`, with
+/// `K = max(10, d + 2) * eps`, `Lmax` the largest `sum(|c .* (a - x)|)` over the box, and `t` the explicit
+/// tolerance or `K Lmax`. A caller inequality row has `delta = tol + K (|a| · reach + |b|)`, and an
+/// equality row has `delta_e = tol + K (|e_row| · reach + |e|)`, with `reach = max(|lower|, |upper|)`.
+/// A design that the physical check accepts within the tolerance therefore never contradicts the
+/// certificate, and a system that is empty only by a margin below the allowance is `Undecided`. The
+/// program uses `f64` only.
 ///
 /// An equality row without a free coefficient is constant over the box. It is dropped when its offset
 /// `e - E_row · lower` is exactly zero. Otherwise the test is `Undecided` without a program, because a
@@ -435,33 +451,15 @@ pub fn polyhedral_intersection(
 /// rows only up to the simplex feasibility tolerance, so a direct caller checks
 /// `|E x - e| <= feasibility_tolerance` before use.
 ///
-/// The program is solved by constraint generation when it has more than `max(2 f, 8)` inequality rows
-/// for `f` free coordinates: the first program holds the face rows and the equality rows only. After
-/// each solve, every left-out row is tested at the program point. The most violated rows, at most
-/// `max(2 f, 8)`, join the program, and it is solved again. Equality rows stay in every program. A solve
-/// with `s >= 0` first tries its own multipliers as a certificate. The loop stops at a passing
-/// certificate, at a program without an optimum, or when no left-out row is violated. Fewer rows give
-/// one direct solve.
-///
-/// Theory: every accepted point `x` satisfies `A x <= b + delta`, `|E x - e| <= delta_e`, and lies in the
-/// box, so `g · x <= R` and `g · x >= M`; `R < M` is a contradiction. The allowance `delta` of a planar row
-/// covers its membership allowance and the rounding of its membership test and of `c · a`,
-/// `delta = t + 2 K Lmax + K sum(|c .* a|)` with `K = max(10, d + 2) * eps`, `Lmax` the largest
-/// `sum(|c .* (a - x)|)` over the box, and `t` the explicit tolerance or `K Lmax`. A caller inequality row
-/// adds the feasibility tolerance and the rounding of its own evaluation,
-/// `delta = tol + K (|a| · reach + |b|)`, and an equality row the same,
-/// `delta_e = tol + K (|e_row| · reach + |e|)`, with `reach = max(|lower|, |upper|)`. So a design that the
-/// physical check accepts within the tolerance never contradicts the certificate, and a system that is
-/// empty only by a margin below the allowance is `Undecided`. The Chebyshev center lies far from every
-/// boundary, so a thin overlap still yields a robust witness. The program uses `f64` only, so the proof
-/// needs no precision rule.
-///
-/// Constraint generation keeps the decision of one program with all rows, in exact arithmetic. A row
-/// subset gives a larger feasible set, so its minimum `s` is a lower bound of the full minimum. A point
-/// that meets every left-out row is feasible for the full program, so its value is the full minimum.
-/// Multipliers of any row subset that pass the check prove emptiness. Only the returned point can differ
-/// when the program has several minimizing points. The dense simplex work grows with the cube of the row
-/// count, so a few small programs cost far less than one large program, and they fail less often.
+/// More than `max(2 f, 8)` inequality rows, for `f` free coordinates, select constraint generation. The
+/// first program holds the face rows and the equality rows. After each solve, the most violated left-out
+/// rows, at most `max(2 f, 8)`, join the program. A solve with `s >= 0` first tries its own multipliers
+/// as a certificate. The loop stops at a passing certificate, at a program without an optimum, or when no
+/// left-out row is violated. In exact arithmetic, this gives the decision of one program with all rows: a
+/// row subset gives a lower bound of the full minimum, a point that meets every left-out row reaches it,
+/// and multipliers of any row subset that pass the check prove emptiness. Only the returned point can
+/// differ when the program has several minimizers. The dense simplex work grows with the cube of the row
+/// count, so a few small programs cost less than one large program, and they fail less often.
 pub fn polyhedral_intersection_with_equalities(
     regions: &[&dyn CandidateRegion],
     bounds: &DesignBox,

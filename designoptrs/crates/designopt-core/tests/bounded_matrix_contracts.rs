@@ -30,8 +30,7 @@ fn absolute_distance_batches_keep_scalar_bits_and_signed_zero_contracts() {
     }
 }
 
-/// Difference-first cancellation and undefined angular rows retain exact zero signals and first errors.
-/// Nonzero Mahalanobis norms permit only the documented shared-vector reduction bound.
+/// Cancellation and undefined angular rows keep exact zero signals and first errors, within the Mahalanobis reduction bound.
 #[test]
 fn cancellation_and_angular_domains_keep_original_scalar_signals() {
     let large = 2.0_f64.powi(100);

@@ -1,7 +1,5 @@
 //! Protect the progress records that component SSO writes through the `log` facade.
-//!
-//! `log::set_logger` installs one backend for the whole test process and cannot be undone,
-//! so this file holds exactly one test. No other test of this binary sees the capture or its level.
+//! `log::set_logger` cannot be undone, so this file holds exactly one test.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,18 +51,11 @@ fn all_bad(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     )
 }
 
-/// A component run whose every batch is bad writes, for each iteration, one DEBUG count record, one WARN
-/// rollback record, and one INFO summary, and then one final warning about the missing acceptable design.
-/// Exploration rollbacks name the reduced growth rate. No sampler reaches its cap, so no sampling-limit
-/// record appears. The records do not depend on `retain_iterations`.
-///
-/// Fixture: two scalar box components on `[0, 1]^2` from the initial box `[0.1, 0.4]^2` (the layout of
-/// `tests/component_workflow.rs`), 8 samples, 2 exploration iterations and 1 consolidation iteration,
-/// no padding, adaptive growth on.
-///
-/// Regression: lost component progress, a record that depends on `retain_iterations`, or a missing final warning.
+/// A component run with only bad batches logs counts, rollbacks, summaries, and a final warning, independent of `retain_iterations`.
 #[test]
 fn component_runs_write_counts_rollbacks_and_summaries() {
+    // Exploration rollbacks name the reduced growth rate. No sampler reaches its cap, so no sampling-limit
+    // record appears.
     log::set_logger(&CAPTURE).unwrap();
     log::set_max_level(LevelFilter::Trace);
     let domain = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();

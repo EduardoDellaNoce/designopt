@@ -1,4 +1,4 @@
-//! Pooled statistics fix distance geometry before later comparisons.
+//! Distance parameters estimated from a point population.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,34 +10,38 @@ use serde::{Deserialize, Serialize};
 use super::{DistanceMetric, PreparedDistanceMetric, cholesky_factor};
 use crate::{DesignOptError, Result};
 
-/// Statistical geometry estimated once from the complete participating point population.
+/// A metric whose parameters [`PreparedDistanceMetric::from_population`] estimates from all points of an operation.
+///
+/// The serialized names are `seuclidean` and `mahalanobis`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StatisticalDistance {
-    /// Divide coordinate differences by unbiased pooled standard deviations.
+    /// Standardized Euclidean distance with the unbiased sample variances of the population.
     #[serde(rename = "seuclidean")]
     StandardizedEuclidean,
-    /// Account for joint coordinate variation with unbiased pooled covariance.
+    /// Mahalanobis distance with the inverse of the unbiased sample covariance of the population.
     Mahalanobis,
 }
 
 impl PreparedDistanceMetric {
-    /// Estimate fixed statistical distance parameters from finite sample-major population rows.
+    /// Estimate the parameters of `metric` from the finite population rows and prepare the metric.
     ///
-    /// Variance and covariance use the unbiased `row_count - 1` divisor.
-    /// Fewer than two rows give zero estimates. Positive-dimensional singular estimates return input errors.
-    /// Zero-coordinate populations give empty parameters and zero distances, including populations without rows.
-    /// Apply coordinate normalization first. Reuse the returned geometry for every later comparison.
-    /// Standardized Euclidean distance requires positive finite coordinate variances.
-    /// Mahalanobis covariance and its inverse must pass the same matrix checks as supplied parameters in `new`.
-    /// Invalid statistics never replace the chosen metric. Select Euclidean distance explicitly if required.
+    /// Variance and covariance use the unbiased divisor `n - 1`; fewer than two rows give zero estimates. The
+    /// estimate centers and scales the coordinates first, so a large common offset loses no accuracy. Normalize the
+    /// coordinates before this call, then reuse the metric for every comparison. Width zero gives empty parameters
+    /// and zero distances, also without rows.
     ///
-    /// Centered, scaled differences avoid unnecessary loss when coordinates have a large common offset.
-    /// A symmetric Jacobi eigensolver preserves the existing conditioned covariance transform.
-    /// Relative-diagonal refinement resolves correlations inside weak, accepted covariance blocks.
-    /// Each positive eigenvalue contributes its ordinary reciprocal. No direction is discarded.
-    /// The transform's Euclidean norm gives the covariance quadratic-form distance.
-    /// Unrepresentable statistics or inverse parameters return numerical errors.
+    /// For Mahalanobis distance, a symmetric Jacobi eigensolver decomposes the covariance; a refinement pass
+    /// relative to the diagonal resolves weak correlations. The transform keeps every direction: each positive
+    /// eigenvalue contributes its reciprocal. The Euclidean norm of the transformed difference is the distance.
+    ///
+    /// # Errors
+    ///
+    /// - [`DesignOptError::InvalidInput`] for a nonfinite value, a zero variance (standardized Euclidean), or a
+    ///   covariance or inverse that fails the checks of [`new`](Self::new). An invalid estimate never selects
+    ///   another metric; choose Euclidean distance explicitly if needed.
+    /// - [`DesignOptError::Numerical`] when a statistic or an inverse parameter is not representable, or the
+    ///   eigensolver does not converge.
     pub fn from_population(
         samples: ArrayView2<'_, f64>,
         metric: StatisticalDistance,
@@ -109,7 +113,7 @@ impl PreparedDistanceMetric {
         })
     }
 
-    /// Return the chosen metric and its owned supplied or pooled parameters.
+    /// Return the metric with its supplied or estimated parameters.
     pub fn metric(&self) -> &DistanceMetric {
         &self.metric
     }

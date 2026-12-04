@@ -613,9 +613,6 @@ fn standalone_reciprocal_models_reach_known_minima_and_reject_false_custom_succe
 }
 
 /// Row-batch objective and residual callbacks receive each SQP derivative stencil in one call per channel.
-///
-/// Protects the row-batch path of the constrained model channels: the same design, status, and
-/// rows as scalar callbacks, with fewer counted objective and constraint batches.
 #[test]
 fn row_batch_callbacks_receive_each_sqp_stencil_in_one_call_per_channel() -> Result<()> {
     let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;

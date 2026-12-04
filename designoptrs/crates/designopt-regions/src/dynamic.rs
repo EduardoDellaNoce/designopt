@@ -1,8 +1,4 @@
 //! Custom region geometry with frozen snapshots and detached mutable callbacks.
-//!
-//! Providers own the mathematical rule. Their clone operation must detach every mutable value
-//! that can change that rule. Callback execution uses working copies, never retained providers.
-//! Metadata export contains no executable state. A registry can restore only data it understands.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -131,7 +127,9 @@ pub struct RegionCapabilities {
     pub geometry_change: bool,
     /// A whole-set containment proof provider exists.
     pub containment: bool,
-    /// Proposal masks are exact and independent of previously applied cuts.
+    /// Proposal masks are exact and independent of previously applied cuts. Requires `trimming`.
+    /// Keep it false when fitting can change more labels than the mask predicts; component
+    /// optimization then ranks each proposal by its actual trial geometry.
     pub exact_proposal_masks: bool,
 }
 
@@ -478,10 +476,67 @@ pub trait DynamicRegionProvider: Any + Send + Sync {
     }
 }
 
-/// Frozen native custom geometry. Clones share only retained providers that never execute callbacks.
+/// Frozen custom geometry: a region whose membership rule comes from a [`DynamicRegionProvider`].
 ///
-/// Atomic reference counting (`Arc`) shares the frozen snapshot and the retained provider, so a
-/// clone costs two counter increments and the region can cross threads.
+/// `DynamicRegion::new` clones the provider, checks that the clone declares the same snapshot, and
+/// retains it behind `Arc` (atomic reference counting). A region clone therefore costs two counter
+/// increments, runs no callback, cannot fail, and can cross threads. Each numerical operation runs on
+/// another detached clone; operations that change geometry return a new frozen region with a new
+/// [`RegionSnapshotId`]. Every optional operation needs an explicit [`RegionCapabilities`] declaration
+/// and provider; a missing one returns [`GeometryStatus::CapabilityUnavailable`](crate::GeometryStatus::CapabilityUnavailable).
+/// [`analytical_region`] builds a query-only region from a score callback.
+///
+/// The wrapper cannot inspect callback mathematics, so it protects the earlier geometry structurally.
+/// Retained providers are only read; mutation happens on working copies. This makes a frozen region
+/// a fixed rule, provided that the provider author detaches every mutable value that affects results
+/// (parameters, captures, geometry, payloads). Generic `Clone` does not prove this.
+///
+/// Finite queries can refute a membership-box certificate ([`CandidateRegion::membership_box`](crate::CandidateRegion::membership_box))
+/// but never establish it, so the provider owns that whole-set claim, and also every containment proof.
+/// Without a certificate, rejection sampling and generic measure estimation see only the intersection
+/// with the proposal box. The wrapper re-classifies each sampled row and charges that work to the proposal cap.
+/// Absent work counters mean unreported, not zero. No failure becomes a zero measure, a no-op growth,
+/// an empty region, or a successful proof.
+///
+/// Export is data only: it holds no provider, closure, or cut payload. [`RegionRegistry`] restores a
+/// region only through an explicitly registered callback, and matching metadata cannot prove that the
+/// restored rule equals the original. Geometry-dependent cache reuse needs a complete dependency key
+/// (`with_complete_dependency_key`); a snapshot identity is process-local and is not such a key.
+///
+/// ```
+/// use designopt_core::DesignBox;
+/// use designopt_regions::{AnalyticalScoreProvider, RegionDescriptor, RegionResult, analytical_region};
+/// use ndarray::{Array1, ArrayView2, array};
+///
+/// #[derive(Clone)]
+/// struct DiskScore { radius: f64 }
+///
+/// impl AnalyticalScoreProvider for DiskScore {
+///     fn clone_box(&self) -> RegionResult<Box<dyn AnalyticalScoreProvider>> {
+///         Ok(Box::new(self.clone()))
+///     }
+///     fn score(&mut self, points: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>> {
+///         Ok(Array1::from_shape_fn(points.nrows(), |row| {
+///             points[[row, 0]].hypot(points[[row, 1]]) - self.radius
+///         }))
+///     }
+/// }
+///
+/// # fn main() -> RegionResult<()> {
+/// // The declared domain is small, but the score alone decides membership here.
+/// let region = analytical_region(
+///     RegionDescriptor::new("example.disk", 1, serde_json::json!({"radius": 2.0}))?,
+///     DesignBox::new(array![-0.5, -0.5], array![0.5, 0.5])?,
+///     None,
+///     false,
+///     Some(Box::new(DiskScore { radius: 2.0 })),
+/// )?;
+/// let result = region.classify(array![[1.5, 0.0], [1.5, 1.5]].view())?;
+/// assert_eq!(result.is_inside, array![true, false]);
+/// assert!(region.membership_box().is_none());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct DynamicRegion {
     snapshot: Arc<DynamicRegionSnapshot>,
@@ -511,7 +566,13 @@ impl Serialize for DynamicRegion {
 }
 
 impl DynamicRegion {
-    /// Detach a provider and copy its configuration into an immutable region. Return clone or validation failures.
+    /// Detach a provider and copy its configuration into an immutable region.
+    ///
+    /// # Errors
+    ///
+    /// The provider's snapshot or clone failure, an invalid snapshot, `CallbackFailure` when the
+    /// detached clone declares another snapshot, and `InvalidInput` when the process-local snapshot
+    /// identities are exhausted.
     pub fn new(provider: Box<dyn DynamicRegionProvider>) -> RegionResult<Self> {
         let expected = provider.config_snapshot()?;
         expected.validate()?;
@@ -541,8 +602,10 @@ impl DynamicRegion {
     pub fn snapshot(&self) -> &DynamicRegionSnapshot {
         &self.snapshot
     }
-    /// Inspect provider type for observational error recovery. Do not mutate retained logical geometry.
-    /// Mutable operations still execute only on detached copies. Prefer an external observational error slot when possible.
+    /// Return the retained provider for type inspection, for example to recover a typed callback error.
+    ///
+    /// Do not mutate retained logical geometry through it. Mutable operations still execute only on
+    /// detached copies.
     pub fn provider_as_any(&self) -> &dyn Any {
         self.provider.as_ref()
     }
@@ -1028,12 +1091,21 @@ pub trait AnalyticalScoreProvider: Send + Sync {
     fn score(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>>;
 }
 
-/// Construct actual analytical membership from a detached score provider and optional box intersection.
+/// Construct a query-only region whose membership is a nonpositive analytical score.
 ///
-/// Clip sampling_bounds to the positive-width declared domain; reject an empty intersection.
-/// An omitted score accepts every point before box intersection. With consider_sampling_box=false,
-/// classification can accept points outside bounds and gives no certified membership box.
-/// This query-only region supports declared proposal-box rejection. Growth, measure, and proofs are unavailable.
+/// `sampling_bounds` is clipped to the positive-width domain `bounds` and becomes the proposal box;
+/// `None` uses `bounds`. An omitted `score` accepts every point before the box intersection. With
+/// `consider_sampling_box` true, membership is the intersection with the clipped proposal box, the
+/// score is the maximum of the analytical and box scores, and the proposal box certifies membership.
+/// With `consider_sampling_box` false, classification can accept points outside `bounds` and gives
+/// no certified membership box. Without a score and without a box, scores are NaN (unavailable), and
+/// score-dependent operations fail. The only declared operation is proposal-box rejection sampling;
+/// growth, measure, and proofs are unavailable.
+///
+/// # Errors
+///
+/// `InvalidInput` for an invalid domain or descriptor, `sampling_bounds` of another dimension, or an
+/// empty intersection of `sampling_bounds` with `bounds`.
 pub fn analytical_region(
     descriptor: RegionDescriptor,
     bounds: DesignBox,
@@ -1108,7 +1180,7 @@ impl DynamicRegionProvider for AnalyticalProvider {
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         let Some(provider) = &mut self.score else {
             // Without a score function the box alone decides, and its score is the region score.
-            // Without a box every row is inside and the score is unavailable: NaN, as in DesignOptPy.
+            // Without a box every row is inside and the score is unavailable: NaN.
             return if self.consider_sampling_box {
                 classify_box(self.snapshot.sampling_box(), samples)
             } else {

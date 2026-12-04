@@ -150,11 +150,7 @@ class NativeLineSearchBehavior(unittest.TestCase):
                 DesignBox([0.0], [1.0]), line_search=incorrect_count)
 
     def test_standalone_searches_minimize_the_evaluator_merit_with_constraints(self) -> None:
-        """Constraints and an evaluation record switch both standalone searches to the native evaluator merit.
-
-        Regression: the keywords do not reach the native _with_evaluator searches, the accepted merit record is
-        missing, the penalty does not move the accepted step, or tolerances without constraints are accepted.
-        """
+        """Constraints and an evaluation record switch both standalone line searches to the native evaluator merit."""
         def objective(point: FloatArray) -> float:
             """Return a smooth scalar with its minimum at 1."""
             return float((point[0] - 1.0) ** 2)

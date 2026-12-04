@@ -15,7 +15,6 @@
 //! impact-speed parameter, and three quantities of interest, in this order. The run checks these counts, the options,
 //! and the workbook before it creates a run folder, so an invalid input creates no folder.
 //! `--optimize` trims the solution box to the valid stored rows. It evaluates no new design and does not grow the box.
-//! Native seeds do not reproduce the DesignOptPy numbers.
 //!
 //! A plain run saves `Console Output.txt` into a new run folder
 //! `RESULTS/application_xray_stored_data/YYYY-MM-DD_HH-MM-SS` below the current folder. It exports the X-Ray
@@ -171,7 +170,7 @@ fn arguments() -> designopt_xray::Result<Option<(Arguments, RunOptions)>> {
 /// Draw crash designs, evaluate the model once, and explore the stored rows.
 /// The workbook declares the variables, the impact speed, and the three requirements.
 /// A good design meets all three requirements. The model has no physical feasibility requirement,
-/// so a good design is valid. The trimmed box describes stored evidence and does not certify unsampled designs.
+/// so a good design is valid. The trimmed box describes the stored rows and does not certify unsampled designs.
 /// The options, the workbook, and its crash declarations are checked before the run folder is created.
 /// A saved run exports the X-Ray bundle into the run folder and then writes `Results.json`. With `--gui`,
 /// the native window opens after the run folder is complete; it shows the stored rows and evaluates no model.

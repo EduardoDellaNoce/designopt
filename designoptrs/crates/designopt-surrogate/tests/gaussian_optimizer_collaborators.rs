@@ -1,4 +1,4 @@
-//! Native Gaussian-process covariance optimizers expose real logarithmic controls, failure policy, and objective evidence.
+//! Covariance optimizers of the Gaussian process: logarithmic controls, failure policy, and objective evidence.
 
 use designopt_surrogate::*;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-/// Instrumented starts receive enabled logarithmic coordinates and the driver selects the lowest recomputed likelihood.
+/// Starts receive the enabled logarithmic coordinates, and the driver selects the lowest recomputed likelihood.
 #[test]
 fn custom_covariance_optimizer_uses_unconstrained_parameters_and_actual_likelihood_evidence() {
     let outcomes = Rc::new(RefCell::new(Vec::new()));
@@ -110,7 +110,7 @@ fn custom_covariance_optimizer_uses_unconstrained_parameters_and_actual_likeliho
     assert!((response * response - latent * latent - best.2 * best.2).abs() < 1e-12);
 }
 
-/// Reported nonconvergence follows the configured recovery policy; returned callback errors preserve their type and the previous fit.
+/// Reported nonconvergence follows the recovery policy, and callback errors keep their type and the previous fit.
 #[test]
 fn optimizer_nonconvergence_and_callback_errors_have_distinct_recovery_semantics() {
     let calls = Rc::new(Cell::new(0));
@@ -191,7 +191,7 @@ fn optimizer_nonconvergence_and_callback_errors_have_distinct_recovery_semantics
     }
 }
 
-/// Disabled noise keeps its configured value; fixed hyperparameters do not call the optimizer. Malformed accepted vectors fail explicitly.
+/// Disabled noise and fixed hyperparameters skip optimization, and malformed accepted vectors fail explicitly.
 #[test]
 fn optimizer_coordinate_controls_and_invalid_result_contracts_are_checked() {
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {

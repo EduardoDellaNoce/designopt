@@ -135,9 +135,6 @@ fn neighbor_proofs_remove_only_fully_covered_corners() {
 }
 
 /// With `fast_trial_membership`, the single-fit hull trial equals the full refit for unsorted and duplicate rows.
-/// Without the option, the hull gives no trial membership, so the full trial runs.
-/// Regression: the shortcut fired only for sorted unique inside rows, so a real workflow fitted twice.
-/// The removed rows lie inside the kept hull, so the guarded shortcut does not apply.
 #[test]
 fn hull_trial_membership_equals_the_full_refit_for_unsorted_and_duplicate_rows() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -150,6 +147,7 @@ fn hull_trial_membership_equals_the_full_refit_for_unsorted_and_duplicate_rows()
         &policy,
     )
     .unwrap();
+    // The removed rows lie inside the kept hull, so the guarded shortcut does not apply.
     let cases = [
         (
             array![[1.0, 1.0], [0.0, 0.0], [0.5, 0.5], [1.0, 0.0], [0.0, 1.0]],
@@ -175,6 +173,7 @@ fn hull_trial_membership_equals_the_full_refit_for_unsorted_and_duplicate_rows()
     let hull = hull.with_options(fast_options).unwrap();
     let region = Region::ConvexHull(hull.clone());
     for (points, labels) in cases {
+        // Without the option, the hull gives no trial membership, so the full trial runs.
         assert_eq!(
             exact
                 .trimming_trial_membership(points.view(), labels.view(), &policy)
@@ -202,11 +201,10 @@ fn hull_trial_membership_equals_the_full_refit_for_unsorted_and_duplicate_rows()
     );
 }
 
-/// Without earlier evidence, a hull trial is one fit already, so the single-fit shortcut does not apply.
-/// Regression: an uninitialized hull on `[0, 1]^4` reported `HullSingleFit` for an ordinary one-fit trial,
-/// so component trimming counted it as a shortcut. Four coordinates exclude the guarded shortcut.
+/// A hull without earlier evidence reports no single-fit shortcut, because its trial is already one fit.
 #[test]
 fn hull_without_earlier_evidence_gives_no_single_fit_shortcut() {
+    // Four coordinates exclude the guarded shortcut.
     let bounds = DesignBox::new(Array1::zeros(4), Array1::ones(4)).unwrap();
     let mut rows = Array2::zeros((6, 4));
     for j in 0..4 {
@@ -227,12 +225,7 @@ fn hull_without_earlier_evidence_gives_no_single_fit_shortcut() {
     assert_eq!(trial, None);
 }
 
-/// A hull trial update is rank-deficient when its inside rows cannot span a full-dimensional hull.
-///
-/// The prior hull holds the unit-square corners, and the trial rows add the center. One kept corner is a point,
-/// two kept corners are a segment, and two corners with the center lie on one line. Those trials are rank-deficient.
-/// Three corners span a triangle, so that trial is not rank-deficient. A box has no rank-deficient trials.
-/// Regression: component trimming could not separate these zero-measure trials from unavailable geometry.
+/// A hull trial update is rank-deficient exactly when its inside rows cannot span a full-dimensional hull.
 #[test]
 fn hull_trial_rank_deficiency_follows_the_rank_test_of_its_fits() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -248,6 +241,8 @@ fn hull_trial_rank_deficiency_follows_the_rank_test_of_its_fits() {
         .unwrap(),
     );
     let rows = array![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.5, 0.5]];
+    // One corner is a point, two corners are a segment, and two corners with the center lie on one line.
+    // Three corners span a triangle, so only the last trial is full-dimensional.
     let cases = [
         (array![true, false, false, false, false], true),
         (array![true, true, false, false, false], true),
@@ -262,6 +257,7 @@ fn hull_trial_rank_deficiency_follows_the_rank_test_of_its_fits() {
         let update = hull.apply_trimmings_trial(rows.view(), labels.view(), &[], true, &policy);
         assert_eq!(update.is_err(), expected, "labels {labels}");
     }
+    // A box has no rank-deficient trials.
     let unit = Region::BoundingBox(BoundingBoxRegion::from_box(bounds.clone(), bounds).unwrap());
     let labels = array![true, false, false, false, false];
     assert!(
@@ -271,8 +267,7 @@ fn hull_trial_rank_deficiency_follows_the_rank_test_of_its_fits() {
     );
 }
 
-/// Exact masks equal the applied membership of current members, without a trial region.
-/// Regression: no native helper existed, so each proposal built and classified one trial region.
+/// Exact proposal masks equal the applied membership of current members without a trial region.
 #[test]
 fn proposal_masks_equal_applied_membership_for_planar_and_corner_regions() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -335,7 +330,6 @@ fn proposal_masks_equal_applied_membership_for_planar_and_corner_regions() {
 }
 
 /// One coordinate proposes the normal -1 first, so an exact cost tie has one documented winner.
-/// Regression: normals kept the order found, so an exact cost tie could select another cut.
 #[test]
 fn one_dimensional_planar_proposals_order_the_normals_negative_first() {
     let rows = array![[0.5], [0.8], [0.2]];
@@ -357,8 +351,7 @@ fn one_dimensional_planar_proposals_order_the_normals_negative_first() {
     assert_eq!(normals, vec![-1.0, 1.0]);
 }
 
-/// An evidence refresh without cuts keeps earlier extrema and anchors of a corner region.
-/// Regression: the refresh replaced the evidence, so later shape rows lost the anchors.
+/// An evidence refresh without cuts keeps the earlier extrema and anchors of a corner region.
 #[test]
 fn empty_cut_refresh_keeps_corner_anchors_and_earlier_extrema() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -394,9 +387,7 @@ fn empty_cut_refresh_keeps_corner_anchors_and_earlier_extrema() {
     assert!(definition.is_shape()[anchor]);
 }
 
-/// Axis-aligned cuts give the exact box without rounding widening.
-/// Growth with plane-direction motion gives the grown envelope. Oblique cuts stay conservative.
-/// Regression: every cut used a linear program, which widened axis-aligned faces by a rounding allowance.
+/// The planar sampling box uses exact axis-aligned faces, conservative oblique bounds, and the grown envelope.
 #[test]
 fn planar_sampling_box_uses_exact_axis_faces_and_keeps_conservative_oblique_bounds() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();

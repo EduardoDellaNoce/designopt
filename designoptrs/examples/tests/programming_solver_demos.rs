@@ -1,5 +1,5 @@
-//! Behavior tests of the programming demos: each default run reaches its hand-derived reference, and each
-//! experiment shows its documented effect.
+//! Behavior tests of the programming demos: default runs reach their hand-derived references, and
+//! experiments show their documented effects.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,8 +12,7 @@ use designopt_examples::programming_solver_demos::{
     sequential_linear_programming_demo, sequential_quadratic_programming_demo,
 };
 
-/// Assert that a check reached its reference: distance and objective error at most `1e-6`, and a useful
-/// completion.
+/// Assert a useful completion with distance and objective error at most `1e-6` from the reference.
 fn assert_reaches_reference(summary: &PointRunSummary) {
     let method = &summary.run.method;
     assert!(
@@ -27,17 +26,11 @@ fn assert_reaches_reference(summary: &PointRunSummary) {
     assert!(summary.useful_completion, "{method}: {summary:?}");
 }
 
-/// The five default demos reach their hand-derived references, and the linear program finds the analytical
-/// multipliers.
-///
-/// Fixture: the five demo functions with their defaults. Expected: the LP and SLP runs reach `[4, 8]` with -760,
-/// both QP routes and SQP reach `[2/3, 4/3]` with `-74/9`, and MMA reaches `[4/3, 2/3]` with `17/9`, each within
-/// `1e-6` in distance and objective error and as a useful completion; the LP multipliers of the three inequalities
-/// are `[0, 110/3, 20/3]` (absolute `1e-8`).
-///
-/// Regression: a demo that drifts from its hand-derived reference, or a check that rejects a correct solve.
+/// The five default demos reach their references, and the linear program finds the analytical multipliers.
 #[test]
 fn programming_demos_reach_their_worked_references() {
+    // References: LP (linear programming) and SLP reach `[4, 8]` with -760, both QP routes and SQP
+    // reach `[2/3, 4/3]` with `-74/9`, and MMA reaches `[4/3, 2/3]` with `17/9`.
     let linear = linear_programming_demo(&LinearProgrammingDemoOptions::default()).unwrap();
     assert_reaches_reference(&linear.summary);
     let multipliers = &linear
@@ -66,14 +59,7 @@ fn programming_demos_reach_their_worked_references() {
     assert_reaches_reference(&mma.summary);
 }
 
-/// Each experiment of the lesson shows its documented effect.
-///
-/// Fixture: the experiment calls of the lesson binary. Expected: one simplex pivot ends with `max_iterations` at a
-/// feasible design that is not a useful completion; the SLP move limit 2 needs fewer iterations than 0.5; the
-/// finite-difference SQP Hessian evaluates more Hessians than the BFGS run, and both runs are useful completions;
-/// the MMA initial fraction 0.1 takes a shorter first step than 1. Counts come from `EvaluationCounts`.
-///
-/// Regression: an experiment that no longer teaches its claim, or a stopped run reported as complete.
+/// Each experiment of the lesson shows its documented effect, and a stopped run is not a useful completion.
 #[test]
 fn programming_experiments_show_their_documented_effects() {
     let one_pivot = linear_programming_demo(&LinearProgrammingDemoOptions {

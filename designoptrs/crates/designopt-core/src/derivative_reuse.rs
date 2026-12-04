@@ -7,20 +7,27 @@ use ndarray::{Array3, ArrayView1, ArrayView2};
 
 use crate::{DesignOptError, Result};
 
-/// Reconstruct sample-major Jacobians from stored finite response rows without calling a model.
+/// Rebuild finite-difference Jacobians from stored response rows, without a model call.
 ///
-/// `step_sizes` has shape samples by design coordinates and contains positive finite spacings, including subnormal values.
-/// Each sample block starts with one shared base response when `is_base_point_included` is true.
-/// Remaining rows contain perturbations grouped by coordinate, in coefficient order.
-/// `active_coefficients` contains the optional base weight first, then at least one perturbation weight.
-/// All coefficients and response values must be finite. Zero samples preserve declared output and coordinate widths.
-/// Return shape samples by outputs by design coordinates.
+/// Each derivative is the weighted sum of the stored responses divided by the physical step.
+/// The weights need not sum to zero, so a nonzero constant contribution stays in the result.
+/// Compensated addition and fused multiply-add residuals reduce cancellation in the sum.
 ///
-/// Each derivative is the literal weighted response sum divided by its physical spacing.
-/// Supplied weights need not sum to zero. Small nonzero constant contributions remain present.
-/// Compensated addition and fused multiply-add residuals reduce cancellation in the weighted sum.
-/// Nonfinite products or sums, product underflow, and derivative underflow return numerical errors.
-/// These checks diagnose the supported arithmetic domain; they do not prove derivative accuracy or smoothness.
+/// Inputs:
+/// - `function_values`: one response row per evaluated point, one column per output. All values are finite.
+///   Each sample has one block of rows. The block starts with the shared base response when
+///   `is_base_point_included` is true. The perturbation rows follow, grouped by coordinate, in coefficient order.
+/// - `active_coefficients`: the base weight first (when included), then at least one perturbation weight. All finite.
+/// - `step_sizes`: shape samples by design coordinates, positive and finite. Subnormal steps are valid.
+///
+/// Output: shape samples by outputs by design coordinates. Zero samples keep the output and coordinate widths.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for a nonfinite value or weight, no perturbation weight, a nonpositive or
+///   nonfinite step, a row count that does not match the block layout, or a result too large to address.
+/// - [`DesignOptError::Numerical`] when a product, a sum, or a derivative is not finite, or underflows to zero.
+///   These checks guard the arithmetic domain. They do not prove derivative accuracy or smoothness.
 pub fn gradient_from_function_values(
     function_values: ArrayView2<'_, f64>,
     is_base_point_included: bool,

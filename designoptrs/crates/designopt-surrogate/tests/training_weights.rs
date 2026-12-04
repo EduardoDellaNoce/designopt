@@ -1,5 +1,4 @@
-//! Behavior regressions for training weights in top-down learning: `TrainingWeightFitter` and
-//! `supports_sample_weights`.
+//! Training weights in top-down learning: `TrainingWeightFitter` and `supports_sample_weights`.
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_surrogate::*;
@@ -49,20 +48,19 @@ fn matrix(value: &serde_json::Value) -> Array2<f64> {
     Array2::from_shape_fn((rows.len(), rows[0].len()), |(i, j)| rows[i][j])
 }
 
-/// Weight rule `inverse-one-plus-nearest-limit-distance` of the reference vector, for one response:
-/// `w = 1 / (1 + min(|m - lower|, |m - upper|))`. `f64::min` ignores the NaN of `inf - inf`; the fitter then sets
-/// the weight of a rejected row to zero, so the fits equal those of the NaN-propagating reference rule.
+/// Return the reference weights `w = 1 / (1 + min(|m - lower|, |m - upper|))` of one response.
 fn inverse_distance_weights(
     measures: ArrayView2<'_, f64>,
     limits: &ResponseLimits,
 ) -> Result<Array1<f64>> {
+    // `f64::min` ignores the NaN of `inf - inf`. The fitter sets the weight of a rejected row to zero, so the
+    // fits equal those of the NaN-propagating reference rule.
     Ok(measures
         .column(0)
         .mapv(|m| 1.0 / (1.0 + (m - limits.lower[0]).abs().min((m - limits.upper[0]).abs()))))
 }
 
 /// Check the predictions and the stored weights of one fit against the reference values.
-/// Tolerances: predictions `1e-12 * max(1, |b|)`, weights `1e-15` absolute.
 fn assert_fit(
     model: &PolynomialSurrogate,
     queries: &Array2<f64>,
@@ -91,12 +89,7 @@ fn assert_fit(
     }
 }
 
-/// The initial fit and the append update weight their rows as DesignOptPy `train_top_down` with
-/// `training_weight_function` does: reference vector `G136-weighted-top-down-fits.json` (two cases, degree-1
-/// polynomial, one fixed proposal `0.45`). The initial model is the pre-update snapshot of round one.
-///
-/// Regression: the weights are skipped at the initial fit or an update, follow another row order than the fit,
-/// or the NaN weight of a rejected design breaks the fit; in each case the Rust fits differ from DesignOptPy.
+/// The initial fit and the append update weight their rows as DesignOptPy `train_top_down` does.
 #[test]
 fn training_weight_fitter_matches_the_reference_weighted_fits() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -165,6 +158,7 @@ fn training_weight_fitter_matches_the_reference_weighted_fits() {
         let queries = matrix(&case["query_designs"]);
         let expected = &case["expected"];
         let record = &result.history.as_ref().unwrap()[0];
+        // The initial model is the pre-update snapshot of round one.
         let Some(LearningWorkflowSnapshot::Model(initial)) = record.snapshot.as_ref() else {
             panic!("the pre-update model snapshot is missing");
         };
@@ -183,11 +177,7 @@ fn training_weight_fitter_matches_the_reference_weighted_fits() {
     }
 }
 
-/// A model without weight support fails with `InvalidInput` before the first physical evaluation: a new model from
-/// sampled initialization, a resumed fitted model, and a new model through the mapping facade.
-///
-/// Regression: the check runs after the initial evaluation, or the mapping facade hides `validate_model`, so an
-/// unsupported model spends expensive evaluations before it fails.
+/// A model without weight support is an input error before the first physical evaluation, on every entry route.
 #[test]
 fn training_weight_fitter_rejects_an_unweighted_model_before_any_evaluation() {
     let message = "training weights require a model that supports sample weights";
@@ -262,11 +252,7 @@ fn training_weight_fitter_rejects_an_unweighted_model_before_any_evaluation() {
     assert_eq!(calls.get(), 0);
 }
 
-/// Weighted model families, a boxed weighted model, and the point-prediction preset report weight support; the
-/// Gaussian process and its preset do not.
-///
-/// Regression: a weighted model is rejected before its run, or an unweighted model passes the check and fails
-/// only after expensive evaluations.
+/// Weighted model families and the point-prediction preset report weight support, and the Gaussian process does not.
 #[test]
 fn supports_sample_weights_reports_weighted_models() {
     assert!(PolynomialSurrogate::default().supports_sample_weights());

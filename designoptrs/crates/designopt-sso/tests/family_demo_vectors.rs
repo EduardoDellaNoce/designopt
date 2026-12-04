@@ -46,8 +46,7 @@ impl AnalyticalScoreProvider for SiteScore {
     }
 }
 
-/// Return a one-dimensional region with declared and sampling bounds `[lower, upper]` that accepts only `site`
-/// and retains it as an inside sample.
+/// Return a one-dimensional region on `[lower, upper]` that accepts only `site` and retains it as an inside sample.
 fn one_site_region(lower: f64, upper: f64, site: f64) -> DynamicRegion {
     analytical_region(
         RegionDescriptor::new("test.one-site", 1, serde_json::Value::Null).unwrap(),
@@ -63,19 +62,12 @@ fn one_site_region(lower: f64, upper: f64, site: f64) -> DynamicRegion {
     .unwrap()
 }
 
-/// `search_misses` counts the actual searches that end with neither a witness nor a proof of infeasibility.
-///
-/// Fixture: region A accepts site 0.1 and region B site 0.9, both in bounds `[0, 1]`; region C accepts 2.5 in
-/// `[2, 3]`. The search checks only the retained sites (`check_score_optimization = false`,
-/// `stop_when_existing_feasible = true`). The automatic method selects repeat search for three products: it
-/// searches the pairs AB (miss: the bounds `[0, 1]` prove nothing), AC and BC (certified by empty common
-/// bounds), then AB again, then the three singletons. Without `reuse_search_misses`: 7 searches, 2 misses,
-/// 0 cache hits; with it, the second AB query is a cache hit: 6 searches, 1 miss, 1 hit. Groups `(0, 1, 2)` in
-/// both. These are the DesignOptPy values. Counts compare exactly.
-///
-/// Regression: a missed search is not counted, or a certified answer or a reused miss is counted as a miss.
+/// `search_misses` counts the searches that end with neither a witness nor a proof of infeasibility.
 #[test]
 fn search_misses_count_searches_without_witness_or_proof() {
+    // Repeat search tests AB (a miss: the bounds `[0, 1]` prove nothing), AC and BC (empty common bounds),
+    // AB again, and the three singletons: 7 searches and 2 misses, or with `reuse_search_misses` 6 searches,
+    // 1 miss, and 1 cache hit.
     let regions = [
         one_site_region(0.0, 1.0, 0.1),
         one_site_region(0.0, 1.0, 0.9),
@@ -115,10 +107,7 @@ fn search_misses_count_searches_without_witness_or_proof() {
     }
 }
 
-/// `CliqueSelectionMethod::as_str` gives the four DesignOptPy names, which equal the serde names, and
-/// `from_name` reads them back under the choice-name rule (`Repeat_Search` names `repeat-search`).
-///
-/// Regression: the method names that cross into the shared clique-policy CSV file drift from DesignOptPy.
+/// `CliqueSelectionMethod` names equal the DesignOptPy and serde names and read back under the choice-name rule.
 #[test]
 fn clique_method_names_round_trip() {
     for (method, name) in [
@@ -210,18 +199,11 @@ fn assert_close(actual: &[f64], expected: &[f64], context: &str) {
     }
 }
 
-/// The greedy interval grouping, the decision of all 63 patterns, and the overlay rows of the shared-interval lesson
-/// equal the DesignOptPy results.
-///
-/// Fixture: `G068-shared-intervals.json`, six intervals. `group_intervals` gives the labels `(0, 1, 2, 2, 0, 2)` and
-/// the shared intervals `[4, 6]`, `[2, 3]`, `[8, 8]`. `box_commonality` of the one-dimensional boxes tests all 63
-/// patterns in the library order; a pattern with an intersection is feasible and has the intersection bounds, an
-/// empty one is infeasible (the vector writes NaN bounds). 23 patterns are feasible; the first four feasible rows are
-/// the overlays. Everything compares exactly: the bounds are input values.
-///
-/// Regression: the grouping, the pattern order, or the intersection rule diverges from DesignOptPy.
+/// The interval grouping, the 63 pattern decisions, and the overlay rows of the shared-interval lesson equal DesignOptPy.
 #[test]
 fn shared_interval_grouping_matches_reference_vectors() {
+    // Everything compares exactly because the bounds are input values; the vector writes NaN bounds for an
+    // infeasible pattern.
     let vector = reference_vector("G068-shared-intervals.json");
     let rows = number_rows(&vector["inputs"]["intervals"]);
     let intervals: Vec<[f64; 2]> = rows[0]
@@ -284,17 +266,7 @@ fn shared_interval_grouping_matches_reference_vectors() {
     assert_eq!(rows[..4].to_vec(), labels(&expected["overlay_rows"]));
 }
 
-/// The feasible patterns, their intersections, the generated assignments, the packed lower bounds, the greedy box
-/// groupings, and the analytic minimum costs of the box-family lesson equal the DesignOptPy results.
-///
-/// Fixture: `G068-box-family.json`, six boxes in three variables; component 1 uses `x1` and `x2`, component 2 uses
-/// `x3`; cases with the first 3 and the first 6 products. `box_commonality` lists every tested pattern, so the test
-/// keeps the entries with an intersection, in their order. `vectors_for_assignment_schemes` generates the assignments
-/// (complete restricted enumeration, by-groups order) and packs the lower bounds. The analytic minimum cost
-/// `k / 6 + sum_g n_g ||lower_g|| / (0.8 sqrt(2))` is written in this test. Tolerance: patterns and labels exactly;
-/// bounds and costs absolute `1e-12`.
-///
-/// Regression: a library divergence in grouping, commonality, assignment generation, or packing.
+/// The patterns, assignments, packed bounds, groupings, and minimum costs of the box-family lesson equal DesignOptPy.
 #[test]
 fn box_family_patterns_match_reference_vectors() {
     let vector = reference_vector("G068-box-family.json");
@@ -423,6 +395,7 @@ fn box_family_patterns_match_reference_vectors() {
                                 * corner.iter().map(|value| value * value).sum::<f64>().sqrt()
                         })
                         .sum();
+                    // The analytic minimum cost is `k / 6 + sum_g n_g ||lower_g|| / (0.8 sqrt(2))`.
                     let minimum = groups as f64 / 6.0 + weighted / (0.8 * 2f64.sqrt());
                     assert!(
                         (minimum - cost).abs() <= 1e-12,
@@ -434,16 +407,7 @@ fn box_family_patterns_match_reference_vectors() {
     }
 }
 
-/// The cardinality expansion of the commonality frontier and the Boolean vectors of one cardinality equal the
-/// DesignOptPy results, and rows of different cardinality are an input error.
-///
-/// Fixture: `G069-cardinality-expansion.json`: six accepted cases (an example, a single row, the full level of width
-/// 5 and cardinality 2, duplicates, a full-cardinality row, and no row) with their output rows in descending Boolean
-/// order; the mixed case `100, 110`, which expects `InvalidInput("binary vectors must have one common cardinality")`;
-/// and the rows of `BinaryVectorIter::new(n, k)` for `(4, 2)`, `(4, 0)`, and `(3, 4)`, the DesignOptPy
-/// `all_binary_vectors`. Everything compares exactly.
-///
-/// Regression: duplicate rows or the row order change, or mixed cardinalities are accepted.
+/// The cardinality expansion and the Boolean vectors of one cardinality equal DesignOptPy, and mixed cardinalities are an input error.
 #[test]
 fn cardinality_expansion_matches_reference_vectors() {
     let vector = reference_vector("G069-cardinality-expansion.json");
@@ -473,17 +437,10 @@ fn cardinality_expansion_matches_reference_vectors() {
     }
 }
 
-/// The restricted assignment enumeration returns exactly the DesignOptPy assignments of a fixed four-product case
-/// and of two independent component types in one call.
-///
-/// Fixture: `G069-restricted-assignments.json`. The four-product case allows `1100, 0011, 1010, 0101, 1000, 0100,
-/// 0001` and gives `(0, 0, 1, 1)`, `(0, 1, 0, 1)`, `(0, 1, 0, 2)`, `(0, 1, 2, 2)` in by-groups order, the list of the
-/// exhaustive filter of all 15 partitions. The two-component call gives no assignment for the first type (its two
-/// allowed groups overlap in product 2) and `(0, 0)`, `(0, 1)` for the second. Everything compares exactly.
-///
-/// Regression: the pruned enumeration drops or adds an allowed assignment, or changes the by-groups order.
+/// The restricted assignment enumeration returns exactly the DesignOptPy assignments in by-groups order.
 #[test]
 fn restricted_assignments_match_reference_vectors() {
+    // The first type of the two-component call has no assignment because its two allowed groups overlap in product 2.
     let vector = reference_vector("G069-restricted-assignments.json");
     let groups = |schemes: &[AssignmentScheme]| -> Vec<Vec<usize>> {
         schemes

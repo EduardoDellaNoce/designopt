@@ -1,4 +1,4 @@
-//! Convert physical response measures to normalized signed requirement deficits.
+//! Conversion of response measures to requirement deficits.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -8,52 +8,59 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DesignOptError, Result};
 
-/// Limits, scales, and weights used to convert each response measure to a deficit.
+/// Limits, scales, and weights that convert each response measure to a requirement deficit.
 ///
-/// Every optional array accepts one scalar entry or one entry per measure column.
-/// Omitted lower limits are negative infinity. Omitted upper limits are zero.
-/// NaN lower or upper limits disable that side. Restrictive infinite limits are configuration errors.
-/// Positive finite normalization factors fix each scale. Omitted or NaN factors request automatic scales.
-/// Weights must be positive and finite. Side-specific weights override the shared `weight`.
-/// This configuration remains mutable. Construct `PreparedDeficitConversion` to retain checked, owned settings.
+/// A deficit measures how far a response violates its requirement: positive violates it, and zero or negative
+/// satisfies it. Each measure column has a lower and an upper limit. For each active side,
+/// the normalized side deficit is `(lower - measure) / scale` or `(measure - upper) / scale`. A positive side
+/// deficit is multiplied by the side weight and a nonpositive one is divided by it, so a heavier weight makes
+/// both the violation and the margin count more. The deficit is the larger side deficit. With both sides
+/// inactive, it is negative infinity. Inactive sides are skipped before any arithmetic, so no infinity is
+/// subtracted from infinity. An infinite measure follows the limits: on the violating side of a finite limit it
+/// gives positive infinity (see also `reject_positive_infinity`). A finite difference that overflows is
+/// recomputed from the normalized values.
+///
+/// Every array holds one scalar entry or one entry per measure column. The struct is a plain mutable
+/// configuration; [`PreparedDeficitConversion`] checks and copies it once for repeated use.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeficitConversionPolicy {
-    /// Lower response limits. `None` means no lower limit.
+    /// Lower limits. NaN or negative infinity makes the side inactive; positive infinity is an error.
+    /// Default: `None`, no lower limit.
     pub lower_limit: Option<Array1<f64>>,
-    /// Upper response limits. `None` means an upper limit of zero.
+    /// Upper limits. NaN or positive infinity makes the side inactive; negative infinity is an error. Finite
+    /// limits must not be reversed. Default: `None`, an upper limit of zero.
     pub upper_limit: Option<Array1<f64>>,
-    /// Positive finite scales, or NaN entries for automatic normalization.
+    /// Normalization scales: positive finite, or NaN for an automatic scale (see
+    /// [`measure_normalization_factors`]). Default: `None`, all automatic.
     pub normalization_factor: Option<Array1<f64>>,
-    /// Shared positive finite weights. `None` means unit weights.
+    /// Weights of both sides, positive and finite. Default: `None`, unit weights.
     pub weight: Option<Array1<f64>>,
-    /// Optional lower-limit weights that override `weight`.
+    /// Lower-side weights that replace `weight`, positive and finite. Default: `None`, use `weight`.
     pub weight_lower_limit: Option<Array1<f64>>,
-    /// Optional upper-limit weights that override `weight`.
+    /// Upper-side weights that replace `weight`, positive and finite. Default: `None`, use `weight`.
     pub weight_upper_limit: Option<Array1<f64>>,
-    /// Permit observed range and absolute mean as automatic-scale fallbacks.
-    /// These fallbacks make scales depend on the entire current sample batch.
+    /// Allow the observed range and absolute mean of the batch as automatic scales. Default: `false`.
+    ///
+    /// Tradeoff: the scales then depend on every row of the batch, so one design's deficit depends on the other
+    /// designs of its batch. Do not use it in a stochastic evaluator.
     pub normalize_with_measure: bool,
     /// Give every measure of positive infinity a deficit of positive infinity, whatever its limits.
     /// Use this when a model returns positive infinity to mark a design that it rejected.
-    /// The default follows the limits: positive infinity then satisfies a lower-only requirement.
+    /// Default: `false`, which follows the limits: positive infinity then satisfies a lower-only requirement.
     pub reject_positive_infinity: bool,
 }
 
-/// Owned signed deficits and the normalization factors used for one measure batch.
+/// Deficits and the normalization factors of one measure batch.
 ///
-/// The first array has one sample per row and one response per column.
-/// The second array has one positive finite factor per response column.
-/// Signed infinity in deficits retains its requirement meaning. No output contains NaN.
+/// The first array has the shape of the measures. The second has one positive finite factor per measure
+/// column. Deficits can be signed infinity, never NaN.
 pub type DeficitConversion = (Array2<f64>, Array1<f64>);
 
-/// Checked, owned settings for repeated measure-to-deficit conversion.
+/// A checked copy of a [`DeficitConversionPolicy`] for repeated conversion.
 ///
-/// Construction copies the policy arrays. Later policy changes cannot change this conversion.
-/// Scalar settings accept any response width. Used vectors fix the required response width.
-/// Side-specific weights override the shared weight, including its length, but every supplied weight must be valid.
-/// Without observed normalization, automatic factors depend only on limits and are calculated once.
-/// With observed normalization, unresolved factors are calculated independently for each measure batch.
-/// Private fields prevent changes that could invalidate the prepared settings.
+/// Later changes of the policy do not change it. Scalar settings accept any measure width; a vector setting fixes
+/// the width. Without `normalize_with_measure`, the automatic factors depend only on the limits and are computed
+/// once; with it, they are computed for each batch.
 #[derive(Debug, Clone)]
 pub struct PreparedDeficitConversion {
     lower: Array1<f64>,
@@ -67,26 +74,31 @@ pub struct PreparedDeficitConversion {
 }
 
 impl PreparedDeficitConversion {
-    /// Check a conversion policy and copy its effective settings for repeated use.
+    /// Check `policy` and copy its settings.
     ///
-    /// Accept scalar or compatible response-width vectors, including empty vectors for zero-column groups.
-    /// Reject restrictive infinite limits, reversed finite limits, invalid factors, and invalid weights.
-    /// Infer width from limits, factors, and effective side weights. Ignore an overridden shared weight's length.
-    /// Return owned settings, or an input error before any measure or model evaluation is needed.
+    /// The measure width is taken from the vector settings: the limits, the factors, and the effective side
+    /// weights. A shared `weight` that both side weights replace does not set the width, but its values must
+    /// still be valid. Empty vectors are valid for a zero-column group.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a restrictive infinite limit, reversed finite limits, a factor that
+    /// is neither positive finite nor NaN, a weight that is not positive and finite, or vector settings of
+    /// different lengths.
     pub fn new(policy: &DeficitConversionPolicy) -> Result<Self> {
         Self::prepare(policy, None)
     }
 
-    /// Convert sample-major measures and return owned deficits and the factors used.
+    /// Convert measures, one design per row, with the rule of [`DeficitConversionPolicy`].
     ///
-    /// Accept signed infinity but reject NaN. Used vector settings must match the measure column count.
-    /// Scalar-only settings also accept zero-column groups. Empty batches retain their declared shape.
-    /// Normalize active-side differences, multiply positive deficits by weights, and divide nonpositive deficits.
-    /// Keep the larger side deficit. Both inactive sides give negative infinity.
-    /// Conversion follows the limits for infinite measures, unless `reject_positive_infinity` is set.
-    /// With that setting, every measure of positive infinity gives a deficit of positive infinity.
-    /// Recover overflowing finite differences by subtracting normalized values instead.
-    /// Unrepresentable finite results and positive-deficit underflow return numerical errors.
+    /// Measures can be signed infinity. An empty batch keeps its shape.
+    ///
+    /// # Errors
+    ///
+    /// - [`DesignOptError::InvalidInput`] for a NaN measure, or a column count other than the width of a vector
+    ///   setting.
+    /// - [`DesignOptError::Numerical`] when a finite measure gives a nonfinite deficit, or a positive deficit
+    ///   underflows to zero.
     pub fn convert(&self, measure: ArrayView2<'_, f64>) -> Result<DeficitConversion> {
         if measure.iter().any(|value| value.is_nan()) {
             return Err(DesignOptError::InvalidInput(
@@ -225,17 +237,22 @@ impl PreparedDeficitConversion {
     }
 }
 
-/// Translate signed requirement deficits into finite weighted inequality residuals for a solver.
+/// Turn deficits into finite weighted inequality residuals for a solver.
 ///
-/// `deficits` has one sample per row and one requirement per column. NaN is invalid; signed infinity is valid.
-/// Optional weights contain one positive finite scalar or one positive finite value per requirement. None uses one.
-/// Replace negative infinity with minus one and positive infinity with plus one, then multiply each column by its weight.
-/// Return the input shape, including empty batches and zero-column groups. The original deficits remain unchanged.
-/// Validate supplied scalar values before empty-column expansion. Unrepresentable nonzero products return numerical errors.
+/// Negative infinity becomes -1 and positive infinity becomes +1; then each column is multiplied by its weight.
+/// The result has the input shape. `weights` holds one positive finite scalar or one value per requirement;
+/// `None` uses one.
 ///
-/// These residuals are solver data, not final engineering evidence. A finite placeholder loses the infinite rejection marker.
-/// Solver adapters must separately append an unweighted rejection inequality: plus one for rejected designs and minus one otherwise.
-/// They must also qualify the final design against its raw evaluation. Solver tolerances can accept a small positive weighted residual.
+/// The residuals are solver data, not a final verdict. The finite placeholder loses the infinite rejection
+/// marker, so a solver adapter must add an unweighted rejection inequality (+1 for a rejected design, -1
+/// otherwise). It must also judge the final design with its raw evaluation, because a solver tolerance can
+/// accept a small positive weighted residual.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for a NaN deficit or invalid weights. Supplied weights are checked also
+///   for zero columns.
+/// - [`DesignOptError::Numerical`] when a nonzero product is not finite or underflows to zero.
 pub fn finite_solver_residuals(
     deficits: ArrayView2<'_, f64>,
     weights: Option<ArrayView1<'_, f64>>,
@@ -278,22 +295,15 @@ pub fn finite_solver_residuals(
     Ok(residuals)
 }
 
-/// Convert a sample-major response matrix to signed deficits and return the scales used.
+/// Convert measures, one design per row, to deficits with the rule of [`DeficitConversionPolicy`].
 ///
-/// Measures may contain signed infinity, but must not contain NaN.
-/// The output matrix has the input shape. The scale vector has one entry per measure column.
-/// Validate policy dimensions even for zero-row batches. Zero-column matrices remain row-aligned.
+/// The function checks the policy on every call, so a changed policy takes effect at once. Use
+/// [`PreparedDeficitConversion`] to check unchanged settings only once. The policy widths are checked also for
+/// a zero-row batch.
 ///
-/// For each active side, calculate `(lower - measure) / scale` or `(measure - upper) / scale`.
-/// Multiply positive deficits by their side weight. Divide nonpositive deficits by that weight.
-/// Return the larger side deficit. Nonpositive results satisfy the requirement.
-/// Both inactive sides produce negative infinity. A measure on the violating side of a finite limit produces positive infinity.
-/// Conversion follows the limits for infinite measures, unless `reject_positive_infinity` is set.
-/// With that setting, every measure of positive infinity gives a deficit of positive infinity.
-/// Skip inactive sides before arithmetic to avoid undefined infinity subtraction.
-/// Finite-input overflow and positive-deficit underflow return numerical errors.
-/// Prepare the current policy on every call. Mutable policy changes therefore take effect immediately.
-/// Use `PreparedDeficitConversion` when unchanged settings should be checked and expanded only once.
+/// # Errors
+///
+/// The errors of [`PreparedDeficitConversion::new`] and [`PreparedDeficitConversion::convert`].
 pub fn measure_to_deficit(
     measure: ArrayView2<'_, f64>,
     policy: &DeficitConversionPolicy,
@@ -306,14 +316,16 @@ pub fn measure_to_deficit(
     PreparedDeficitConversion::prepare(policy, Some(measure.ncols()))?.convert_non_nan(measure)
 }
 
-/// Return positive finite normalization factors for each measure column.
+/// Return the positive finite normalization factor of each measure column.
 ///
-/// Accept sample-major measures and the same limits and explicit scales as `measure_to_deficit`.
-/// Explicit positive finite factors take precedence. NaN entries request automatic factors.
-/// Automatic factors try positive finite limit span, absolute upper limit, then absolute lower limit.
-/// If enabled, observed finite range and absolute finite mean follow. The final fallback is one.
-/// Ignore nonfinite observations when computing observed scales. Empty batches use limit-based scales.
-/// Observed fallbacks depend on every batch row and should not be used in stochastic evaluators.
+/// An explicit factor is kept. A NaN or missing factor takes the first positive finite value of: the limit span
+/// `upper - lower`, `|upper|`, `|lower|`, and, with `normalize_with_measure`, the observed range and the absolute
+/// mean of the finite measures of the batch. The last fallback is one.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for invalid limits or factors, or a setting width that does not match the
+/// measure columns.
 pub fn measure_normalization_factors(
     measure: ArrayView2<'_, f64>,
     policy: &DeficitConversionPolicy,

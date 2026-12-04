@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the two-stage hollow-sphere lesson of tutorial 03: validation, refit, and figures.
-
-The calls use small budgets: few iterations, 20 candidates per acquisition, and few
-validation designs. They pass ``results_folder=None`` or a temporary folder and
-``show_figures=False``, so no window opens.
-"""
+"""Check the two-stage hollow-sphere lesson of tutorial 03: validation, refit, and figures."""
 
 from __future__ import annotations
 
@@ -23,43 +18,12 @@ PNG_SIGNATURE = b"\x89PNG"
 
 
 def _sorted_rows(designs: FloatArray) -> FloatArray:
-    """Return the rows of a design matrix in lexicographic order.
-
-    Parameters
-    ----------
-    designs : ndarray of shape (n_samples, n_dimensions)
-        Designs, one per row.
-
-    Returns
-    -------
-    ndarray of shape (n_samples, n_dimensions)
-        The same rows, sorted by the first column, then the second, and so on. Repeated rows
-        stay repeated, so two matrices compare equal only with the same row multiset.
-    """
+    """Return the rows of a design matrix in lexicographic order, repeated rows kept."""
     return designs[np.lexsort(designs.T[::-1])]
 
 
 def test_two_stage_lesson_validation_matches_its_predictions() -> None:
-    """The stored labels, masks, and rates of one validation design follow its predictions.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    One validation design is either truly good or truly bad, so one class is empty: its
-    conditional rate is unavailable (NaN), and the other rate equals the error indicator.
-    The true label is ``2 <= |x| <= 5``, and the predicted label applies the same rule to
-    the predicted mean of each model. The first-stage record must hold the prediction of
-    the first-stage model for the same design.
-
-    Regression: stored labels, masks, or rates that diverge from the predictions; a measured
-    zero for an empty class; a first-stage record of another model or other designs.
-    """
+    """The labels, masks, and rates of one validation design follow its model predictions."""
     result = two_stage_lesson(
         iterations=1,
         candidate_count=20,
@@ -92,31 +56,13 @@ def test_two_stage_lesson_validation_matches_its_predictions() -> None:
             if truly_good
             else (record.false_negative_rate, record.false_positive_rate)
         )
+        # One validation design leaves one class empty, so its conditional rate is unavailable.
         assert np.isnan(empty)
         assert filled == wrong
 
 
 def test_boundary_refit_keeps_the_designs_nearest_the_limits() -> None:
-    """The refit selects the band, widened to at least 20 nearest designs, and stage 2 adds to it.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Ten iterations give ``10 + 10 + 10 // 3 = 23`` first-stage designs. The absolute deficit
-    of a design is ``a = min(|d - 2|, |d - 5|) / 3``. The refit selects every design with
-    ``a <= 0.1`` and, when fewer lie there, the ``min(20, 23)`` designs with the smallest
-    ``a``. Stage 2 resumes from the refitted model, so the final model fits the selected
-    first-stage designs and the designs that stage 2 evaluated, and nothing else.
-
-    Regression: a refit of far designs, fewer than 20 refit designs, excluded designs kept in
-    the final fit, or a wrong total.
-    """
+    """The refit keeps the band, widened to at least 20 nearest designs, and stage 2 adds to it."""
     result = two_stage_lesson(
         iterations=10,
         candidate_count=20,
@@ -128,6 +74,7 @@ def test_boundary_refit_keeps_the_designs_nearest_the_limits() -> None:
     selection = result.boundary_refit
     assert selection is not None
     distance = first.measures[:, 0]
+    # Ten iterations give 10 + 10 + 10 // 3 first-stage designs.
     assert distance.shape == (23,)
     absolute = np.minimum(np.abs(distance - 2.0), np.abs(distance - 5.0)) / 3.0
     in_band = int(np.count_nonzero(absolute <= 0.1))
@@ -140,32 +87,13 @@ def test_boundary_refit_keeps_the_designs_nearest_the_limits() -> None:
     evaluated = np.vstack([iteration.selected_designs for iteration in second.iterations])
     assert evaluated.shape[0] == second.evaluated_rows
     expected_rows = np.vstack((first.design_samples[selection.is_selected], evaluated))
+    # Stage 2 resumes from the refitted model, so it fits only the selected and the new designs.
     assert_array_equal(_sorted_rows(second.design_samples), _sorted_rows(expected_rows))
     assert result.evaluation_count == 23 + second.evaluated_rows
 
 
 def test_one_stage_lesson_without_a_band_saves_both_figures(tmp_path: Path) -> None:
-    """Without a band the lesson runs one stage and saves both figures and its results file.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Two iterations evaluate ``10 + 2 + 2 // 3 = 12`` designs. Without a refit, the final
-    model is the first-stage model, and its validation record is the first-stage record.
-    ``Results.json`` holds the same evaluation count and no refit selection.
-
-    Regression: a second stage without a band, a wrong evaluation count, missing figures, or
-    a missing or disagreeing ``Results.json``.
-    """
+    """Without a band the lesson runs one stage and saves both figures and its results file."""
     result = two_stage_lesson(
         boundary_band=None,
         iterations=2,
@@ -178,6 +106,7 @@ def test_one_stage_lesson_without_a_band_saves_both_figures(tmp_path: Path) -> N
     assert len(result.training) == 1
     assert result.model is result.first_stage_model
     assert result.first_stage_validation is result.validation
+    # Two iterations evaluate 10 + 2 + 2 // 3 designs.
     assert result.evaluation_count == result.training[0].evaluated_rows == 12
     for name in ("training_data.png", "incorrect_predictions.png"):
         (figure_path,) = tmp_path.rglob(name)

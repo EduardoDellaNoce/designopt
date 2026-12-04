@@ -1,45 +1,4 @@
-//! XML 1.0 syntax checks for the parts that the OpenDocument preflight reads.
-//!
-//! Each function checks the raw text of one piece of markup, as the streaming reader of `crate::opendocument`
-//! returns it, and answers whether that piece is well-formed. The reader calls them in document order and checks
-//! the order of the pieces itself (one root element, the XML declaration first).
-//!
-//! Behavior:
-//!
-//! - Characters. Every character is an XML 1.0 character: no control character other than tab, line feed, and
-//!   carriage return, and not U+FFFE or U+FFFF. A character reference must name such a character.
-//! - Names. A name starts with a letter, `_`, or `:` and continues with letters, digits, combining characters,
-//!   extenders, `.`, `-`, `_`, and `:`. The letters, digits, combining characters, and extenders are the classes
-//!   of XML 1.0 (fourth edition) Appendix B. Namespace prefixes are not resolved, so `a:b:c` is one name.
-//! - Tags. A start tag or an empty-element tag holds a name, then attributes, each after white space:
-//!   a name, `=` with optional white space around it, and a value in matching quotes. A value holds no `<`, and
-//!   each `&` in it starts a valid reference. No attribute name repeats in one tag. An end tag holds a name and
-//!   optional trailing white space.
-//! - References. `&amp;`, `&lt;`, `&gt;`, `&apos;`, `&quot;`, `&#` decimal digits `;`, and `&#x` hexadecimal
-//!   digits `;` are valid. Any other entity is undefined, because the reader rejects every document type
-//!   declaration, which is the only place that can define one.
-//! - Character data holds no `]]>`. A comment holds no `--` and does not end with `-`. A processing instruction
-//!   has a name other than `xml` in any letter case, then white space before its data, if any.
-//! - The XML declaration holds `version`, then optionally `encoding`, then optionally `standalone`, in this
-//!   order, each after white space, with optional white space at the end. The version value holds only ASCII
-//!   letters, digits, `.`, `_`, and `-`. The encoding is an XML encoding name: `UTF-8` in any letter case, or,
-//!   for a part of ASCII bytes only, an ASCII-compatible encoding that DesignOptPy knows (`reads_ascii_unchanged`),
-//!   because the reader reads every part as UTF-8 text. The standalone value is `yes` or `no`.
-//! - A document type declaration starts with `<!DOCTYPE`, white space, a name, an optional external identifier
-//!   (`SYSTEM` and a literal, or `PUBLIC`, a public identifier literal, and a literal), optional white space, and
-//!   then `[` or `>`. The reader rejects every document type declaration; this check only decides whether the
-//!   declaration is recognized as one, or is a syntax error.
-//!
-//! Theory: these are the well-formedness rules of XML 1.0 that apply to a document without a document type
-//! declaration. They are the rules of Expat, the XML parser of DesignOptPy, with namespace processing off, as
-//! DesignOptPy runs it: Expat takes the name classes of Appendix B (fourth edition) and not the wider classes of
-//! the fifth edition, and it accepts any version value of the listed characters. With the same rules, both readers
-//! reject the same UTF-8 parts. A parser with namespace processing would differ: it rejects a prefix without a
-//! namespace declaration, which both readers accept. The checks need no document tree, so the preflight still
-//! streams each part. The reader reads every part as UTF-8, so a part in another encoding, or a part with bytes
-//! above 127 that declares another encoding, fails here; DesignOptPy can decode some of these, such as UTF-16 or a
-//! declared ISO-8859-1. A part of ASCII bytes gives the same text in both readers, so it may declare an
-//! ASCII-compatible encoding.
+//! XML 1.0 well-formedness checks of single markup pieces; the rules are in the `crate::workbook` docs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -362,13 +321,11 @@ fn is_encoding_name(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-/// The Python codecs that read a part of ASCII bytes as the same text, by module name.
+/// The Python 3.13 codecs, by module name, that read a part of ASCII bytes as the same text.
 ///
-/// These are the codecs of Python 3.13 that Expat, through the codec handler of DesignOptPy, accepts for such a part:
-/// UTF-8 (`utf_8`, `utf_8_sig`), ASCII, Latin-1, the ISO-8859, Windows, DOS, Mac, and KOI8 code pages, and the
-/// seven-bit ISO-2022-JP codecs. Left out, although Python can accept them: `mbcs` and `oem`, which exist only on
-/// Windows; `hz`, which reads `~` as an escape; and `unicode_escape` and `raw_unicode_escape`, which read `\` as an
-/// escape.
+/// The set: UTF-8 (`utf_8`, `utf_8_sig`), ASCII, Latin-1, the ISO-8859, Windows, DOS, Mac, and KOI8 code
+/// pages, and the seven-bit ISO-2022-JP codecs. Left out: `mbcs` and `oem`, which exist only on Windows; `hz`,
+/// which reads `~` as an escape; and `unicode_escape` and `raw_unicode_escape`, which read `\` as an escape.
 const ASCII_COMPATIBLE_CODECS: &str = "\
     ascii charmap cp1006 cp1125 cp1250 cp1251 cp1252 cp1253 cp1254 cp1255 cp1256 cp1257 cp1258 cp437 \
     cp720 cp737 cp775 cp850 cp852 cp855 cp856 cp857 cp858 cp860 cp861 cp862 cp863 cp865 cp866 cp869 \
@@ -425,18 +382,16 @@ fn python_codec_key(name: &str) -> String {
     key
 }
 
-/// Return whether DesignOptPy reads a part of ASCII bytes that declares the encoding `name` as the same text.
+/// Return whether a part of ASCII bytes that declares the encoding `name` reads as the same text.
 ///
 /// Input: a valid encoding name. Output: true when Python resolves `name` to a codec of `ASCII_COMPATIBLE_CODECS`,
 /// as `encodings.search_function` does: the normalized key (`python_codec_key`), or that key with `.` replaced by
 /// `_`, is an alias of `ASCII_COMPATIBLE_ALIASES`, or the key itself, without a `.`, is a codec module name.
 ///
-/// Theory: Expat decodes a part that declares another encoding than UTF-8 through a Python codec, one byte at a
-/// time, and Expat accepts only a codec that maps the ASCII characters of XML to themselves. A part of ASCII bytes
-/// therefore gives the same text in these codecs as when it is read as UTF-8. Python rejects a declared UTF-8 alias
-/// (such as `UTF8`) or ASCII for any byte above 127, and decodes a single-byte code page to other characters than
-/// UTF-8 does, so this reader accepts these names only for ASCII parts. A name that Python does not know, such as
-/// `latin01`, raises an error there, and this reader rejects it too.
+/// Theory: each listed codec maps every ASCII byte to the same character, so a part of ASCII bytes gives the
+/// same text as when it is read as UTF-8. With a byte above 127, the codecs decode to other characters than
+/// UTF-8 does, so the reader accepts these names only for ASCII parts. A name that Python does not know, such
+/// as `latin01`, is rejected.
 fn reads_ascii_unchanged(name: &str) -> bool {
     let key = python_codec_key(name);
     let listed = |list: &str, candidate: &str| {
@@ -451,9 +406,10 @@ fn reads_ascii_unchanged(name: &str) -> bool {
 /// Return whether the XML declaration, such as `<?xml version="1.0" encoding="UTF-8"?>`, is well-formed for
 /// this reader.
 ///
-/// Inputs: the declaration text, and whether every byte of the part is ASCII. Output: true for `version`, then the
-/// optional `encoding` and `standalone`, in this order, with the values of the module documentation, and optional
-/// white space at the end.
+/// Inputs: the declaration text, and whether every byte of the part is ASCII. Output: true for `version` (ASCII
+/// letters, digits, `.`, `_`, and `-`), then the optional `encoding` (`UTF-8` in any letter case, or for an ASCII
+/// part a name that `reads_ascii_unchanged` accepts), then the optional `standalone` (`yes` or `no`), each after
+/// white space, with optional white space at the end.
 pub(crate) fn declaration_is_well_formed(markup: &str, ascii_part: bool) -> bool {
     let Some(content) = markup
         .strip_prefix("<?xml")
@@ -481,7 +437,8 @@ pub(crate) fn declaration_is_well_formed(markup: &str, ascii_part: bool) -> bool
 /// Return whether `markup` starts with the valid head of a document type declaration, up to its `[` or `>`.
 ///
 /// Input: the text from `<!DOCTYPE` to the end of the part. Output: true for `<!DOCTYPE`, white space, a name, an
-/// optional `SYSTEM` or `PUBLIC` external identifier, optional white space, and then `[` or `>`.
+/// optional `SYSTEM` or `PUBLIC` external identifier, optional white space, and then `[` or `>`. The reader
+/// rejects every document type declaration; this check only decides which message the rejection gets.
 pub(crate) fn doctype_head_is_well_formed(markup: &str) -> bool {
     let Some(rest) = markup.strip_prefix("<!DOCTYPE") else {
         return false;

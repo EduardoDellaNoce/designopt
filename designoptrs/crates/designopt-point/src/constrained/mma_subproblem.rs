@@ -1,8 +1,4 @@
 //! Solve the artificial-variable Method of Moving Asymptotes (MMA) subproblem.
-//!
-//! Reciprocal coefficients are nonnegative. Move bounds lie strictly between finite poles.
-//! Artificial variables make every finite approximation feasible. Solver success describes
-//! the final perturbed Karush-Kuhn-Tucker (KKT) equations, not physical feasibility.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -93,13 +89,22 @@ impl MmaSubproblem {
 /// Configure artificial-variable costs and the final perturbed-KKT solve accuracy.
 #[derive(Clone, Debug)]
 pub struct MmaSubproblemOptions {
-    /// Positive cost multiplying each nonnegative artificial variable.
+    /// Positive finite cost `c` multiplying each nonnegative artificial variable.
+    ///
+    /// The artificial costs are an exact penalty when `c` exceeds the required multipliers.
+    /// Default: `1000.0`.
     pub artificial_linear_cost: f64,
-    /// Positive curvature multiplying half the squared artificial variable.
+    /// Positive finite curvature `d` multiplying half the squared artificial variable.
+    /// Default: `1.0`.
     pub artificial_quadratic_cost: f64,
-    /// Positive final barrier parameter bound.
+    /// Positive finite final barrier parameter bound.
+    ///
+    /// The barrier parameter takes the values 1, 0.1, 0.01, and so on, and the path stops at the
+    /// first value at or below this bound. A smaller bound costs more barrier levels.
+    /// Default: `1e-7`.
     pub tolerance: f64,
-    /// Maximum Newton iterations at each barrier level, not across all levels.
+    /// Positive maximum of Newton iterations at each barrier level, not across all levels.
+    /// Default: `200`.
     pub max_iterations: usize,
 }
 
@@ -134,7 +139,7 @@ impl MmaSubproblemOptions {
     }
 }
 
-/// Keep actual subproblem evidence. Unknown custom success remains `None`.
+/// Keep actual subproblem evidence of the built-in solver or a custom solver.
 #[derive(Clone, Debug)]
 pub struct MmaSubproblemResult {
     /// Free physical design coordinates.
@@ -143,7 +148,11 @@ pub struct MmaSubproblemResult {
     pub artificial_variables: Array1<f64>,
     /// Reciprocal objective plus linear and quadratic artificial costs.
     pub objective_value: f64,
-    /// True only for reported solver success; None means unavailable evidence.
+    /// Solver success of the subproblem, not physical feasibility.
+    ///
+    /// The built-in solver reports `Some(true)` when the largest final-level perturbed-KKT
+    /// residual is at most 0.9 times the final barrier parameter. A custom solver reports its own
+    /// value. `None` means that a custom solver gave no evidence.
     pub success: Option<bool>,
     /// Numerical termination information.
     pub message: String,
@@ -153,7 +162,8 @@ pub struct MmaSubproblemResult {
     pub residual_norm: Option<f64>,
     /// Final barrier parameter, absent for custom solvers.
     pub barrier_parameter: Option<f64>,
-    /// Subproblem inequality multipliers, absent when a custom solver does not supply them.
+    /// Multipliers of the soft rows (one per inequality and two per equality), absent for
+    /// custom solvers.
     pub multipliers: Option<Array1<f64>>,
 }
 
@@ -243,9 +253,20 @@ where
 
 /// Solve a finite coefficient model with artificial variables and a primal-dual Newton path.
 ///
-/// Every equality becomes two affine inequalities. Artificial costs form an exact penalty
-/// when their linear cost exceeds the required multipliers. A custom candidate is validated
-/// for shape, finiteness, and bounds. Unknown success does not become a certificate.
+/// The Method of Moving Asymptotes (MMA) approximates each function by a separable convex model
+/// in `1 / (U - x)` and `1 / (x - L)`. The subproblem minimizes the objective row plus
+/// `c * sum(y) + d * |y|^2 / 2` subject to `approximation(x) - y <= 0`, `y >= 0`, and the move
+/// bounds. The artificial variables `y` make every subproblem feasible. Every equality becomes
+/// two affine inequalities. The built-in solver follows a path of perturbed Karush-Kuhn-Tucker
+/// (KKT) equations with a decreasing barrier parameter and damped Newton steps. `solver`
+/// replaces it; the function validates the returned candidate for shape, finiteness, and bounds,
+/// and keeps its success evidence as given. See [`MmaSubproblemResult::success`].
+///
+/// # Errors
+///
+/// `InvalidInput` when `problem` or `options` fails its `validate` method, or when a custom
+/// candidate is not finite, has the wrong length, or lies outside the context bounds. Errors of
+/// the custom solver pass through.
 pub fn mma_subproblem(
     problem: &MmaSubproblem,
     options: &MmaSubproblemOptions,
@@ -619,7 +640,7 @@ fn newton_change(
         })
     };
     // The reduced matrix multiplies entries of J with each other, so it can overflow or lose a pivot where the
-    // full system of the same step stays finite and solvable. The full system then gives the step, as before.
+    // full system of the same step stays finite and solvable. The full system then gives the step.
     let (dx, dl) = match reduced.filter(|(dx, dl)| dx.iter().chain(dl).all(|v| v.is_finite())) {
         Some(step) => step,
         None => full_newton_direction(&jacobian, &diagonal, &multiplier_diag, &bx, &bl)?,

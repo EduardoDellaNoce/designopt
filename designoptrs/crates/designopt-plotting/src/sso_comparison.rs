@@ -2,25 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Comparison views of several box and component SSO run histories.
-//!
-//! Behavior: [`sso_comparison_views`] draws the histories of several box and component runs in
-//! shared views: `Measure`, `NormalizedMeasure`, `GrowthRate`, `NumberSamples` (not when every
-//! run keeps one sample count), `TotalTime`, `MeasureRatioPurity`, `PurityNormalizedMeasure`,
-//! `EvaluationsPurityNormalizedMeasure` (only when more than one per-iteration sample count
-//! exists), and `ComparisonFinal`. Each run keeps one color, marker, and line pattern in every
-//! view. A run whose last sample purity is below 1 gets an open end marker. With both methods
-//! and more than four runs, the history views draw the box runs above the component runs on one
-//! scale, each block with the range of the other method's runs as a grey band. A measure axis
-//! is logarithmic when the last values span more than a factor of 100; otherwise an early peak
-//! far above the settled values moves to a short upper panel (an axis break). When no run has an
-//! iteration, the function returns no view.
-//!
-//! Theory: the settled level of a history is the 98th percentile of its values after the first
-//! tenth (at least two values), where start peaks lie; a break is placed only when the largest
-//! value exceeds 1.6 times that level, in the lowest clear gap (ratio at least 1.25) among the
-//! distinct values at or above it. The percentile is the linear one of NumPy: sort the `N`
-//! values, `h = (N - 1) q / 100`, and interpolate between the values at `floor(h)` and
-//! `ceil(h)`. Each panel keeps one scale, so no value is read against the wrong axis.
 
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
@@ -59,14 +40,15 @@ pub struct SsoComparisonRun {
 /// Options of [`sso_comparison_views`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SsoComparisonOptions {
-    /// Width class of the figures. Default [`FigureColumn::Full`].
+    /// Width class of the figures. Default: [`FigureColumn::Full`].
     pub column: FigureColumn,
-    /// Largest number of records one view may draw; nothing is subsampled. Default 100 000.
+    /// Largest number of records that one view may draw, positive; nothing is subsampled.
+    /// Default: `100_000`.
     pub max_points: usize,
 }
 
 impl Default for SsoComparisonOptions {
-    /// Full width and 100 000 records per view.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             column: FigureColumn::Full,
@@ -186,25 +168,45 @@ struct Ctx<'a> {
 
 /// Draw the comparison views of several box and component run histories.
 ///
-/// Inputs: `box_runs` with box histories and `component_runs` with component histories, each
-/// run with optional style fields (see [`SsoComparisonRun`]); `options`, the width class and the
-/// record limit per view.
+/// `box_runs` hold box histories and `component_runs` component histories. Each run keeps one
+/// color, marker, and line pattern in every view (see [`SsoComparisonRun`]). The views use the
+/// default text sizes of [`crate::PlotOptions`] with the [`crate::TextInterpreter::Tex`] markup.
 ///
-/// Output: the views of the module documentation in order, as [`NamedPlot`] values. A run without
-/// iterations draws no curve and keeps its "unavailable" row in `ComparisonFinal`. When no run
-/// has an iteration, the result is empty (after the validation below). Each plot counts its
-/// finite drawn records in `plotted` and the omitted nonfinite records in `skipped`.
+/// # Views
 ///
-/// Errors (`InvalidInput`): `at least one box or component result is required`; `box_runs must
-/// hold box histories and component_runs component histories`; `line_dash must hold nonnegative
-/// finite lengths with a positive sum`; the label check of each label; the history validation of
-/// [`crate::sso_metric_views`]; `max_points must be positive`; `view records exceed
-/// max_points`; and `figure is too small for its text sizes: increase the width or reduce the text
-/// sizes` for labels so wide that a data area would leave the figure.
+/// The result holds these views in order, as [`NamedPlot`] values: `Measure`,
+/// `NormalizedMeasure`, `GrowthRate`, `NumberSamples` (not when every run keeps one sample count),
+/// `TotalTime`, `MeasureRatioPurity`, `PurityNormalizedMeasure`,
+/// `EvaluationsPurityNormalizedMeasure` (only when more than one per-iteration sample count
+/// exists), and `ComparisonFinal`. A run whose last sample purity is below 1 gets an open end
+/// marker. With both methods and more than four runs, the history views draw the box runs above
+/// the component runs on one scale, each block with the range of the other method's runs as a
+/// grey band. A run without iterations draws no curve and keeps its "unavailable" row in
+/// `ComparisonFinal`. When no run has an iteration, the result is empty. Each plot counts its
+/// drawn finite records in `plotted` and its omitted nonfinite records in `skipped`.
 ///
-/// Text: the views draw the default text sizes of [`crate::PlotOptions`], as
-/// [`crate::sso_metric_views`] does, with the [`crate::TextInterpreter::Tex`] markup;
-/// [`SsoComparisonOptions`] has no text-size fields.
+/// # Axis scales
+///
+/// A measure axis is logarithmic when the last values span more than a factor of 100. Otherwise
+/// an early peak far above the settled values moves to a short upper panel (an axis break). The
+/// settled level of a history is the 98th percentile (linear interpolation between order
+/// statistics) of its values after the first tenth, where start peaks lie, using at least two
+/// values. A break is placed only when the largest value exceeds 1.6 times that level, in the
+/// lowest clear gap (ratio at least 1.25) among the distinct values at or above it. Each panel
+/// keeps one scale, so no value is read against the wrong axis.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), before any drawing,
+/// when:
+/// - both run lists are empty, or a list holds a history of the other kind;
+/// - `options.max_points` is zero;
+/// - a `line_dash` does not hold nonnegative finite lengths with a positive sum;
+/// - a label is too long or holds characters that XML forbids;
+/// - a history breaks a history rule in the errors of [`crate::sso_metric_views`].
+///
+/// It also returns this error when the records of a view exceed `options.max_points`, or when
+/// labels are so wide that a data area would leave the figure.
 pub fn sso_comparison_views(
     box_runs: &[SsoComparisonRun],
     component_runs: &[SsoComparisonRun],
@@ -409,7 +411,8 @@ struct HistoryView<'f> {
     growth: bool,
 }
 
-/// Return the linear percentile of NumPy (`numpy.percentile`, default method) of values.
+/// Return the linear percentile `q` of values: sort the `N` values, take `h = (N - 1) q / 100`,
+/// and interpolate between the values at `floor(h)` and `ceil(h)`.
 pub(crate) fn percentile(values: &[f64], q: f64) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);

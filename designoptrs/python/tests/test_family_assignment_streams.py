@@ -31,12 +31,7 @@ class FamilyAssignmentStreams(unittest.TestCase):
     """Check the random generator policy of the assignment solves."""
 
     def test_per_assignment_streams_make_a_solve_independent_of_earlier_solves(self) -> None:
-        """Protect against per-assignment streams that still depend on the draws of earlier solves.
-
-        Entry 1 solves the same assignment after two different first entries. With per-assignment
-        streams, its seeded result depends only on its position, so both runs give the same design.
-        The explicit shared policy keeps the default results.
-        """
+        """Per-assignment random streams make a solve independent of earlier solves, and the shared policy is the default."""
         continuous: ContinuousSearchOptions = {"method": "differential-evolution", "maximum_iterations": 3,
                                                "population_per_dimension": 2}
         first = AssignmentScheme([0, 0, 0])
@@ -45,6 +40,7 @@ class FamilyAssignmentStreams(unittest.TestCase):
         streams: FamilyOptimizationOptions[object, object] = {
             "continuous": continuous, "assignment_streams": {"per-assignment": {"seed": 7}},
         }
+        # Entry 1 solves the same assignment after two different first entries, so its design must not change.
         after_first = solve([first, target], streams)
         after_other = solve([other, target], streams)
         design_after_first = after_first[1]["design"]

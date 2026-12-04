@@ -5,24 +5,62 @@
 
 A design ``[x1, x2, x3]`` is good when its distance from the origin is at most 5. A full-design
 box search treats every variable as an early decision: the box fixes a range for each of
-``x1``, ``x2``, and ``x3``, and every combination must be good. Compensation splits the
-variables. The A-space holds the early decisions ``[x1, x2]``; the B-space holds the late
-decision ``x3``, which is chosen again for each A-space design. An A-space design is good when
-some ``x3`` in ``[-6, 6]`` makes the full design good. Such an ``x3`` is a witness.
+``x1``, ``x2``, and ``x3``, and every combination must be good, so each ``x3`` of the box must
+work with each ``[x1, x2]``. Compensation splits the variables. The A-space holds the early
+decisions ``[x1, x2]``; the B-space holds the late decision ``x3``, which is chosen again for
+each A-space design. An A-space design is good when some ``x3`` in ``[-6, 6]`` makes the full
+design good. Such an ``x3`` is a witness. The compensation evaluator holds an A-space design
+fixed and searches the B-space for a witness. A failed finite search is inconclusive: it does
+not prove that no witness exists.
 
-The lesson evaluates three A-space designs, searches a full-design box and a compensation box
-with the same options, compares both with their analytic references, and draws them in one
-figure. Adaptive ``x3`` choices permit a wider A-space box than the projection of the
-full-design box.
+Analytic references. For this sphere, ``x3 = 0`` minimizes the distance for every fixed
+``[x1, x2]``, so the A-space designs with a witness fill the disk ``x1**2 + x2**2 <= 25``. The
+largest centered square in that disk has ``2 * h**2 = 25``, so ``h = 5 / sqrt(2)``, about
+3.5355, and the area is 50. The full-design reference is the largest cube in the ball: its
+farthest corner is at ``sqrt(3) * a = 5``, so ``a = 5 / sqrt(3)``. Its projection onto
+``(x1, x2)`` is a square of half-width 2.8868, narrower than 3.5355. Adaptive ``x3`` choices
+therefore permit a wider A-space box than the projection of the full-design box.
 
-The default call runs the full lesson; most of the run goes to the witness searches.
-:data:`FAST_FIRST_RUN` holds smaller settings for a first run::
+Witness search starts. The starts come from the closest earlier witnesses in the A-space,
+then the B-space part of the initial design (``x3 = 0``), then the B-space center
+(``x3 = 0``); identical starts are removed. Each witness search uses only the witnesses of
+the same evaluation call. Every witness that the evaluator of this lesson keeps has ``x3 = 0``,
+so each search has one start, and the witness limits of :func:`run` do not change the boxes here.
+
+Validation. Tutorial 02 explains the reference comparison: the volume ratio and the sampled
+purity. Without physical feasibility requirements the acceptable designs are the good
+designs. The full-design box is validated directly. The A-space box is validated with the
+exact witness: ``[x1, x2]`` has a witness exactly when ``[x1, x2, 0]`` is good, so the check
+needs no witness search. The validation designs come from one separate generator, first for
+the full-design box and then for the A-space box.
+
+The lesson works in five steps and prints each result:
+
+1. Evaluator demonstration: the compensation evaluator evaluates the A-space designs
+   ``[0, 0]``, ``[3, 3]``, and ``[4.5, 4.5]``. For each, it prints the selected ``x3``, the
+   deficit, and whether a witness was found, then the analytic check
+   ``x1**2 + x2**2 <= 25``.
+2. Full-design search: a box search over ``[x1, x2, x3]`` from ``[3, 0, 0]`` in
+   ``[-6, 6] ** 3``.
+3. Compensation search: a box search over the A-space ``[x1, x2]`` from ``[3, 0]`` in
+   ``[-6, 6] ** 2`` with the compensation evaluator. The lesson prints one summary line per
+   search: the stopping reason, the iterations, the evaluated designs, and the box.
+4. Comparison: the volume of each box beside its analytic reference, their ratio, and the
+   sampled purity of new uniform designs in each box.
+5. Figure ``a_space_boxes.png``: both boxes and both references in the ``(x1, x2)`` plane,
+   the disk of A-space designs with a witness, and the initial design.
+
+Run ``uv run python examples/tutorials/tutorial_05_compensation.py`` from ``designoptpy``.
+The script prints one progress record per search iteration, records the run in a new
+``RESULTS/tutorial_05_compensation/<timestamp>`` folder below the current folder, writes
+``Results.json`` (the settings and the numbers of the run), and shows the figure.
+``--no-save`` writes no file, and ``--no-show`` opens no window. Most of the run goes to the
+witness searches. :data:`FAST_FIRST_RUN` holds smaller settings for a first run; the script
+option ``--fast-first-run`` runs them::
 
     from examples.tutorials.tutorial_05_compensation import FAST_FIRST_RUN, run
 
     run(**FAST_FIRST_RUN)
-
-``python tutorial_05_compensation.py --fast-first-run`` runs them from the command line.
 """
 
 from __future__ import annotations
@@ -93,23 +131,7 @@ VALIDATION_SEED: Final = 29
 
 
 def distance_from_origin(designs: FloatArray) -> FloatArray:
-    """Return the Euclidean distance of each full design from the origin.
-
-    Parameters
-    ----------
-    designs : FloatArray
-        Finite real design matrix of shape (n_samples, 3), one full design per row.
-
-    Returns
-    -------
-    FloatArray
-        Distances as an (n_samples, 1) raw-performance matrix.
-
-    Notes
-    -----
-    With the upper limit 5, ``MappingEvaluator`` divides by the limit magnitude, so the
-    deficit is ``(distance - 5) / 5``.
-    """
+    """Return the distance of each full design row from the origin, shape (n_samples, 1)."""
     return np.linalg.norm(designs, axis=1, keepdims=True)
 
 
@@ -147,13 +169,7 @@ def lesson_options(*, number_samples: int = 100, maximum_iterations: int = 20) -
 
 
 class _FastFirstRun(TypedDict, total=False):
-    """Keywords of :func:`run` for a fast first run.
-
-    Attributes
-    ----------
-    options : BoxSsoOptions
-        Search settings of both searches.
-    """
+    """Keywords of :func:`run` for a fast first run: ``options``, the settings of both searches."""
 
     options: BoxSsoOptions
 
@@ -210,64 +226,42 @@ def run(
 ) -> CompensationLesson:
     """Compare a compensation box in the A-space with a full-design box in the sphere.
 
-    The lesson works in these steps and prints each result.
-
-    1. Evaluator demonstration: the compensation evaluator evaluates the A-space designs
-       ``[0, 0]``, ``[3, 3]``, and ``[4.5, 4.5]``. For each, it prints the selected ``x3``,
-       the deficit, and whether a witness was found, then the analytic check
-       ``x1**2 + x2**2 <= 25``.
-    2. Full-design search: a box search over ``[x1, x2, x3]`` from ``[3, 0, 0]`` in
-       ``[-6, 6] ** 3``.
-    3. Compensation search: a box search over the A-space ``[x1, x2]`` from ``[3, 0]`` in
-       ``[-6, 6] ** 2`` with the compensation evaluator. The lesson prints one summary line
-       per search: the stopping reason, the iterations, the evaluated designs, and the box.
-    4. Comparison: the volume of each box beside its analytic reference (the largest cube for
-       the full-design box, the largest square for the compensation box), their ratio, and
-       the sampled purity of new uniform designs in each box.
-    5. Figure ``a_space_boxes.png``: both boxes and both references in the ``(x1, x2)``
-       plane, the disk of A-space designs with a witness, and the initial design.
-
-    Last, the function prints the elapsed time and, with a run folder, writes
-    ``Results.json``.
+    The module docstring describes the five steps and the theory. A figure that fails to draw
+    or save is closed before the error propagates.
 
     Parameters
     ----------
     options : BoxSsoOptions, optional
-        Search settings of both searches. Omitted uses :func:`lesson_options`: 100 samples
-        and 20 iterations in each phase.
+        Search settings of both searches. Omitted uses :func:`lesson_options`.
     maximum_optimizations : int or None, default=None
         Nonnegative cap on the witness solver starts of each A-space design. ``None`` allows
-        every start. Zero evaluates the starts without solving.
+        every start. Zero evaluates the starts without solving. A smaller cap reduces work but
+        can miss witnesses, which can shrink the compensation box.
     maximum_closest_evaluated : int or None, default=None
         Nonnegative number of nearby earlier witnesses that serve as starts. ``None`` uses
-        every earlier witness of the same evaluation call; zero uses none.
+        every earlier witness of the same evaluation call; zero uses none. Fewer starts reduce
+        work but can miss witnesses.
     witness_maximum_iterations : int or None, default=None
         Positive iteration limit of each witness search (SciPy SLSQP ``maxiter``). ``None``
         keeps the SciPy default.
     rng : numpy.random.Generator, int, or None, default=7
         Start of the search generators: a Generator, an integer seed, or None for fresh
-        entropy. The function converts it once with ``numpy.random.default_rng`` and gives each
-        search a full copy of that start (``designoptpy.core.sampling.copy_generator``). Both
-        searches therefore start from the same state, and a supplied generator does not
-        advance. A generator whose seed source is a user-defined ``ISeedSequence`` cannot be
-        copied and raises ``TypeError``. NumPy's global random state stays unchanged.
+        entropy. The function converts it once with ``numpy.random.default_rng``, and each
+        search draws from a full copy (``designoptpy.core.sampling.copy_generator``). Both
+        searches therefore start from the same state. A supplied generator does not advance,
+        and NumPy's global random state does not change.
     validation_samples : int, default=10000
         Positive number of uniform validation designs in each box.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/tutorial_05_compensation/<timestamp>``. A relative path starts at
-        the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        console output, the figure ``a_space_boxes.png``, a Portable Network Graphics (PNG)
-        file, and ``Results.json``, the settings and numbers of the run. None writes no file.
-        Source files are never copied.
+        Parent of a new run folder ``<results_folder>/tutorial_05_compensation/<timestamp>``,
+        which holds ``Console Output.txt``, the figure ``a_space_boxes.png``, and
+        ``Results.json``. A relative path starts at the current folder. None writes no file.
     show_figures : bool, default=True
-        Show the figure in a window after the run folder closes. Without ``keep_figures``,
-        the call waits until the user closes the window, and then closes the figure.
+        Show the figure in a window after the run folder closes. Without ``keep_figures``, the
+        call waits until the window closes, and then closes the figure.
     keep_figures : bool, default=False
-        Leave the figure open in pyplot after the call returns, for further interaction.
-        With ``show_figures``, the window opens and the call returns without waiting.
-        Without ``show_figures``, nothing is displayed until the caller calls
-        ``matplotlib.pyplot.show()``.
+        Leave the figure open after the call returns. With ``show_figures``, the call does not
+        wait; without it, call ``matplotlib.pyplot.show()`` to display the figure.
 
     Returns
     -------
@@ -278,51 +272,15 @@ def run(
     Raises
     ------
     TypeError
-        If a count is not an integer (a Boolean is not a count), or the evaluator returns
-        metadata of another type.
+        If a count is not an integer (a Boolean is not a count), ``rng`` is a generator that
+        ``copy_generator`` cannot copy, or the evaluator returns metadata of another type.
     ValueError
         If ``maximum_optimizations`` or ``maximum_closest_evaluated`` is negative, or
-        ``witness_maximum_iterations`` or ``validation_samples`` is below one. These checks
-        run before the run folder is created.
+        ``witness_maximum_iterations`` or ``validation_samples`` is below one.
     RuntimeError
         If the compensation evaluator exposes no A-space bounds or initial design, or a
         validation returns no estimate. Full-design bounds and a positive
         ``validation_samples`` always give them, so this signals a library defect.
-
-    Notes
-    -----
-    A full-design box lets every variable vary independently: each ``x3`` of the box must
-    work with each ``[x1, x2]``. Compensation holds an A-space design fixed and searches the
-    B-space for a witness, a value of ``x3`` that makes the full design good. The A-space
-    design is good when the witness search finds one. A failed finite search is
-    inconclusive: it does not prove that no witness exists.
-
-    For this sphere, ``x3 = 0`` minimizes the distance for every fixed ``[x1, x2]``, so the
-    A-space designs with a witness fill the disk ``x1**2 + x2**2 <= 25``. The largest centered
-    square in that disk has ``2 * h**2 = 25``, so ``h = 5 / sqrt(2)`` and the area is 50. The
-    full-design reference is the largest cube in the ball: its farthest corner is at
-    ``sqrt(3) * a = 5``, so ``a = 5 / sqrt(3)``. Its projection onto ``(x1, x2)`` is a square
-    of half-width 2.8868, narrower than 3.5355. Adaptive ``x3`` choices therefore permit a
-    wider A-space box.
-
-    Witness search starts come from the closest earlier witnesses in the A-space, then the
-    B-space part of the initial design (``x3 = 0``), then the B-space center (``x3 = 0``);
-    identical starts are removed. Every witness of this sphere has ``x3 = 0``, so each search
-    has one start, and ``maximum_optimizations`` and ``maximum_closest_evaluated`` do not
-    change the boxes here. On other problems, smaller witness limits reduce work and can
-    miss witnesses, which can shrink the compensation box. Each witness search keeps the
-    witnesses of one evaluation call only (``append_new_closest=False``).
-
-    Ratio and purity: without physical feasibility requirements the acceptable designs are
-    the good designs, so a ratio above one proves that a box holds bad designs. The full-design
-    box is validated directly. The A-space box is validated with the exact witness: ``[x1, x2]``
-    has a witness exactly when ``[x1, x2, 0]`` is good, so the check needs no witness search.
-    The validation designs come from one separate generator with the seed 29, first for the
-    full-design box and then for the A-space box.
-
-    The fast first run uses 5 iterations per phase; the smaller search can return smaller or
-    less pure boxes. With ``results_folder=None`` and both figure options false, no figure is
-    drawn. A figure that fails to draw or save is closed before the error propagates.
     """
     started = time.perf_counter()
     if maximum_optimizations is not None:
@@ -436,6 +394,8 @@ def run(
         def exact_witness(a_space_designs: FloatArray) -> DesignEvaluation:
             """Evaluate A-space designs with their exact witness ``x3 = 0``.
 
+            ``x3 = 0`` minimizes the distance, so a design is good exactly when it has a witness.
+
             Parameters
             ----------
             a_space_designs : FloatArray
@@ -444,8 +404,7 @@ def run(
             Returns
             -------
             DesignEvaluation
-                Deficits of the full designs ``[x1, x2, 0]``. ``x3 = 0`` minimizes the
-                distance, so a design is good exactly when it has a witness.
+                Deficits of the full designs ``[x1, x2, 0]``.
             """
             full = np.column_stack((a_space_designs, np.zeros(len(a_space_designs))))
             return base_evaluator.evaluate(full)
@@ -611,21 +570,7 @@ def run(
 
 
 def _print_search(name: str, result: BoxOptimizationResult) -> None:
-    """Print one summary line of a box search and its returned box.
-
-    Parameters
-    ----------
-    name : str
-        Label of the search.
-    result : BoxOptimizationResult
-        Completed box search.
-
-    Returns
-    -------
-    None
-        The function prints the stopping reason, the iterations, the evaluated designs, and
-        the box bounds.
-    """
+    """Print the stopping reason, iterations, evaluated designs, and box of a search in one line."""
     record = box_search_record(result)
     bounds = ", ".join(
         f"[{lower:.3f}, {upper:.3f}]"

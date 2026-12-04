@@ -23,6 +23,19 @@ draws one snapshot figure for interactive inspection. This module never calls ``
 the caller decides when to show. The drawing runs with pyplot interactive mode off, so no figure
 displays before that step. Importing this module imports Matplotlib.
 
+How to use it. The module has no main block. ``benchmarking_surrogate.py`` calls
+:func:`plot_benchmarking_surrogate` for each record that it trains when it draws figures. To
+draw a saved record again without new training, start Python in ``designoptpy`` and run::
+
+    import matplotlib.pyplot as plt
+    from examples.simple_examples.benchmarking_surrogate import load_surrogate_record
+    from examples.simple_examples.benchmarking_surrogate_figures import (
+        plot_benchmarking_surrogate,
+    )
+
+    figures = plot_benchmarking_surrogate(load_surrogate_record("<stem>-run-<run>.json"))
+    plt.show()
+
 Reading the panels. A training panel shows the designs that trained the model, good (green
 circles) and bad (red crosses), with labels from every output requirement. An error panel shows
 the holdout designs that the model labels wrongly: false positives (bad designs that it accepts,
@@ -116,35 +129,17 @@ class _Reference:
 
 
 def _file_stem(key: str) -> str:
-    """Return the file stem of a benchmark key, as the study names its files.
+    """Return a benchmark key with every character outside ``[A-Za-z0-9_-]`` replaced by ``-``.
 
-    Parameters
-    ----------
-    key : str
-        Benchmark key.
-
-    Returns
-    -------
-    str
-        The key with every character outside ``[A-Za-z0-9_-]`` replaced by ``-``.
+    The study names its files with the same rule.
     """
     return re.sub(r"[^A-Za-z0-9_-]", "-", key)
 
 
 def _response_label(record: SurrogateBenchmarkRecord, output_index: int) -> str:
-    """Return the axis label of the displayed output.
+    """Return the axis label of the displayed output: ``name [unit]``.
 
-    Parameters
-    ----------
-    record : SurrogateBenchmarkRecord
-        Record with the benchmark names and units.
-    output_index : int
-        Displayed output.
-
-    Returns
-    -------
-    str
-        The output name for the unit ``dimensionless``, else ``f"{name} [{unit}]"``.
+    The unit ``dimensionless`` gives the name alone.
     """
     name = record.benchmark.output_names[output_index]
     unit = record.benchmark.output_units[output_index]
@@ -152,18 +147,7 @@ def _response_label(record: SurrogateBenchmarkRecord, output_index: int) -> str:
 
 
 def _limits(record: SurrogateBenchmarkRecord) -> tuple[FloatArray, FloatArray]:
-    """Return the lower and the upper limit of every output.
-
-    Parameters
-    ----------
-    record : SurrogateBenchmarkRecord
-        Record with the benchmark.
-
-    Returns
-    -------
-    tuple of ndarray
-        Lower and upper limits, one per output; ``-inf`` or ``+inf`` for an absent limit.
-    """
+    """Return the lower and upper limit of every output; ``-inf`` or ``+inf`` for no limit."""
     count = len(record.benchmark.output_names)
     return (
         np.broadcast_to(record.benchmark.desired_output_lower_limit, (count,)),
@@ -172,19 +156,7 @@ def _limits(record: SurrogateBenchmarkRecord) -> tuple[FloatArray, FloatArray]:
 
 
 def _check_output_index(record: SurrogateBenchmarkRecord, output_index: int) -> int:
-    """Check that an output index names an output of the record's benchmark.
-
-    Parameters
-    ----------
-    record : SurrogateBenchmarkRecord
-        Record with the benchmark.
-    output_index : int
-        Zero-based output index.
-
-    Returns
-    -------
-    int
-        The index as a built-in integer.
+    """Return a zero-based output index of the record's benchmark as a built-in integer.
 
     Raises
     ------
@@ -206,18 +178,7 @@ def _check_output_index(record: SurrogateBenchmarkRecord, output_index: int) -> 
 def _reference(record: SurrogateBenchmarkRecord, output_index: int) -> _Reference:
     """Evaluate the benchmark once on the plotting grid of one figure call.
 
-    Parameters
-    ----------
-    record : SurrogateBenchmarkRecord
-        Record with the benchmark.
-    output_index : int
-        Displayed output.
-
-    Returns
-    -------
-    _Reference
-        The curve or surface points and the displayed output on them; no points for three
-        variables. These evaluations are not reference work of the study.
+    The record does not count these evaluations. Three variables give no points.
     """
     lower = record.benchmark.design_space_lower_bound
     upper = record.benchmark.design_space_upper_bound
@@ -368,22 +329,8 @@ def _positions(
 ) -> FloatArray:
     """Return the marker positions of designs: on the displayed response, or in design space.
 
-    Parameters
-    ----------
-    record : SurrogateBenchmarkRecord
-        Record with the benchmark.
-    designs : ndarray of shape (n, d)
-        Designs to mark.
-    measures : ndarray of shape (n, m)
-        Their recorded outputs.
-    output_index : int
-        Displayed output.
-
-    Returns
-    -------
-    ndarray of shape (n, 2) or (n, 3)
-        ``(x, y)`` for one variable and ``(x1, x2, y)`` for two, with ``y`` the recorded
-        displayed output; the design ``(x1, x2, x3)`` for three variables.
+    The positions are ``(x, y)`` for one variable and ``(x1, x2, y)`` for two, with ``y`` the
+    recorded displayed output, and the design ``(x1, x2, x3)`` for three variables.
     """
     if record.benchmark.design_space_lower_bound.size == 3:
         return designs
@@ -391,22 +338,7 @@ def _positions(
 
 
 def _style_axes(axes: Axes, record: SurrogateBenchmarkRecord, output_index: int) -> None:
-    """Set the labels, the limits, and the 3-D view of a panel.
-
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Panel axes.
-    record : SurrogateBenchmarkRecord
-        Record with the benchmark.
-    output_index : int
-        Displayed output.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Set the labels, the limits, and the three-dimensional view of a panel."""
     lower = record.benchmark.design_space_lower_bound
     upper = record.benchmark.design_space_upper_bound
     response = _response_label(record, output_index)
@@ -529,20 +461,12 @@ def _add_legends(
         Objects of the first training panel and of the first error panel; each legend serves
         every panel of its row.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
-    A legend row holds up to five entries: the reference response, two finite limits, and two
-    marker groups. It can be wider than the panels: than one or two method columns of the
-    results figure, and than the snapshot figure when both limits are finite. A centered row
-    that is wider than the figure extends past both edges, and a window cuts off its outer
-    entries. The size of a legend depends only on its entries and fonts, not on the layout, so
-    one measurement before the first draw is sufficient. At the next draw, the constrained
-    layout spreads the panels over the new width.
+    A legend row holds up to five entries, so it can be wider than one or two panel columns. A
+    centered row that is wider than the figure extends past both edges, and a window cuts off
+    its outer entries. The size of a legend depends only on its entries and fonts, not on the
+    layout, so one measurement before the first draw is sufficient.
     """
     legends = (
         body.legend(handles=training, loc="outside upper center", ncol=len(training)),
@@ -556,40 +480,17 @@ def _add_legends(
 
 
 def _panel_body(figure: Figure) -> SubFigure:
-    """Return one subfigure that fills the figure below its title.
+    """Return one subfigure for the panels and legends that fills the figure below its title.
 
-    Parameters
-    ----------
-    figure : matplotlib.figure.Figure
-        Figure with a constrained layout and a title (``suptitle``).
-
-    Returns
-    -------
-    matplotlib.figure.SubFigure
-        The subfigure of the panels and their legends. The constrained layout keeps the figure
-        title above it, so a legend at its upper edge does not cover the title.
+    The constrained layout keeps the figure title above the subfigure, so a legend at its upper
+    edge does not cover the title.
     """
     # One row and one column give a single SubFigure, not an array.
     return cast(SubFigure, figure.subfigures(1, 1))
 
 
 def _panel_axes(body: SubFigure, rows: int, columns: int, index: int, dimension: int) -> Axes:
-    """Add one panel axes: 2-D for one design variable, 3-D for two or three.
-
-    Parameters
-    ----------
-    body : matplotlib.figure.SubFigure
-        Subfigure of the panels.
-    rows, columns, index : int
-        Subplot grid and one-based position.
-    dimension : int
-        Design variables of the benchmark.
-
-    Returns
-    -------
-    matplotlib.axes.Axes
-        The new axes.
-    """
+    """Add panel axes at a one-based grid position: 2-D for one variable, 3-D for two or three."""
     axes: Axes = (
         body.add_subplot(rows, columns, index)
         if dimension == 1
@@ -781,14 +682,12 @@ def plot_benchmarking_surrogate(
 
     Notes
     -----
-    A record with more than three design coordinates gets the comparison figure only. The
-    figures are pyplot figures drawn with interactive mode off and the DesignOptPy figure style.
-    Each figure has a label (``figure.get_label()``): ``"<name>, run <r>: comparison"``,
-    ``": results"``, and ``": <method>, n=<count>"``. The results figure is
-    ``3.0 * n_methods + 0.6`` by 6.8 inches and a snapshot figure 8.2 by 5.6 inches; each gets
-    wider when one row of a legend needs more width, so a window shows every legend entry. A
-    failed call closes every figure that it created before the error propagates. The benchmark
-    is evaluated once per call on the plotting grid, and every panel of the call reuses these
+    A record with more than three design coordinates gets the comparison figure only. Each
+    figure has a label (``figure.get_label()``): ``"<name>, run <r>: comparison"``,
+    ``": results"``, and ``": <method>, n=<count>"``. A results or snapshot figure gets wider
+    when one row of a legend needs more width, so a window shows every legend entry. A failed
+    call closes every figure that it created before the error propagates. The benchmark is
+    evaluated once per call on the plotting grid, and every panel of the call reuses these
     values.
     """
     index = _check_output_index(record, output_index)

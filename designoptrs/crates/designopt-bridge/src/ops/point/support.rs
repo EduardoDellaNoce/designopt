@@ -1,6 +1,4 @@
-//! Strict point boundary conversions and synchronous callback plumbing.
-//!
-//! These helpers copy data and preserve errors. They perform no numerical work.
+//! Strict value conversions and synchronous callback adapters of the point family.
 
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallScope, CallbackRef, FailureLatch, ObjectCell,
@@ -27,13 +25,11 @@ pub(super) trait FromValue: Sized {
 macro_rules! scalar {
     ($ty:ty, $variant:ident, $read:ident) => {
         impl ToValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn value(&self) -> Value {
                 Value::$variant(*self)
             }
         }
         impl FromValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn read(value: &Value) -> BridgeResult<Self> {
                 value.$read()
             }
@@ -46,67 +42,56 @@ scalar!(u64, UInt, as_uint);
 scalar!(i64, Int, as_int);
 
 impl ToValue for usize {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::UInt(*self as u64)
     }
 }
 impl FromValue for usize {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         value.as_usize()
     }
 }
 impl ToValue for u8 {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::UInt(u64::from(*self))
     }
 }
 impl FromValue for u8 {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         u8::try_from(value.as_uint()?).map_err(|_| BridgeError::invalid("integer exceeds u8 range"))
     }
 }
 impl ToValue for String {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Text(self.clone())
     }
 }
 impl ToValue for str {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Text(self.into())
     }
 }
 impl FromValue for String {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         Ok(value.as_text()?.into())
     }
 }
 impl ToValue for Value {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         self.clone()
     }
 }
 impl FromValue for Value {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         Ok(value.clone())
     }
 }
 impl<T: ToValue> ToValue for Option<T> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         self.as_ref().map_or(Value::None, ToValue::value)
     }
 }
 impl<T: FromValue> FromValue for Option<T> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         if matches!(value, Value::None) {
             Ok(None)
@@ -116,13 +101,11 @@ impl<T: FromValue> FromValue for Option<T> {
     }
 }
 impl<T: ToValue> ToValue for Vec<T> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::List(self.iter().map(ToValue::value).collect())
     }
 }
 impl<T: FromValue> FromValue for Vec<T> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         match value {
             Value::List(values) => values.iter().map(T::read).collect(),
@@ -156,19 +139,16 @@ impl<T: FromValue> FromValue for Vec<T> {
     }
 }
 impl<T: ToValue> ToValue for [T] {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::List(self.iter().map(ToValue::value).collect())
     }
 }
 impl<T: ToValue, const N: usize> ToValue for [T; N] {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         self.as_slice().value()
     }
 }
 impl<T: FromValue, const N: usize> FromValue for [T; N] {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         Vec::<T>::read(value)?
             .try_into()
@@ -176,31 +156,26 @@ impl<T: FromValue, const N: usize> FromValue for [T; N] {
     }
 }
 impl<T: ToValue + ?Sized> ToValue for &T {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         (*self).value()
     }
 }
 impl<T: ToValue> ToValue for Box<T> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         self.as_ref().value()
     }
 }
 impl<T: FromValue> FromValue for Box<T> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         T::read(value).map(Box::new)
     }
 }
 impl<R: ToValue, B: ToValue> ToValue for (R, B) {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::List(vec![self.0.value(), self.1.value()])
     }
 }
 impl<R: FromValue, B: FromValue> FromValue for (R, B) {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         let pair = value.as_list()?;
         if pair.len() != 2 {
@@ -227,7 +202,6 @@ impl ArrayElement for bool {
     }
 }
 impl<T: ArrayElement, S: Data<Elem = T>, D: Dimension> ToValue for ArrayBase<S, D> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         T::array(self.shape().to_vec(), self.iter().copied().collect())
     }
@@ -236,7 +210,6 @@ impl<T: ArrayElement, S: Data<Elem = T>, D: Dimension> ToValue for ArrayBase<S, 
 macro_rules! array_read {
     ($dim:ty, $rank:literal) => {
         impl FromValue for Array<f64, $dim> {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn read(value: &Value) -> BridgeResult<Self> {
                 let (shape, data) = value.as_real_array()?;
                 if shape.len() != $rank {
@@ -259,7 +232,6 @@ array_read!(Ix2, 2);
 array_read!(Ix3, 3);
 
 impl FromValue for Array1<bool> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         let (shape, data) = value.as_bool_array()?;
         if shape.len() != 1 {
@@ -273,7 +245,6 @@ impl FromValue for Array1<bool> {
 macro_rules! read_record {
     ($ty:ty { $($field:ident),* $(,)? }) => {
         impl FromValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn read(value: &Value) -> BridgeResult<Self> {
                 Ok(Self { $($field: FromValue::read(field(value, stringify!($field))?)?),* })
             }
@@ -281,7 +252,7 @@ macro_rules! read_record {
     };
 }
 
-/// Register real no-argument native getters without a second object representation.
+/// Register the no-argument native getters without a second object representation.
 macro_rules! object_getter {
     ($function:ident, $ty:ty, $($field:ident).+) => {
         #[doc = concat!("Copy native ", stringify!($($field).+), " from a checked object into an owned value.")]
@@ -292,7 +263,6 @@ macro_rules! object_getter {
 }
 
 impl ToValue for BTreeMap<String, String> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Record(
             self.iter()
@@ -302,7 +272,6 @@ impl ToValue for BTreeMap<String, String> {
     }
 }
 impl FromValue for BTreeMap<String, String> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         value
             .as_record()?
@@ -312,7 +281,6 @@ impl FromValue for BTreeMap<String, String> {
     }
 }
 impl ToValue for CoordinateControl {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         match self {
             Self::Scalar(value) => value.value(),
@@ -321,7 +289,6 @@ impl ToValue for CoordinateControl {
     }
 }
 impl FromValue for CoordinateControl {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         match value {
             Value::RealArray { shape, data } if shape.is_empty() => Ok(Self::Scalar(data[0])),
@@ -335,7 +302,6 @@ impl FromValue for CoordinateControl {
 macro_rules! value_record {
     ($ty:ty { $($field:ident),* $(,)? }) => {
         impl ToValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn value(&self) -> Value {
                 Value::Record(vec![$((stringify!($field).into(), self.$field.value())),*])
             }
@@ -347,7 +313,6 @@ macro_rules! value_record {
 macro_rules! option_record {
     ($ty:ty, $family:literal { $($field:ident),* $(,)? }) => {
         impl FromValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn read(value: &Value) -> BridgeResult<Self> {
                 let mut options = Self::default();
                 for (name, value) in Args::options(value, $family, &[$(stringify!($field)),*])? {
@@ -366,7 +331,6 @@ macro_rules! option_record {
 macro_rules! option_alias_record {
     ($ty:ty, $family:literal { $($key:literal => $field:ident),* $(,)? }) => {
         impl FromValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn read(value: &Value) -> BridgeResult<Self> {
                 let mut options = Self::default();
                 for (name, value) in Args::options(value, $family, &[$($key),*])? {
@@ -399,7 +363,6 @@ macro_rules! named_enum {
             }
         }
         impl ToValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn value(&self) -> Value { match self { $(Self::$variant => $name.value(),)* } }
         }
     };
@@ -409,7 +372,6 @@ macro_rules! named_enum {
 macro_rules! value_name {
     ($($ty:ty),* $(,)?) => {$(
         impl ToValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn value(&self) -> Value { self.as_str().value() }
         }
     )*};
@@ -438,7 +400,6 @@ impl ToValue for rand_chacha::ChaCha8Rng {
 }
 
 impl ToValue for EvaluationCounts {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Record(
             self.named_counts()
@@ -582,13 +543,11 @@ pub(super) fn bounds(value: &Value) -> BridgeResult<PointBounds> {
 }
 
 impl ToValue for DesignBox {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Object(ObjectCell::new("DesignBox", self.clone()))
     }
 }
 impl ToValue for PointBounds {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Object(ObjectCell::new("PointBounds", self.clone()))
     }

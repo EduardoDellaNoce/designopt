@@ -1,8 +1,5 @@
-//! Check the deterministic tool-demo computations against the DesignOptPy reference vectors.
-//!
-//! Each test recomputes the outputs of one lesson from the inputs of its vector file with the library calls of
-//! the lesson binary: the Runge-Kutta oscillator, the noise-free signal filters, the five truss cases, and the
-//! score grid. Random lessons have no vector.
+//! Check the deterministic tool-demo computations against the DesignOptPy reference vectors:
+//! the Runge-Kutta oscillator, the noise-free signal filters, the five truss cases, and the score grid.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -79,15 +76,7 @@ fn time_grid(time_step: f64, end_time: f64) -> Array1<f64> {
     (0..=last).map(|k| k as f64 * time_step).collect()
 }
 
-/// The fourth-order and Forward Euler trajectories of the oscillator and its analytic states equal the
-/// DesignOptPy values.
-///
-/// Fixture: `G177-runge-kutta-oscillator.json`, `time_step` 0.05, `end_time` 1, unit mass and stiffness, initial
-/// state `[1, 0]`, 21 times. The derivative is `[v, -(omega * omega) * x]` with `omega = sqrt(k) / sqrt(m)`, as in
-/// the lesson. Tolerance: absolute `1e-12` per time and state; the times compare within the same tolerance.
-///
-/// Regression: a port difference in the integrator composition, such as a wrong derivative sign, a method
-/// mix-up, a shifted time grid, or an analytic solution with another phase.
+/// The fourth-order, Forward Euler, and analytic oscillator states equal the DesignOptPy values.
 #[test]
 fn oscillator_trajectories_match_the_reference_vector() {
     let vectors = reference_vector("G177-runge-kutta-oscillator.json");
@@ -99,6 +88,7 @@ fn oscillator_trajectories_match_the_reference_vector() {
         inputs["end_time"].as_f64().unwrap(),
     );
     assert_close(&times, &floats(&expected["times"]), 1e-12, "times");
+    // The derivative of the lesson, with `omega` computed in the same order.
     let omega = inputs["spring_stiffness"].as_f64().unwrap().sqrt()
         / inputs["mass"].as_f64().unwrap().sqrt();
     let initial_state = floats(&inputs["initial_state"]);
@@ -145,8 +135,8 @@ fn oscillator_trajectories_match_the_reference_vector() {
 }
 
 /// Assert that a filter state has the four DesignOptPy fields of `expected` within `tolerance`.
-/// The Rust field `kind` has no DesignOptPy counterpart and is not compared.
 fn assert_state(state: &FilterState, expected: &Value, tolerance: f64, what: &str) {
+    // The Rust field `kind` has no DesignOptPy counterpart.
     for (value, key) in [
         (state.value, "value"),
         (state.signal_value, "signal_value"),
@@ -161,15 +151,7 @@ fn assert_state(state: &FilterState, expected: &Value, tolerance: f64, what: &st
     }
 }
 
-/// Spencer smoothing, both first-order filters, the seven-point derivative, the chunked continuation, and the
-/// clamp policy give the DesignOptPy values on the noise-free signal.
-///
-/// Fixture: `G178-signal-filtering-noise-free.json`, `sin(t)` on 26 times with `time_step` 0.25,
-/// `filter_time_constant` 0.5, and the clamp request 0.025; no noise is drawn. Tolerance: absolute `1e-10` per
-/// value and per filter-state field.
-///
-/// Regression: a port difference in the filter composition, such as a continuation that restarts the
-/// recurrence, a chunk that requests another time constant, or a clamp that does not reach the largest interval.
+/// The smoothing, filters, derivative, chunked continuation, and clamp policy give the DesignOptPy values.
 #[test]
 fn noise_free_signal_filtering_matches_the_reference_vector() {
     let vectors = reference_vector("G178-signal-filtering-noise-free.json");
@@ -297,16 +279,7 @@ fn noise_free_signal_filtering_matches_the_reference_vector() {
     );
 }
 
-/// The displacements, reactions, axial forces, geometric strains, and stresses of the five trusses equal the
-/// DesignOptPy values.
-///
-/// Fixture: `G184-truss-cases.json`, the five shared cases (two planar, three spatial) in mm, N, and MPa, with
-/// the area 100 mm^2, Young's modulus 210000 MPa, and the Boolean support masks. Tolerance per array:
-/// `|rust - python| <= 1e-9 * max(|python array|)`; an array of zeros compares with an absolute floor of
-/// `1e-300`, so it must be zero up to underflow.
-///
-/// Regression: a port difference in the truss composition, such as a wrong support mask conversion, a unit
-/// error in a case definition, or a geometric strain from linearized instead of exact lengths.
+/// The displacements, reactions, forces, strains, and stresses of five trusses equal the DesignOptPy values.
 #[test]
 fn truss_case_responses_match_the_reference_vector() {
     let vectors = reference_vector("G184-truss-cases.json");
@@ -373,6 +346,7 @@ fn truss_case_responses_match_the_reference_vector() {
             assert_close(
                 &actual,
                 &wanted,
+                // Relative to the largest entry; an array of zeros must be zero up to underflow.
                 (1e-9 * scale).max(1e-300),
                 &format!("{name}.{key}"),
             );
@@ -381,13 +355,6 @@ fn truss_case_responses_match_the_reference_vector() {
 }
 
 /// The measures, deficits, labels, and scores of the grid equal the DesignOptPy values under both policies.
-///
-/// Fixture: `G195-score-grid.json`, a 7-by-7 grid of `linspace(1, 4, 7)` with the limits `[2, 3]`, once with
-/// `geometric-mean` and `euclidean-norm` and once with `worst-case` for both. The row order is
-/// `[c[r / 7], c[r % 7]]`. Tolerance: labels exact; measures, deficits, and scores absolute `1e-12`.
-///
-/// Regression: a port difference in the scoring composition, such as a transposed grid, a scoring policy that
-/// changes labels, or another automatic normalization factor.
 #[test]
 fn score_grid_labels_and_scores_match_the_reference_vector() {
     let vectors = reference_vector("G195-score-grid.json");
@@ -400,6 +367,7 @@ fn score_grid_labels_and_scores_match_the_reference_vector() {
         let n = usize::try_from(inputs["grid_size"].as_u64().unwrap()).unwrap();
         let step = 3.0 / (n - 1) as f64;
         let mut coordinates: Vec<f64> = (0..n).map(|k| k as f64 * step + 1.0).collect();
+        // As `linspace` does, the last coordinate is exactly the end value.
         coordinates[n - 1] = 4.0;
         let measures = Array2::from_shape_fn((n * n, 2), |(row, column)| {
             if column == 0 {

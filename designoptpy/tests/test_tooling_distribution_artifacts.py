@@ -1,10 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check archive identity, pair completeness, project discovery, and the source candidate.
-
-The tests use controlled filenames, source files, and project metadata to test the package rules.
-"""
+"""Check archive identity, pair completeness, project discovery, and the source candidate."""
 
 from __future__ import annotations
 
@@ -28,27 +25,7 @@ from tooling.distributions import artifact_identity, discover_distributions, mat
 def test_artifact_identity_normalizes_supported_projects(
     filename: str, expected: tuple[str, str, Version]
 ) -> None:
-    """Verify that wheel (a built Python installation archive) and source-distribution naming
-    conventions yield the supported project identity.
-
-    Parameters
-    ----------
-    filename : str
-        Controlled wheel or source-archive basename, valid or invalid for the selected case.
-    expected : tuple[str, str, Version]
-        Expected normalized project name, archive kind, and parsed version.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A wheel is a built installation archive; an sdist is a source distribution archive.
-
-    Regression: wheel and source filenames producing inconsistent normalized project identities.
-    """
+    """Wheel and source archive names give one normalized project name, kind, and version."""
     assert artifact_identity(filename) == expected
 
 
@@ -57,28 +34,12 @@ def test_artifact_identity_normalizes_supported_projects(
     ["other-1.0-py3-none-any.whl", "designoptpy-1.0.zip", "designoptpy-1.0.whl"],
 )
 def test_foreign_or_malformed_artifact_is_rejected(filename: str) -> None:
-    """Verify that an archive cannot silently inherit the library's release policy.
-
-    Parameters
-    ----------
-    filename : str
-        Controlled wheel or source-archive basename, valid or invalid for the selected case.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Filename parsing and project selection are independent acceptance requirements.
-
-    Regression: foreign or malformed archives entering a selected project's release evidence.
-    """
+    """A foreign or malformed archive name is rejected for a selected project."""
     with pytest.raises(ValueError):
         artifact_identity(filename, projects=("designoptpy",))
 
 
+# Each rejected set breaks one rule and keeps the complete pairs of the other project.
 @pytest.mark.parametrize(
     "filenames,accepted",
     [
@@ -138,51 +99,12 @@ def test_foreign_or_malformed_artifact_is_rejected(filename: str) -> None:
 def test_release_archive_pairs_apply_each_selected_project_rule(
     filenames: tuple[str, ...], accepted: bool
 ) -> None:
-    """Accept independent project versions only when each wheel and source archive agree.
-
-    Parameters
-    ----------
-    filenames : tuple[str, ...]
-        Controlled complete or defective set of wheel and source-archive basenames.
-    accepted : bool
-        Expected archive-set acceptance; false fixtures violate one selected package rule.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A wheel is a built Python installation archive. Each rejection fixture changes one rule
-    while retaining the other projects' complete pairs. Archive order does not affect a
-    complete release.
-
-    Regression: duplicate, foreign, missing, or mismatched archives passing package completeness.
-    """
+    """An archive set passes only with one matching wheel and sdist per selected project."""
     assert matching_artifact_pairs(filenames, ("first", "second")) is accepted
 
 
 def test_discovery_selects_buildable_projects_and_their_tests(tmp_path: Path) -> None:
-    """Discover buildable project metadata and owned import and test roots.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Build metadata selects distributions; source and test folders determine their owned
-    roots.
-
-    Regression: discovery confusing project names, folders, and buildable distributions.
-    """
+    """Discovery finds buildable projects with their normalized names, import roots, and tests."""
     fixtures = {
         ".": ("designoptpy", True),
         "packages/strange-folder": ("Other.Component", True),
@@ -207,25 +129,7 @@ def test_discovery_selects_buildable_projects_and_their_tests(tmp_path: Path) ->
 
 
 def test_candidate_snapshot_uses_current_and_added_source(tmp_path: Path) -> None:
-    """Check that package candidates include modified and added working source.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Filesystem selection copies current bytes without version-control metadata. The test
-    evaluates copied functions, so it observes the candidate's usable behavior.
-
-    Regression: snapshots losing edits or added files, or sharing mutable source storage.
-    """
+    """The candidate snapshot copies current and added source and does not share later edits."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     current = workspace / "calculation.py"
@@ -246,24 +150,7 @@ def test_candidate_snapshot_uses_current_and_added_source(tmp_path: Path) -> Non
     ['title: "Controlled software"\n', 'title: "Controlled software"\nversion: "0.9"\n'],
 )
 def test_citation_rendering_uses_candidate_version(authored: str) -> None:
-    """Render the candidate version without replacing unrelated citation fields.
-
-    Parameters
-    ----------
-    authored : str
-        Controlled citation text with a title and either no version or a stale version.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    One version field is inserted or replaced while the authored title remains intact.
-
-    Regression: citations retaining a stale release version or omitting a new one.
-    """
+    """Citation rendering inserts or replaces the version and keeps the other fields."""
     rendered = noxfile.render_citation(authored, "2.1.0")
     assert 'title: "Controlled software"' in rendered
     assert 'version: "2.1.0"' in rendered
@@ -271,20 +158,6 @@ def test_citation_rendering_uses_candidate_version(authored: str) -> None:
 
 
 def test_citation_rendering_rejects_ambiguous_version_fields() -> None:
-    """Reject duplicate citation version fields.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Two existing version fields cannot identify one authoritative value.
-
-    Regression: ambiguous citations being silently assigned one of several versions.
-    """
+    """Citation rendering rejects a citation with two version fields."""
     with pytest.raises(ValueError, match="duplicate version"):
         noxfile.render_citation('version: "1.0"\nversion: "1.1"\n', "2.0")

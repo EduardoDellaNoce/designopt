@@ -1,7 +1,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Small scientific figure grids and paired-data scatter matrices.
+//! Figure grids, scatter matrices, box histories, and per-component figures.
 
 use crate::diagnostic::label_check;
 use crate::style::{BACKGROUND, FONT_FAMILY, MUTED_TEXT, TEXT};
@@ -9,34 +9,49 @@ use crate::{Camera3d, FigureText, PlotOptions, Result, Series2d, SvgPlot, escape
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
-/// Compose generated SVG plots into a bounded figure grid without opening figures.
-/// Accept at most 64 plots and 64 MiB of source SVG. Columns range from one to the panel count.
-/// Child dimensions come from their numeric root width/height attributes: width 240 to 8192 pixels,
-/// height 100 to 8192 pixels (figures that cap the height of their data area, such as
-/// [`crate::intervals_svg`] with few rows, can be lower than `PlotOptions::height`).
-/// Each child retains its size, view box, axes, legend, and omission note. Clip identifiers remain
-/// unique. A child is centered horizontally in its cell and aligned to the top, so titles of one
-/// row line up.
-/// Returned counts sum child counts; a sample shown in several panels counts once per panel.
-/// [`svg_grid_with_title`] composes the same grid below a figure title.
+/// Compose generated SVG plots into a figure grid, without a title.
+///
+/// Each child keeps its size, view box, axes, legend, and omission note; clip identifiers stay
+/// unique. A child is centered horizontally in its cell and aligned to the top, so the titles of
+/// one row line up. Every cell has the size of the largest child. [`svg_grid_with_title`] composes
+/// the same grid below a figure title.
+///
+/// Inputs: one to 64 plots of this crate, with at most 64 MiB of SVG text in total, and `columns`
+/// in `1..=plots.len()`. Each child size comes from its numeric root `width` and `height`: width
+/// 240 to 8192 pixels, height 100 to 8192 pixels. A figure that caps the height of its data area,
+/// such as [`crate::intervals_svg`] with few rows, can be lower than `PlotOptions::height`.
+/// Output: the grid; its counts sum the child counts, so a sample shown in several panels counts
+/// once per panel.
+///
+/// # Errors
+///
+/// `InvalidInput` for a plot count or column count outside these ranges, more than 64 MiB of SVG
+/// text, a child that is not a generated SVG document or has a size outside these ranges, and a
+/// figure larger than 32768 pixels per side.
 pub fn svg_grid(plots: &[SvgPlot], columns: usize) -> Result<SvgPlot> {
     svg_grid_with_title(plots, columns, "", FigureText::STANDARD.title)
 }
 
-/// Compose generated SVG plots into a figure grid, as [`svg_grid`] does, with `title` centered above the grid.
+/// Compose generated SVG plots into a figure grid, as [`svg_grid`] does, with `title` centered
+/// above the grid.
 ///
-/// Inputs: the panels and the column count of [`svg_grid`]; the figure title, plain text that is escaped and
-/// processed with the default markup ([`crate::TextInterpreter::Tex`]: "^3" becomes a superscript); and
-/// `title_font_size`, the size of the title in pixels, finite and positive. Pass 18, the default
-/// [`PlotOptions::title_font_size`], for panels with the default text sizes, or the title size of the panels when
-/// they scale their text, so that the title keeps its ratio to the panel text.
-/// Output: the grid of [`svg_grid`] below a title band of `title_font_size + 16` pixels, rounded up to whole pixels
-/// (34 pixels at 18): 8 pixels, the title line, and 8 pixels below its baseline. An empty title draws no band, so
-/// the result equals [`svg_grid`]. The counts sum the child counts. [`svg_grid_size`] gives the figure size without
+/// Inputs: the panels and the column count of [`svg_grid`]; the figure title, plain text that is
+/// escaped and processed with the default markup ([`crate::TextInterpreter::Tex`]: "^3" becomes a
+/// superscript); and `title_font_size`, the title size in pixels, finite and positive. Pass 18, the
+/// default [`PlotOptions::title_font_size`], for panels with the default text sizes. Pass the title
+/// size of the panels when they scale their text, so that the title keeps its ratio to the panel
+/// text.
+///
+/// Output: the grid of [`svg_grid`] below a title band of `ceil(title_font_size + 16)` pixels (34
+/// pixels at 18): 8 pixels, the title line, and 8 pixels below its baseline. An empty title draws
+/// no band, so the result equals [`svg_grid`]. [`svg_grid_size`] gives the figure size without
 /// drawing it.
-/// Errors (`InvalidInput`): the errors of [`svg_grid`], also when the band makes the figure taller than 32768
-/// pixels; a title longer than 4096 bytes or with invalid XML characters; a title size that is not finite and
-/// positive ("font sizes must be finite and positive", the message of [`PlotOptions::validate`]).
+///
+/// # Errors
+///
+/// `InvalidInput` for the errors of [`svg_grid`], also when the band makes the figure taller than
+/// 32768 pixels; a title longer than 4096 bytes or with invalid XML characters; and a title size
+/// that is not finite and positive.
 pub fn svg_grid_with_title(
     plots: &[SvgPlot],
     columns: usize,
@@ -146,16 +161,21 @@ pub fn svg_grid_with_title(
 
 /// Return the size of the figure that [`svg_grid_with_title`] composes, without drawing it.
 ///
-/// Use it to check a figure size before a long computation draws the figure, for example against the raster limits
-/// of [`crate::png_raster_size`]. [`svg_grid_with_title`] computes its own size here, so the two cannot disagree.
+/// Use it to check a figure size before a long computation draws the figure, for example against
+/// the raster limits of [`crate::png_raster_size`]. [`svg_grid_with_title`] computes its own size
+/// here, so the two cannot disagree.
 ///
-/// Inputs: `panel`, the largest panel `[width, height]` in pixels (each cell of the grid has this size; width 240 to
-/// 8192, height 100 to 8192); `panels`, the number of panels, one to 64; `columns`, one to `panels`; and
-/// `title_font_size`, the title size in pixels (finite and positive), or `None` for a grid without a title.
-/// Output: `[panel[0] * columns, panel[1] * rows + band]` in pixels, with `rows = ceil(panels / columns)` and the
-/// title band `ceil(title_font_size + 16)` (0 without a title).
-/// Errors (`InvalidInput`): the messages of [`svg_grid_with_title`] for a panel count, column count, panel size, or
-/// title size outside these ranges, and `figure grid exceeds 32768 pixels per side` for a larger figure.
+/// Inputs: `panel`, the largest panel `[width, height]` in pixels (each cell of the grid has this
+/// size; width 240 to 8192, height 100 to 8192); `panels`, the number of panels, one to 64;
+/// `columns`, one to `panels`; and `title_font_size`, the title size in pixels (finite and
+/// positive), or `None` for a grid without a title. Output:
+/// `[panel[0] * columns, panel[1] * rows + band]` in pixels, with `rows = ceil(panels / columns)`
+/// and the title band `ceil(title_font_size + 16)` (0 without a title).
+///
+/// # Errors
+///
+/// `InvalidInput` for a panel count, column count, panel size, or title size outside these ranges,
+/// and for a figure larger than 32768 pixels per side.
 pub fn svg_grid_size(
     panel: [u32; 2],
     panels: usize,
@@ -192,30 +212,42 @@ fn title_band(title_font_size: Option<f64>) -> u64 {
     title_font_size.map_or(0, |size| (size + 16.0).min(65536.0).ceil() as u64)
 }
 
-/// Draw every distinct pair of sample columns, optionally retaining only the lower triangle.
-/// `names` matches the sample column count. At least two columns are required.
-/// Optional `good` labels the samples (one Boolean per row: good green circles, bad red
-/// crosses, as in `scatter_svg`), and optional `box_bounds` (lower and upper bound per column)
-/// draws the projection of a box, such as a solution box, as a blue outline above the samples in
-/// every pair panel; automatic ranges include the box. Samples inside the box in all variables
-/// get a dark ring, since a box projection also contains samples outside the box in another
-/// variable; a note says so. A legend above the matrix names classes, box, and ring.
-/// `max_points` bounds the total records repeated over panels, with at most 64 panels.
-/// Panels are aligned as a matrix: the panel in the row of column `i` and the column of column
-/// `j` plots `i` against `j`. All panels of one matrix column share their horizontal variable and
-/// range; all panels of one matrix row share their vertical variable. Axis labels appear on the
-/// outer panels only. The diagonal of the full matrix shows a histogram of each variable, with its
-/// name, on the horizontal range of its matrix column; its vertical axis counts values.
-/// Each panel is at least 280 by 240 pixels; `options.width` and `options.height` set the minimum
-/// size of the whole matrix, and `options.title` its title. One note counts all panels.
-/// The text bands of the panels follow the text sizes of `options`; in the full matrix, the band
-/// above each data area holds the histogram captions. A matrix wider or taller than 32768 pixels,
-/// also through large text sizes, is the input error "scatter matrix exceeds 32768 pixels per
-/// side"; a margin that leaves a panel too narrow is the panel error "figure is too narrow ...".
-/// Variables whose names end with the same unit in parentheses, such as "(mm)", share one range,
-/// and the data areas are square, so pairs in one unit have one screen scale; set
-/// `options.equal_aspect` to `Some(false)` to keep separate ranges.
-/// This displays paired observations without estimating correlations or fabricating missing values.
+/// Draw every distinct pair of sample columns as a matrix of scatter panels.
+///
+/// The figure displays paired observations. It does not estimate correlations or fill in missing
+/// values. The panel in the row of column `i` and the column of column `j` plots `i` against `j`.
+/// All panels of one matrix column share their horizontal variable and range; all panels of one
+/// matrix row share their vertical variable. Axis labels appear on the outer panels only. The
+/// diagonal of the full matrix shows a histogram of each variable on the horizontal range of its
+/// matrix column. Variables whose names end with the same unit in parentheses, such as "(mm)",
+/// share one range, and the data areas are square, so pairs in one unit have one screen scale.
+///
+/// Inputs:
+/// - `samples`: one sample per row, one variable per column, two or more columns.
+/// - `names`: one name per column.
+/// - `good`: optional labels, one per row: good samples are green circles, bad samples red
+///   crosses, as in [`crate::scatter_svg`].
+/// - `box_bounds`: optional finite, ordered lower and upper bounds per column. Every pair panel
+///   draws the projection of the box, such as a solution box, as a blue outline above the samples,
+///   and automatic ranges include the box. A box projection also holds samples that lie outside
+///   the box in another variable, so samples inside the box in all variables get a dark ring, and
+///   a note says so.
+/// - `lower_triangle_only`: keep only the panels below the diagonal, without histograms.
+/// - `options`: `width` and `height` set the minimum size of the whole matrix, and `title` its
+///   title. Each panel is at least 280 by 240 pixels. The text bands follow the text sizes of
+///   `options`. `options.equal_aspect == Some(false)` keeps separate ranges for one unit.
+///
+/// Output: one figure with a legend above the matrix that names the classes, the box, and the
+/// ring. One note counts all panels.
+///
+/// # Errors
+///
+/// `InvalidInput` for the errors of [`PlotOptions::validate`]; fewer than two or more than 64
+/// columns, or a name count other than the column count; a label count other than the row count;
+/// box bounds that are not one finite, ordered pair per column; invalid name text; more than 64
+/// panels; more records over all panels (rows times panels) than `options.max_points`; a matrix
+/// larger than 32768 pixels per side, also through large text sizes; and a margin that leaves a
+/// panel too narrow.
 pub fn scatter_matrix_svg(
     samples: ArrayView2<'_, f64>,
     names: &[String],
@@ -631,6 +663,10 @@ pub fn scatter_matrix_svg(
 /// Draw the lower and upper bound of each variable of a sequence of boxes, one panel per variable,
 /// against a shared horizontal coordinate such as the iteration.
 ///
+/// Each panel shades the interval between the bounds and draws both bounds as lines, so shrinking,
+/// shifting, and converging intervals read directly, also late in a long run where projected boxes
+/// overlap. This view reports supplied bounds only.
+///
 /// Inputs: `lower` and `upper` have one row per box and one column per variable, with matching
 /// shapes, at least one row and one column, and at most 24 columns. `names` has one name per
 /// column (for example "x1 (mm)"). `coordinates` gives one finite, strictly increasing value per
@@ -641,13 +677,17 @@ pub fn scatter_matrix_svg(
 /// `options.max_points` bounds the total number of bounds.
 ///
 /// Output: one stacked panel per variable, sharing the horizontal range, aligned at one left
-/// margin. Each panel shades the interval between the bounds and draws both bounds as lines, so
-/// shrinking, shifting, and converging intervals read directly, also late in a long run where
-/// projected boxes overlap. Up to ten boxes, lower bounds are circles and upper bounds squares,
-/// and a pair of equal bounds is a diamond. A
-/// bound pair with a nonfinite bound leaves a gap, marked by an open triangle below the axis, and
-/// is counted; a reversed finite pair is an input error. A legend above the panels names the
-/// interval, the markers, and the unavailable pairs. This view reports supplied bounds only.
+/// margin. Up to ten boxes, lower bounds are circles and upper bounds squares, and a pair of equal
+/// bounds is a diamond. A bound pair with a nonfinite bound leaves a gap, marked by an open
+/// triangle below the axis, and is counted as skipped. A legend above the panels names the
+/// interval, the markers, and the unavailable pairs.
+///
+/// # Errors
+///
+/// `InvalidInput` for the errors of [`PlotOptions::validate`]; shapes, name counts, or coordinate
+/// counts that do not match the rules above; more bounds than `options.max_points`; invalid name
+/// text; a reversed finite bound pair; and coordinates that are not finite or not strictly
+/// increasing.
 pub fn box_history_svg(
     lower: ArrayView2<'_, f64>,
     upper: ArrayView2<'_, f64>,
@@ -1149,23 +1189,28 @@ pub(crate) fn dimension(root: &str, name: &str) -> Result<u32> {
 /// element, or the coordinates of one movable node. A component figure shows each component in its
 /// own variables: one panel per component (tiles, the default), or all components on one pair of
 /// axes or in one scene (overlay).
+///
+/// A component solution space is a Cartesian product of component regions: each component may
+/// take any value in its own region, whatever the other components take. So each component can be
+/// shown in its own variables without a slice through the others.
 #[derive(Clone, Debug, Default)]
 pub struct ComponentPlotOptions {
     /// Draw every component on one pair of axes or in one scene (true), or one panel per component
-    /// (false, default). An overlay needs components of one coordinate count, two or three: boxes
-    /// or regions of one coordinate would all lie on one line.
+    /// (false). An overlay needs components of one coordinate count, two or three: boxes or regions
+    /// of one coordinate would all lie on one line. Default: `false`.
     pub overlay: bool,
-    /// Panels per row of the tile grid, within `1..=n` for `n` components. `None` (default)
-    /// selects `ceil(sqrt(n))`. Tile panels only: `Some` with an overlay is an input error.
+    /// Panels per row of the tile grid, within `1..=n` for `n` components. `None` selects
+    /// `ceil(sqrt(n))`. Tile panels only: `Some` with an overlay is an input error.
+    /// Default: `None`.
     pub columns: Option<usize>,
-    /// One panel title per component, or empty (default) for "component 1", "component 2", ...
-    /// Tile panels only: titles with an overlay are an input error; the overlay takes
-    /// `PlotOptions::title`.
+    /// One panel title per component, or empty for "component 1", "component 2", ... Tile panels
+    /// only: titles with an overlay are an input error; the overlay takes `PlotOptions::title`.
+    /// Default: empty.
     pub titles: Vec<String>,
-    /// Camera of three-coordinate panels and overlays. `None` (default) uses `Camera3d::default()`.
-    /// A tile panel names its axes after the variables of its component; an overlay names them
-    /// after the first component when names are given, else keeps the camera axis labels. A
-    /// camera without a three-coordinate component is an input error.
+    /// Camera of three-coordinate panels and overlays. `None` uses `Camera3d::default()`. A tile
+    /// panel names its axes after the variables of its component; an overlay names them after the
+    /// first component when names are given, else keeps the camera axis labels. A camera without a
+    /// three-coordinate component is an input error. Default: `None`.
     pub camera: Option<Camera3d>,
 }
 
@@ -1260,12 +1305,9 @@ fn named_camera(style: &ComponentPlotOptions, names: &[String]) -> Camera3d {
 
 /// Draw the box of each component in that component's own coordinates.
 ///
-/// A component solution space is a Cartesian product of component regions: each component may
-/// take any value in its own region, whatever the other components take. Its box is therefore the
-/// product of the component boxes, and each component can be shown in its own variables without a
-/// slice through the others. For example, the columns of a truss bar-property design hold one block
-/// per element, and the columns of a movable-node design one block per node. DesignOptPy
-/// `plot_component_boxes` draws the same split on Matplotlib axes.
+/// The box of a component solution space is the product of the component boxes (see
+/// [`ComponentPlotOptions`]). For example, the columns of a truss bar-property design hold one
+/// block per element, and the columns of a movable-node design one block per node.
 ///
 /// Inputs: `lower` and `upper`, the finite ordered bounds of the full design (one length `d >= 1`);
 /// `component_indices`, the zero-based design-variable indices of each component, one to three
@@ -1276,27 +1318,26 @@ fn named_camera(style: &ComponentPlotOptions, names: &[String]) -> Camera3d {
 ///
 /// Tiles (default): one panel per component, titled by `style.titles` or "component i", composed
 /// with [`svg_grid`]. One coordinate: an interval row ([`crate::intervals_svg`]). Two coordinates:
-/// one blue outline box (`BLUE`, 2 pixels, no fill) on axes with the rule of the spatial views
-/// (one screen scale when both labels end with the same unit, or as `options.equal_aspect` sets
-/// it). Three coordinates: a scene of the twelve box edges ([`crate::box_scene`] with the
-/// [`crate::BoxSceneStyle`] defaults). Axis labels: the names of the component's variables, or
-/// "x{j+1}" for the zero-based variable j. Overlay: every component box on one pair of axes (two
-/// coordinates) or in one scene (three); the axis labels are the names of the first component
-/// when names are given, else `options.x_label` and `options.y_label` (the camera labels in 3D).
+/// one blue outline box ([`crate::style::BLUE`], 2 pixels, no fill), with one screen scale when
+/// both labels end with the same unit or as `options.equal_aspect` sets it. Three coordinates: a
+/// scene of the twelve box edges ([`crate::box_scene`] with the [`crate::BoxSceneStyle`]
+/// defaults). Axis labels: the names of the variables of the component, or "x{j+1}" for the
+/// zero-based variable j. Overlay: every component box on one pair of axes (two coordinates) or in
+/// one scene (three); the axis labels are the names of the first component when names are given,
+/// else `options.x_label` and `options.y_label` (the camera labels in 3D).
 ///
 /// Counts: tiles sum the panel counts, as `svg_grid` does (one interval, one box, or twelve box
-/// edges per panel); an overlay counts boxes, with the note "boxes shown: n; omitted as
-/// nonfinite: 0". Every box is finite, so `skipped` is 0.
+/// edges per panel); an overlay counts boxes. Every box is finite, so `skipped` is 0.
 ///
-/// Errors (`InvalidInput`), before the first panel: invalid `options`; a scale that is not linear
-/// ("this plot draws linear axes only: set x_scale and y_scale to linear"); bounds that are empty,
-/// of unequal length, not finite, or reversed; the layout errors of [`ComponentPlotOptions`]
-/// ("each component must have one to three coordinates", "overlay needs components of two or
-/// three coordinates of one count", "tile panels support at most 64 components", "tile panels take
-/// their titles from ComponentPlotOptions::titles"); an index outside the box or repeated in one
-/// component; `variable_names` that is neither empty nor one name per variable, or invalid text;
-/// an overlay of more boxes than `options.max_points`. A panel can still return its own error, for
-/// example when `options.width` leaves it too small.
+/// # Errors
+///
+/// `InvalidInput`, before the first panel, for invalid `options`; a scale that is not linear;
+/// bounds that are empty, of unequal length, not finite, or reversed; the layout rules of
+/// [`ComponentPlotOptions`] (one to three coordinates per component, one coordinate count of two
+/// or three for an overlay, at most 64 tile components, no `options.title` for tiles); an index
+/// outside the box or repeated in one component; `variable_names` that is neither empty nor one
+/// name per variable, or invalid text; an overlay of more boxes than `options.max_points`. A panel
+/// can still return its own error, for example when `options.width` leaves it too small.
 pub fn component_boxes_svg(
     lower: &[f64],
     upper: &[f64],
@@ -1468,33 +1509,32 @@ fn box_outlines_svg(boxes: &[([f64; 2], [f64; 2])], options: &PlotOptions) -> Re
 
 /// Draw the candidate region of each component in that component's own coordinates.
 ///
-/// Component optimization returns one candidate region per component, in the component's own
-/// coordinates. A component solution space is a Cartesian product of these regions, so each region
-/// can be shown in its own variables without a slice through the others. This function draws
-/// precomputed slices: the caller runs [`crate::candidate_slice`] once per component with its
-/// classifier and grid options (all displayed coordinates of that component); no model query
-/// happens here. DesignOptPy `plot_component_regions` draws the same split on Matplotlib axes.
+/// Component optimization returns one candidate region per component, in the coordinates of that
+/// component (see [`ComponentPlotOptions`]). This function draws precomputed slices: run
+/// [`crate::candidate_slice`] once per component with its classifier and grid options (all
+/// displayed coordinates of that component). No model query happens here.
 ///
 /// Inputs: `slices`, one slice per component with one to three displayed coordinates; for a slice
 /// of a component region in its own coordinates, `fixed_variables` has one entry per component
 /// coordinate. `variable_names`, empty or one list per slice, each empty or one name per entry of
-/// that slice's `fixed_variables` (the rule of [`crate::candidate_slice_svg`]); `style`, the
+/// the `fixed_variables` of that slice (the rule of [`crate::candidate_slice_svg`]); `style`, the
 /// arrangement; `options`, the figure options of each panel (tiles) or of the overlay figure.
 ///
 /// Tiles (default): one panel per component, titled by `style.titles` or "component i", composed
 /// with [`svg_grid`]: [`crate::candidate_slice_svg`] for one or two displayed coordinates, and
 /// [`crate::scene3d_svg`] of [`crate::candidate_slice_scene`] at opacity 0.25 for three. Axis
-/// labels: the slice's names of the displayed coordinates, or "x{j+1}" for the zero-based slice
+/// labels: the names of the displayed coordinates of the slice, or "x{j+1}" for the zero-based slice
 /// coordinate j. Overlay: the filled regions and the dashed envelope frames of every slice on one
 /// pair of axes (two coordinates), with the rendering rules of `candidate_slice_svg`, or the
 /// merged scenes of `candidate_slice_scene` (three); the axis labels are the names of the first
 /// slice when names are given, else `options.x_label` and `options.y_label` (the camera labels in
 /// 3D). The overlay note states the classified grid points of all slices.
 ///
-/// Counts: tiles sum the panel counts, as `svg_grid` does; an overlay counts region triangles,
-/// with the note "triangles shown: n; omitted as nonfinite: 0".
+/// Counts: tiles sum the panel counts, as `svg_grid` does; an overlay counts region triangles.
 ///
-/// Errors (`InvalidInput`), before the first panel: invalid `options`; a scale that is not linear;
+/// # Errors
+///
+/// `InvalidInput`, before the first panel, for invalid `options`; a scale that is not linear;
 /// the layout errors of [`ComponentPlotOptions`]; `variable_names` that is neither empty nor one
 /// list per slice, a list that is neither empty nor one name per design coordinate of its slice,
 /// or invalid text; for an overlay, nonfinite region geometry or invalid face indices. A tile

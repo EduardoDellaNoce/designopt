@@ -2,19 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Multi-panel figure frame of the SSO run-history, comparison, and region-evolution views.
-//!
-//! Behavior: a view describes its figure as data, a [`FigureSpec`]: a legend above the panels,
-//! rows of panels, and caption notes below them. Each [`Panel`] has a horizontal and a vertical
-//! axis (linear or logarithmic), optional right and top axes, panel titles, and a list of
-//! [`Mark`] primitives in data coordinates. [`render`] lays the figure out on one SVG canvas and
-//! draws it. Stacked panels of one column share one left margin, so their vertical axes align.
-//!
-//! Theory: the views draw several panels with different scales (an axis break, a stacked purity
-//! panel, method blocks, small multiples). Composing separate plots would need every panel to
-//! pass the size limits of a whole figure; one canvas with explicit panel rectangles needs no such
-//! limit and keeps the legend and the count note once per figure. A logarithmic axis maps
-//! `log10(v)` linearly, so a value that is not positive has no place on it and breaks its line,
-//! as a NaN does.
 
 use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten, text_width};
 use crate::style::{
@@ -95,7 +82,8 @@ pub(crate) struct AxisSpec {
     pub(crate) low: f64,
     /// Upper limit, above `low`.
     pub(crate) high: f64,
-    /// Map `log10` of the values linearly.
+    /// Map `log10` of the values linearly. A value that is not positive then has no place on the
+    /// axis and breaks its line, as a NaN does.
     pub(crate) log: bool,
     /// Axis label, plain text; empty for none. A line break starts a second line.
     pub(crate) label: String,
@@ -694,7 +682,8 @@ impl Key {
     }
 }
 
-/// A complete figure: legend, rows of panels, and caption notes.
+/// A complete figure as data: a legend above the panels, rows of panels, and caption notes below
+/// them. Each [`Panel`] holds its axes, titles, and [`Mark`] primitives in data coordinates.
 #[derive(Clone, Debug)]
 pub(crate) struct FigureSpec {
     /// Figure width in pixels.
@@ -1170,6 +1159,12 @@ fn total_height(figure: &FigureSpec) -> f64 {
 }
 
 /// Lay out and draw a figure on one SVG canvas.
+///
+/// The views draw several panels with different scales (an axis break, a stacked purity panel,
+/// method blocks, small multiples). Separate composed plots would each need to pass the size
+/// limits of a whole figure; one canvas with explicit panel rectangles needs no such limit and
+/// keeps the legend and the count note once per figure. Stacked panels of one column share one
+/// left margin, so their vertical axes align.
 ///
 /// Input: a figure description; every axis has finite ordered limits (logarithmic ones positive).
 /// Its `text` gives the text sizes (see [`FrameText`]) and the markup rule of the caller's texts.

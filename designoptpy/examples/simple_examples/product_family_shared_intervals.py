@@ -18,17 +18,30 @@ Steps:
 
 1. Greedy interval grouping (the stabbing rule): take the largest remaining lower endpoint, group
    every remaining interval that contains it, and repeat. In one dimension, this group count is
-   minimal.
+   minimal, by an exchange argument: any grouping must cover the interval with the largest lower
+   endpoint at or above that endpoint. Moving that value down to the endpoint keeps every other
+   interval it covered, because their lower bounds are no larger. Repeating the step on the rest
+   gives the greedy grouping.
 2. Decide every nonempty pattern of the six products by its interval intersection.
 3. Take the first ``maximum_plot_patterns`` feasible patterns, in the library order (decreasing
    member count), as the figure overlays.
 
+The two outputs answer different questions: the grouping is one complete cover with few groups;
+the pattern table decides each subset alone and is the input of an assignment search.
+
 A call of :func:`run`, and also direct execution, prints the intervals, the grouping, the number
 of feasible patterns of each size, and the overlay patterns with their shared intervals. It
 records the console output in a new ``RESULTS/product_family_shared_intervals/<timestamp>``
-folder below the current folder and saves the figure ``shared_intervals.png`` there. At the end
-it shows the figure and waits until the window closes. ``results_folder=None``, or the script
-option ``--no-save``, writes no file; ``show_figures=False``, or ``--no-show``, opens no window.
+folder below the current folder and saves the figure ``shared_intervals.png`` there: the product
+intervals as bars and, side by side inside them, the shared intervals of the overlay patterns.
+At the end it shows the figure and waits until the window closes. ``results_folder=None``, or the
+script option ``--no-save``, writes no file; ``show_figures=False``, or ``--no-show``, opens no
+window.
+
+Expected result: group labels ``(0, 1, 2, 2, 0, 2)`` with the shared intervals ``[4, 6]``,
+``[2, 3]``, and ``[8, 8]``; 23 of 63 patterns are feasible (6 singletons, 10 pairs, 6 triples,
+and 1 quadruple). The first feasible pattern is the quadruple of products 1, 3, 4, and 5, which
+share ``[5, 6]``.
 
 Printed product numbers are one-based ("product 1"). Arrays, pattern rows, and assignment group
 labels are zero-based, as the library returns them.
@@ -60,18 +73,7 @@ if TYPE_CHECKING:
 
 
 def _read_only(values: list[list[float]]) -> FloatArray:
-    """Return ``values`` as a read-only float array, so a module constant cannot change.
-
-    Parameters
-    ----------
-    values : list[list[float]]
-        Nested numbers of one rectangular shape.
-
-    Returns
-    -------
-    FloatArray
-        Read-only float64 copy of ``values``.
-    """
+    """Return ``values`` as a read-only float64 array, so a module constant cannot change."""
     array = np.array(values, dtype=np.float64)
     array.setflags(write=False)
     return array
@@ -118,61 +120,23 @@ class SharedIntervalResult(ImmutableArrayRecord):
 
 
 def _products(pattern: BoolArray) -> str:
-    """Return the one-based product numbers of a pattern row, such as ``"1, 3, 4, 5"``.
-
-    Parameters
-    ----------
-    pattern : BoolArray
-        One pattern row; entry ``i`` selects product ``i + 1``.
-
-    Returns
-    -------
-    str
-        Comma-separated product numbers.
-    """
+    """Return the one-based product numbers of a pattern row, such as ``"1, 3, 4, 5"``."""
     return ", ".join(str(index + 1) for index in np.flatnonzero(pattern))
 
 
 def _interval(lower: float, upper: float) -> str:
-    """Return an interval as text such as ``"[5, 6]"``.
-
-    Parameters
-    ----------
-    lower, upper : float
-        Finite interval ends.
-
-    Returns
-    -------
-    str
-        The ends in the shortest general format, in brackets.
-    """
+    """Return an interval as text such as ``"[5, 6]"``."""
     return f"[{lower:g}, {upper:g}]"
 
 
 def _draw_figure(result: SharedIntervalResult, path: Path | None) -> Figure:
     """Draw the product intervals and the overlays of the selected feasible patterns.
 
-    Parameters
-    ----------
-    result : SharedIntervalResult
-        Results of the lesson.
-    path : Path | None
-        PNG file to save at 200 dots per inch, or ``None`` to save nothing.
-
-    Returns
-    -------
-    Figure
-        The pyplot figure. A figure that fails to draw or save is closed before the error
-        propagates.
-
-    Notes
-    -----
-    Each product interval is a light bar of width 0.8 at its product number (``gid``
-    ``product-interval``). Overlay ``k`` of ``m`` draws one vertical segment per member product
-    ``p`` at ``x = p + offset_k``, with ``offset_k = -0.3 + 0.6 * (k + 0.5) / m``, so the
-    overlays sit side by side inside the bar. A marker at both ends keeps a degenerate interval
-    such as ``[8, 8]`` visible. Every segment of overlay ``k`` has the ``gid``
-    ``pattern-overlay-<k>``.
+    The figure is saved to ``path`` unless ``path`` is None. A figure that fails to draw or save
+    is closed before the error propagates. The overlays sit side by side inside each product
+    bar. A marker at both ends of a segment keeps a degenerate interval such as ``[8, 8]``
+    visible. The artist identifiers (``gid``) are ``product-interval`` for the bars and
+    ``pattern-overlay-<k>`` for every segment of overlay ``k``.
     """
     import matplotlib.pyplot as plt
 
@@ -259,9 +223,7 @@ def run(
 ) -> SharedIntervalResult:
     """Group the six product intervals and decide every product subset by its intersection.
 
-    The call runs the greedy interval grouping of the library, decides all 63 nonempty patterns,
-    and prints both results. It then draws one figure: the product intervals and, side by side
-    inside them, the shared intervals of the first ``maximum_plot_patterns`` feasible patterns.
+    The call runs the steps of the module docstring and then draws one figure.
 
     Parameters
     ----------
@@ -278,7 +240,8 @@ def run(
         the call waits until the window closes, and then closes the figure.
     keep_figures : bool, default=False
         Leave the figure open in pyplot after the call returns. With ``show_figures``, the
-        window opens and the call returns without waiting.
+        window opens and the call returns without waiting. With ``results_folder=None`` and
+        both figure options False, no figure is drawn.
 
     Returns
     -------
@@ -296,22 +259,6 @@ def run(
     RuntimeError
         If the grouping does not give three groups with nonempty shared intervals. A correct
         library never raises it.
-
-    Notes
-    -----
-    Expected result: group labels ``(0, 1, 2, 2, 0, 2)`` with the shared intervals ``[4, 6]``,
-    ``[2, 3]``, and ``[8, 8]``; 23 feasible patterns (6 singletons, 10 pairs, 6 triples, and
-    1 quadruple). The first feasible pattern is the quadruple of products 1, 3, 4, and 5, which
-    share ``[5, 6]``.
-
-    Why the greedy count is minimal (an exchange argument): any grouping must cover the
-    interval with the largest lower endpoint at or above that endpoint. Moving that value down
-    to the endpoint keeps every other interval it covered, because their lower bounds are no
-    larger. Repeating the step on the rest gives the greedy grouping.
-
-    The two outputs answer different questions: the grouping is one complete cover with few
-    groups; the pattern table decides each subset alone and is the input of an assignment
-    search. With ``results_folder=None`` and both figure options false, no figure is drawn.
     """
     maximum = validate_integer(maximum_plot_patterns, "maximum_plot_patterns")
     if maximum < 0:

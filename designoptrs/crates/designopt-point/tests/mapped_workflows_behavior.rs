@@ -24,9 +24,7 @@ use ndarray::{Array1, Array2, ArrayView2, Axis, array};
 /// Full designs that the fixture mapping received, one matrix per call.
 type Calls = RefCell<Vec<Array2<f64>>>;
 
-/// Return the measures of the three-variable fixture: `p = (x0 - 1)^2 + (x2 - 2)^2` and
-/// `q = x0 + x2 - 2`, with `+inf` performance for `x0 > reject_above` and `shift` added to `q`
-/// from call `shift_from` on (one-based).
+/// Return the three-variable fixture mapping, with a performance rejection above `reject_above` and a late shift of `q`.
 fn three_variable_mapping<'a>(
     calls: &'a Calls,
     reject_above: f64,
@@ -105,9 +103,6 @@ fn custom_result(point: Array1<f64>, objective: f64) -> SolveResult {
 }
 
 /// SQP reaches the projection of `(1, 2)` onto `x0 + x2 <= 2` with `x1` fixed.
-///
-/// Expected design `[0.5, 0.5, 1.5]` (tolerance `1e-5`) and objective `0.5` (tolerance `1e-6`).
-/// Regression: fixed coordinates lost or the mapped constraint ignored.
 #[test]
 fn quantities_of_interest_reach_the_projected_minimum_with_a_fixed_coordinate() {
     let calls = Calls::default();
@@ -164,13 +159,7 @@ fn two_physical_measures(
     }
 }
 
-/// A combined constraint mapper gives the result of the equal pair of separate mappers.
-///
-/// The fixture adds the physical measure `x0 - 0.5`. The separate form maps physical column 0 to
-/// the inequality and column 1 to the equality; the combined form returns both columns from one
-/// call. The equality is active at the optimum `[0.5, 0.5, 1.5]` (objective `0.5`, tolerance
-/// `1e-6`). Both forms give the same design, objective, status, and model rows. Regression: the
-/// combined form maps residuals differently or costs extra model rows.
+/// A combined constraint mapper gives the result and the model rows of the equal pair of separate mappers.
 #[test]
 fn combined_mapper_matches_separate_mappers() {
     let run = |combined_form: bool| -> (MappedOptimizationResult, usize) {
@@ -247,9 +236,6 @@ fn combined_mapper_matches_separate_mappers() {
 }
 
 /// A combined mapper together with a separate one is an input error before any mapping call.
-///
-/// Both the scalar and the Pareto workflow reject the mix with the documented text. Regression:
-/// one mapper is silently ignored, or the mix is found only after model work.
 #[test]
 fn combined_and_separate_mappers_cannot_be_mixed() {
     let rows = RefCell::new(0_usize);
@@ -299,10 +285,7 @@ fn combined_and_separate_mappers_cannot_be_mixed() {
     assert_eq!(*rows.borrow(), 0);
 }
 
-/// Rejected rows reach no mapper: they get the placeholders and a positive rejection column.
-///
-/// A custom solver evaluates the free rows `[[0, 0], [4, 0]]`; the mapping rejects `x0 > 3`.
-/// Regression: a rejected row reaches a mapper, or a placeholder certifies feasibility.
+/// Rejected rows reach no mapper and get finite placeholders and a positive rejection column.
 #[test]
 fn rejected_rows_get_finite_placeholders_and_a_rejection_column() {
     let calls = Calls::default();
@@ -329,10 +312,7 @@ fn rejected_rows_get_finite_placeholders_and_a_rejection_column() {
     assert_eq!(inequality, vec![array![-2.0, -1.0], array![0.0, 1.0]]);
 }
 
-/// A returned design that the model rejects reports `RejectedDesign` and objective `+inf`.
-///
-/// Regression: the finite placeholder is reported as an objective, or the mapped qualification
-/// changes the solver termination.
+/// A returned design that the model rejects reports `RejectedDesign` and the objective `+inf`.
 #[test]
 fn rejected_returned_design_reports_rejected_design() {
     let calls = Calls::default();
@@ -364,15 +344,11 @@ fn rejected_returned_design_reports_rejected_design() {
     assert!(result.final_evaluation.is_some());
 }
 
-/// Noisy mode qualifies the returned design with one fresh observation.
-///
-/// The mapping adds `+1` to `q` from its third call on. The custom solver observes `[0.5, 1.5]`
-/// (calls 1 and 2, feasible) and returns it with that witness under a finite budget, so `solve`
-/// adds no query. The fresh third call violates the mapped constraint.
-/// Regression: the solver observation qualifies the design instead of the fresh observation.
+/// Noisy mode qualifies the returned design with one fresh observation, not with the solver observation.
 #[test]
 fn noisy_mode_qualifies_with_one_fresh_observation() {
     let calls = Calls::default();
+    // Calls 1 and 2 observe the feasible design; the shift from call 3 on makes the fresh observation violate the constraint.
     let mut mapping = three_variable_mapping(&calls, f64::INFINITY, 3, 1.0);
     let mut custom = |problem: &mut PointProblem<'_, '_>| -> Result<SolveResult> {
         let point = array![0.5, 1.5];
@@ -408,13 +384,6 @@ fn noisy_mode_qualifies_with_one_fresh_observation() {
 }
 
 /// Noisy mode rechecks a population threshold stop with the fresh objective.
-///
-/// Differential evolution (6 members, seed 2) with `objective_threshold = 100` stops after its
-/// initial population, because every fixture objective is below `100` there (mapping calls 1 and
-/// 2). The mapping adds `1000` to `p` from call 3 on, so the fresh final observation misses the
-/// threshold. Expect `FinalObjectiveThresholdFailed`, `success == false`, the solver termination
-/// `ObjectiveThreshold`, and the verdict of the run kept. Regression: the workflow envelope drops
-/// the population threshold, so the recheck never runs.
 #[test]
 fn noisy_population_threshold_stop_is_rechecked() {
     let calls = std::cell::Cell::new(0_usize);
@@ -431,6 +400,7 @@ fn noisy_population_threshold_stop_is_rechecked() {
         options: DifferentialEvolutionOptions {
             population: PopulationOptions {
                 population_size: 6,
+                // Every initial objective is below 100, but the mapping adds 1000 to `p` from call 3 on, so the fresh value misses it.
                 objective_threshold: Some(100.0),
                 ..Default::default()
             },
@@ -479,8 +449,6 @@ fn noisy_population_threshold_stop_is_rechecked() {
 }
 
 /// A budget that denies the initial batch leaves the objective and the verdict unavailable.
-///
-/// Regression: the workflow observes a design that the solver never evaluated.
 #[test]
 fn denied_initial_batch_leaves_qualification_unavailable() {
     let calls = Calls::default();
@@ -506,11 +474,6 @@ fn denied_initial_batch_leaves_qualification_unavailable() {
 }
 
 /// Only an identical request reuses a response, and the cache keeps its newest requests.
-///
-/// A custom solver requests objective `[p]`, constraints `[p]`, objective `[r]`, constraints `[p]`.
-/// A one-request cache calls the model 3 times, a two-request cache 2 times; the final observation
-/// of `p` is a cache hit in both. Regression: a reordered or different request reuses a response,
-/// or the least-recently-used eviction keeps the wrong request.
 #[test]
 fn response_cache_reuses_only_identical_requests() {
     for (size, expected) in [(1, 3), (2, 2)] {
@@ -537,6 +500,7 @@ fn response_cache_reuses_only_identical_requests() {
         let options = QuantityOptions {
             mapped: MappedOptions {
                 evaluation_budget: EvaluationBudget { total: Some(100) },
+                // The solver requests objective `[p]`, constraints `[p]`, objective `[r]`, then constraints `[p]`.
                 response_cache_size: size,
                 ..fixed_middle()
             },
@@ -560,13 +524,10 @@ fn score_evaluator(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 }
 
 /// The performance score is minimized under the physical deficit.
-///
-/// With one requirement the default score equals the deficit `x0 - 1`, so the constrained minimum
-/// is `x0 = 0.25` with score `-0.75`. Regression: the score or the physical inequality is mapped
-/// with another sign, or the final raw check rejects the boundary design.
 #[test]
 fn performance_score_minimizes_the_deficit_score_under_physical_feasibility() {
     let mut evaluator = score_evaluator;
+    // With one requirement the score is the deficit `x0 - 1`, so the constrained minimum is `-0.75` at `x0 = 0.25`.
     let result = optimize_performance_score(
         &mut evaluator,
         array![[1.5]].view(),
@@ -592,8 +553,6 @@ fn performance_score_minimizes_the_deficit_score_under_physical_feasibility() {
 }
 
 /// A small positive raw physical deficit fails the final check, although the solver tolerance accepts it.
-///
-/// Regression: the solver tolerance replaces the raw requirement `deficit <= 0`.
 #[test]
 fn small_positive_physical_deficit_fails_final_qualification() {
     let mut evaluator = score_evaluator;
@@ -619,12 +578,7 @@ fn small_positive_physical_deficit_fails_final_qualification() {
     assert_eq!(result.optimization.feasible, Some(false));
 }
 
-/// SQP gets a bound-only problem when the rejection column is the only, constant constraint.
-///
-/// The evaluator has one performance deficit `x0^2 - 1` and no physical requirement. SQP then
-/// counts one constraint row (the bound-only check); SLP keeps the rejection column.
-/// Regression: the constant rejection inequality costs constraint rows of every SQP iterate, or
-/// another solver loses the rejection column.
+/// SQP gets a bound-only problem when the rejection column is the only constraint and is constant; SLP keeps it.
 #[test]
 fn default_sqp_omits_the_constant_rejection_inequality() {
     let run = |solver: &PointSolver| -> MappedOptimizationResult {
@@ -654,10 +608,6 @@ fn default_sqp_omits_the_constant_rejection_inequality() {
 }
 
 /// The mapped Pareto workflow returns full archive designs with their mapped objective rows.
-///
-/// Objectives `(x0^2, (x0 - 1)^2)` on `[0, 1]` with `x1` fixed at `0.3`. Tolerance `1e-12` for
-/// the objective rows. Regression: fixed coordinates lost in the archive, or objective rows that
-/// do not belong to their designs.
 #[test]
 fn mapped_pareto_search_returns_reconstructed_archive_designs() {
     let mut mapping = |designs: ArrayView2<'_, f64>| -> Result<MappingResponse> {
@@ -717,8 +667,6 @@ fn mapped_pareto_search_returns_reconstructed_archive_designs() {
 }
 
 /// An empty start runs a population solver, and a local solver rejects it before any model call.
-///
-/// Regression: an empty start reaches SQP, or a population solver cannot start without a design.
 #[test]
 fn empty_start_runs_population_solvers_only() {
     let run = |solver: &PointSolver, calls: &Calls| -> Result<MappedOptimizationResult> {
@@ -765,11 +713,7 @@ fn empty_start_runs_population_solvers_only() {
     assert!(calls.borrow().is_empty());
 }
 
-/// A mapped run minimizes the merit of its own `evaluation` policy, so a population solver whose
-/// feasibility options carry a second merit term is an input error before any model call.
-///
-/// The solver is scalar-merit differential evolution with an inequality merit weight of 10.
-/// Regression: the two policies add their terms on the same mapped residuals without a signal.
+/// A population solver with a second merit policy in a mapped run is an input error before any model call.
 #[test]
 fn mapped_runs_reject_a_second_merit_policy() {
     let mut feasibility = PopulationFeasibilityOptions {

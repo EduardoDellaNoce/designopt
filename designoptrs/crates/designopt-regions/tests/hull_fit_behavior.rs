@@ -13,7 +13,6 @@ fn square() -> DesignBox {
 }
 
 /// Physical coordinates reject strongly anisotropic evidence, and normalized coordinates accept it.
-/// Regression: the fit ignored `normalize_variables` and always decided rank in unit-domain coordinates.
 #[test]
 fn normalize_variables_selects_the_coordinates_of_the_rank_test() {
     let domain = DesignBox::new(array![0.0, 0.0], array![1e12, 1e-12]).unwrap();
@@ -42,12 +41,11 @@ fn normalize_variables_selects_the_coordinates_of_the_rank_test() {
     assert!((normalized.exact_measure(&policy).unwrap().unwrap() - 0.5).abs() < 1e-12);
 }
 
-/// A hull whose physical volume underflows keeps its fit and membership. Only its measure is unavailable.
-/// Regression: on the domain `[0, 1e-155]^2`, a triangle with legs `1e-163` has the volume `5e-327`, which
-/// underflows to zero. The fit returned `ArithmeticUnavailable`, so a component trial lost its membership,
-/// although the facets live in evidence-box coordinates and do not use that volume.
+/// A hull whose physical volume underflows keeps its fit and membership, and only its measure is unavailable.
 #[test]
 fn hull_with_an_underflowing_volume_keeps_membership_and_reports_an_unavailable_measure() {
+    // A triangle with legs `1e-163` has the volume `5e-327`, which underflows to zero.
+    // The facets use evidence-box coordinates, so the fit does not need that volume.
     let width = 1e-155;
     let domain = DesignBox::new(array![0.0, 0.0], array![width, width]).unwrap();
     let delta = 1e-8;
@@ -83,10 +81,10 @@ fn hull_with_an_underflowing_volume_keeps_membership_and_reports_an_unavailable_
 }
 
 /// Evidence in a small part of a large domain is full-dimensional.
-/// Regression: an absolute unit-domain tolerance rejected it, although the three points span a triangle of area 0.5e-16.
 #[test]
 fn hull_of_small_evidence_in_a_large_domain_is_available() {
     let domain = DesignBox::new(array![0.0, 0.0], array![1e6, 1e6]).unwrap();
+    // The points span a triangle of area 0.5e-16, which an absolute unit-domain tolerance would reject.
     let points = array![[1.0, 1.0], [1.0 + 1e-8, 1.0], [1.0, 1.0 + 1e-8]];
     let policy = GeometryWorkPolicy::default();
     let hull = ConvexHullRegion::fit(
@@ -129,8 +127,7 @@ fn thin_skewed_hull_retains_every_inside_row() {
     }
 }
 
-/// A point in the middle of a straight hull edge is not a vertex.
-/// Regression: such a point stayed a vertex, and growth moved it past the line of its neighbors.
+/// A point in the middle of a straight hull edge is not a vertex, so growth cannot move it past its neighbors.
 #[test]
 fn hull_vertices_exclude_a_point_in_the_middle_of_a_straight_edge() {
     let policy = GeometryWorkPolicy::default();
@@ -239,13 +236,10 @@ fn hull_refit_with_mixed_labels_restricts_prior_inside_rows() {
 }
 
 /// Rows whose singular values overflow give unavailable arithmetic, not a rank-deficient fit.
-/// Ten rows at `(8e307, 0)` with `(0, 0)` and `(0, 8e307)` have finite differences, but the largest
-/// singular value, about `sqrt(10) * 8e307`, overflows.
-/// Regression: the infinite singular value lowered the computed rank, the fit failed as `Degenerate`, and
-/// component trimming rejected the trial as rank-deficient instead of recording unavailable geometry.
 #[test]
 fn hull_rank_overflow_is_unavailable_arithmetic_not_rank_deficiency() {
     let domain = DesignBox::new(array![0.0, 0.0], array![1e308, 1e308]).unwrap();
+    // The differences are finite, but the largest singular value, about `sqrt(10) * 8e307`, overflows.
     let mut rows = vec![[0.0, 0.0]];
     rows.extend(std::iter::repeat_n([8e307, 0.0], 10));
     rows.push([0.0, 8e307]);

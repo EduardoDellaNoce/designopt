@@ -12,8 +12,7 @@ use designopt_sso::{
 use ndarray::{Array1, Array2};
 use std::collections::HashSet;
 
-/// Return 120 rows in the unit cube with one third rejected rows, from a fixed formula.
-/// The anchored passes of Full mode exceed `PARALLEL_BOX_WORK`, so the worker threads run.
+/// Return 120 fixed rows in the unit cube, one third rejected, so Full-mode passes exceed `PARALLEL_BOX_WORK`.
 fn fixture() -> (Array2<f64>, Array1<bool>, Vec<Vec<usize>>) {
     let rows = 120;
     let samples = Array2::from_shape_fn((rows, 3), |(i, j)| {
@@ -45,8 +44,7 @@ fn assert_same(serial: &TrimResult, parallel: &TrimResult) {
     assert_eq!(serial.residual_exclusions, parallel.residual_exclusions);
 }
 
-/// Full-mode trimming with three workers gives the result of one worker, also under pass caps.
-/// Protects against a parallel fold that changes the tie order, the pass count, or the completion flag.
+/// Full-mode trimming with three workers gives the ties, pass count, and completion flag of one worker, also under pass caps.
 #[test]
 fn anchored_box_passes_give_the_serial_result_for_three_workers() -> Result<()> {
     let (samples, viable, orders) = fixture();
@@ -83,8 +81,7 @@ fn anchored_box_passes_give_the_serial_result_for_three_workers() -> Result<()> 
     Ok(())
 }
 
-/// A shared measure error is the error of the serial search, and a plain measure refuses several workers.
-/// Protects against a parallel search that reports another pass's error or silently runs serially.
+/// A shared measure error with several workers is the serial error, and a plain measure refuses several workers.
 #[test]
 fn box_trimming_workers_keep_serial_errors_and_need_a_shared_measure() -> Result<()> {
     let (samples, viable, orders) = fixture();

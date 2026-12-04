@@ -1,7 +1,59 @@
-//! Native constrained optimization with separate physical and transformed objective evidence.
+//! Constrained optimization of a scalar objective with nonlinear constraints and point bounds.
 //!
-//! Inequalities use `c(x) <= 0`. Equalities use `h(x) = 0`.
-//! Each callback evaluates one design. See `constrained.md` for algorithms and numerical limits.
+//! Every method minimizes a scalar objective subject to inequalities `c(x) <= 0`, equalities
+//! `h(x) = 0`, and point bounds. Each callback evaluates one design, and one row budget covers
+//! objective and constraint rows together. Per-residual tolerances qualify feasibility; they do
+//! not move the constraint boundary. The solvers report the original objective and the physical
+//! residuals, never only the values of a transformed subproblem. A method first applies its own
+//! stopping rule. When [`StationarityOptions::verify`] is true, penalty and barrier continuation,
+//! SLP, SQP, and MMA then test a feasible convergence claim with a shared first-order check
+//! ([`verify_constrained_stationarity`], explained below). The augmented Lagrangian method uses its
+//! own stationarity and complementarity tests instead.
+//!
+//! The methods, and why each works:
+//!
+//! - Penalty and barrier continuation ([`penalty_barrier`]) minimizes `f + sum(P(c)) / r`
+//!   (exterior, for example `P = max(c, 0)^2`) or `f + r * sum(B(c))` (interior, for example
+//!   `B = -log(-c)`), then reduces `r`. The minimizers approach the constrained minimum from
+//!   outside or inside. Small `r` makes the subproblems stiff, and a barrier needs a strictly
+//!   feasible start for a gradient inner solver.
+//! - The augmented Lagrangian method minimizes the Powell-Hestenes-Rockafellar function
+//!   `f + mu.h + p |h|^2 / 2 + (|max(0, lambda + p c)|^2 - |lambda|^2) / (2 p)` and then updates
+//!   `lambda = max(0, lambda + p c)` and `mu = mu + p h`. The multiplier estimates let a finite
+//!   penalty `p` reach the constrained minimum, so the subproblems stay well conditioned. `p` grows
+//!   only when constraint progress is insufficient.
+//! - Sequential linear programming (SLP) solves an elastic exact-penalty LP inside a move box.
+//!   Nonnegative slack variables keep the LP feasible even when no feasible step exists, and the
+//!   ratio of actual to predicted merit reduction grows or shrinks the move box.
+//! - Sequential quadratic programming (SQP) solves a convex quadratic model of the Lagrangian with
+//!   hard linearized constraints and a merit line search. A diagonal shift or damped BFGS keeps the
+//!   model positive definite, so every feasible quadratic program has a unique step.
+//! - The Method of Moving Asymptotes (MMA) replaces each function with a separable convex
+//!   approximation in `1 / (U - x)` and `1 / (x - L)`. The asymptotes `L` and `U` move closer
+//!   after oscillation and farther after steady motion. Artificial variables keep every subproblem
+//!   feasible, and a primal-dual interior-point method solves it.
+//! - Feasible-start recovery ([`feasible_start`]) minimizes the squared tolerance excess and
+//!   evaluates no objective.
+//!
+//! # First-order check
+//!
+//! The check solves a linear program (LP) for the steepest first-order descent direction `d` in
+//! the linearized feasible cone, with `||d||_1 <= radius`. By Farkas' lemma, `g' d >= 0` on that
+//! cone is the Karush-Kuhn-Tucker (KKT) stationarity condition with nonnegative inequality
+//! multipliers. The split `d = p - q` with `p, q >= 0` is the LP form of the 1-norm ball. The
+//! 1-norm ball is the dual of the infinity norm, so without an active nonlinear constraint the LP
+//! value is `-radius * ||pg||_inf`. The test then agrees with the projected-gradient test of the
+//! gradient methods when both use the same bound activity. This check uses `active_set_tolerance`,
+//! so a design near a bound can count as bound-active; the gradient methods use exact activity.
+//! Inactive bounds do not limit `d`, so a short distance to an inactive bound cannot hide a large
+//! gradient: minimizing `-x` on `[0, 1e-8]` fails at every design that is not bound-active.
+//!
+//! # Limits
+//!
+//! A merit or model minimum can violate a constraint; only the residuals decide feasibility. All
+//! checks give tolerance-limited first-order evidence at one design. They depend on the
+//! derivative accuracy and on the constraint regularity, and they do not prove a minimum. Failure
+//! to find a feasible design does not prove infeasibility.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -135,7 +187,7 @@ impl ConstraintResiduals {
     }
 }
 
-/// Constraint tolerance that applies when the caller supplies none. DesignOptPy uses the same value.
+/// Constraint tolerance that applies when the caller supplies none.
 ///
 /// Feasibility means an inequality residual is at most this value and an equality residual has
 /// absolute value at most this value. `NonlinearConstraints::with_optional_tolerances` applies this one
@@ -222,7 +274,7 @@ pub trait ConstraintCallback {
     /// The default `false` keeps one `evaluate` call and one counted constraint batch per design.
     /// With `true`, a derivative stencil, a population batch, or a complete poll is one call and one
     /// counted constraint batch (`constraint_batches`). The whole batch runs before any residual is
-    /// checked, so a failing row no longer prevents the later rows of its batch.
+    /// checked, so a failing row does not prevent the later rows of its batch.
     fn accepts_row_batches(&self) -> bool {
         false
     }
@@ -467,7 +519,7 @@ pub struct CustomInnerResult {
     pub message: String,
 }
 
-/// Solve a finite transformed scalar through a caller-supplied native optimizer.
+/// Solve a finite transformed scalar through a caller-supplied optimizer.
 pub trait ConstrainedInnerOptimizer {
     /// Return a bounded endpoint. All scalar probes use the actual enclosing hard budget.
     fn minimize(
@@ -500,7 +552,7 @@ where
     }
 }
 
-/// Replace a native linear subproblem solve while retaining independent endpoint checks.
+/// Replace the built-in linear subproblem solve while retaining independent endpoint checks.
 ///
 /// SLP passes its elastic LP in the variables `[d, t, u, v]`: the move box bounds `d`, and each elastic variable has
 /// the finite upper bound `2 * (|r(0)| + sum_j |J_ij| * max(|lower_j|, |upper_j|))` of its linearized row over the
@@ -525,7 +577,7 @@ where
     }
 }
 
-/// Replace a native convex quadratic subproblem solve with the same coefficient convention.
+/// Replace the built-in convex quadratic subproblem solve with the same coefficient convention.
 pub trait QuadraticSubproblemSolver {
     /// Minimize `s^T Q s + linear^T s` and return original-row multipliers.
     fn solve(
@@ -576,7 +628,7 @@ pub use mma_subproblem::{
 
 /// Configure additive analytic providers and policy hooks for constrained methods.
 ///
-/// Missing providers use native defaults. Hooks receive counted models and owned or borrowed numerical data.
+/// Missing providers use the built-in defaults. Hooks receive counted models and owned or borrowed numerical data.
 /// Provider success never bypasses physical feasibility, the selected optimality checks, or hard work limits.
 #[derive(Default)]
 pub struct ConstrainedCallbacks<'a> {
@@ -588,9 +640,9 @@ pub struct ConstrainedCallbacks<'a> {
     pub hessian: Option<&'a mut dyn Hessian>,
     /// Actual scalar differentiated by the explicit SQP Hessian provider.
     pub hessian_model: ConstrainedHessianModel,
-    /// Native linear-model replacement for sequential linear programming.
+    /// Replacement of the built-in linear-model solve of sequential linear programming.
     pub linear_solver: Option<&'a mut dyn LinearSubproblemSolver>,
-    /// Native convex quadratic-model replacement for sequential quadratic programming.
+    /// Replacement of the built-in convex quadratic-model solve of sequential quadratic programming.
     pub quadratic_solver: Option<&'a mut dyn QuadraticSubproblemSolver>,
     /// Physical L1 merit search. Its selected step receives an independent physical check.
     pub line_search: Option<&'a mut dyn LineSearch>,
@@ -926,14 +978,14 @@ impl<'a> NonlinearConstraints<'a> {
 pub struct InnerDifferentialEvolution {
     /// Population, mutation, crossover, and stopping controls. The accepted outer design is one initial row.
     /// `population.max_evaluations` limits the merit rows of one inner solve, and `None` is unlimited.
+    /// Default: the [`DifferentialEvolutionOptions`] defaults without population or generation records.
     pub options: DifferentialEvolutionOptions,
-    /// Base seed of the random generator.
+    /// Base seed of the random generator. Default: `0`.
     pub seed: u64,
 }
 
 impl Default for InnerDifferentialEvolution {
-    /// Use the defaults of DesignOptPy: 40 members, 100 generations, F=0.8, CR=0.5, and range tolerance 1e-5.
-    /// Inner populations and generation records are not retained.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             options: DifferentialEvolutionOptions {
@@ -954,10 +1006,11 @@ impl Default for InnerDifferentialEvolution {
     }
 }
 
-/// Choose a real native box optimizer for transformed constrained subproblems.
+/// Box optimizer of the transformed constrained subproblems.
 ///
-/// Penalty and barrier subproblems default to differential evolution, because their merit can be nonsmooth.
-/// Augmented Lagrangian subproblems default to quasi-Newton, because their merit stays smooth. DesignOptPy uses the same defaults.
+/// Penalty and barrier subproblems default to differential evolution, because their merit can be
+/// nonsmooth. Augmented Lagrangian subproblems default to quasi-Newton, because their merit stays
+/// smooth.
 #[derive(Clone, Debug)]
 pub enum ConstrainedInnerSolver {
     /// Population search for finite merit values, including nonsmooth models. It needs finite bounds.
@@ -1175,26 +1228,28 @@ impl ConstrainedInnerResult {
     }
 }
 
-/// Configure final feasible-direction first-order verification.
+/// Options of the final first-order check ([`verify_constrained_stationarity`]).
 #[derive(Clone, Debug)]
 pub struct StationarityOptions {
-    /// Verify a feasible convergence claim. Disabling it retains an unverified stopping claim.
+    /// Verify a feasible convergence claim. False keeps an unverified stopping claim. A failed
+    /// check turns `Converged` into `Stalled`; an incomplete check turns it into
+    /// `MaxEvaluations` (a denied probe) or `NumericalError`. Default: `true`.
     pub verify: bool,
-    /// Relative descent threshold. None uses max(sqrt(constraint tolerance),1e-6).
+    /// Relative descent threshold. `None` (default) uses `max(sqrt(t), 1e-6)` with the constraint
+    /// tolerance `t`, because an objective change of about `t` corresponds to a first-order rate
+    /// of about `sqrt(t)`.
     pub tolerance: Option<f64>,
-    /// Inequality and relative-bound activity tolerance. None uses max(constraint tolerance,1e-8).
+    /// Inequality and relative-bound activity tolerance. `None` (default) uses `max(t, 1e-8)`.
     pub active_set_tolerance: Option<f64>,
-    /// Positive radius of the direction's one-norm ball.
+    /// Positive radius of the 1-norm ball of the direction. Default: `1.0`.
     pub radius: f64,
-    /// Native LP controls. An incomplete LP cannot certify stationarity.
-    ///
-    /// The default keeps no pivot record (`retain_history: false`), because the evidence keeps the LP result.
-    /// The check honors a caller's `retain_history`, `retain_tableau`, and `history_limit`, which never change
-    /// the LP result, so they never change a verdict.
+    /// LP controls. An incomplete LP cannot certify stationarity. Default: the
+    /// [`SimplexOptions`] defaults with `retain_history: false`, because the evidence keeps the LP
+    /// result. The record options never change the LP result, so they never change a verdict.
     pub simplex_options: SimplexOptions,
 }
 impl Default for StationarityOptions {
-    /// Enable radius-one feasible-direction verification with native simplex defaults without pivot records.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             verify: true,
@@ -1227,7 +1282,7 @@ impl StationarityOptions {
 /// Rows of the Jacobians follow the physical residual order of the constraint callback: one row per inequality
 /// residual in `inequality_jacobian`, one row per equality residual in `equality_jacobian`, one column per design
 /// coordinate. A fixed coordinate (equal bounds) has zero entries, because no feasible motion exists in it.
-/// An inactive negative-infinite inequality has a zero row. DesignOptPy `ConstraintLinearization` has the same fields.
+/// An inactive negative-infinite inequality has a zero row.
 #[derive(Clone, Debug)]
 pub struct ConstraintLinearization {
     /// Design where the derivatives were taken.
@@ -1242,10 +1297,9 @@ pub struct ConstraintLinearization {
 
 /// Return the verdict and the evidence of one constrained first-order stationarity check.
 ///
-/// Behavior: `stationary` is true when the verification linear program (LP) ends `Optimal` and its descent rate
+/// `stationary` is true when the verification linear program (LP) ends `Optimal` and its descent rate
 /// `measure` is at most `threshold`, or when no direction exists. The other fields explain that verdict.
-/// See [`verify_constrained_stationarity`] for the check and its theory. DesignOptPy `StationarityEvidence` has the
-/// same fields.
+/// See [`verify_constrained_stationarity`] for the check.
 #[derive(Clone, Debug)]
 pub struct StationarityEvidence {
     /// True when no significant first-order feasible descent remains in the linearized model.
@@ -1310,14 +1364,12 @@ pub struct StationarityCheck<'a> {
     /// sweep in one `evaluate_rows` call, and other objectives receive one row per `evaluate` call. `Some(k)`
     /// evaluates consecutive chunks of at most `k` rows, as `ConstrainedOptions::evaluation_batch_size` does in the
     /// solvers; `Some(0)` is invalid. For a deterministic callback the cap changes the callback calls only, not the
-    /// derivative values or the verdict. The DesignOptPy `DerivativePolicy` default is 1; this default follows the
-    /// constrained solvers of DesignOptRs.
+    /// derivative values or the verdict.
     pub evaluation_batch_size: Option<usize>,
 }
 
 impl Default for StationarityCheck<'_> {
-    /// Use scale one, no known values or multipliers, and the default derivative controls of the constrained solvers:
-    /// relative steps `DEFAULT_GRADIENT_STEP` with `typical_x = 1`, and one call per sweep.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             scale: 1.0,
@@ -1395,11 +1447,14 @@ pub enum DifferenceScheme {
     OneSided,
 }
 
-/// Configure outer work limits, physical derivative controls, stopping evidence, and diagnostic retention.
-/// Numerical tolerances are finite and nonnegative; a missing evaluation cap permits unlimited work.
+/// Options shared by the constrained methods: work limits, derivative controls, stopping
+/// evidence, and diagnostic retention.
+///
+/// Numerical tolerances are finite and nonnegative. A method options type can change some
+/// defaults; its `common` field states which.
 #[derive(Clone, Debug)]
 pub struct ConstrainedOptions {
-    /// Absolute objective change between completed subproblem results.
+    /// Absolute objective change between completed subproblem results. Default: `1e-6`.
     pub objective_tolerance: f64,
     /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
     ///
@@ -1407,14 +1462,16 @@ pub struct ConstrainedOptions {
     /// `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`
     /// ([`objective_change_within_tolerance`]). The augmented Lagrangian method applies no
     /// objective-change rule, as for `objective_tolerance`. A custom convergence callback replaces the
-    /// rule and receives only the absolute tolerance. DesignOptPy names this option
-    /// `objective_relative_tolerance` on `SqpOptions`, `SlpOptions`, `MmaOptions`, and `PenaltyOptions`.
+    /// rule and receives only the absolute tolerance.
     pub objective_relative_tolerance: f64,
-    /// Final feasible-direction verification policy for penalty, SLP, SQP, and MMA.
+    /// Final first-order check of penalty, barrier, SLP, SQP, and MMA.
+    /// Default: [`StationarityOptions::default`].
     pub stationarity: StationarityOptions,
     /// Maximum outer iterations. Zero only evaluates and independently checks the initial design.
+    /// Default: `50`.
     pub max_iterations: usize,
-    /// Hard total objective-plus-constraint callback row cap, including numerical derivative probes.
+    /// Hard cap on the objective and constraint callback rows together, including numerical
+    /// derivative probes. `None` (default) sets no cap.
     pub max_evaluations: Option<usize>,
     /// Positive step for bound-aware numerical objective derivatives.
     ///
@@ -1422,10 +1479,13 @@ pub struct ConstrainedOptions {
     /// `h_i = gradient_step * max(|x_i|, typical_x_i)`, or absolute when `use_relative_step_size`
     /// is false. The penalty and augmented-Lagrangian inner gradients and the augmented-Lagrangian
     /// stationarity test always use the relative step with a typical magnitude of one.
+    /// Default: [`DEFAULT_GRADIENT_STEP`](crate::DEFAULT_GRADIENT_STEP).
     pub gradient_step: f64,
-    /// Positive step for bound-aware numerical constraint Jacobians, with the step mode of `gradient_step`.
+    /// Positive step for bound-aware numerical constraint Jacobians, with the step mode of
+    /// `gradient_step`. Default: [`DEFAULT_GRADIENT_STEP`](crate::DEFAULT_GRADIENT_STEP).
     pub jacobian_step: f64,
-    /// Stencil of the numerical first derivatives of the iterations. The default is central differences.
+    /// Stencil of the numerical first derivatives of the iterations.
+    /// Default: [`DifferenceScheme::Central`].
     pub difference_scheme: DifferenceScheme,
     /// General stencil offsets of the SLP, SQP, and MMA objective gradients, or None (the default).
     ///
@@ -1470,43 +1530,43 @@ pub struct ConstrainedOptions {
     /// it. Tradeoff: a record holds about `2 n` rows of `n` coordinates per sweep; counts, iterates,
     /// and statuses do not change.
     pub retain_derivative_records: bool,
-    /// Nonnegative tolerance for the projected Lagrangian-gradient infinity norm.
+    /// Nonnegative tolerance for the projected Lagrangian-gradient infinity norm of the augmented
+    /// Lagrangian method. Default: `1e-5`.
     pub stationarity_tolerance: f64,
-    /// Nonnegative tolerance for `max(abs(lambda_i * c_i))`.
+    /// Nonnegative tolerance for `max(abs(lambda_i * c_i))`. Default: `1e-6`.
     pub complementarity_tolerance: f64,
-    /// Native inner optimizer of penalty, barrier, and augmented Lagrangian subproblems.
-    /// `None` selects the default of the method, as in DesignOptPy: differential evolution for
-    /// penalty and barrier, and quasi-Newton for augmented Lagrangian. Other methods ignore it.
+    /// Inner optimizer of penalty, barrier, and augmented Lagrangian subproblems. `None`
+    /// (default) selects the default of the method: differential evolution for penalty and
+    /// barrier, and [`ConstrainedInnerSolver::augmented_lagrangian_default`] for the augmented
+    /// Lagrangian. Other methods ignore it.
     pub inner_solver: Option<ConstrainedInnerSolver>,
-    /// Retain outer records. Progress observation does not depend on retention.
+    /// Keep the outer records. Progress callbacks see every record either way. Default: `true`.
     pub retain_history: bool,
     /// Positive outer record spacing. The first and latest records are also selected.
+    /// Default: `1`.
     pub history_stride: usize,
-    /// Optional cap retaining the most recent selected records. `None` keeps every selected record.
-    /// `Some(0)` keeps no record, the same as `retain_history: false`; progress callbacks still see every record.
+    /// Cap on the most recent selected records. `None` (default) keeps every selected record.
+    /// `Some(0)` keeps no record, the same as `retain_history: false`.
     pub history_limit: Option<usize>,
     /// Keep the derivatives of each SLP, SQP, and MMA record, default `true`. Other methods ignore it.
     ///
     /// True keeps `ConstrainedIteration::linearization` (the objective gradient and both residual Jacobians of the
     /// iteration's linearization, about `n + n * (m + p)` numbers per record), `SqpDiagnostics::curvature_matrix`
     /// (`n * n` more numbers), and the MMA coefficients `positive_coefficients` and `negative_coefficients`.
-    /// False sets these fields to `None`, and SLP solves its native elastic LPs with `retain_tableau: false`, so
+    /// False sets these fields to `None`, and SLP solves its built-in elastic LPs with `retain_tableau: false`, so
     /// their pivot records keep no tableau. A supplied `linear_solver` still receives `simplex_options` unchanged.
     /// The switch never changes the iterates, the counts, the statuses, or the stop decisions.
     /// The finite-difference records follow the separate switch `retain_derivative_records`.
-    /// DesignOptPy `SlpOptions`, `SqpOptions`, and `MmaOptions` have the same switch.
     pub retain_derivatives: bool,
     /// Keep the inner result of each penalty, barrier, and augmented-Lagrangian record, default `true`.
     ///
     /// False sets `ConstrainedIteration::inner_result` to `None`. The outer endpoints, multipliers, penalty
     /// parameters, duality gaps, and every decision stay, so the run does not change. Other methods ignore it.
-    /// DesignOptPy `AugmentedLagrangianOptions` and `PenaltyOptions` have the same switch.
     pub retain_inner_results: bool,
 }
 
 impl Default for ConstrainedOptions {
-    /// Use 50 outer iterations and independent first-order checks with unlimited callback counts.
-    /// Derivatives use nominal stencils, relative steps with typical_x = 1, one batch per sweep, and no records.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             objective_tolerance: 1e-6,
@@ -1660,17 +1720,18 @@ impl PenaltyFunction {
     }
 }
 
-/// Configure an outer sequence of penalty or barrier subproblems.
+/// Options of [`penalty_barrier`]: an outer sequence of penalty or barrier subproblems.
 #[derive(Clone, Debug)]
 pub struct PenaltyOptions {
-    /// Nonnegative largest accepted barrier duality gap.
+    /// Nonnegative largest accepted barrier duality gap. Default: `1e-6`.
     pub duality_gap_tolerance: f64,
-    /// Custom exterior inequality penalty; None keeps the direct squared formula.
+    /// Custom exterior inequality penalty. `None` (default) uses the squared excess
+    /// `max(c, 0)^2`.
     pub penalty_function: Option<PenaltyFunction>,
-    /// Inequality barrier of `PenaltyMode::Barrier`. None uses the natural-log barrier `-log(-c)`.
-    /// `PenaltyFunction::inverse_barrier` is the other provided barrier.
+    /// Inequality barrier of [`PenaltyMode::Barrier`]. `None` (default) uses the natural-log
+    /// barrier `-log(-c)`. [`PenaltyFunction::inverse_barrier`] is the other provided barrier.
     pub barrier_function: Option<PenaltyFunction>,
-    /// Equality penalty `P_e` of both modes. None keeps the direct squared formula `h^2`.
+    /// Equality penalty `P_e` of both modes. `None` (default) uses `h^2`.
     ///
     /// The function receives the equality residual vector and returns one nonnegative value or
     /// positive infinity per residual. A negative, NaN, or negative-infinite value, or another
@@ -1679,15 +1740,16 @@ pub struct PenaltyOptions {
     /// central difference `(P_e(h + t) - P_e(h - t)) / (2 t)`, `t = 1e-6 * max(|h|, 1)`. The two
     /// difference calls pass the whole shifted residual vector, so each residual keeps its position.
     /// They call only this function, never the physical model. Captured closure state supplies extra
-    /// settings. DesignOptPy has the same option name; its default is `squared_equality_penalty`.
+    /// settings.
     pub equality_penalty_function: Option<PenaltyFunction>,
     /// Common budgets, first-order tolerances, inner optimizer, and history controls.
+    /// Default: [`ConstrainedOptions::default`] with `max_iterations: 100`.
     pub common: ConstrainedOptions,
-    /// Exterior penalty or strict inequality barrier.
+    /// Exterior penalty or strict inequality barrier. Default: [`PenaltyMode::Exterior`].
     pub mode: PenaltyMode,
-    /// Positive initial divisor for penalties and multiplier for the barrier.
+    /// Positive initial divisor for penalties and multiplier for the barrier. Default: `1.0`.
     pub initial_penalty_factor: f64,
-    /// Finite factor in `(0,1)` applied after each completed outer iteration.
+    /// Finite factor in `(0,1)` applied after each completed outer iteration. Default: `0.5`.
     pub factor_reduction: f64,
     /// Answer known model observations from storage instead of calling the models again. Default: true.
     ///
@@ -1705,9 +1767,7 @@ pub struct PenaltyOptions {
 }
 
 impl Default for PenaltyOptions {
-    /// Start exterior penalties at one, halve the divisor after each outer solve, and allow 100 solves.
-    ///
-    /// The default is 100 outer iterations, as in DesignOptPy.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             common: ConstrainedOptions {
@@ -1744,18 +1804,20 @@ impl PenaltyOptions {
     }
 }
 
-/// Configure multiplier updates for the Powell-Hestenes-Rockafellar augmented Lagrangian.
+/// Options of [`augmented_lagrangian`]: the Powell-Hestenes-Rockafellar augmented Lagrangian.
 #[derive(Clone, Debug)]
 pub struct AugmentedLagrangianOptions {
     /// Common budgets, first-order tolerances, inner optimizer, and history controls.
+    /// Default: [`ConstrainedOptions::default`] with `gradient_step` and `jacobian_step` `1e-6`.
     pub common: ConstrainedOptions,
-    /// Positive initial quadratic penalty strength.
+    /// Positive initial quadratic penalty strength. Default: `10.0`.
     pub initial_penalty: f64,
-    /// Finite cap at least as large as the initial penalty.
+    /// Finite cap at least as large as the initial penalty. Default: `1e12`.
     pub maximum_penalty: f64,
-    /// Finite growth factor greater than one when progress is insufficient.
+    /// Finite growth factor greater than one when progress is insufficient. Default: `10.0`.
     pub penalty_growth: f64,
-    /// Required progress fraction in `(0,1)` for feasibility and inactive multipliers.
+    /// Required progress fraction in `(0,1)` for feasibility and inactive multipliers
+    /// (see [`AugmentedLagrangianDiagnostics`]). Default: `0.25`.
     pub required_progress: f64,
     /// Answer the inner start request and an exactly known inner endpoint from stored
     /// observations. Default: true. See `PenaltyOptions::reuse_observations`; the reuse assumes a
@@ -1764,7 +1826,7 @@ pub struct AugmentedLagrangianOptions {
 }
 
 impl Default for AugmentedLagrangianOptions {
-    /// Start the penalty at ten and grow only after insufficient residual progress.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             common: ConstrainedOptions {
@@ -1841,7 +1903,7 @@ pub struct ConstrainedIteration {
     /// Actual bounded inner solve of penalty, barrier, and augmented-Lagrangian records.
     /// `None` for other methods and when `ConstrainedOptions::retain_inner_results` is false.
     pub inner_result: Option<ConstrainedInnerResult>,
-    /// Native linear or quadratic model result for sequential programming methods.
+    /// Linear or quadratic model result for sequential programming methods.
     pub program_result: Option<ProgramResult>,
     /// Reciprocal moving-asymptotes approximation solve, with its own model-only callback counts.
     pub approximation_result: Option<Box<MmaSubproblemResult>>,
@@ -1948,7 +2010,6 @@ pub struct ConstrainedOptimizationResult {
     /// lies inside the bounds, so the bound excess is zero. `0.0` for a design that meets every
     /// constraint exactly, `+inf` for a rejected residual, and `None` when `feasible` is `None`.
     /// With one shared tolerance `t`, a feasible design has `constraint_violation <= t`.
-    /// DesignOptPy has the same result field.
     pub constraint_violation: Option<f64>,
     /// True when final physical residual evidence is available.
     pub final_checked: bool,
@@ -3099,26 +3160,27 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 /// - `check`: the threshold scale, the known values, the multiplier estimates, and the derivative controls: the
 ///   steps, the step mode `use_relative_step_size`, `typical_x`, and the row cap `evaluation_batch_size`, with the
 ///   meanings of the `ConstrainedOptions` fields of the same names. Without `check.constraint_values`, the function
-///   evaluates the residuals once, also when every coordinate is fixed, as DesignOptPy does.
+///   evaluates the residuals once, also when every coordinate is fixed.
 ///
 /// Output: the [`StationarityEvidence`]. No evaluation budget applies, and the function changes no counter;
 /// the evidence reports its derivative counts.
 ///
-/// Errors: `InvalidInput`, before any callback, for an invalid `options`, `point must be one finite design inside
-/// the bounds`, `scale must be finite and positive`, `objective_value must be finite`,
-/// `gradient_step must be finite and positive`, `jacobian_step must be finite and positive`,
-/// `typical_x must have one value per design variable`, `typical_x must contain positive finite values`,
-/// `evaluation_batch_size must be positive when supplied`,
-/// `constraint_values must match the residual counts of the constraints`, and
-/// `inequality_multipliers must be finite, nonnegative, and one per inequality residual`. With an omitted
-/// tolerance and no `constraint_values`, the multiplier count is checked after the one residual evaluation.
-/// `Evaluation` for a failing callback, a derivative of the wrong form, or a nonfinite value at the design itself
-/// that `constraints.nonfinite_policy` refuses (the default `NonfiniteModelPolicy::Error` refuses every one).
-/// `Numerical` when a derivative is unavailable: the design is rejected, the policy refuses a nonfinite probe
-/// value, or the probes of a coordinate give no finite difference quotient. Under `NonfiniteModelPolicy::Reject`,
-/// a rejected probe on one side leaves the one-sided difference of the other side.
+/// # Errors
 ///
-/// # Algorithm and limits
+/// - [`DesignOptError::InvalidInput`], before any callback, for invalid `options`; a `point` that is not one
+///   finite design inside the bounds; a `scale` that is not finite and positive; a nonfinite `objective_value`;
+///   invalid steps, `typical_x`, or `evaluation_batch_size`; `constraint_values` whose counts differ from the
+///   constraints; and `inequality_multipliers` that are not finite, nonnegative, and one per inequality residual.
+///   With an omitted tolerance and no `constraint_values`, the multiplier count is checked after the one residual
+///   evaluation.
+/// - [`DesignOptError::Evaluation`] for a failing callback, a derivative of the wrong form, or a nonfinite value at
+///   the design itself that `constraints.nonfinite_policy` refuses (the default `NonfiniteModelPolicy::Error`
+///   refuses every one).
+/// - [`DesignOptError::Numerical`] when a derivative is unavailable: the design is rejected, the policy refuses a
+///   nonfinite probe value, or the probes of a coordinate give no finite difference quotient. Under
+///   `NonfiniteModelPolicy::Reject`, a rejected probe on one side leaves the one-sided difference of the other side.
+///
+/// # Algorithm
 ///
 /// 1. The threshold is `T = tolerance * scale`, with `tolerance = options.tolerance` or `max(sqrt(t), 1e-6)`.
 ///    A coordinate is fixed when its bounds are equal. It is active at its lower bound when it is fixed or
@@ -3137,20 +3199,9 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 ///    `sum(p) + sum(q) <= radius`, `p_i = 0` at an active upper bound, and `q_i = 0` at an active lower bound.
 ///    When every part is blocked, `d = 0` is the only direction, and no LP is solved.
 /// 6. The measure is `max(0, -(g' d)) / radius`. The design is stationary when the LP ends `Optimal` and the
-///    measure is at most `T`.
+///    measure is at most `T`. An LP that does not end `Optimal` fails the check.
 ///
-/// Theory: by Farkas' lemma, `g' d >= 0` on the linearized feasible cone is the Karush-Kuhn-Tucker (KKT)
-/// stationarity condition with nonnegative inequality multipliers. The split `d = p - q` is the LP form of
-/// `||d||_1 <= radius`. The 1-norm ball is the dual of the infinity norm, so without an active nonlinear
-/// constraint the LP value is `-radius * ||pg||_inf`, and the test equals the projected-gradient test of the
-/// gradient methods. Inactive bounds do not limit `d`, so a short distance to an inactive bound cannot hide a large
-/// gradient: minimizing `-x` on `[0, 1e-8]` fails at every design below the upper bound. The default tolerance
-/// `max(sqrt(t), 1e-6)` follows from the stopping rule: an objective change of about `t` corresponds to a
-/// first-order rate of about `sqrt(t)`.
-///
-/// Limits: the check is tolerance-limited first-order evidence at one design. It depends on the derivative
-/// accuracy and on the constraint regularity, and it does not prove a local minimum. An LP that does not end
-/// `Optimal` fails the check. DesignOptPy `verify_constrained_stationarity` implements the same check.
+/// The [module docs](self#first-order-check) explain why the check works and what it cannot prove.
 pub fn verify_constrained_stationarity(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
@@ -3527,8 +3578,8 @@ fn stationarity_evidence(
     let derivatives = match known {
         Some(derivatives) => derivatives,
         None => {
-            // Without residual rows the Jacobians are empty, so the sweep does not call the Jacobian provider,
-            // as in DesignOptPy. The evidence then truthfully reports no Jacobian evaluation.
+            // Without residual rows the Jacobians are empty, so the sweep does not call the Jacobian provider.
+            // The evidence then truthfully reports no Jacobian evaluation.
             let provider = callbacks.jacobian.take_if(|_| residual_rows == 0);
             let gradient_step = CoordinateControl::Scalar(controls.gradient_step);
             let jacobian_step = CoordinateControl::Scalar(controls.jacobian_step);
@@ -3980,7 +4031,7 @@ fn finish(
 ///
 /// # Algorithm and limits
 ///
-/// Solve each transformed objective with the selected native inner solver, then reduce its penalty divisor.
+/// Solve each transformed objective with the selected inner solver, then reduce its penalty divisor.
 /// Exterior multipliers are `P'(c)/factor` and `P_e'(h)/factor`.
 /// Barrier multipliers are `factor*B'(c)`; equality multipliers remain `P_e'(h)/factor`.
 /// The default equality penalty is `P_e(h) = h^2`, so the default multiplier is `2*h/factor`.
@@ -4010,8 +4061,10 @@ pub fn penalty_barrier(
     )
 }
 
-/// Run `penalty_barrier` with additive analytic providers and independently checked policy hooks.
-/// Inputs and outputs follow `penalty_barrier`. Callback probes share physical bounds and hard budgets.
+/// Run [`penalty_barrier`] with analytic providers and policy hooks.
+///
+/// Inputs and outputs follow [`penalty_barrier`]. Callback probes share the physical bounds and the
+/// hard budget, and the solver checks every provider result independently.
 #[allow(clippy::too_many_arguments)]
 pub fn penalty_barrier_with_callbacks(
     objective: &mut dyn Objective,
@@ -4254,7 +4307,7 @@ pub fn penalty_barrier_with_callbacks(
     result.stationarity_evidence = evidence;
     Ok(result)
 }
-/// Minimize an original objective through native augmented-Lagrangian subproblems.
+/// Minimize an original objective through augmented-Lagrangian subproblems.
 ///
 /// # Inputs and outputs
 ///
@@ -4289,8 +4342,10 @@ pub fn augmented_lagrangian(
     )
 }
 
-/// Run `augmented_lagrangian` with additive analytic providers and independently checked policy hooks.
-/// Inputs and outputs follow `augmented_lagrangian`. Callback probes share physical bounds and hard budgets.
+/// Run [`augmented_lagrangian`] with analytic providers and policy hooks.
+///
+/// Inputs and outputs follow [`augmented_lagrangian`]. Callback probes share the physical bounds and
+/// the hard budget, and the solver checks every provider result independently.
 #[allow(clippy::too_many_arguments)]
 pub fn augmented_lagrangian_with_callbacks(
     objective: &mut dyn Objective,
@@ -4558,10 +4613,12 @@ fn augmented_lagrangian_impl(
 /// equality term is smooth at `h = 0`. The weight sets the exchange rate between the two groups,
 /// so normalize the residuals of each group before you choose it. `w = 0` ignores the finite
 /// equalities, also those whose square overflows; a zero measure then certifies only the
-/// inequalities. DesignOptPy has the same measure and keyword (it evaluates the constraints at
-/// design rows; this function takes a record).
+/// inequalities.
 ///
-/// Error: `InvalidInput("equality_residual_weight must be finite and nonnegative")`.
+/// # Errors
+///
+/// Returns [`DesignOptError::InvalidInput`] when `equality_residual_weight` is not finite and
+/// nonnegative.
 pub fn nonlinear_constraint_violation(
     residuals: &ConstraintResiduals,
     equality_residual_weight: f64,
@@ -4592,33 +4649,37 @@ pub fn nonlinear_constraint_violation(
     Ok(inequality + equality_residual_weight * equality)
 }
 
-/// Configure residual-only recovery, optionally seeking a strictly interior inequality start.
+/// Options of [`feasible_start`]: residual-only recovery, optionally of a strictly interior
+/// inequality start.
 #[derive(Clone, Debug)]
 pub struct FeasibleStartOptions {
-    /// Native optimizer for the nonnegative squared violation scalar.
+    /// Inner optimizer of the nonnegative squared violation. Default: projected L-BFGS with 300
+    /// iterations, gradient tolerance `1e-8`, and gradient step `1e-6`, without history.
     pub inner_solver: ConstrainedInnerSolver,
-    /// Number of additional seeded uniform box starts after the supplied initial design.
+    /// Number of additional seeded uniform box starts after the supplied initial design; they
+    /// need finite bounds. Default: `4`.
     pub random_restarts: usize,
-    /// Reproducible ChaCha8 seed for additional starts.
+    /// Seed of the `ChaCha8` generator of the additional starts. Default: `0`.
     pub random_seed: u64,
-    /// Optional total residual-callback cap, including the independent final check.
+    /// Cap on the residual callback rows, including the independent final check. `None`
+    /// (default) sets no cap.
     pub max_evaluations: Option<usize>,
-    /// Require `c <= -strict_margin` for inequalities when positive; zero uses physical tolerances.
+    /// Nonnegative margin. When positive, require `c <= -strict_margin` for inequalities (an
+    /// interior start for a barrier); zero uses the physical tolerances. Default: `0.0`.
     pub strict_margin: f64,
-    /// Retain actual inner results. Counts and recovery selection do not depend on retention.
+    /// Keep the inner results. Counts and recovery selection do not depend on it.
+    /// Default: `true`.
     pub retain_history: bool,
-    /// Finite positive weight `w` of the squared equality excess in the recovery objective;
-    /// default `1.0`. The objective is `sum((c - t)_+^2) + w * sum((|h| - t)_+^2)` (with a strict
+    /// Finite positive weight `w` of the squared equality excess in the recovery objective.
+    /// Default: `1.0`. The objective is `sum((c - t)_+^2) + w * sum((|h| - t)_+^2)` (with a strict
     /// margin, `(c + strict_margin)_+` replaces `(c - t)_+`). The weight changes only this
     /// preparation objective, not the feasibility test of the main solve. A zero weight would let
-    /// recovery stop at an equality-violating design, so it must be positive. DesignOptPy has the
-    /// same option name.
+    /// recovery stop at an equality-violating design, so it must be positive.
     pub equality_residual_weight: f64,
 }
 
 impl Default for FeasibleStartOptions {
-    /// Try the initial design and four seeded restarts with residual-only smooth inner solves,
-    /// with equality weight `1.0`.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             inner_solver: ConstrainedInnerSolver::recovery_default(),
@@ -4633,11 +4694,13 @@ impl Default for FeasibleStartOptions {
 }
 
 impl FeasibleStartOptions {
-    /// Reject recovery controls before any callback.
+    /// Check the recovery options. The solver calls this before any callback.
     ///
-    /// Errors (`InvalidInput`): a negative or nonfinite `strict_margin`, an
-    /// `equality_residual_weight` that is not finite and positive, and the `validate` errors of
-    /// `inner_solver`. `feasible_start_with_callbacks` and `workflow::solve` call it.
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] for a negative or nonfinite `strict_margin`, an
+    /// `equality_residual_weight` that is not finite and positive, and invalid `inner_solver`
+    /// controls.
     pub fn validate(&self) -> Result<()> {
         nonnegative("strict_margin", self.strict_margin)?;
         positive("equality_residual_weight", self.equality_residual_weight)?;
@@ -4748,7 +4811,7 @@ fn recovery_satisfied(
 ///
 /// # Algorithm and limits
 ///
-/// Minimize squared tolerance excess using the selected native inner algorithm and optional seeded box restarts.
+/// Minimize squared tolerance excess using the selected inner algorithm and optional seeded box restarts.
 /// Keep the best raw recovery score rather than a clipped solver scalar.
 /// Reserve one residual call for independent final verification. A changed final callback can reject recovery.
 /// Local recovery and finite random restarts can miss an existing feasible region.
@@ -4767,8 +4830,10 @@ pub fn feasible_start(
     )
 }
 
-/// Recover feasibility with a custom counted inner optimizer.
-/// Inputs and outputs follow `feasible_start`. Independent final residuals decide physical success.
+/// Run [`feasible_start`] with a custom inner optimizer.
+///
+/// Inputs and outputs follow [`feasible_start`]. Independent final residuals decide physical
+/// success.
 pub fn feasible_start_with_callbacks(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
@@ -4980,8 +5045,7 @@ pub fn feasible_start_with_callbacks(
     })
 }
 
-/// Configure sequential affine or quadratic models with bounded moves and a physical merit search.
-/// Select whether SQP shifts curvature or passes the assembled matrix unchanged.
+/// Whether SQP shifts curvature or passes the assembled matrix unchanged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqpCurvaturePolicy {
     /// Raise the smallest eigenvalue to a resolvable positive floor.
@@ -4990,30 +5054,33 @@ pub enum SqpCurvaturePolicy {
     Strict,
 }
 
-/// Configure distinct SLP merit models and SQP curvature models.
+/// Options of sequential linear programming (SLP) and sequential quadratic programming (SQP).
 #[derive(Clone, Debug)]
 pub struct SequentialOptions {
     /// Physical total-row budget, objective tolerance, final verification, and history controls.
+    /// Default: [`ConstrainedOptions::default`] with `max_iterations: 100`.
     pub common: ConstrainedOptions,
-    /// Initial SLP move allowance. Relative moves use max(abs(x),1).
+    /// Positive initial SLP move allowance. Relative moves use `max(abs(x), 1)`. Default: `0.5`.
     pub move_limit: f64,
-    /// Select relative moves. False scales the allowance by design width.
+    /// Select relative moves. False scales the allowance by design width. Default: `true`.
     pub relative_move_limit: bool,
-    /// SLP move contraction in (0,1). Expansion uses its reciprocal.
+    /// SLP move contraction in `(0,1)`. Expansion uses its reciprocal. Default: `0.5`.
     pub move_limit_update: f64,
-    /// SLP smallest useful move allowance before slope qualification.
+    /// Positive smallest useful SLP move allowance before slope qualification. Default: `1e-6`.
     pub minimum_move_limit: f64,
-    /// SLP initial exact-penalty weight.
+    /// Positive initial SLP exact-penalty weight. Default: `1.0`.
     pub initial_penalty_weight: f64,
-    /// SLP minimum-resolution relative merit-slope tolerance.
+    /// Positive SLP minimum-resolution relative merit-slope tolerance. Default: `1e-6`.
     pub optimality_tolerance: f64,
-    /// Native simplex controls for SLP's elastic models.
+    /// Simplex controls of the SLP elastic models. Default: the [`SimplexOptions`] defaults with
+    /// feasibility and optimality tolerances `1e-6`.
     pub simplex_options: SimplexOptions,
-    /// SQP uses damped BFGS when true, otherwise numerical or supplied Hessians.
+    /// SQP uses damped BFGS when true, otherwise numerical or supplied Hessians. Default: `false`.
     pub use_bfgs: bool,
     /// Positive step of numerical SQP Hessians. Second differences have another best step than
     /// first differences, so this control stays separate from the gradient step. The step is
     /// relative with `common.typical_x`, or absolute when `common.use_relative_step_size` is false.
+    /// Default: [`DEFAULT_HESSIAN_STEP`](crate::DEFAULT_HESSIAN_STEP).
     pub hessian_step: f64,
     /// General stencil offsets of the numerical SQP Hessian, or None (the default) for the nominal stencil.
     ///
@@ -5021,19 +5088,19 @@ pub struct SequentialOptions {
     /// curvature, as on the nominal path. BFGS curvature and a Hessian callback ignore this field,
     /// as they ignore `hessian_step`. Tradeoff: about `n^2` times the rows of one offset per Hessian.
     pub hessian_relative_points: Option<Array1<f64>>,
-    /// SQP curvature modification policy.
+    /// SQP curvature modification policy. Default: [`SqpCurvaturePolicy::DiagonalShift`].
     pub curvature_policy: SqpCurvaturePolicy,
-    /// Positive SQP eigenvalue floor before rounding adjustment.
+    /// Positive SQP eigenvalue floor before rounding adjustment. Default: `1e-8`.
     pub minimum_subproblem_curvature: f64,
-    /// Normalize SQP search directions and scale the maximum step accordingly.
+    /// Normalize SQP search directions and scale the maximum step accordingly. Default: `false`.
     pub normalize_direction: bool,
-    /// Optional nonnegative physical inequality multiplier seed.
+    /// Nonnegative physical inequality multiplier seed. `None` (default) starts at zero.
     pub initial_inequality_multipliers: Option<Array1<f64>>,
-    /// Optional finite signed physical equality multiplier seed.
+    /// Finite signed physical equality multiplier seed. `None` (default) starts at zero.
     pub initial_equality_multipliers: Option<Array1<f64>>,
-    /// Native convex QP controls.
+    /// Convex quadratic program (QP) controls. Default: [`ActiveSetOptions::default`].
     pub quadratic_program_options: ActiveSetOptions,
-    /// Native SQP merit search and its controls. A `line_search` callback replaces it.
+    /// Built-in SQP merit search and its controls. A `line_search` callback replaces it.
     ///
     /// The default, `LineSearchOptions::GoldenSection(GoldenSectionOptions::default())`, brackets
     /// the merit minimum on the step interval and refines it. An improving full step costs about
@@ -5046,7 +5113,7 @@ pub struct SequentialOptions {
     pub line_search_options: crate::line_search::LineSearchOptions,
 }
 impl Default for SequentialOptions {
-    /// Use the target SLP steering and SQP diagonal-shift defaults.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             common: ConstrainedOptions {
@@ -5890,7 +5957,7 @@ fn slp_move_bounds(
 /// and the simplex then reports `NumericalError` for an optimal tableau. The simplex also scales a bounded column by its
 /// bound width, so the scaled cost of an elastic column is its cost times its bound. An overflowing scaled cost would make
 /// `solve_linear_program` return an error, so such a variable keeps no bound and is solved as an unbounded column.
-/// A supplied `linear_solver` receives the bounded program, as in DesignOptPy.
+/// A supplied `linear_solver` receives the bounded program.
 fn elastic_step(
     value: &ModelPoint,
     derivative: &ModelDerivatives,
@@ -7292,6 +7359,8 @@ fn sqp_impl(
 /// Actual/predicted merit ratios adapt finite move boxes. A final feasible-direction LP qualifies convergence.
 /// Infinite global bounds are valid when relative moves or a custom callback produce a finite move box.
 /// A failed elastic LP returns NumericalError at the last accepted design.
+/// A zero step at an infeasible design returns `Infeasible` when the stopping rule passes, else
+/// `NoFeasibleStep`; this is a termination signal, not an infeasibility proof.
 /// Its finite move box bounds the minimum, and nonnegative slack variables ensure feasibility.
 /// The result's subproblem_failure retains the failed LP status and message, including independent work limits.
 pub fn sequential_linear_programming(
@@ -7322,9 +7391,12 @@ pub fn sequential_linear_programming(
 /// Solve full displacement models with hard affine residual constraints. Apply the chosen curvature policy.
 /// Damped BFGS is optional. Both secant gradients use the newest multipliers.
 /// `line_search_options` selects the merit search: golden section by default, or Armijo backtracking.
-/// A native search evaluates its accepted step last, and that observation is the new design.
+/// A built-in search evaluates its accepted step last, and that observation is the new design.
 /// A custom `line_search` endpoint is evaluated again.
 /// Explicit line-search rejection retains the design. A final feasible-direction LP qualifies a stopping claim.
+/// An infeasible QP linearization or a rejected line search returns `NoFeasibleStep`; another failed QP
+/// returns `NumericalError`, and `subproblem_failure` keeps it. A zero step at an infeasible design
+/// returns `Infeasible` when the stopping rule passes.
 pub fn sequential_quadratic_programming(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -7345,34 +7417,43 @@ pub fn sequential_quadratic_programming(
     )
 }
 
-/// Configure Svanberg's 2007 Method of Moving Asymptotes (MMA).
+/// Options of Svanberg's 2007 Method of Moving Asymptotes (MMA).
 #[derive(Clone, Debug)]
 pub struct MovingAsymptotesOptions {
     /// Physical callback budget, objective tolerance, verification, and history controls.
+    /// Default: [`ConstrainedOptions::default`] with `max_iterations: 1000`.
     pub common: ConstrainedOptions,
-    /// Initial pole distance in design widths, positive and finite.
+    /// Initial pole distance in design widths, positive and finite. Default: `1.0`.
     pub initial_asymptote_fraction: f64,
-    /// Contraction factor in (0,1], including the fixed-distance endpoint one.
+    /// Contraction factor in `(0,1]`; one keeps the pole distance fixed. Default: `0.7`.
     pub asymptote_update: f64,
-    /// Nonnegative exponent of relaxation `(1/update)^exponent`.
+    /// Nonnegative exponent of relaxation `(1/update)^exponent`. Default: `0.5`.
     pub asymptote_relaxation_exponent: f64,
     /// Fraction from a pole toward the current design, strictly between zero and one.
+    /// Default: `0.1`.
     pub move_limit_fraction: f64,
     /// Positive ascending minimum and maximum pole distances in design widths.
+    /// Default: `(0.01, 10.0)`.
     pub asymptote_distance_bounds: (f64, f64),
-    /// Nonnegative reciprocal regularization in objective/constraint units.
+    /// Nonnegative reciprocal regularization in objective/constraint units. Default `1e-2`.
+    ///
+    /// With width `w`, derivative `df`, and poles `L, U`, each row uses
+    /// `common = 0.001 |df| + raa0 / w`, `p = (max(df, 0) + common) (U - x)^2`, and
+    /// `q = (max(-df, 0) + common) (x - L)^2` (Svanberg 2007). `common` cancels in the first
+    /// derivative and adds curvature on both reciprocal sides, so the step stays conservative near a
+    /// stationary point. Tradeoff: a larger value gives shorter, safer steps and slower progress.
     pub raa0: f64,
-    /// Positive artificial-variable linear cost.
+    /// Positive artificial-variable linear cost. Default: `1000.0`.
     pub artificial_linear_cost: f64,
-    /// Positive artificial-variable quadratic cost.
+    /// Positive artificial-variable quadratic cost. Default: `1.0`.
     pub artificial_quadratic_cost: f64,
-    /// Positive final subproblem barrier-parameter tolerance.
+    /// Positive final subproblem barrier-parameter tolerance. Default: `1e-7`.
     pub subproblem_tolerance: f64,
-    /// Positive Newton iteration limit for each barrier level.
+    /// Positive Newton iteration limit for each barrier level. Default: `200`.
     pub subproblem_max_iterations: usize,
 }
 impl Default for MovingAsymptotesOptions {
-    /// Use the target's conservative interior-optimum defaults and 1000 outer iterations.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             common: ConstrainedOptions {
@@ -7459,7 +7540,7 @@ pub struct MovingAsymptotesDiagnostics {
     /// Lower reciprocal coefficients `q` with matching row/column order and the same presence rule.
     pub negative_coefficients: Option<Array2<f64>>,
     /// Matched row constants `r`, kept whatever `retain_derivatives` holds. Negative infinity marks omitted inactive
-    /// inequalities. Empty when every coordinate is fixed, because no reciprocal model exists (DesignOptPy: None).
+    /// inequalities. Empty when every coordinate is fixed, because no reciprocal model exists.
     pub constant: Array1<f64>,
 }
 
@@ -7468,6 +7549,8 @@ pub struct MovingAsymptotesDiagnostics {
 /// Supply a finite initial design and finite bounds. Fixed coordinates are removed from reciprocal
 /// arithmetic. Return original physical values, optional approximation diagnostics, and final
 /// feasible-direction verification. Approximations need not preserve physical feasibility.
+/// An explicit subproblem failure returns `NumericalError` at the last accepted design. Rounded move
+/// bounds that collide with a pole or with each other return `NoRepresentableProgress`.
 pub fn method_of_moving_asymptotes(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -7490,7 +7573,7 @@ pub fn method_of_moving_asymptotes(
 /// Run MMA with original derivative providers and an optional artificial-variable solver.
 ///
 /// A subproblem's explicit failure stops before physical candidate evaluation. A successful or
-/// unknown-success candidate is evaluated directly. A raw nonfinite value is an error, as in Python.
+/// unknown-success candidate is evaluated directly. A raw nonfinite value is an error.
 /// Under `NonlinearConstraints::with_rejection`, a rejected candidate retains the last accepted endpoint.
 pub fn method_of_moving_asymptotes_with_callbacks(
     objective: &mut dyn Objective,
@@ -7939,8 +8022,9 @@ pub fn method_of_moving_asymptotes_with_callbacks(
     Ok(result)
 }
 
-/// Run `sequential_linear_programming` with original derivative and policy providers.
-/// Inputs and outputs follow `sequential_linear_programming`. Final physical verification remains mandatory.
+/// Run [`sequential_linear_programming`] with derivative providers and policy hooks.
+///
+/// Inputs and outputs follow [`sequential_linear_programming`]. The final physical check still runs.
 pub fn sequential_linear_programming_with_callbacks(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -7963,8 +8047,10 @@ pub fn sequential_linear_programming_with_callbacks(
     )
 }
 
-/// Run `sequential_quadratic_programming` with original derivative and policy providers.
-/// Inputs and outputs follow `sequential_quadratic_programming`. Final physical verification remains mandatory.
+/// Run [`sequential_quadratic_programming`] with derivative providers and policy hooks.
+///
+/// Inputs and outputs follow [`sequential_quadratic_programming`]. The final physical check still
+/// runs.
 pub fn sequential_quadratic_programming_with_callbacks(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,

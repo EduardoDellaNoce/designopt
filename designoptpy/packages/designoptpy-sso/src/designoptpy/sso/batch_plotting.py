@@ -1,33 +1,83 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Plot batch results for box and component solution spaces.
+"""Plot the runs of a solution space batch side by side.
 
-Cases and metric objects must have the same positional order. Functions return figure collections
-without calling ``show``.
-Times are shown in a unit that suits the longest duration. Normalized measures and ratios
-have no units.
-Case ``reference_id`` values select the reference and test cases for comparisons.
+A batch runs one problem once per :class:`~designoptpy.sso.batch.BatchCase`, each case with
+its own option settings. The views of this module compare the runs, so that a user can see
+which settings give a large region, full sample purity, and a low cost:
 
-The cross-run figures use the shared DesignOptPy style
-(:func:`designoptpy.core.plotting.style.figure_style`): the Computer Modern font and the
-colorblind-safe Paul Tol "bright" item colors. Case IDs and option names are shown in a
-typewriter font, exactly as typed. The ``column`` option of each public function selects the
-print width: the full text width (6.4 inches, 12-point text) or one column of a paper (3.4
-inches, 9-point text, see :func:`_print_width`).
+- :func:`plot_batch_box_metrics` and :func:`plot_batch_component_metrics` draw a batch of box
+  or component runs in three figure families (:class:`~designoptpy.sso.batch.BatchPlotFamily`):
+  the single-run views of each case, the comparison views across the runs, and the option
+  sensitivity views.
+- :func:`plot_sso_comparison_box_component_metrics` compares box runs with component runs
+  over the iterations.
 
-Notes
------
-The comparison and sensitivity views are unmanaged ``matplotlib.figure.Figure`` objects.
-Pyplot does not register them, so a large batch does not fill the pyplot figure list.
-Python frees each one when the caller drops it. They need no closing. The per-run views of
-``plot_batch_box_metrics`` and ``plot_batch_component_metrics`` come from
-``plot_box_metrics`` and ``plot_component_metrics``, which create pyplot figures for
-interactive display. Their ``close_after_saving`` option closes only those per-run figures,
-and ``plot_families=("comparison", "sensitivity")`` skips them. ``case_ids`` draws a subset of
-the cases. :func:`designoptpy.sso.batch.batch_box_metric_series` and
-:func:`designoptpy.sso.batch.batch_component_metric_series` return the drawn data without a
+:func:`~designoptpy.sso.batch.batch_box_metric_series` and
+:func:`~designoptpy.sso.batch.batch_component_metric_series` return the drawn data without a
 figure.
+
+The views compare three recorded quantities of each run:
+
+- The measure before trimming, :math:`V`: the measure of the sampled candidate region, in the
+  units of the design space.
+- The sample purity: the fraction of acceptable samples in one iteration
+  (:mod:`designoptpy.sso.models` defines acceptable). It is an estimate from
+  samples, not a guarantee for every design of the region.
+- The total evaluations: the cumulative count of evaluated designs, the cost of the run.
+
+The views show the values that the runs recorded. They do not measure the returned geometry
+again.
+
+A reference run is a case that a case names in its ``reference_id``. IDs compare exactly, as
+the batch runner compares them. A run is non-dominated when no other run has at least its
+last measure for no more evaluations, with one of the two strictly better. The non-dominated
+runs form the front of the largest measure for a given cost. This front ignores the sample
+purity.
+
+A sensitivity view shows the effect of one numeric option against one reference run. Its runs
+are a selection of :func:`~designoptpy.sso.batch.sensitivity_selections`. The ``Individual``
+runs differ from the reference in this option alone, so they show its effect with the other
+recorded options held fixed. The ``All`` runs can also change other options, so they can mix
+the effects of several options; they give the context. Executed option values attribute an
+effect only to settings that ran: when case limits make two declared values run alike, both
+runs get the same executed value. A sensitivity view compares executed runs; it is not an
+exact response curve. A conclusion also assumes that the problem inputs that the cases do not
+record are equal for all cases.
+
+All views use one visual language:
+
+- An open marker, or a degree sign after a name, means a last sample purity below 1.
+- Reference runs are dark grey, with diamonds.
+- Dashed lines mark box runs. In the batch views, only the box run of a component batch is
+  dashed, with a square.
+- In a small batch, each run has its own color, line style, and marker, so that runs differ
+  also in grayscale. In a large batch, colors can no longer identify runs: most runs become
+  thin grey context lines, and the cost and final-value views name every run.
+- Direct labels name each history at its end, spread so that no names overlap. They identify
+  runs whose end markers coincide.
+- Axis break: when a few start values lie far above the settled values, one axis would press
+  the settled values into a thin band. The axis then breaks. The main panel shows the settled
+  values, and a short panel above it shows the high values on a scale of its own. A single
+  high value gets an edge mark instead: an upward arrow at the top edge, with the value above
+  it.
+- A count axis with large values shows thousands, and its label says so.
+- The caption explains each symbol that its figure uses. The caption of a comparison view
+  also names each run that the view leaves out or cannot label.
+
+The views use the shared DesignOptPy style (:func:`designoptpy.core.plotting.style.figure_style`):
+the Computer Modern font and colorblind-safe item colors. Case IDs and option names appear
+exactly as typed. The ``column`` option of each public function selects the print width (see
+:data:`designoptpy.core.plotting.style.COLUMN_LAYOUTS`).
+
+The comparison and sensitivity views are unmanaged ``matplotlib.figure.Figure`` objects.
+Pyplot does not register them, so a large batch does not fill the pyplot figure list, and
+Python frees each one when the caller drops it. They need no closing, and ``plt.show`` does
+not display them: save them with ``save_folder`` or ``Figure.savefig``. The single-run views
+come from :func:`designoptpy.sso.plotting.plot_box_metrics` and
+:func:`designoptpy.sso.plotting.plot_component_metrics`, which create pyplot figures for
+interactive display.
 """
 
 from __future__ import annotations
@@ -107,34 +157,12 @@ type PlotOptions = Mapping[str, Any]
 
 
 def _box_metrics(value: BoxMetricsInput) -> BoxRunMetrics:
-    """Return box metrics directly or postprocess an optimization result.
-
-    Parameters
-    ----------
-    value : BoxRunMetrics or BoxOptimizationResult
-        Precomputed metrics or the optimization trace to postprocess.
-
-    Returns
-    -------
-    BoxRunMetrics
-        The supplied metrics object, or metrics computed from its optimization trace.
-    """
+    """Return box metrics as given, or postprocess an optimization result into metrics."""
     return value if isinstance(value, BoxRunMetrics) else postprocess_box(value)
 
 
 def _component_metrics(value: ComponentMetricsInput) -> ComponentRunMetrics:
-    """Return component metrics directly or postprocess an optimization result.
-
-    Parameters
-    ----------
-    value : ComponentRunMetrics or ComponentOptimizationResult
-        Precomputed metrics or the component trace to postprocess.
-
-    Returns
-    -------
-    ComponentRunMetrics
-        The supplied metrics object, or metrics computed from its optimization trace.
-    """
+    """Return component metrics as given, or postprocess an optimization result into metrics."""
     return value if isinstance(value, ComponentRunMetrics) else postprocess_components(value)
 
 
@@ -142,20 +170,9 @@ def _plot_options(
     supplied: PlotOptions | None,
     defaults: Mapping[str, object],
 ) -> dict[str, object]:
-    """Resolve supplied per-case plotting options over fixed defaults.
+    """Return a new keyword dictionary: ``defaults`` overridden by ``supplied`` (None adds none).
 
-    Parameters
-    ----------
-    supplied : Mapping[str, object] or None
-        Optional caller plotting keywords. None contributes no overrides.
-    defaults : Mapping[str, object]
-        Baseline plotting keywords.
-
-    Returns
-    -------
-    dict[str, object]
-        New keyword dictionary. Supplied values override defaults with the same key;
-        neither input mapping is modified.
+    Neither input mapping is modified.
     """
     return {**defaults, **({} if supplied is None else supplied)}
 
@@ -166,19 +183,15 @@ def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> N
     Parameters
     ----------
     cases : Sequence[BatchCase]
-        Batch cases with IDs that are unique without regard to case.
+        Batch cases with IDs that are unique without regard to letter case.
     metrics : Sequence[object]
         Metrics or results, one per case.
-
-    Returns
-    -------
-    None
-        No return value.
 
     Raises
     ------
     ValueError
-        If there are no cases, the lengths differ, or two IDs differ only in letter case.
+        If there are no cases, the lengths differ, or two IDs are equal without regard to
+        letter case.
     TypeError
         If an entry of ``cases`` is not a ``BatchCase``.
     """
@@ -193,14 +206,12 @@ def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> N
 
 
 def _export_component(name: str) -> str:
-    """Encode one logical identifier as a portable, distinct filename component.
+    """Encode a case ID or option name as one portable, distinct filename component.
 
-    A filename component is one name between directory separators.
-
-    Percent-encoding keeps ASCII letters, digits, ``-``, ``_``, and ``~``, and encodes
-    every other character, also ``.``, so the name cannot climb directories. A Windows
-    reserved device name gets the prefix ``%52``. An encoded name longer than 180 characters
-    keeps its first 100 characters and appends a SHA-256 hash of the identifier, so long
+    Percent-encoding keeps ASCII letters, digits, ``-``, ``_``, and ``~``, and encodes every
+    other character, also ``.``, so the name cannot climb directories. A Windows reserved
+    device name gets the prefix ``%52``. An encoded name longer than 180 characters becomes
+    ``%54``, its first 100 characters, ``-``, and a SHA-256 hash of the identifier, so long
     identifiers stay distinct in practice. An empty identifier gives ``%45``. Letter case is
     kept, so identifiers that differ only in case can share one directory on a file system
     that ignores case.
@@ -213,7 +224,8 @@ def _export_component(name: str) -> str:
     Returns
     -------
     str
-        Filename component that is safe on Windows and POSIX file systems.
+        Name between two directory separators that is safe on Windows and POSIX file
+        systems.
     """
     encoded = quote(name, safe="-_").replace(".", "%2E")
     if not encoded:
@@ -234,10 +246,10 @@ def _export_component(name: str) -> str:
 
 
 def _preflight_export_paths(cases: Sequence[BatchCase], folder: Path | None) -> None:
-    """Check every encoded export directory against the original trusted root.
+    """Check every encoded export directory against the trusted export root.
 
-    The check runs before any figure is created, so a rejected destination leaves no
-    partial export.
+    The caller runs the check before it creates any figure, so a rejected destination
+    leaves no partial export.
 
     Parameters
     ----------
@@ -245,11 +257,6 @@ def _preflight_export_paths(cases: Sequence[BatchCase], folder: Path | None) -> 
         Batch cases whose IDs and option names form the export directories.
     folder : Path | None
         Export root, or ``None`` when nothing is saved.
-
-    Returns
-    -------
-    None
-        No return value.
 
     Raises
     ------
@@ -279,13 +286,12 @@ def _plot_families(
     Parameters
     ----------
     value : collection of BatchPlotFamily or str, or one BatchPlotFamily or str
-        Family members or their exact value texts. A single name is one family.
+        Family members or their texts. A single name is one family.
 
     Returns
     -------
     frozenset[BatchPlotFamily]
-        The selected families; a repeated family counts once, and an empty collection gives
-        an empty set.
+        The selected families; an empty collection gives an empty set.
 
     Raises
     ------
@@ -322,11 +328,14 @@ def _executed_records(
     tuple of options records, or None
         ``executed_options`` when given; else ``result.options`` of every run when every run
         is an optimization result; else ``None``, so the sensitivity views read the declared
-        case options. ``result.options`` holds the options passed to the optimizer; in a
-        batch run, these are the executed options after the case limits, the record that
-        ``BatchSsoRun.executed_options`` keeps. ``result.effective_options`` would also clip
-        ``growth_rate``; the views show a clipped start through the recorded first
-        exploration growth rate instead.
+        case options.
+
+    Notes
+    -----
+    In a batch run, ``result.options`` holds the executed options after the case limits,
+    the record that ``BatchSsoRun.executed_options`` keeps. ``result.effective_options`` is
+    not used, because it also clips ``growth_rate``: the views show a clipped start through
+    the recorded first exploration growth rate instead.
 
     Raises
     ------
@@ -346,19 +355,10 @@ def _executed_records(
 
 
 def _drawn_positions(data: BatchMetricSeriesResult) -> list[int]:
-    """Return the positions of the series that the batch views draw.
+    """Return the positions in ``data.series`` of the runs that are not ``unavailable``.
 
-    Parameters
-    ----------
-    data : BatchMetricSeriesResult
-        Series of the selected cases.
-
-    Returns
-    -------
-    list[int]
-        Positions in ``data.series`` of the runs whose status is not ``unavailable``, in case
-        order. A run without retained history has nothing to draw, so the views leave it out
-        and name it in the caption (see :func:`_omitted_note`).
+    A run without retained history has nothing to draw, so the views leave it out and name it
+    in the caption (see :func:`_omitted_note`).
     """
     return [
         position
@@ -380,7 +380,6 @@ def _omitted_note(data: BatchMetricSeriesResult) -> tuple[str, ...]:
     tuple[str, ...]
         ``("omitted (no retained history): <ID>, <ID>",)`` with the box run first (named
         ``box run``) and then the cases in case order; empty when every run has a history.
-        The line keeps a left-out run visible, so an omission is never silent.
     """
     names = [
         *(
@@ -399,25 +398,7 @@ def _omitted_note(data: BatchMetricSeriesResult) -> tuple[str, ...]:
 
 
 def _last(values: np.ndarray, name: str) -> float:
-    """Return the last element of a required nonempty metric series.
-
-    Parameters
-    ----------
-    values : numpy.ndarray
-        Metric series.
-    name : str
-        Series name used in the error message.
-
-    Returns
-    -------
-    float
-        Final value of the series.
-
-    Raises
-    ------
-    ValueError
-        If the series is empty.
-    """
+    """Return the last value of a metric series; raise ValueError, naming it, if it is empty."""
     if values.size == 0:
         raise ValueError(f"cannot plot batch results with empty {name}")
     return float(values[-1])
@@ -502,19 +483,10 @@ _IDENTIFIER_ESCAPES = {
 
 
 def _series_color(position: int) -> str:
-    """Return the color of a run that needs its own color, by position.
+    """Return the color of a run that gets its own color, by zero-based position.
 
-    Parameters
-    ----------
-    position : int
-        Zero-based position among the runs that get an own color.
-
-    Returns
-    -------
-    str
-        The four item colors for positions 0 to 3, then darker shades of them for positions
-        4 to 7, so a fifth run does not repeat the color of the first; the cycle then
-        repeats. Markers and line styles also change with the position.
+    Positions 0 to 3 get the four item colors, and positions 4 to 7 darker shades of them, so
+    a fifth run does not repeat the color of the first. The cycle then repeats.
     """
     color = item_color(position)
     return color if position % 8 < len(ITEM_COLORS) else to_hex(darker_color(color, 0.62))
@@ -524,19 +496,10 @@ def _identifier(text: str) -> str:
     """Return a case ID or option name as figure text that reads exactly as typed.
 
     The Computer Modern text font (``cmr10``) draws ``_``, ``{``, ``}``, ``~``, ``<``,
-    ``>``, ``|``, ``\\``, and ``"`` as other glyphs, and ``$`` starts mathematical text.
-    These characters are drawn as mathematical text, which has the right glyphs.
-
-    Parameters
-    ----------
-    text : str
-        Identifier as typed by the caller.
-
-    Returns
-    -------
-    str
-        Text such as ``growth$\\_$rate``. Characters that cannot be printed, such as
-        control characters, become ``?``.
+    ``>``, ``|``, ``\\``, ``^``, and ``"`` as other glyphs, and ``$`` starts mathematical
+    text. The result draws these characters as mathematical text, which has the right
+    glyphs, such as ``growth$\\_$rate``. A character that cannot be printed, such as a
+    control character, becomes ``?``.
     """
     return "".join(
         _IDENTIFIER_ESCAPES.get(character, character) if character.isprintable() else "?"
@@ -555,8 +518,8 @@ def _number(value: float) -> str:
     Returns
     -------
     str
-        Plain text such as ``"0.466"``, ``"1230"``, or ``"1000"`` (for 999.5) for magnitudes
-        from 0.001 to below 10 000 and zero; otherwise mathematical text such as
+        Plain text such as ``"0.466"``, ``"1230"``, or ``"1000"`` (for 999.5) for zero and
+        magnitudes from 0.001 to below 10 000; otherwise mathematical text such as
         ``"$2.37 \\times 10^{-5}$"``. ``"nan"`` for a number that is not finite.
 
     Notes
@@ -579,19 +542,10 @@ def _number(value: float) -> str:
 
 
 def _time_unit(longest: float) -> tuple[float, str]:
-    """Return the display factor and unit for durations up to ``longest`` seconds.
+    """Return the factor from seconds to a display unit, and the unit, for ``longest`` seconds.
 
-    Parameters
-    ----------
-    longest : float
-        Largest duration of the view, in seconds.
-
-    Returns
-    -------
-    tuple[float, str]
-        Factor that converts seconds into the display unit, and the unit: microseconds
-        below one millisecond, milliseconds below one second, minutes from two minutes on,
-        and seconds otherwise.
+    The unit is microseconds below one millisecond, milliseconds below one second, minutes
+    from two minutes on, and seconds otherwise (also for zero or a value that is not finite).
     """
     if np.isfinite(longest) and 0.0 < longest < 1e-3:
         return 1e6, r"$\mu$s"
@@ -636,12 +590,12 @@ def _print_width(column: FigureColumn) -> Iterator[ColumnLayout]:
 
     Notes
     -----
-    The style settings (rcParams) scale the sizes that Matplotlib chooses itself, such as the
-    tick labels and the default line width. Many sizes of the batch views are explicit, for
-    example the 8.5-point names at the ends of the histories. The helpers read the active
-    print width from a context variable, so every function of the module scales its explicit
-    sizes the same way without a layout argument. The variable is reset when the block ends,
-    also after an error.
+    The style settings (rcParams) scale only the sizes that Matplotlib chooses itself, such
+    as the tick labels. Many sizes of the batch views are explicit, for example the 8.5-point
+    names at the ends of the histories. The helpers read the active print width from a
+    context variable, so every function of the module scales its explicit sizes the same way
+    without a layout argument. The block resets the variable when it ends, also after an
+    error.
     """
     layout = column_layout(column)
     token = _LAYOUT.set(layout)
@@ -653,34 +607,19 @@ def _print_width(column: FigureColumn) -> Iterator[ColumnLayout]:
 
 
 def _one_column() -> bool:
-    """Return whether the active print width is one column of a paper.
+    """Return True inside ``_print_width("single")``; False at the full width or outside a block.
 
-    No inputs.
-
-    Returns
-    -------
-    bool
-        True inside ``_print_width("single")``; False at the full width and outside a block.
-        Layout choices that do not follow from a scale factor, such as fewer panels per row,
-        use it.
+    Layout choices that do not follow from a scale factor, such as fewer panels per row, use it.
     """
     return _LAYOUT.get().width < COLUMN_LAYOUTS["full"].width
 
 
 def _text(size: float) -> float:
-    """Return an explicit full-width text size in points for the active print width.
+    """Return a full-width text size in points, scaled to the active print width.
 
-    Parameters
-    ----------
-    size : float
-        Text size of the full-width figure, in points.
-
-    Returns
-    -------
-    float
-        At one column, the size times the text scale (0.75), but at least 7 points
-        (``_SMALLEST_TEXT``), also for a full-width size below 7 points, such as the row
-        names of a large batch. The full width returns ``size`` unchanged.
+    At one column, the result is the size times the text scale (0.75), but at least 7 points
+    (``_SMALLEST_TEXT``), also for a full-width size below 7 points, such as the row names of
+    a large batch. At the full width, the size is unchanged.
     """
     if not _one_column():
         return size
@@ -688,35 +627,12 @@ def _text(size: float) -> float:
 
 
 def _line(width: float) -> float:
-    """Return an explicit full-width line width in points for the active print width.
-
-    Parameters
-    ----------
-    width : float
-        Line width of the full-width figure, in points.
-
-    Returns
-    -------
-    float
-        The width times the line scale of the print width (0.85 for one column).
-    """
+    """Return a full-width line width in points times the line scale of the print width."""
     return width * _LAYOUT.get().line_scale
 
 
 def _mark(size: float) -> float:
-    """Return an explicit full-width marker size in points for the active print width.
-
-    Parameters
-    ----------
-    size : float
-        Marker size (or arrowhead size) of the full-width figure, in points.
-
-    Returns
-    -------
-    float
-        The size times the marker scale of the print width (0.7 for one column), so markers
-        along a line do not touch on the narrower axes.
-    """
+    """Return a full-width marker or arrowhead size in points times the print-width mark scale."""
     return size * _LAYOUT.get().mark_scale
 
 
@@ -735,8 +651,8 @@ def _figure_size(width: float, height: float, single_height: float) -> tuple[flo
     Returns
     -------
     tuple of float
-        ``(width, height)`` at the full width; the one-column width (3.4 inches) and
-        ``single_height`` for one column.
+        ``(width, height)`` at the full width; the one-column width and ``single_height``
+        at one column.
     """
     if _one_column():
         return _LAYOUT.get().width, single_height
@@ -784,7 +700,8 @@ def _new_figure(
     """Create one unmanaged figure with a grid of axes in the DesignOptPy style.
 
     Call it inside :func:`_print_width`: the figure and its axes take the font, sizes, and
-    constrained layout of that context when they are created.
+    constrained layout of that context when they are created. The figure has an Agg canvas,
+    so that the legend width can be measured before the figure is saved.
 
     Parameters
     ----------
@@ -798,8 +715,10 @@ def _new_figure(
         Relative row heights from top to bottom; ``None`` gives equal heights.
     width_ratios : sequence of float or None, default=None
         Relative column widths from left to right; ``None`` gives equal widths.
-    sharex, sharey : bool
-        Whether the axes share the horizontal or the vertical coordinate.
+    sharex : bool or {"row", "col"}, default=True
+        Whether the axes share the horizontal coordinate.
+    sharey : bool or {"row", "col"}, default=False
+        Whether the axes share the vertical coordinate.
     landscape : bool, default=False
         At the full width, draw a golden landscape
         (:func:`designoptpy.core.plotting.style.figure_size`) whose size stays fixed: the
@@ -812,12 +731,6 @@ def _new_figure(
     -------
     tuple of (Figure, list of Axes)
         The figure and its axes in row-major order.
-
-    Notes
-    -----
-    The figure is a plain ``matplotlib.figure.Figure``: pyplot does not register it, so a
-    large batch does not fill the pyplot figure list. It has an Agg canvas, so the legend
-    width can be measured before the figure is saved.
     """
     fixed_shape = landscape and not _one_column()
     layout = _LAYOUT.get()
@@ -855,21 +768,15 @@ def _legend_above(figure: Figure, handles: Sequence[Artist], notes: Sequence[str
     notes : sequence of str, default=()
         Short explanations, such as the definition of a symbol, one line each.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
     The legend first takes one row; it loses one column at a time until its drawn width,
     measured with the canvas renderer, fits 97 % of the figure width. Matplotlib fills a
-    legend column by column; the entries are reordered (with blank padding) so that they
-    read row by row, in the given order; when only the plain column order fits a column
-    count, that order is kept. The notes form a caption below the axes, so long
-    explanations do not widen the legend. At one column, the keys are shorter, and the
-    figure grows by the height of the legend and the caption (see :func:`_grow`), so the
-    axes keep their height.
+    legend column by column, so the entries are reordered (with blank padding) to read row
+    by row, in the given order. When only the plain column order fits a column count, that
+    order is kept. The notes form a caption below the axes, so long explanations do not
+    widen the legend. At one column, the keys are shorter, and the figure grows by the
+    height of the legend and the caption (see :func:`_grow`), so the axes keep their height.
     """
     # Long keys show a whole dash pattern on each side of the marker; keys of markers or
     # solid lines alone stay short, so the legend keeps fewer rows. One column has room
@@ -919,6 +826,9 @@ def _legend_above(figure: Figure, handles: Sequence[Artist], notes: Sequence[str
 def _caption(figure: Figure, notes: Sequence[str]) -> None:
     """Write short notes as a caption below the axes, or replace an earlier caption.
 
+    At one column, the figure grows by the added caption lines (see :func:`_grow`). Empty
+    ``notes`` change nothing.
+
     Parameters
     ----------
     figure : Figure
@@ -926,12 +836,6 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
     notes : sequence of str
         Explanations, one per line; long notes wrap at 92 characters at the full width
         (about 65 at one column), so the caption never runs past the figure edges.
-
-    Returns
-    -------
-    None
-        No return value. At one column, the figure grows by the added caption lines (see
-        :func:`_grow`).
     """
     if notes:
         # The line holds fewer characters on a narrower figure and more with smaller text:
@@ -956,6 +860,10 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
 def _grow(figure: Figure, height: float, *, gap: bool = True) -> None:
     """Make a one-column figure taller by the height of a text block above or below the axes.
 
+    A full-width figure keeps its size: its height already includes the room for the legend
+    and the caption, or, for a golden landscape (see :func:`_new_figure`), the legend and the
+    caption take room from the axes.
+
     Parameters
     ----------
     figure : Figure
@@ -964,13 +872,6 @@ def _grow(figure: Figure, height: float, *, gap: bool = True) -> None:
         Height of the block in inches; negative for a block that lost lines.
     gap : bool, default=True
         Whether to add the layout gap of a new block (0.1 inch).
-
-    Returns
-    -------
-    None
-        No return value. The full-width figures keep their size: their heights already
-        include the room for the legend and the caption, or, for golden landscapes (see
-        :func:`_new_figure`), the legend and the caption take room from the axes.
 
     Notes
     -----
@@ -999,11 +900,6 @@ def _grouped_legend(
         runs, and the other keys. Empty groups are skipped.
     notes : sequence of str, default=()
         Caption lines below the axes.
-
-    Returns
-    -------
-    None
-        No return value.
 
     Notes
     -----
@@ -1098,17 +994,7 @@ def _grouped_legend(
 def _fraction_axis(axis: Axes, which: str = "y") -> None:
     """Fix a purity axis to ``[0, 1.05]`` with ticks at 0, 0.5, and 1.
 
-    Parameters
-    ----------
-    axis : Axes
-        Axes whose horizontal (``"x"``) or vertical (``"y"``) coordinate is a fraction.
-    which : str, default="y"
-        Coordinate to fix.
-
-    Returns
-    -------
-    None
-        No return value.
+    ``which`` names the coordinate to fix: ``"x"`` or ``"y"``.
     """
     if which == "x":
         axis.set_xlim(0.0, 1.05)
@@ -1119,39 +1005,16 @@ def _fraction_axis(axis: Axes, which: str = "y") -> None:
 
 
 def _log_if_wide(axis: Axes, values: Sequence[np.ndarray], which: str = "y") -> None:
-    """Use a logarithmic scale for positive values that span more than two decades.
-
-    Parameters
-    ----------
-    axis : Axes
-        Axes of the values.
-    values : sequence of numpy.ndarray
-        Plotted series.
-    which : str, default="y"
-        Coordinate of the values: ``"x"`` or ``"y"``.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Give the ``"x"`` or ``"y"`` coordinate a logarithmic scale when :func:`_is_wide` holds."""
     if _is_wide(values):
         (axis.set_xscale if which == "x" else axis.set_yscale)("log")
 
 
 def _is_wide(values: Sequence[np.ndarray]) -> bool:
-    """Return whether positive values span more than two decades.
+    """Return whether the finite plotted values are all positive and span over 100 times.
 
-    Parameters
-    ----------
-    values : sequence of numpy.ndarray
-        Plotted series.
-
-    Returns
-    -------
-    bool
-        True when all finite values are positive and the largest exceeds 100 times the
-        smallest: a linear axis would then press the small values onto zero.
+    The largest value then exceeds 100 times the smallest, and a linear axis would press the
+    small values onto zero.
     """
     finite = [np.asarray(item, dtype=float) for item in values]
     finite = [item[np.isfinite(item)] for item in finite]
@@ -1160,21 +1023,10 @@ def _is_wide(values: Sequence[np.ndarray]) -> bool:
 
 
 def _last_values(series: Sequence[np.ndarray]) -> list[np.ndarray]:
-    """Return the last finite value of each series, for the scale choice of a history view.
+    """Return, per series, an array with its last finite value (empty without one).
 
-    A run often starts from a tiny box, so its first measures are orders of magnitude
-    smaller than the rest. The scale of a cross-run history therefore follows the values
-    that the runs reach, not the values they start from.
-
-    Parameters
-    ----------
-    series : sequence of numpy.ndarray
-        One plotted series per run.
-
-    Returns
-    -------
-    list of numpy.ndarray
-        One array per series that holds its last finite value, or nothing without one.
+    The scale of a cross-run history follows these values. A run often starts from a tiny
+    box, so its first measures are orders of magnitude smaller than the values it reaches.
     """
     output: list[np.ndarray] = []
     for item in series:
@@ -1184,41 +1036,16 @@ def _last_values(series: Sequence[np.ndarray]) -> list[np.ndarray]:
 
 
 def _reference_indices(cases: Sequence[BatchCase]) -> list[int]:
-    """Return the positions of the cases that another case (or itself) names as reference.
-
-    Parameters
-    ----------
-    cases : Sequence[BatchCase]
-        Batch cases.
-
-    Returns
-    -------
-    list[int]
-        Positions in case order. A ``reference_id`` names a case only when it equals the case
-        ID exactly, as the batch runner compares IDs.
-    """
+    """Return the positions, in case order, of the reference runs (see the module docstring)."""
     named = {case.reference_id for case in cases if case.reference_id}
     return [index for index, case in enumerate(cases) if case.id in named]
 
 
 def _minimum_span(axis: Axes, values: Sequence[float], which: str = "y") -> None:
-    """Widen a linear axis so that it spans at least 10 % of the values' magnitude.
+    """Widen a linear ``"x"`` or ``"y"`` axis to span at least 10 % of the values' magnitude.
 
-    Without this, a 2 % difference between runs fills the whole axis and looks large.
-
-    Parameters
-    ----------
-    axis : Axes
-        Axes with a linear scale on ``which``.
-    values : sequence of float
-        Plotted values.
-    which : str, default="y"
-        Coordinate of the values: ``"x"`` or ``"y"``.
-
-    Returns
-    -------
-    None
-        No return value.
+    Without this, a 2 % difference between runs fills the whole axis and looks large. A
+    logarithmic axis, or values without a finite entry, change nothing.
     """
     finite = np.asarray(values, dtype=float)
     finite = finite[np.isfinite(finite)]
@@ -1256,17 +1083,14 @@ def _peak_break(curves: Sequence[Curve]) -> tuple[float, float] | None:
     Notes
     -----
     The first growth steps of a run can overshoot to several times the measure that the
-    run then keeps, for one or two iterations. On one full-range axis these peaks push the
-    rest of every history into a thin band. The settled top is the 98th percentile of the
-    values of all series after their first tenth (at least the first two values), where
-    these start peaks lie. When the largest value exceeds 1.6 times the settled top, the
-    axis breaks in the lowest clear gap between two neighboring values at or above the
-    settled top (see :func:`_widest_gap`); the break value is the value just below that
-    gap, and a gap leaves room for whole markers on both sides. Dense histories, which mark
-    only their last point, break at 1.1 times the 99.5th percentile of the later values
-    instead, because no marker needs room there. :func:`_break_axes` then shows the values
-    above the break in a short panel of its own, so no value leaves the figure. This is an
-    axis break.
+    run then keeps, for one or two iterations (see the axis break in the module docstring).
+    The settled top is the 98th percentile of the values of all series after their first
+    tenth (at least the first two values), where these start peaks lie. When the largest
+    value exceeds 1.6 times the settled top, the axis breaks in the lowest clear gap between
+    two neighboring values at or above the settled top (see :func:`_widest_gap`); the break
+    value is the value just below that gap. Dense histories, which mark only their last
+    point, break at 1.1 times the 99.5th percentile of the later values instead, because no
+    marker needs room there.
     """
     series = [np.asarray(y, dtype=float) for _, y, _ in curves]
     later = [values[max(2, -(-values.size // 10)) :] for values in series]
@@ -1487,11 +1311,6 @@ def _plot_curve(
     low, high : float, default=-inf, inf
         Value range of the panel. Points outside it keep their line but get no marker.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
     The line is drawn without markers, so its legend key and color stay those of
@@ -1546,8 +1365,8 @@ def _open_name(name: str, purity: np.ndarray, *, method_tag: bool = True) -> str
 
     Notes
     -----
-    The degree sign carries the open-marker meaning into text, so it stays readable when
-    the open end marker hides under the marker of another run.
+    The degree sign carries the open-marker meaning into text, so it stays readable when the
+    open end marker hides under the marker of another run.
     """
     # An unavailable last purity is not "below 1": it gets no sign.
     if not purity.size or not np.isfinite(purity[-1]) or float(purity[-1]) >= 1.0:
@@ -1568,20 +1387,14 @@ def _end_labels(axis: Axes, entries: Sequence[tuple[float, float, str, str]]) ->
         Last point (horizontal and vertical position), name, and color of each history.
         Points outside the vertical limits are skipped.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
-    Histories often end at nearly the same value, where their end markers overlap. Each
-    name stands just right of its history's end, at the height of that end. Names whose
-    ends lie close together (within 4 % of the axes width, 7.5 % at one column) form a
-    group; within a group, names closer than one line are pushed apart, in order of
-    height, and a thin leader joins a moved name to its end point. These are direct labels.
-    Light colors are written in a darker shade. A thin white halo keeps a name readable over
-    other lines; the line spacing leaves room for it.
+    These are the direct labels of the module docstring. Each name stands just right of its
+    history's end, at the height of that end. Names whose ends lie close together (within
+    4 % of the axes width, 7.5 % at one column) form a group; within a group, names closer
+    than one line are pushed apart, in order of height, and a thin leader joins a moved name
+    to its end point. Light colors are written in a darker shade. A thin white halo keeps a
+    name readable over other lines; the line spacing leaves room for it.
     """
     low, high = sorted(axis.get_ylim())
     kept = [entry for entry in entries if np.isfinite(entry[1]) and low <= float(entry[1]) <= high]
@@ -1815,15 +1628,15 @@ def _history_figure(
 
     Notes
     -----
-    A logarithmic scale needs no break. Otherwise start peaks far above the settled values
-    get a short panel of their own above the history (see :func:`_break_axes`). A single
-    value above the break gets no panel: an upward arrow at the top edge marks it, and its
-    value stands above the tip (an edge mark). A linear axis of nonnegative values starts
-    at 0. Several blocks stand one above the other in one column, so the figure keeps its
-    width and font size when it is scaled to one column of a page. Matching panels of the
-    blocks share one vertical scale, so their values compare directly; one break and one
-    scale decision hold for all blocks. All panels share the horizontal axis, and only the
-    bottom panel writes its tick labels.
+    A logarithmic scale needs no axis break. Otherwise :func:`_peak_break` (or
+    ``fixed_break``) decides the break, and :func:`_break_axes` draws it; a single value
+    above the break gets an edge mark instead of a peak panel. A linear axis of nonnegative
+    values starts at 0. Several blocks stand one above the other in one column, so the
+    figure keeps its width and font size when it is scaled to one column of a page. Matching
+    panels of the blocks share one vertical scale, so their values compare directly; one
+    break and one scale decision hold for all blocks. With several blocks, each block also
+    shows the minimum-to-maximum range of the other blocks' runs as a grey band. All panels
+    share the horizontal axis, and only the bottom panel writes its tick labels.
     """
     blocks = [list(range(len(curves)))] if groups is None else [list(group) for group in groups]
     finite = [np.asarray(y, dtype=float) for _, y, _ in curves]
@@ -2012,11 +1825,9 @@ def _non_dominated(measure: np.ndarray, evaluations: np.ndarray) -> list[int]:
     Returns
     -------
     list of int
-        Positions of the non-dominated runs, in increasing cost. A run is dominated when
-        another run has an equal or larger measure for equal or fewer evaluations, one of
-        them strictly. Runs with equal cost and equal measure do not dominate each other,
-        so all of them are kept, in case order. Runs without a finite measure or cost are
-        left out.
+        Positions of the non-dominated runs (see the module docstring), in increasing cost.
+        Runs with equal cost and equal measure do not dominate each other, so all of them are
+        kept, in case order. Runs without a finite measure or cost are left out.
 
     Notes
     -----
@@ -2340,20 +2151,7 @@ def _segments_cross(
     """
 
     def side(origin: np.ndarray, target: np.ndarray, point: np.ndarray) -> float:
-        """Return the signed area that tells on which side of a line a point lies.
-
-        Parameters
-        ----------
-        origin, target : numpy.ndarray
-            Two points of the line.
-        point : numpy.ndarray
-            Point to test.
-
-        Returns
-        -------
-        float
-            Positive on the left of ``origin -> target``, negative on the right, 0 on it.
-        """
+        """Return a signed area: positive left of ``origin -> target``, negative right, 0 on it."""
         return float(
             (target[0] - origin[0]) * (point[1] - origin[1])
             - (target[1] - origin[1]) * (point[0] - origin[0])
@@ -2394,14 +2192,13 @@ def _history_styles(
 
     Notes
     -----
-    Reference runs are dark grey lines with diamonds, as in the final-value views. Up to
-    ``_MANY_RUNS`` runs, each other run has its own item color, line style (solid, dash-dot,
-    dotted, dash-dot-dot), and marker, so runs differ also in grayscale; dashed lines and
-    squares stay reserved for the box run. With more runs, colors can no longer be matched to runs.
-    Then the reference runs stay dark and thick, the ``highlighted`` runs keep an item color,
-    and the other runs become thin light-grey context lines that show the spread of the
-    batch. The final-value and cost views name every run. Every run marks its last point, so
-    a reader sees where each run stopped. Reference runs are drawn above the other runs.
+    This applies the visual language of the module docstring. Up to ``_MANY_RUNS`` runs, each
+    run that is not a reference run has its own item color, line style (solid, dash-dot,
+    dotted, dash-dot-dot), and marker; dashed lines and squares stay reserved for the box
+    run. With more runs, the reference runs stay dark and thick, the ``highlighted`` runs
+    keep an item color, and the other runs become thin light-grey context lines that show
+    the spread of the batch. Every run marks its last point, so a reader sees where each run
+    stopped. Reference runs are drawn above the other runs.
     """
     references = set(_reference_indices(cases))
     many = len(cases) > _MANY_RUNS
@@ -2509,21 +2306,15 @@ def _name_guide(
         Try the left end first, for views whose left side is usually empty, such as the
         cost view, where the cheapest runs are few.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
-    The name tries places along the line in turn: above and below the right end, then the
-    left end (the left end first with ``left_first``), then above and below the quarter,
-    half, and three-quarter points. It keeps the first place whose text box, in display
-    coordinates, covers no point of the joined series, no other line of the axes (also a
-    vertical guide), no drawn marker (with its size), and no other text of the axes, such
-    as point labels. Without a clear
-    place, it takes the place that covers the fewest texts, then the fewest line points
-    (the least overlap). Call it after the other labels of the axes, so it can avoid them.
+    Call it after the other labels of the axes, so it can avoid them. The name tries places
+    along the line in turn: above and below the right end, then the left end (the left end
+    first with ``left_first``), then above and below the quarter, half, and three-quarter
+    points. It keeps the first place whose text box, in display coordinates, covers no point
+    of the joined series, no other line of the axes (also a vertical guide), no drawn marker
+    (with its size), and no other text of the axes, such as point labels. Without a clear
+    place, it takes the place that covers the fewest texts, then the fewest line points.
     """
     figure = cast(Figure, axis.get_figure(root=True))
     renderer = figure.canvas.get_renderer()  # type: ignore[attr-defined]
@@ -2674,7 +2465,8 @@ def _count_hidden(
     reference : tuple of numpy.ndarray
         Option value, last measure, total evaluations, and last purity of the reference run.
     context : tuple of numpy.ndarray
-        The same values of the context runs (the runs that also change other options).
+        The same values of the context runs: the ``All`` runs that are not ``Individual``
+        runs.
 
     Returns
     -------
@@ -2718,23 +2510,13 @@ def _count_hidden(
 
 
 def _executed_growth_rate(metrics: BoxRunMetrics) -> float | None:
-    """Return the growth rate that a run applied in its first exploration iteration.
+    """Return the finite growth rate of the first exploration iteration of a run, else None.
 
     With adaptive growth, a run clips the requested ``growth_rate`` option to
     ``[minimum_growth_rate, maximum_growth_rate]`` before the first growth. The recorded rate
     of the first exploration iteration is therefore the executed start rate. It differs from
-    the requested option value when the run clipped it.
-
-    Parameters
-    ----------
-    metrics : BoxRunMetrics
-        Metrics of one run, with one phase and one growth rate per recorded iteration.
-
-    Returns
-    -------
-    float | None
-        The finite growth rate of the first exploration iteration, or ``None`` when the run
-        recorded no exploration iteration or no finite rate there.
+    the requested option value when the run clipped it. None means that the run recorded no
+    exploration iteration, or no finite rate there.
     """
     for index, phase in enumerate(metrics.phase[: metrics.growth_rate.size]):
         if OptimizationPhase(phase) is OptimizationPhase.EXPLORATION:
@@ -2913,29 +2695,19 @@ def _sensitivity_figures(
     all_options: PlotOptions,
     individual_options: PlotOptions,
 ) -> list[Figure]:
-    """Create one unmanaged option-sensitivity figure per reference case and numeric option.
+    """Create one unmanaged sensitivity figure per selection of ``sensitivity_selections``.
 
-    The runs of each figure are one selection of
-    :func:`designoptpy.sso.batch.sensitivity_selections`. Each figure has three stacked
-    panels that share the option value as horizontal coordinate: the last measure, the total
-    evaluations, and the last sample purity of each run. Small grey dots show every run of
-    the reference group with a numeric value of the option (the ``All`` selection); these
-    runs may also change other options. Blue points joined by a line show the runs that
-    differ from the reference in this option alone (the ``Individual`` selection). They show
-    the effect of one option without the effects of the others. A dark diamond marks the
-    reference run, and "+n" beside it counts the grey runs that it hides. As in every batch
-    view, an open marker means a last sample purity below 1; the purity value is written
-    under its point. A ``measure_reference`` line is dashed and named where the name covers
-    no data. An option that no run changes alone gets no figure: the grey runs alone cannot
-    separate its effect from the effects of the other options. For ``growth_rate``, the runs
-    whose requested rate the optimizer clipped are not joined by the line (see
+    Each figure has three stacked panels that share the option value as horizontal
+    coordinate: the last measure, the total evaluations, and the last sample purity. Small
+    grey dots show the ``All`` runs, and blue points joined by a line the ``Individual`` runs
+    (see the module docstring). A dark diamond marks the reference run, and "+n" beside it
+    counts the grey runs that it hides. A purity below 1 is written under its point. A
+    ``measure_reference`` line is dashed and named where the name covers no data. The
+    horizontal label names the value source, ``(executed)`` or ``(declared)``. For
+    ``growth_rate``, no line joins the runs whose requested rate the optimizer clipped, and
+    the label adds "before clipping": the executed options keep the requested rate, and only
+    the recorded first exploration growth rate shows the clipped start (see
     :func:`_mark_clipped_growth`).
-
-    The horizontal label names the source of the values, ``option <name> (executed)`` or
-    ``option <name> (declared)``, and a caption line explains it. When a run of the line
-    started at a clipped growth rate, the label reads ``option growth_rate (<source>, before
-    clipping)``: the executed options keep the requested rate, and only the recorded first
-    exploration growth rate shows the clipped start.
 
     Parameters
     ----------
@@ -2976,19 +2748,10 @@ def _sensitivity_figures(
     def values(
         selected: Sequence[int], option_value: Mapping[int, float]
     ) -> tuple[np.ndarray, ...]:
-        """Return the option values and the three final metrics of selected runs.
+        """Return option values, last measures, total evaluations, and last purities of runs.
 
-        Parameters
-        ----------
-        selected : sequence of int
-            Case positions.
-        option_value : Mapping[int, float]
-            Selected option value of each related case position.
-
-        Returns
-        -------
-        tuple of numpy.ndarray
-            Option values, last measures, total evaluations, and last purities.
+        ``selected`` holds case positions; ``option_value`` maps each related case position
+        to its selected option value.
         """
         return (
             np.asarray([option_value[index] for index in selected], dtype=float),
@@ -3282,13 +3045,11 @@ def _comparison_figures(
     save_folder: Path | None,
     save_options: PlotOptions,
 ) -> list[Figure]:
-    """Create the unmanaged cross-run comparison figures of a batch.
+    """Create the unmanaged comparison figures of a batch.
 
-    The figures are ``PerformanceComparison-Evaluations`` (the measure and the sample
-    purity over the total evaluations), ``PerformanceComparison-Cost`` (the last measure
-    against the total evaluations, one labeled point per run), and
-    ``PerformanceComparisonFinal`` (the last measure, the last purity, and the total
-    evaluations of each run, one row per run).
+    The figures are ``PerformanceComparison-Evaluations``, ``PerformanceComparison-Cost``
+    (see :func:`_cost_figure`), and ``PerformanceComparisonFinal`` (see
+    :func:`_final_values_figure`); :func:`plot_batch_box_metrics` describes them.
 
     Parameters
     ----------
@@ -3307,7 +3068,8 @@ def _comparison_figures(
     measure_reference : tuple of (float, str) or None, default=None
         Value and name of the box-run guide of the cost view, or ``None``.
     collated_options, scatter_options : PlotOptions
-        Line properties that override the history lines and the final-value markers.
+        Line properties that override the history lines, and the run markers of the cost
+        and final-value views.
     save_folder : Path | None
         Export root, or ``None``.
     save_options : PlotOptions
@@ -3492,24 +3254,9 @@ def _final_values(
     metrics: Sequence[BoxRunMetrics],
     measure: Callable[[BoxRunMetrics], float],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return the last measure, the last sample purity, and the total evaluations of each run.
+    """Return arrays of the last measure, last sample purity, and total evaluations per run.
 
-    Parameters
-    ----------
-    metrics : Sequence[BoxRunMetrics]
-        Run metrics.
-    measure : Callable[[BoxRunMetrics], float]
-        Last measure of one run.
-
-    Returns
-    -------
-    tuple of three numpy.ndarray
-        One value per run each.
-
-    Raises
-    ------
-    ValueError
-        If a required series is empty.
+    ``measure`` returns the last measure of one run. Raises ValueError if a series is empty.
     """
     return (
         np.asarray([measure(item) for item in metrics], dtype=float),
@@ -3543,8 +3290,7 @@ def _run_markers(
     Notes
     -----
     Runs are blue circles and reference runs dark diamonds. A run whose last sample purity
-    is below 1 has an open marker, so the reader sees at once which runs did not reach full
-    sample purity.
+    is below 1 has an open marker.
     """
     references = set(_reference_indices(cases))
     below = purity < 1.0
@@ -3578,15 +3324,7 @@ def _run_markers(
 
 
 def _open_key() -> Line2D:
-    """Return the legend key of an open marker: a last sample purity below 1.
-
-    No inputs.
-
-    Returns
-    -------
-    Line2D
-        Neutral open circle with the label "open: last sample purity below 1".
-    """
+    """Return the legend key "open: last sample purity below 1", a neutral open circle."""
     return Line2D(
         [],
         [],
@@ -3619,8 +3357,8 @@ def _mark_open_end(
     Returns
     -------
     bool
-        Whether a marker was drawn. An open marker means a last sample purity below 1 in
-        every batch view.
+        Whether a marker was drawn. A history whose last value is not finite, or lies
+        outside the fixed limits of its panel, gets none.
     """
     if not (len(x) and len(y) and purity.size and float(purity[-1]) < 1.0):
         return False
@@ -3656,6 +3394,10 @@ def _thousands_axis(
 ) -> None:
     """Label a count axis in thousands when its values reach 10 000.
 
+    Every count axis of the batch views uses this rule, so a reader meets one convention:
+    from 10 000 on, the ticks show thousands (10, 20, 30) and the label says so. Five-digit
+    tick labels would touch in a narrow panel.
+
     Parameters
     ----------
     axis : Axes
@@ -3670,13 +3412,6 @@ def _thousands_axis(
         Whether the panel is narrow: it then gets about four ticks and the unit on a second
         label line; otherwise about six ticks and one label line. At one column, the panels
         are about half as wide, so they get about half as many ticks.
-
-    Returns
-    -------
-    None
-        No return value. Every count axis of the batch views uses this rule, so a reader
-        meets one convention: from 10 000 on, the ticks show thousands (10, 20, 30) and the
-        label says so; five-digit tick labels would touch in a narrow panel.
     """
     coordinate = axis.xaxis if which == "x" else axis.yaxis
     bins = 4 if narrow else 6
@@ -3694,22 +3429,8 @@ def _thousands_axis(
 def _thousands_tick(value: float, _position: int | None) -> str:
     """Return a count tick label in thousands, for example ``"20"`` for 20 000.
 
-    Parameters
-    ----------
-    value : float
-        Tick value.
-    _position : int or None
-        Tick index from Matplotlib; not needed.
-
-    Returns
-    -------
-    str
-        ``value / 1000`` in the shortest general format.
-
-    Notes
-    -----
-    A module-level function, unlike a ``lambda``, can be pickled with the figure into an
-    editable figure file.
+    The signature is the one that ``FuncFormatter`` calls. A module-level function, unlike a
+    ``lambda``, can be pickled with the figure into an editable figure file.
     """
     return f"{value / 1000:g}"
 
@@ -3790,20 +3511,18 @@ def _cost_figure(
 
     Notes
     -----
-    A run is non-dominated when no other run has a larger or equal last measure for fewer or
-    equal evaluations, with at least one strict; the caption states this rule. A grey ring marks
-    each non-dominated run, also when one run dominates all others. Runs with equal cost and
-    equal measure are all non-dominated and share one point. When the non-dominated runs lie
-    at two or more points, a thin grey step line joins them into the front of the largest
-    measure for a given cost. The front ignores the sample purity, and its legend key says
-    so; when the runs that reached purity 1 form another front of two or more points, a
-    dash-dot line shows it. Points are labeled with their case IDs where the
-    labels fit (see :func:`_label_points`); the reference and non-dominated runs come
-    first. With more than ``_MANY_RUNS`` runs, a cluster of overlapping points gets a
-    capital letter, and a run whose name finds no room gets its case number (position in
-    ``cases`` plus one). A key below the plot lists the members of each cluster with their
-    last measures, from the highest point to the lowest, and names the numbers; below the
-    plot, the key keeps the figure as wide as the other views.
+    A grey ring marks each non-dominated run (see the module docstring), and the caption
+    states the rule. Runs with equal cost and equal measure share one point. When the
+    non-dominated runs lie at two or more points, a thin grey step line joins them into the
+    front; its legend key says that it ignores the sample purity. When the runs that reached
+    purity 1 form another front of two or more points, a dash-dot line shows it. Points are
+    labeled with their case IDs where the labels fit (see :func:`_label_points`); the
+    reference and non-dominated runs come first. With more than ``_MANY_RUNS`` runs, a
+    cluster of overlapping points gets a capital letter, and a run whose name finds no room
+    gets its case number (position in ``cases`` plus one). A key below the plot lists the
+    members of each cluster with their last measures, from the highest point to the lowest,
+    and names the numbers. The key stands below the plot, so the figure keeps the width of
+    the other views.
     """
     measure, purity, evaluations = final
     # Many runs crowd into clusters: those get letters, listed in a key below the plot. The
@@ -4504,16 +4223,13 @@ def _count_texts(counts: np.ndarray) -> list[str]:
 def _two_ticks(axis: Axes) -> None:
     """Give the value axis of a narrow one-column dot-chart panel two round ticks.
 
+    The ticks are the outermost two of the round ticks (steps of 1, 2, or 5) inside the
+    limits, or the one tick that lies inside.
+
     Parameters
     ----------
     axis : Axes
         Panel with a linear horizontal value axis and final horizontal limits.
-
-    Returns
-    -------
-    None
-        No return value. The ticks are the outermost two of the round ticks (steps of 1,
-        2, or 5) inside the limits, or one tick when only one lies inside.
 
     Notes
     -----
@@ -4537,25 +4253,22 @@ def _write_row_values(
 ) -> None:
     """Write the value of each dot of a dot chart beside it, inside the axes.
 
+    The text stands right of its dot, or left of it when the dot lies in the right quarter
+    of the panel, so no text leaves the axes. A one-column panel is too narrow for a fixed
+    rule: there the text stands where its measured width fits inside the axes, right first,
+    and on the side with more room when it fits on neither side.
+
     Parameters
     ----------
     axis : Axes
         Panel of the dot chart with final horizontal limits.
     values : numpy.ndarray
-        Horizontal position of the dot of each row; a value that is not finite has no dot.
+        Horizontal position of the dot of each row; a value that is not finite has no dot
+        and no text.
     positions : numpy.ndarray
         Vertical position of each row.
     texts : sequence of str
         Text of each row.
-
-    Returns
-    -------
-    None
-        No return value. The text stands right of its dot, or left of it when the dot lies
-        in the right quarter of the panel, so no text leaves the axes. A one-column panel is
-        too narrow for a fixed rule: there the text stands where its measured width fits
-        inside the axes, right first, and on the side with more room when it fits on
-        neither side.
     """
     to_fraction = axis.transScale + axis.transLimits
     figure = cast(Figure, axis.get_figure(root=True))
@@ -4617,129 +4330,112 @@ def plot_batch_box_metrics(
 ) -> tuple[Figure, ...]:
     """Plot the runs of a box batch side by side, and the effect of each numeric option.
 
-    The function draws, in this order:
-
-    - family ``individual``: the single-run views of :func:`plot_box_metrics` for each
-      case, saved in the folder ``<case ID>``;
-    - family ``comparison``, ``PerformanceComparison-Evaluations``: the measure before
-      trimming and the sample purity of every run over its total evaluations;
-    - family ``comparison``, ``PerformanceComparison-Cost``: the last measure of every run
-      against its total evaluations, labeled with the case IDs, with the non-dominated runs
-      (the largest measure for a given cost) joined by a thin grey step line, and a dash-dot
-      front of the runs that reached sample purity 1 when it differs. It is not drawn when
-      all runs share one total evaluations count: the final-value view then shows the
-      ranking;
-    - family ``comparison``, ``PerformanceComparisonFinal``: one row per run with its last
-      measure, last sample purity, and total evaluations;
-    - family ``sensitivity``, ``OptionSensitivity/<option>/<reference ID>/Sensitivity``: for
-      each reference case and each option with a numeric reference value, the last measure,
-      the total evaluations, and the last sample purity against the option value. The runs
-      are those of :func:`~designoptpy.sso.batch.sensitivity_selections`. The horizontal
-      label names the value source, ``option <name> (executed)`` or ``option <name>
-      (declared)``. For the option ``growth_rate``, a hatched band marks the requested rates
-      that the optimizer clipped to its rate bounds; the recorded first exploration growth
-      rate gives the executed rate, and the label adds "before clipping".
-
-    The views draw the selected runs that retained a history. A run without retained history
-    (status ``unavailable`` of :class:`~designoptpy.sso.batch.BatchSeriesStatus`) has nothing
-    to draw: it gets no single-run view, and the comparison views name it in the caption line
-    "omitted (no retained history): <ID>, ...". Reference roles and sensitivity groups form over
-    the drawn runs only, so a reference without history removes its group. A run whose values
-    are all nonfinite (status ``processed-unavailable``) stays: its nonfinite values draw no
-    marker and no value, and the final-value view keeps its row and name.
-
-    Reference runs are dark grey with diamonds in every view. Up to six runs, each other
-    run has its own color, line style, and marker. With more runs, the non-dominated runs
-    of the cost view (up to four) keep their own color, and the other runs become thin grey
-    context lines; the cost and final-value views name every run. In every view, an open
-    marker flags a run whose last sample purity is below 1. When the first growth steps
-    overshoot to more than 1.6 times the settled measure, the history axis breaks just
-    above the settled values, and a short panel above the break shows the higher values on
-    its own scale (an axis break, see :func:`_peak_break`); a single such value gets an
-    arrow at the top edge with its value instead. Count axes show thousands from 10 000
-    on. In a large
-    batch, the cost view labels clusters of overlapping points with capital letters and a
-    run without room for its name with its case number, and lists both in a key below the
-    plot; a run left without any label is named in the caption. The final-value view writes each
-    last measure and total next to its dot. The box run is dashed in every view, and no
-    other run uses dashed lines or squares.
+    The module docstring defines the terms and the visual language of the views. The views
+    draw only the selected runs that retained a history (see
+    :class:`~designoptpy.sso.batch.BatchSeriesStatus`). The caption of the comparison views
+    names the others: "omitted (no retained history): <ID>, ...". Reference roles and
+    sensitivity groups form over the drawn runs only, so a reference without history removes
+    its group. If the call fails, it closes the figures that it created.
 
     Parameters
     ----------
     cases : Sequence[BatchCase]
-        Batch cases in execution and output order.
-    results : Sequence[BoxMetricsInput]
-        Optimization results aligned with the supplied batch cases.
-    save_folder : str | Path | None
-        Trusted output root; case IDs and option names are encoded as portable
-        components below this root. ``None`` disables saving.
-    close_after_saving : bool
-        Close the per-run metric figures, which pyplot manages, after saving succeeds.
-        The comparison and sensitivity figures are unmanaged and need no closing; see Notes.
-    save_options : PlotOptions | None
-        Keyword options forwarded to the figure save operation. A
-        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
-        one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
-        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
-        editable figure file ``<name>.pickle.gz``
-        (:func:`designoptpy.core.plotting.load_figure` opens it); a
-        ``"pickle_file"`` entry set to False leaves it out.
-    plot_families : collection of BatchPlotFamily or str, or one of them, default=all three
-        Figure families to draw: ``"individual"`` (the single-run views),
-        ``"comparison"``, and ``"sensitivity"``, as :class:`~designoptpy.sso.batch.BatchPlotFamily`
-        members or their texts (choice-name rule of :mod:`designoptpy.core.choices`). One
-        name selects one family; a repeated family draws
-        once, and an empty collection draws nothing and returns ``()``. Each run adds about
-        ten pyplot figures to the ``individual`` family; ``("comparison", "sensitivity")``
-        draws only the cross-run figures, for example to inspect a large batch without saving.
+        Batch cases, at least one, with IDs that are unique without regard to letter case.
+        The figures keep this order.
+    results : Sequence[BoxRunMetrics | BoxOptimizationResult]
+        One run per case, in case order: metrics, or an optimization result that
+        :func:`~designoptpy.sso.box.postprocess_box` converts.
+    save_folder : str | Path | None, default=None
+        Trusted output root. Case IDs and option names become portable path components
+        below it. None saves nothing.
+    close_after_saving : bool, default=True
+        Close each single-run view after it is saved. Without ``save_folder``, nothing is
+        closed. The comparison and sensitivity views need no closing.
+    save_options : Mapping[str, Any] | None, default=None
+        Keyword options of the figure save operation. A ``"formats"`` entry (one suffix, or
+        an iterable of suffixes) saves one file per format; it defaults to ``("png",)``.
+        Raster images have 200 dots per inch unless a ``"dpi"`` entry is given. Each figure
+        also gets the editable figure file ``<name>.pickle.gz``
+        (:func:`designoptpy.core.plotting.load_figure` opens it); a ``"pickle_file"`` entry
+        set to False leaves it out. The other entries go to :meth:`Figure.savefig`.
+    plot_families : BatchPlotFamily | str or collection of them, default=all three
+        Figure families to draw, as :class:`~designoptpy.sso.batch.BatchPlotFamily` members
+        or their texts (choice-name rule of :mod:`designoptpy.core.choices`). A repeated
+        family draws once, and an empty collection draws nothing. The ``individual`` family
+        adds about ten pyplot figures per run, so ``("comparison", "sensitivity")`` suits a
+        large batch.
     case_ids : Sequence[str] | None, default=None
-        Exact IDs of the cases to draw, in any order; the figures keep the case order. ``None``
-        draws every case. The other checks run on the full batch first, so selecting fewer
-        cases does not repair a misaligned batch.
+        Exact IDs of the cases to draw, in any order; the figures keep the case order. None
+        draws every case. The other checks run on the full batch first, so a selection does
+        not repair a misaligned batch.
     executed_options : Sequence[BoxSsoOptions] | None, default=None
         Options that each case ran with, aligned with the full ``cases`` (before
         ``case_ids``), such as ``BatchSsoRun.executed_options``. The sensitivity views then
-        read the executed values of every option name that is a field of the record, and
-        label the axis ``(executed)``. ``None`` uses ``result.options`` when every entry of
-        ``results`` is an optimization result: the options passed to the optimizer, which in
-        a batch run are the executed options after the case limits, the record that
-        ``BatchSsoRun.executed_options`` keeps. Otherwise the views read the declared case
-        options and label the axis ``(declared)``.
-    individual_options : PlotOptions | None
-        Keyword options applied to each individual-run metric plot.
-    collated_options : PlotOptions | None
-        Matplotlib line options that override the history lines of the comparison figures.
-    scatter_options : PlotOptions | None
-        Matplotlib line options that override the markers of the final-value figure.
-    sensitivity_all_options : PlotOptions | None
-        Matplotlib line options that override the series of all runs of a reference.
-    sensitivity_individual_options : PlotOptions | None
-        Matplotlib line options that override the series of the runs that change only the
-        selected option.
+        read the executed value of each option name that is a field of the record. None
+        uses ``result.options`` when every entry of ``results`` is an optimization result
+        (in a batch run, the executed options), and the declared case options otherwise.
+    individual_options : Mapping[str, Any] | None, default=None
+        Line options of the single-run views (``line_options`` of
+        :func:`~designoptpy.sso.plotting.plot_box_metrics`).
+    collated_options : Mapping[str, Any] | None, default=None
+        Matplotlib line options that override the run histories of
+        ``PerformanceComparison-Evaluations``.
+    scatter_options : Mapping[str, Any] | None, default=None
+        Matplotlib line options that override the run markers of the cost and final-value
+        views.
+    sensitivity_all_options : Mapping[str, Any] | None, default=None
+        Matplotlib line options that override the ``All`` runs of the sensitivity views.
+    sensitivity_individual_options : Mapping[str, Any] | None, default=None
+        Matplotlib line options that override the ``Individual`` runs of the sensitivity
+        views.
     column : {"full", "single"}, default="full"
-        Print width of every figure, the per-run views included: ``"full"`` sizes the
-        figures for a full text width (6.4 inches wide, 12-point text); ``"single"`` for one
-        column of a two-column paper (3.4 inches wide, 9-point text, no text below 7 points),
-        drawn at its print size, so the text keeps its size in print. At one column, legends
-        take more rows, captions wrap at fewer characters, and the case key of the cost view
-        has two tables side by side instead of three.
+        Print width of every figure, the single-run views included: ``"full"`` (6.4 inches
+        wide) or ``"single"`` (one column of a two-column paper, 3.4 inches wide, drawn at
+        its print size); see :data:`designoptpy.core.plotting.style.COLUMN_LAYOUTS`. At one
+        column, no text is smaller than 7 points, legends take more rows, captions wrap at
+        fewer characters, and the case key of the cost view has two tables side by side
+        instead of three.
 
     Returns
     -------
     tuple[Figure, ...]
-        Figures in creation order: per-run, comparison, and sensitivity figures. Empty when
-        ``plot_families`` is empty or no selected run retained a history.
+        Figures in creation order, family by family. Empty when ``plot_families`` is empty
+        or no selected run retained a history.
+
+        - ``individual``: the single-run views of
+          :func:`~designoptpy.sso.plotting.plot_box_metrics` for each case, saved in the
+          folder ``<case ID>``.
+        - ``comparison``, ``PerformanceComparison-Evaluations``: the measure and the sample
+          purity of every run over its total evaluations. With more than six runs, the
+          reference runs stay dark grey, the non-dominated runs (at most four) keep an item
+          color, and the other runs become grey context lines.
+        - ``comparison``, ``PerformanceComparison-Cost``: the last measure against the total
+          evaluations, one point per run labeled with its case ID, with the front of the
+          non-dominated runs and, when it differs, the front of the runs with sample purity
+          1. In a large batch, a capital letter labels each cluster of overlapping points,
+          and a number (case position plus one) each run without room for its name; a key
+          below the plot lists both. The view is left out when all runs share one total
+          evaluation count.
+        - ``comparison``, ``PerformanceComparisonFinal``: one row per run with its last
+          measure, last sample purity, and total evaluations, each value written beside its
+          dot.
+        - ``sensitivity``, ``OptionSensitivity/<option>/<reference ID>/Sensitivity``: one
+          figure per selection of :func:`~designoptpy.sso.batch.sensitivity_selections`,
+          with the last measure, the total evaluations, and the last sample purity against
+          the option value. The axis label names the value source, ``(executed)`` or
+          ``(declared)``. For ``growth_rate``, a hatched band or a "ran at" text marks the
+          runs whose requested rate the optimizer clipped to its rate bounds. No line joins
+          these runs, and the axis label adds "before clipping".
 
     Raises
     ------
     ValueError
-        If ``cases`` is empty, ``cases`` and ``results`` differ in length, two case IDs
-        differ only in letter case, ``column`` is neither ``"full"`` nor ``"single"``, a
-        family is unknown, ``executed_options`` does not have one record per case,
-        ``case_ids`` is empty or names an unknown ID, the three metric histories of a
-        selected run differ in length, or an export directory resolves outside
-        ``save_folder``.
+        If ``cases`` is empty, ``cases`` and ``results`` differ in length, two case IDs are
+        equal without regard to letter case, ``column`` names no print width, a family is
+        unknown, ``executed_options`` does not have one record per case, ``case_ids`` is
+        empty or names an unknown ID, the three metric histories of a selected run differ in
+        length, an export directory resolves outside ``save_folder``, or ``save_options``
+        names no save format or an unsupported one.
     TypeError
         If an entry of ``cases`` is not a ``BatchCase``, an entry of ``plot_families`` is
         not a string, a record of ``executed_options`` is not an SSO options record, or
@@ -4749,31 +4445,6 @@ def plot_batch_box_metrics(
     --------
     designoptpy.sso.batch.batch_box_metric_series : Prepare the plotted data without figures.
     designoptpy.sso.batch.sensitivity_selections : Select the runs of the sensitivity views.
-
-    Notes
-    -----
-    The per-run figures are pyplot figures, so ``plt.show`` displays them; a failure
-    closes the ones that this call created. The comparison and sensitivity figures are
-    unmanaged ``Figure`` objects that pyplot does not register. Pyplot does not show them;
-    save them with ``save_folder`` or with ``Figure.savefig``.
-
-    Sensitivity plots group cases by an existing reference case. A ``reference_id`` names
-    a case only when it equals the case ID exactly, as the batch runner compares IDs; the
-    reference roles of the comparison views use the same rule. Only finite
-    numeric option values are plotted. All includes related cases even when
-    other options change. Individual includes the reference and cases changing
-    the selected option while all other recorded option values and presence match.
-    Groups without their reference case are omitted, and so are options that no case
-    changes alone. Executed values attribute an effect only to settings that ran: when
-    case limits make two declared values run alike, both runs get the same executed value,
-    and no view shows an effect that the limits removed.
-
-    These comparisons use the last sampled pre-trim measure, last sampled
-    purity, and total evaluated-design count. Individual controls other
-    recorded options; All can mix their effects. Interpretation also depends
-    on matching unrecorded problem inputs. The plots compare executed runs,
-    not an exact response curve or the independently measured returned geometry.
-    The purity is the fraction of good samples of one iteration, an estimate from samples.
     """
 
     _require_lengths(cases, results)
@@ -4877,125 +4548,67 @@ def plot_batch_component_metrics(
     """Plot the runs of a component batch side by side, optionally relative to a box run.
 
     The figures are those of :func:`plot_batch_box_metrics`, with the single-run views of
-    :func:`plot_component_metrics`. With a box measure (``box_result`` or
-    ``box_measure_comparison``), every measure is divided by it, so 1 means "as large as
-    the box". A ``box_result`` also appears as a dashed reference run. A ``box_result``
-    without retained history is left out of the comparison views like a run, and the caption
-    line "omitted (no retained history): box run" names it.
+    :func:`~designoptpy.sso.plotting.plot_component_metrics`. With a box measure
+    (``box_result`` or ``box_measure_comparison``), every measure is divided by it into a
+    ratio without units, so 1 means "as large as the box"; the cost and sensitivity views
+    then draw a dashed guide line at 1. A ``box_result`` with a retained history also
+    appears in the comparison views as the box run. A ``box_result`` without one is left
+    out like a run, and the caption line "omitted (no retained history): box run" names it.
 
     Parameters
     ----------
-    cases : Sequence[BatchCase]
-        Batch cases in execution and output order.
-    results : Sequence[ComponentMetricsInput]
-        Optimization results aligned with the supplied batch cases.
-    save_folder : str | Path | None
-        Trusted output root; case IDs and option names are encoded as portable
-        components below this root. ``None`` disables saving.
-    close_after_saving : bool
-        Close the per-run metric figures, which pyplot manages, after saving succeeds.
-        The comparison and sensitivity figures are unmanaged and need no closing; see Notes.
-    save_options : PlotOptions | None
-        Keyword options forwarded to the figure save operation. A
-        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
-        one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
-        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
-        editable figure file ``<name>.pickle.gz``
-        (:func:`designoptpy.core.plotting.load_figure` opens it); a
-        ``"pickle_file"`` entry set to False leaves it out.
-    plot_families : collection of BatchPlotFamily or str, or one of them, default=all three
-        Figure families to draw, as in :func:`plot_batch_box_metrics`. Each run adds about
-        ten pyplot figures to the ``individual`` family; ``("comparison", "sensitivity")``
-        draws only the cross-run figures.
+    cases, save_folder, close_after_saving, save_options, plot_families
+        As in :func:`plot_batch_box_metrics`.
+    results : Sequence[ComponentRunMetrics | ComponentOptimizationResult]
+        One run per case, in case order: metrics, or an optimization result that
+        :func:`~designoptpy.sso.postprocess_components` converts.
     case_ids : Sequence[str] | None, default=None
-        Exact IDs of the cases to draw, as in :func:`plot_batch_box_metrics`. The box run is
-        not a case: it is drawn whenever it is given and retained a history.
+        As in :func:`plot_batch_box_metrics`. The box run is not a case: it is drawn
+        whenever it is given and retained a history.
     executed_options : Sequence[ComponentSsoOptions] | None, default=None
-        Options that each case ran with, aligned with the full ``cases``, as in
-        :func:`plot_batch_box_metrics`. ``None`` uses ``result.options`` when every entry of
-        ``results`` is an optimization result, and the declared case options otherwise.
-    individual_options : PlotOptions | None
-        Keyword options applied to each individual-run metric plot.
-    collated_options : PlotOptions | None
-        Matplotlib line options that override the history lines of the comparison figures.
-    scatter_options : PlotOptions | None
-        Matplotlib line options that override the markers of the final-value figure.
-    sensitivity_all_options : PlotOptions | None
-        Matplotlib line options that override the series of all runs of a reference.
-    sensitivity_individual_options : PlotOptions | None
-        Matplotlib line options that override the series of the runs that change only the
-        selected option.
-    box_measure_comparison : float | None
-        Geometric or sampled candidate-space measure in the underlying design units.
-    box_result : BoxMetricsInput | None
-        Optional box-run result whose sampled histories are overlaid.
-    box_measure_stage : str
-        ``"last_sampled_before_trim"`` (default) normalizes by the last sampled
-        box's pre-trim measure; ``"final_returned"`` requires its independently
-        retained final measure. An explicit ``box_measure_comparison`` overrides
-        the selected denominator. Purity remains associated with sampled geometry.
+        As in :func:`plot_batch_box_metrics`.
+    individual_options : Mapping[str, Any] | None, default=None
+        Line options of the single-run views (``line_options`` of
+        :func:`~designoptpy.sso.plotting.plot_component_metrics`).
+    collated_options, scatter_options : Mapping[str, Any] | None, default=None
+        As in :func:`plot_batch_box_metrics`.
+    sensitivity_all_options, sensitivity_individual_options : Mapping[str, Any] | None, default=None
+        As in :func:`plot_batch_box_metrics`.
+    box_measure_comparison : float | None, default=None
+        Explicit box measure, finite and positive, in the units of the configured measure
+        function. It takes precedence over the measure of ``box_result``. None uses the
+        measure that ``box_measure_stage`` selects, or keeps the measures raw without
+        ``box_result``.
+    box_result : BoxRunMetrics | BoxOptimizationResult | None, default=None
+        Box run of the same problem, drawn as the box run of the comparison views.
+    box_measure_stage : str, default="last_sampled_before_trim"
+        Box measure that divides the measures. ``"last_sampled_before_trim"`` selects the
+        last measure before trimming of the box run, the sampled geometry.
+        ``"final_returned"`` selects its ``final_measure``, the measure of the returned box.
+        The sample purity always belongs to the sampled geometry, so it is never divided.
     column : {"full", "single"}, default="full"
-        Print width of every figure, the per-run views included: ``"full"`` sizes the
-        figures for a full text width (6.4 inches wide, 12-point text); ``"single"`` for one
-        column of a two-column paper (3.4 inches wide, 9-point text, no text below 7 points),
-        drawn at its print size, so the text keeps its size in print. At one column, legends
-        take more rows, captions wrap at fewer characters, and the case key of the cost view
-        has two tables side by side instead of three.
+        As in :func:`plot_batch_box_metrics`.
 
     Returns
     -------
     tuple[Figure, ...]
-        Figures in creation order: per-run, comparison, and sensitivity figures. Empty when
-        ``plot_families`` is empty or no selected run retained a history.
+        As in :func:`plot_batch_box_metrics`.
 
     Raises
     ------
     ValueError
-        If ``cases`` is empty, ``cases`` and ``results`` differ in length, two case IDs
-        differ only in letter case, ``column`` is neither ``"full"`` nor ``"single"``, a
-        family is unknown, ``executed_options`` does not have one record per case,
-        ``case_ids`` is empty or names an unknown ID, ``box_measure_stage`` is unknown, the
-        selected box measure is unavailable, the default stage meets a ``box_result`` without
-        retained measure history (``box_result has no retained measure history; supply
-        box_measure_comparison``), the box measure is not finite and positive, the three
-        metric histories of a selected run differ in length, or an export directory resolves
-        outside ``save_folder``.
+        In the cases of :func:`plot_batch_box_metrics`, and if ``box_measure_stage`` is
+        unknown, the selected box measure is unavailable, the default stage meets a
+        ``box_result`` without retained measure history and no ``box_measure_comparison``,
+        or the box measure is not finite and positive.
     TypeError
-        If an entry of ``cases`` is not a ``BatchCase``, an entry of ``plot_families`` is
-        not a string, a record of ``executed_options`` is not an SSO options record, or
-        ``case_ids`` is a string or holds a value that is not a string.
+        In the cases of :func:`plot_batch_box_metrics`.
 
     See Also
     --------
     designoptpy.sso.batch.batch_component_metric_series : Prepare the plotted data without
         figures.
     designoptpy.sso.batch.sensitivity_selections : Select the runs of the sensitivity views.
-
-    Notes
-    -----
-    The per-run figures are pyplot figures, so ``plt.show`` displays them; a failure
-    closes the ones that this call created. The comparison and sensitivity figures are
-    unmanaged ``Figure`` objects that pyplot does not register. Pyplot does not show them;
-    save them with ``save_folder`` or with ``Figure.savefig``.
-
-    Sensitivity plots group cases by an existing reference case. A ``reference_id`` names
-    a case only when it equals the case ID exactly, as the batch runner compares IDs; the
-    reference roles of the comparison views use the same rule. Only finite
-    numeric option values are plotted. All includes related cases even when
-    other options change. Individual includes the reference and cases changing
-    the selected option while all other recorded option values and presence match.
-    Groups without their reference case are omitted, and so are options that no case
-    changes alone. Executed values attribute an effect only to settings that ran: when
-    case limits make two declared values run alike, both runs get the same executed value,
-    and no view shows an effect that the limits removed.
-
-    These comparisons use the last sampled pre-trim measure, last sampled
-    purity, and total evaluated-design count. Individual controls other
-    recorded options; All can mix their effects. Interpretation also depends
-    on matching unrecorded problem inputs. The plots compare executed runs,
-    not an exact response curve or the independently measured returned geometry.
-    The purity is the fraction of good samples of one iteration, an estimate from samples.
     """
 
     _require_lengths(cases, results)
@@ -5123,10 +4736,10 @@ def _series_styles(
     line_styles: Sequence[str] | str | None,
     common: PlotOptions,
 ) -> tuple[dict[str, Any], ...]:
-    """Replicate shared styles and validate settings for each series of one run family.
+    """Return the line settings of each series of one run family.
 
-    A shared marker or line-style string is explicitly repeated for every series. This is
-    replication. Supplied per-series sequences must already have the required length.
+    A shared marker or line-style string is repeated for every series. A per-series sequence
+    must already have one entry per series.
 
     Parameters
     ----------
@@ -5146,18 +4759,17 @@ def _series_styles(
         a color and differ in line style and marker.
     markers, line_styles : Sequence[str] | str | None
         Shared or per-series markers and line styles. ``None`` selects one line pattern and
-        one marker per run position: box runs have dashed patterns (dashed, long dashed,
-        dash-dot, long dash-dot) and the markers square, diamond, plus, cross, pentagon,
-        thin diamond; component runs have solid, dotted, dash-dot-dot, sparse dotted, dash-
-        dot-dot-dot, and short dash-dot lines and the markers circle, triangle up, triangle
-        down, hexagon, triangle left, triangle right.
+        one marker per run position of the family (``_FAMILY_LINE_STYLES`` and
+        ``_FAMILY_MARKERS``; :func:`plot_sso_comparison_box_component_metrics` lists them).
     common : PlotOptions
         Line properties shared by every series.
 
     Returns
     -------
     tuple[dict[str, Any], ...]
-        One line-property mapping per series.
+        One line-property mapping per series. A dotted pattern gets 1.35 times the line
+        width, and a light color gets a darker marker edge unless ``common`` sets
+        ``markeredgecolor``.
 
     Raises
     ------
@@ -5382,18 +4994,9 @@ def _comparison_final_figure(
 
 
 def _without_marker(handle: Line2D) -> Line2D:
-    """Return a copy of a legend key without its marker.
+    """Return a copy of a legend key without its marker, for a view that draws lines only.
 
-    Parameters
-    ----------
-    handle : Line2D
-        Legend key of a run.
-
-    Returns
-    -------
-    Line2D
-        A new key with every line property of ``handle``, including a custom dash
-        pattern, and no marker, for a view that draws its runs as lines only.
+    The copy keeps every line property of ``handle``, also a custom dash pattern.
     """
     key = Line2D([], [])
     key.update_from(handle)
@@ -5403,18 +5006,7 @@ def _without_marker(handle: Line2D) -> Line2D:
 
 
 def _consolidation_start(metrics: BoxRunMetrics) -> int | None:
-    """Return the one-based first consolidation iteration of a run.
-
-    Parameters
-    ----------
-    metrics : BoxRunMetrics
-        Run metrics with one phase label per iteration.
-
-    Returns
-    -------
-    int | None
-        First iteration whose phase is consolidation, or ``None`` without one.
-    """
+    """Return the one-based first consolidation iteration of a run, or None without one."""
     for index, phase in enumerate(metrics.phase):
         if OptimizationPhase(phase) is OptimizationPhase.CONSOLIDATION:
             return index + 1
@@ -5440,141 +5032,113 @@ def plot_sso_comparison_box_component_metrics(
     component_options: PlotOptions | None = None,
     column: FigureColumn = "full",
 ) -> tuple[Figure, ...]:
-    """Create the comparison views of box and component runs.
+    """Compare box runs with component runs in views over the iterations.
 
-    The views, in order, are:
-
-    - ``Measure``: the measure before trimming over the iterations;
-    - ``NormalizedMeasure``: the measure after trimming divided by the design-space
-      measure, :math:`V_\\mathrm{after} / V_\\mathrm{ds}`;
-    - ``GrowthRate``: the growth rate over the iterations;
-    - ``NumberSamples``: the samples evaluated in each iteration; left out when every run
-      keeps one sample count in every iteration, because the view would hold flat lines
-      only; the ``TotalTime`` caption then names the count of each run;
-    - ``TotalTime``: the cumulative wall-clock time;
-    - ``MeasureRatioPurity``: the ratio of consecutive measures before trimming, with the
-      sample purity in a panel below; when a ratio exceeds 2, the axis breaks in the lowest clear
-      gap between the ratios from 1.5 on, and the higher ratios appear in a short panel above
-      the break;
-    - ``PurityNormalizedMeasure``: for each run, the recorded path in the
-      purity-normalized-measure plane from the last exploration iteration (a short bar) to
-      the last iteration (the run marker), that is, the consolidation phase (a run without
-      both phases shows its last state only); overview panels show all paths on the full
-      purity range, and small panels below show one run each from purity 0.9 to 1, on
-      shared scales, with the other runs in light grey;
-    - ``EvaluationsPurityNormalizedMeasure``: the normalized measure and the sample purity
-      over the total evaluations, in two panels; left out when all runs use one and the
-      same sample count in every iteration, because the evaluations are then the
-      iterations times that count and the view would repeat ``NormalizedMeasure`` (runs
-      with different constant counts keep it);
-    - ``ComparisonFinal``: one row per run (box runs first) with its last normalized
-      measure, last sample purity, and total evaluations, in the color and marker of the
-      run. It names the end values that the history views crowd into one corner.
-
-    By default, the method is the line pattern: box runs have dashed patterns, as the box
-    run in the component batch views, and component runs solid, dotted, or dash-dot-dot
-    lines; within a method, each run position has its own pattern. The color and the marker
-    give the position in each family (box: square, diamond, plus, cross, pentagon, thin
-    diamond; component: circle, triangle up, triangle down, hexagon, triangle left, triangle
-    right), so runs of one method differ also without color, and passing the same variants
-    in the same order to both families gives each variant one color. From the fifth run of
-    a method on, the colors are darker shades of the four item colors. Over more than 40
-    iterations, only the last point of a run keeps its marker. The views over the
-    iterations share one iteration range, and shade the consolidation phase when all runs
-    start it in the same iteration. With more than four runs of both methods together, the
-    history views draw the box runs and the component runs in two blocks of panels, one
-    above the other, with one shared vertical scale, because many crossing histories in
-    one panel cannot be told apart. The stacked blocks keep the figure one column wide.
-    When the first growth steps overshoot far above the later values, the measure axes
-    break, and a short panel above the break shows the higher values on its own scale
-    (see :func:`_peak_break`). With caller labels for both methods,
-    each legend group opens with a header ("box runs:", "component runs:"), and the
-    final-value rows add the method to the label, because variant names often repeat
-    across the methods.
+    The module docstring defines the visual language. By default, the line pattern shows the
+    method: box runs have dashed patterns, and component runs solid, dotted, and the other
+    patterns of ``component_line_styles``. The color and the marker show the run position within its
+    method, so the same variants in the same order for both methods give each variant one
+    color. If no run has a retained iteration, the function validates the inputs and draws
+    no figure, because empty axes would read as a result.
 
     Parameters
     ----------
-    box_results : Sequence[BoxMetricsInput]
-        Box metrics or optimization results in plotted run order.
-    component_results : Sequence[ComponentMetricsInput]
-        Component metrics or optimization results in plotted run order.
-    save_folder : str | Path | None
-        Trusted output root; the views are saved under their names below this root.
-        ``None`` disables saving.
-    save_options : PlotOptions | None
-        Keyword options forwarded to the figure save operation. A
-        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
-        one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
-        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
-        editable figure file ``<name>.pickle.gz``
-        (:func:`designoptpy.core.plotting.load_figure` opens it); a
-        ``"pickle_file"`` entry set to False leaves it out.
-    box_labels : Sequence[str] | None
-        Legend labels of the box runs; ``None`` gives ``"box 1"``, ``"box 2"``, and so on.
-    component_labels : Sequence[str] | None
-        Legend labels of the component runs; ``None`` gives ``"component 1"`` and so on.
-    box_colors : Sequence[object] | None
-        One Matplotlib color per box run; ``None`` uses the item colors in run order, then
-        darker shades of them from the fifth run on.
-    component_colors : Sequence[object] | None
-        One Matplotlib color per component run; ``None`` uses the item colors in run order,
+    box_results : Sequence[BoxRunMetrics | BoxOptimizationResult]
+        Box runs in plotted order: metrics, or optimization results that
+        :func:`~designoptpy.sso.box.postprocess_box` converts.
+    component_results : Sequence[ComponentRunMetrics | ComponentOptimizationResult]
+        Component runs in plotted order: metrics, or optimization results that
+        :func:`~designoptpy.sso.postprocess_components` converts. The two sequences together
+        hold at least one run.
+    save_folder : str | Path | None, default=None
+        Trusted output root; each view is saved under its name below it. None saves nothing.
+    save_options : Mapping[str, Any] | None, default=None
+        As in :func:`plot_batch_box_metrics`.
+    box_labels : Sequence[str] | None, default=None
+        Legend labels of the box runs; None gives ``"box 1"``, ``"box 2"``, and so on.
+    component_labels : Sequence[str] | None, default=None
+        Legend labels of the component runs; None gives ``"component 1"`` and so on. When
+        either label sequence is given and both methods have runs, each legend group opens
+        with a header (``"box runs:"``, ``"component runs:"``), and the run names in captions
+        and ``ComparisonFinal`` rows add the method, because variant names often repeat
+        across the methods.
+    box_colors, component_colors : Sequence[object] | None, default=None
+        One Matplotlib color per run of the method; None gives the item colors in run order,
         then darker shades of them from the fifth run on.
-    box_markers : Sequence[str] | str | None
-        One marker for all box runs or one per run; ``None`` gives square, diamond, plus,
-        cross, pentagon, and thin diamond in run order.
-    component_markers : Sequence[str] | str | None
-        One marker for all component runs or one per run; ``None`` gives circle, triangle
-        up, triangle down, hexagon, triangle left, and triangle right in run order.
-    box_line_styles : Sequence[str] | str | None
-        One line style for all box runs or one per run; ``None`` gives dashed, long dashed,
-        dash-dot, and long dash-dot lines in run order.
-    component_line_styles : Sequence[str] | str | None
-        One line style for all component runs or one per run; ``None`` gives solid, dotted,
-        dash-dot-dot, sparse dotted, dash-dot-dot-dot, and short dash-dot lines in run
-        order.
-    general_options : PlotOptions | None
-        Matplotlib line options shared by the box and component series.
-    box_options : PlotOptions | None
-        Matplotlib line options of the box series; they override ``general_options``.
-    component_options : PlotOptions | None
-        Matplotlib line options of the component series; they override
+    box_markers : Sequence[str] | str | None, default=None
+        One marker for all box runs or one per run; None gives square, diamond, plus, cross,
+        pentagon, and thin diamond in run order, then repeats.
+    component_markers : Sequence[str] | str | None, default=None
+        One marker for all component runs or one per run; None gives circle, triangle up,
+        triangle down, hexagon, triangle left, and triangle right in run order, then repeats.
+    box_line_styles : Sequence[str] | str | None, default=None
+        One line style for all box runs or one per run; None gives dashed, long dashed,
+        dash-dot, and long dash-dot lines in run order, then repeats.
+    component_line_styles : Sequence[str] | str | None, default=None
+        One line style for all component runs or one per run; None gives solid, dotted,
+        dash-dot-dot, sparse dotted, dash-dot-dot-dot, and short dash-dot lines in run order,
+        then repeats.
+    general_options : Mapping[str, Any] | None, default=None
+        Matplotlib line options of all series.
+    box_options, component_options : Mapping[str, Any] | None, default=None
+        Matplotlib line options of the box or component series; they override
         ``general_options``.
     column : {"full", "single"}, default="full"
-        Print width of every view: ``"full"`` sizes the views for a full text width (6.4
-        inches wide, 12-point text; ``PurityNormalizedMeasure`` and ``ComparisonFinal`` are
-        7.2 inches wide); ``"single"`` for one column of a two-column paper (3.4 inches wide,
-        9-point text, no text below 7 points), drawn at its print size, so the text keeps its
-        size in print. At one column, legends take more rows, captions wrap at fewer
-        characters, and ``PurityNormalizedMeasure`` has two small panels per row instead of
-        three. Caller line options keep their sizes.
+        Print width of every view, as in :func:`plot_batch_box_metrics`.
+        ``PurityNormalizedMeasure`` and ``ComparisonFinal`` are 7.2 inches wide at the full
+        width. At one column, ``PurityNormalizedMeasure`` has two small panels per row
+        instead of three. Caller line options keep their sizes.
 
     Returns
     -------
     tuple[Figure, ...]
-        The views in the order above: nine at most; ``NumberSamples`` and
-        ``EvaluationsPurityNormalizedMeasure`` are left out in the cases described above;
-        an empty tuple when no run has a retained iteration.
+        Unmanaged figures of the following views, in this order; empty when no run has a
+        retained iteration. A value that a run did not record draws nothing.
+
+        - ``Measure``: the measure before trimming over the iterations.
+        - ``NormalizedMeasure``: the measure after trimming divided by the design-space
+          measure, :math:`V_\\mathrm{after} / V_\\mathrm{ds}`.
+        - ``GrowthRate``: the growth rate over the iterations. Consolidation iterations
+          record no rate.
+        - ``NumberSamples``: the samples evaluated in each iteration. Left out when every
+          run keeps one sample count in all its iterations, because the view would hold
+          flat lines only; the ``TotalTime`` caption then names the count of each run.
+        - ``TotalTime``: the cumulative wall-clock time, in a unit that suits the longest
+          run.
+        - ``MeasureRatioPurity``: the ratio of consecutive measures before trimming, with
+          the sample purity in a panel below. When a ratio exceeds 2, the axis breaks in the
+          lowest clear gap between the ratios from 1.5 on.
+        - ``PurityNormalizedMeasure``: the consolidation path of each run in the plane of
+          sample purity and normalized measure, from the last exploration iteration (a short
+          bar) to the last iteration (the run marker). A run without both phases shows its
+          last state only. Overview panels show all paths on the full purity range; small
+          panels below show one run each from purity 0.9 to 1, on shared scales, with the
+          other runs in light grey.
+        - ``EvaluationsPurityNormalizedMeasure``: the normalized measure and the sample
+          purity over the total evaluations. Left out when all runs use one sample count in
+          every iteration: the evaluations are then proportional to the iterations, and the
+          view would repeat ``NormalizedMeasure``. Runs with different constant counts keep
+          it.
+        - ``ComparisonFinal``: one row per run, box runs first, with its last normalized
+          measure, last sample purity, and total evaluations, in the color and marker of the
+          run. A run without iterations keeps a row of unavailable values.
 
     Raises
     ------
     ValueError
-        If no run is supplied, a per-run sequence does not match the run count, or
-        ``column`` is neither ``"full"`` nor ``"single"``.
+        If no run is supplied, a per-run sequence does not have one entry per run of its
+        method, ``column`` names no print width, or ``save_options`` names no save format or
+        an unsupported one.
 
     Notes
     -----
-    Every figure is an unmanaged ``matplotlib.figure.Figure``. Pyplot does not register
-    it, so it needs no closing and ``plt.show`` does not display it. Save it with
-    ``save_folder`` or with ``Figure.savefig``. A normalized measure that a run did not
-    record draws nothing for that run. The sample purity is the fraction of good samples of
-    one iteration, an estimate from samples.
-
-    Runs without retained iterations give no view, as in
-    :func:`designoptpy.sso.plotting.plot_box_metrics`: the
-    inputs are validated first, and then no figure is drawn or saved, because empty axes
-    would read as a result. A run without iterations among runs with iterations draws no
-    curve and keeps its row of unavailable values in ``ComparisonFinal``.
+    Over more than 40 iterations, only the last point of a run keeps its marker, so that
+    the markers do not hide the lines. The views over the iterations share one iteration
+    range. They shade the consolidation phase when all runs start it in the same iteration.
+    With more than four runs of both methods together, the history views other than
+    ``NumberSamples`` and ``TotalTime`` draw the box runs and the component runs in two
+    blocks of panels, one above the other, on one shared vertical scale: many crossing
+    histories in one panel cannot be told apart.
     """
 
     # Every explicit size below, also of the run styles, follows the print width; an
@@ -5663,35 +5227,13 @@ def plot_sso_comparison_box_component_metrics(
         shared_start = next(iter(starts)) if len(starts) == 1 else None
 
         def normalized_series(item: BoxRunMetrics) -> np.ndarray:
-            """Return the normalized measures, with NaN entries for an unavailable normalization.
-
-            Parameters
-            ----------
-            item : BoxRunMetrics
-                Metrics of one run.
-
-            Returns
-            -------
-            numpy.ndarray
-                One value per iteration. NaN entries draw nothing.
-            """
+            """Return one normalized measure per iteration; all NaN (drawn as nothing) if absent."""
             if item.normalized_measure is None:
                 return np.full(item.purity.size, np.nan)
             return np.asarray(item.normalized_measure, dtype=float)
 
         def iterations(item: BoxRunMetrics) -> np.ndarray:
-            """Return the one-based iteration numbers of a run.
-
-            Parameters
-            ----------
-            item : BoxRunMetrics
-                Metrics of one run.
-
-            Returns
-            -------
-            numpy.ndarray
-                ``1, 2, ..., n`` for ``n`` recorded iterations.
-            """
+            """Return the iteration numbers ``1, 2, ..., n`` of a run with n recorded iterations."""
             return np.arange(1, item.purity.size + 1)
 
         def iteration_axis(axis: Axes, *, label: bool = True) -> list[Artist]:
@@ -5761,11 +5303,6 @@ def plot_sso_comparison_box_component_metrics(
                 Whether the view draws its runs without markers; the legend keys then copy the
                 lines only.
 
-            Returns
-            -------
-            None
-                No return value.
-
             Notes
             -----
             The legend holds only the runs: the box runs and the component runs each fill
@@ -5807,18 +5344,7 @@ def plot_sso_comparison_box_component_metrics(
             _retain_figure(figures, figure, folder, name, False, save_style)
 
         def round_ticks(axis: Axes) -> None:
-            """Give a linear vertical axis five to eight ticks on round steps.
-
-            Parameters
-            ----------
-            axis : Axes
-                Axes to adjust; a logarithmic axis keeps its ticks.
-
-            Returns
-            -------
-            None
-                No return value.
-            """
+            """Set up to eight round-step ticks on a linear vertical axis; log axes keep theirs."""
             if axis.get_yscale() == "linear":
                 axis.yaxis.set_major_locator(MaxNLocator(nbins=7, steps=_TICK_STEPS))
 
@@ -5925,18 +5451,7 @@ def plot_sso_comparison_box_component_metrics(
         )
 
         def title_blocks(layout: Sequence[HistoryBlock]) -> None:
-            """Name the method above each block of a split history figure.
-
-            Parameters
-            ----------
-            layout : sequence of (list of Axes, list of Axes, list of int)
-                Blocks of :func:`_history_figure`.
-
-            Returns
-            -------
-            None
-                No return value; a figure with one block gets no title.
-            """
+            """Name the method above each block of :func:`_history_figure`; one block gets none."""
             if len(layout) < 2:
                 return
             for (block_axes, _, _), title in zip(
@@ -6172,21 +5687,11 @@ def plot_sso_comparison_box_component_metrics(
         )
 
         def draw_path(target: Axes, position: int) -> None:
-            """Draw the consolidation path of one run, with its start, direction, and end.
+            """Draw the consolidation path of the run at ``position`` of ``series`` into ``target``.
 
-            Parameters
-            ----------
-            target : Axes
-                Axes in the purity-normalized-measure plane.
-            position : int
-                Position of the run in ``series``.
-
-            Returns
-            -------
-            None
-                No return value. A short bar marks the last exploration iteration, one
-                arrowhead the direction of travel, and the run marker the last iteration
-                (open when the last sample purity is below 1).
+            A short bar marks the last exploration iteration, one arrowhead the direction of
+            travel, and the run marker the last iteration (open when the last sample purity
+            is below 1). The line, bar, and arrowhead need a drawn segment.
             """
             path = paths[position]
             if path is None:

@@ -1,16 +1,34 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Format individual figures and export graphics in portable formats.
+"""Format individual figures and export them in portable formats.
 
-The functions apply text, size, legend, and view controls to caller-supplied objects.
-Temporary output files preserve completed destinations when rendering fails. Saved property
-values restore views after animation or export.
+The functions apply text, size, legend, and view controls to the figure or axes that the
+caller supplies. They do not close the caller's figures.
 
-The two save functions also write an editable figure file, ``<name>.pickle.gz``, next to the
+Staged output. The save functions render every requested file to a temporary file before they
+replace any destination (:func:`designoptpy.core.io.outputs.staged_output_files`). A handled
+rendering or replacement failure therefore keeps the previous destination bytes and removes
+the new outputs. The functions that change a figure or a view for the export restore it after
+a failure.
+
+Editable figure file. The two save functions also write ``<name>.pickle.gz`` next to the
 images. It holds the whole Matplotlib figure in Python's object-serialization format (a
-pickle), compressed with gzip. :func:`load_figure` opens it again as a live figure that can
-be shown, changed, and rotated in three dimensions.
+pickle), compressed with gzip. :func:`load_figure` opens it again as a live figure that can be
+shown, changed, and rotated in three dimensions. Python stores a function by its import name,
+so a figure that holds a local function (a ``lambda`` or a function defined inside another
+function), for example in a tick formatter, cannot be pickled. :func:`load_figure` states the
+limits of the file.
+
+Text engines. Matplotlib math text is a parser and layout engine inside Matplotlib for a subset
+of TeX math. It needs no external program and draws glyphs from fonts that Matplotlib ships.
+With the Computer Modern font of :func:`designoptpy.core.plotting.style.figure_style`, default
+figures already have the LaTeX look. Matplotlib ``usetex`` instead writes each text into a
+small LaTeX document and runs the external ``latex`` program, which produces a
+device-independent (DVI) file. Matplotlib reads that file for vector output, or converts it to
+a raster image with ``dvipng``. So ``usetex`` supports full LaTeX, inside and outside ``$``
+signs, at the cost of an external installation and a slower first draw. Matplotlib caches the
+results in its ``tex.cache`` folder. :func:`format_figure_text` selects the engine.
 """
 
 from __future__ import annotations
@@ -53,7 +71,7 @@ _FIGURE_FILE_WARNING: Final = "Figure file not written"
 def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axes:
     """Give existing axes the sizes, grid, and frame of a DesignOptPy figure.
 
-    Local changes preserve Matplotlib global defaults and other figures.
+    The function changes only ``axes``, not the global Matplotlib settings or other figures.
 
     Parameters
     ----------
@@ -68,7 +86,7 @@ def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axe
     Returns
     -------
     matplotlib.axes.Axes
-        The same modified axes, so the caller can pass it to another operation.
+        The same axes.
 
     Raises
     ------
@@ -77,17 +95,15 @@ def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axe
 
     Notes
     -----
-    The sizes follow :func:`designoptpy.core.plotting.style.figure_style`: tick labels use
-    ``font_size``, axis labels and the title use ``1.125 * font_size``, and legend text uses
-    ``0.92 * font_size``. The grid is light (opacity 0.3, width 0.6 points) and lies behind the
-    data. The top and right spines (frame lines) of two-dimensional axes are hidden. An existing
-    legend loses its frame, as legends of :func:`designoptpy.core.plotting.style.figure_style`
-    do. Three-dimensional axes also get the z-label size; their grid keeps Matplotlib's 3-D
-    style, because ``Axes3D.grid`` only switches the grid on or off.
+    The text sizes and the grid follow :func:`designoptpy.core.plotting.style.figure_style`.
+    The grid lies behind the data, the top and right spines (frame lines) are hidden, and an
+    existing legend loses its frame. Three-dimensional axes also get the z-label size, but
+    keep their spines and Matplotlib's 3-D grid style, because ``Axes3D.grid`` only switches
+    the grid on or off.
 
-    The function keeps the font family. A figure created inside
-    ``matplotlib.pyplot.rc_context(figure_style())`` also gets the Computer Modern font; the
-    family must be set when the text is created.
+    The function keeps the font family, because the family must be set when the text is
+    created. For the Computer Modern font, create the figure inside
+    ``matplotlib.pyplot.rc_context(figure_style())``.
     """
     if not np.isfinite(font_size) or font_size <= 0:
         raise ValueError("font_size must be finite and positive")
@@ -125,18 +141,19 @@ def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist 
 
     Returns
     -------
-    object
-        The unchanged input object.
+    matplotlib Artist, Axes, or Figure
+        The unchanged input object. An artist without a figure causes no redraw.
 
     Raises
     ------
     TypeError
-        If graphics_object is not a Matplotlib artist, axes, or figure.
+        If ``graphics_object`` is not a Matplotlib artist, axes, or figure.
 
     Notes
     -----
-    Matplotlib provides no portable application programming interface (API) for operating-system
-    window focus. Request a canvas redraw, which also works without an interactive display.
+    The function does not give the window the operating-system focus, because Matplotlib
+    has no portable interface for it. A redraw request also works without an interactive
+    display.
     """
 
     if not isinstance(graphics_object, (Artist, Axes, Figure)):
@@ -164,9 +181,12 @@ def format_figure_text(
     legend_font_size: float = 11.04,
     use_minimum_font_size: bool = True,
 ) -> Figure:
-    """Apply text sizes and the text markup rule to text objects within one figure.
+    """Set the text sizes and the text engine of every existing text object of one figure.
 
-    The changes affect that figure alone and can preserve larger existing text sizes.
+    Each text object gets one size: tick labels, axis labels, centered axes titles, and legend
+    texts get their category size. Every other text object, such as a left or right axes title,
+    a legend title, or a figure title (``suptitle``), gets ``text_font_size``. The defaults are
+    the sizes of :func:`designoptpy.core.plotting.style.figure_style` with its 12-point base.
 
     Parameters
     ----------
@@ -179,10 +199,12 @@ def format_figure_text(
         - ``"tex"``: Matplotlib math text draws text between ``$`` signs; other characters
           are literal.
         - ``"latex"``: an external LaTeX installation typesets the whole text (Matplotlib
-          ``usetex``).
+          ``usetex``). See Notes for its requirements.
         - ``"none"``: every character is literal; ``$`` signs are shown.
+
+        The module docstring compares the two engines.
     text_font_size : float, default=12.0
-        Positive size in points applied to general text objects.
+        Positive size in points of the other text objects.
     axes_font_size : float, default=12.0
         Positive tick-label size in points.
     label_font_size : float, default=13.5
@@ -192,64 +214,42 @@ def format_figure_text(
     legend_font_size : float, default=11.04
         Positive legend-text size in points.
     use_minimum_font_size : bool, default=True
-        Preserve an existing larger size instead of replacing it.
+        True keeps an existing larger size: each text gets the larger of its stored size and
+        its category size.
 
     Returns
     -------
     matplotlib.figure.Figure
-        The same modified figure.
+        The same figure.
 
     Raises
     ------
+    TypeError
+        If ``interpreter`` is not a string.
     ValueError
-        If a font size is not positive and finite, or interpreter is unsupported.
-    RuntimeError
-        Raised later by Matplotlib, not by this function: after ``interpreter="latex"``,
-        drawing or saving the figure raises it when a LaTeX program is missing or rejects a
-        string.
+        If a font size is not positive and finite, or ``interpreter`` is unsupported.
 
     Notes
     -----
-    Each text object gets one size: tick labels, axis labels, titles, and legend texts get their
-    category size, and every other text object gets ``text_font_size``. The title category
-    holds the centered axes title (``axes.set_title(...)`` with the default ``loc="center"``).
-    Left and right axes titles, legend titles, and figure or subfigure titles
-    (``suptitle``) are other text objects, so they get ``text_font_size``.
-    With use_minimum_font_size=True, take the larger of the stored and requested sizes.
-
-    The default sizes are those of :func:`designoptpy.core.plotting.style.figure_style` with its
-    default base size of 12 points: axis labels and titles are 1.125 times and legends 0.92
-    times the base size. The function keeps the font family of each text object.
-
     Each interpreter sets two switches of every existing text object: the TeX switch
     (``Text.set_usetex``) and the math switch (``Text.set_parse_math``). ``"tex"`` sets
     ``usetex`` off and math on, ``"latex"`` sets both on, and ``"none"`` sets both off. The
-    function sets the TeX switch explicitly, so ``"tex"`` and ``"none"`` also switch off TeX
-    typesetting that the Matplotlib setting ``text.usetex`` or an earlier ``"latex"`` call
-    switched on for these objects. It changes no global Matplotlib setting (``rcParams``) and
-    no other figure. Text created after the call keeps its own settings, except that a tick
-    label that Matplotlib creates later for a new tick position copies the TeX switch of an
-    existing tick label.
+    TeX switch is set explicitly, so ``"tex"`` and ``"none"`` also switch off TeX typesetting
+    that the Matplotlib setting ``text.usetex`` or an earlier ``"latex"`` call switched on for
+    these objects. The function keeps the font family of each text object and changes no
+    global Matplotlib setting (``rcParams``). Text created after the call keeps its own
+    settings, except that a tick label that Matplotlib creates later for a new tick position
+    copies the TeX switch of an existing tick label.
 
     ``"latex"`` needs the ``latex`` program. Raster output (PNG, JPEG, TIFF, and the frames of
     a GIF or a video) also needs ``dvipng`` 1.6 or later, and PostScript and EPS output also
     need ``dvips`` and Ghostscript 9 or later. The function does not check for them, because
-    the programs needed depend on the later output format. Matplotlib runs LaTeX when it draws
-    the figure and raises ``RuntimeError`` with the name of a missing program or with the
-    LaTeX log of a rejected string. With ``"latex"``, every text must be valid LaTeX: outside
-    math mode the characters ``#``, ``$``, ``%``, ``&``, ``_``, ``^``, ``{``, ``}``, ``~``, and
-    ``\\`` have their LaTeX meaning, so a label such as ``x_1`` must be written ``$x_1$`` or
-    ``x\\_1``.
-
-    Matplotlib math text is a parser and layout engine inside Matplotlib for a subset of TeX
-    math. It needs no external program and draws glyphs from fonts that Matplotlib ships; with
-    the Computer Modern font of :func:`designoptpy.core.plotting.style.figure_style`, default
-    figures already have the LaTeX look. Matplotlib ``usetex`` writes each text into a small
-    LaTeX document and runs the external ``latex`` program, which produces a
-    device-independent (DVI) file. Matplotlib reads that file for vector output, or converts it
-    to a raster image with ``dvipng``. So ``"latex"`` supports full LaTeX, inside and outside
-    ``$`` signs, at the cost of an external installation and a slower first draw. Matplotlib
-    caches the results in its ``tex.cache`` folder.
+    the programs needed depend on the later output format. When Matplotlib later draws or
+    saves the figure, it raises ``RuntimeError`` with the name of a missing program or with
+    the LaTeX log of a rejected string. With ``"latex"``, every text must be valid LaTeX:
+    outside math mode the characters ``#``, ``$``, ``%``, ``&``, ``_``, ``^``, ``{``, ``}``,
+    ``~``, and ``\\`` have their LaTeX meaning, so a label such as ``x_1`` must be written
+    ``$x_1$`` or ``x\\_1``.
     """
 
     sizes = np.asarray(
@@ -260,22 +260,7 @@ def format_figure_text(
     normalized_interpreter = parse_choice(interpreter, ("latex", "tex", "none"), name="interpreter")
 
     def apply(text: Text, size: float) -> None:
-        """Apply the selected text-category size and the switches of the interpreter.
-
-        Parameters
-        ----------
-        text : matplotlib.text.Text
-            Existing text object to modify in place.
-        size : float
-            Category font size. When ``use_minimum_font_size`` is true, an existing larger
-            size is retained.
-
-        Returns
-        -------
-        None
-            The method modifies ``text`` in place. It reads the selected interpreter and
-            minimum-size policy from the enclosing formatting call.
-        """
+        """Give ``text`` its category size and the switches of the interpreter."""
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
         text.set_usetex(normalized_interpreter == "latex")
         text.set_parse_math(normalized_interpreter != "none")
@@ -310,45 +295,39 @@ def legend_valid(
     labels: Sequence[str],
     **legend_options: object,
 ) -> Legend | None:
-    """Create a legend from attached graphics objects (Matplotlib artists) with nonempty labels.
+    """Create the legend of the valid handle and label pairs, or remove a stale legend.
 
-    The function discards absent or removed graphics objects, so the legend represents
-    visible entries.
+    A pair is valid when its artist is not None, still belongs to a figure, and has a
+    nonempty label. After every successful call, the legend of ``axes`` lists exactly the
+    valid pairs, or the axes has no legend. Figure legends (``figure.legend``) and the legends
+    of other axes do not change.
 
     Parameters
     ----------
     axes : matplotlib.axes.Axes
         Destination axes.
     handles, labels : sequence
-        Equal-length artist and text sequences.
+        Equal-length sequences of artists (or None) and of label texts.
     **legend_options : object
-        Options forwarded to Matplotlib.
+        Options forwarded to :meth:`matplotlib.axes.Axes.legend`. They are not used when no
+        valid pair remains.
 
     Returns
     -------
     matplotlib.legend.Legend or None
-        Created legend, or ``None`` when no valid pair remains; the axes then has no legend.
+        Created legend, or None when no valid pair remains.
 
     Raises
     ------
     ValueError
-        If handles and labels have different lengths. The axes is then unchanged.
+        If ``handles`` and ``labels`` have different lengths. The axes is then unchanged.
 
     Notes
     -----
-    The function omits detached artists, ``None`` artists, and empty labels. A detached artist
-    no longer belongs to a figure. With at least one valid pair, it passes ``legend_options``
-    to :meth:`matplotlib.axes.Axes.legend`, which replaces an existing legend of the axes.
-    With no valid pair, it removes an existing legend of the axes and creates none, so
-    ``legend_options`` are not used.
-
-    After every successful call, the legend of ``axes`` lists exactly the valid pairs, or the
-    axes has no legend. Only the legend of ``axes`` changes; figure legends
-    (``figure.legend``) and the legends of other axes stay. A legend key claims that a drawn
-    object with that label exists. Matplotlib draws legend keys with its own handle artists,
-    which it creates from the original artists when it builds the legend. Removing an original
-    artist therefore does not remove its key, and an old legend would keep keys for objects
-    that no longer exist.
+    Matplotlib draws legend keys with its own handle artists, which it creates from the
+    original artists when it builds the legend. Removing an original artist therefore does not
+    remove its key. An old legend would then claim that an object exists that is no longer
+    drawn, so the function removes it.
     """
 
     if len(handles) != len(labels):
@@ -462,18 +441,17 @@ def set_figure_size(
 ) -> Figure:
     """Set a figure's physical size and, when supported, its window position.
 
-    ``size=None`` keeps the current size, and ``position=None`` keeps the window where it is.
-    With both ``None``, the function changes nothing and returns the figure. The function
-    checks ``units``, ``size``, and ``position`` before it changes anything, so an invalid
-    call leaves the figure unchanged.
+    The function checks ``units``, ``size``, and ``position`` before it changes anything, so
+    an invalid call leaves the figure unchanged. ``units`` is checked also when ``size`` and
+    ``position`` are None; the call then changes nothing.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
         Figure to resize.
-    size : sequence of float, optional
-        Two positive finite values: width and height in ``units``. ``None`` keeps the
-        current size.
+    size : sequence of float or None, default=None
+        Two positive finite values: width and height in ``units``. None keeps the current
+        size.
     units : str, default="inches"
         Length unit of ``size`` and ``position``, matched under the choice-name rule of
         :mod:`designoptpy.core.choices`:
@@ -484,17 +462,16 @@ def set_figure_size(
         - points: ``"point"``, ``"points"``, ``"pt"`` (72 per inch);
         - pixels: ``"pixel"``, ``"pixels"``, ``"px"`` (``figure.dpi`` per inch).
 
-        The function checks the units also when ``size`` and ``position`` are ``None``.
-    position : sequence of float, optional
+        A point (1/72 inch) is the unit of Matplotlib text sizes, so a size in points
+        relates the figure to its text.
+    position : sequence of float or None, default=None
         Two finite coordinates in ``units``: the top-left corner of the figure window,
-        measured from the top-left corner of the screen. The window belongs to the graphical
-        user interface (GUI) of the Matplotlib display backend. ``None`` keeps the window
-        where it is.
+        measured from the top-left corner of the screen. None keeps the window where it is.
 
     Returns
     -------
     matplotlib.figure.Figure
-        The same figure, so the caller can pass it to another operation.
+        The same figure.
 
     Raises
     ------
@@ -505,13 +482,9 @@ def set_figure_size(
 
     Notes
     -----
-    Physical units convert to inches with 1 in = 2.54 cm = 25.4 mm = 72 pt. A pixel is a
-    device pixel of the figure: ``inches = pixels / figure.dpi``. A point (1/72 inch) is the
-    unit of Matplotlib text sizes, so a size in points relates the figure to its text.
-
-    The position is applied only when the display backend has a movable window (the Qt
-    ``move`` method or the Tk ``wm_geometry`` method). A noninteractive canvas, such as the
-    canvas of a saved figure, keeps the size change and ignores the position.
+    The position is applied only when the window of the Matplotlib display backend can move
+    (the Qt ``move`` method or the Tk ``wm_geometry`` method). A noninteractive canvas, such
+    as the canvas of a saved figure, keeps the size change and ignores the position.
 
     Screen-relative units (``"normalized"``, a fraction of the screen, and ``"characters"``,
     a multiple of the system font size) are not supported. A saved figure has no screen, and
@@ -539,25 +512,15 @@ def set_figure_size(
 
 
 def _move_figure_window(figure: Figure, pixels: FloatArray) -> None:
-    """Move the graphical user interface (GUI) window when the display backend supports it.
+    """Move the figure window with the Qt ``move`` or Tk ``wm_geometry`` method, if any.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
-        Figure whose canvas manager may expose a GUI window.
+        Figure whose canvas manager may have a window. Without one, nothing changes.
     pixels : numpy.ndarray
         Two finite screen coordinates in pixels: the top-left window corner, measured from
         the top-left screen corner. Each coordinate is rounded to a whole pixel.
-
-    Returns
-    -------
-    None
-        Move a supported GUI window in place. A noninteractive canvas remains unchanged.
-
-    Notes
-    -----
-    The Qt ``move`` method and the Tk ``wm_geometry`` method both place the top-left window
-    corner. Noninteractive canvases have no movable window and remain unchanged.
     """
 
     window = getattr(figure.canvas.manager, "window", None)
@@ -579,14 +542,12 @@ def save_figure(
     pickle_file: bool = True,
     crop: bool = False,
 ) -> tuple[Path, ...]:
-    """Save a caller-supplied figure in one or more formats and as an editable figure file.
+    """Save a figure in one or more formats and as an editable figure file.
 
     The function writes one file per format: ``path`` with the format suffix. Each image
     shows the whole figure canvas, so a raster image has the figure size times ``dpi`` in
-    pixels and the shape of the figure. It also writes ``<name>.pickle.gz``, the editable
-    figure file that :func:`load_figure` opens again, unless ``pickle_file`` is false. It
-    renders every file to a temporary file before it replaces any destination. A handled
-    rendering failure preserves prior destinations.
+    pixels and the shape of the figure. The output is staged, and the figure is neither
+    closed nor changed (see the module docstring).
 
     Parameters
     ----------
@@ -603,16 +564,17 @@ def save_figure(
         plus ``"pickle"`` for the editable figure file. The names follow the choice-name rule
         of :mod:`designoptpy.core.choices`; a leading dot, as in a file suffix, is ignored.
     dpi : int, default=RASTER_DPI
-        Resolution of raster images in dots per inch (DPI): 200, so a 6.4-inch figure is 1280
-        pixels wide. Vector formats ignore it.
+        Resolution of raster images in dots per inch (DPI), positive. Vector elements do
+        not depend on it; rasterized elements inside vector files use it.
     transparent : bool, default=False
         Whether to save transparent backgrounds.
-    savefig_options : mapping, optional
-        Extra keyword arguments for :meth:`Figure.savefig`, overriding the format, dots per
-        inch (DPI), transparency, and bounding-box (``"bbox_inches"``) settings.
+    savefig_options : mapping or None, default=None
+        Extra keyword arguments for :meth:`Figure.savefig`. They override the format, the
+        ``dpi``, the transparency, and the bounding box (``"bbox_inches"``).
     pickle_file : bool, default=True
-        Whether to add the format ``"pickle"``: the file ``<name>.pickle.gz`` that holds the
-        whole figure. False writes it only when ``formats`` names ``"pickle"``.
+        Whether to add the format ``"pickle"``: the editable figure file
+        ``<name>.pickle.gz`` (see the module docstring). False writes it only when
+        ``formats`` names ``"pickle"``.
     crop : bool, default=False
         Whether to cut each image to the drawn content plus the margin
         ``rcParams["savefig.pad_inches"]`` (0.1 inch by default), a tight bounding box,
@@ -624,11 +586,14 @@ def save_figure(
     Returns
     -------
     tuple of pathlib.Path
-        Created paths in requested order; the editable figure file comes last when
-        ``pickle_file`` adds it. A figure file that could not be written is not listed.
+        Created paths in requested order; a repeated format repeats its path. The editable
+        figure file comes last when ``pickle_file`` adds it. A figure file that could not be
+        written is not listed.
 
     Raises
     ------
+    TypeError
+        If a format name is not a string.
     ValueError
         If a format is unsupported or a destination is invalid.
     OSError
@@ -640,17 +605,11 @@ def save_figure(
     -----
     UserWarning
         If the figure cannot be pickled. The message starts with "Figure file not written"
-        and names the file and the cause, usually a local function (a ``lambda`` or a
-        function defined inside another function) in a tick formatter or a secondary axis.
-        The other formats are still written.
+        and names the file and the cause, usually a local function in a tick formatter or a
+        secondary axis. The other formats are still written.
 
     Notes
     -----
-    All formats render before any destination is replaced. A handled rendering or commit failure
-    preserves prior destination bytes and removes newly created outputs. Recovery failures
-    retain backups as documented by :func:`designoptpy.core.io.outputs.staged_output_files`. The
-    figure remains under the caller's control and is neither closed nor reformatted.
-
     The whole canvas is the default because the figure size is a layout decision: a figure
     made with :func:`~designoptpy.core.plotting.style.figure_size` keeps its golden or square
     shape in the saved image, and its pixel size follows from the size and ``dpi`` alone. A
@@ -658,12 +617,6 @@ def save_figure(
     :func:`~designoptpy.core.plotting.style.figure_style`, keeps labels and legends inside the
     canvas. A legend wider than the figure, or an artist placed outside it, is cut at the
     canvas edge; ``crop=True`` keeps such artists and removes empty margins instead.
-
-    The editable figure file is the Matplotlib way to keep a figure for later editing.
-    Python's ``pickle`` module stores the figure object with all its axes, artists, data,
-    styles, and three-dimensional view angles; gzip compression makes the file several times
-    smaller. Python stores a function by its import name, so a local function, which has no
-    import name, cannot be pickled. See :func:`load_figure` for the limits of the file.
     """
     destination = Path(path)
     format_values = (formats,) if isinstance(formats, str) else tuple(formats)
@@ -745,12 +698,11 @@ def _figure_file_bytes(figure: Figure, output: Path) -> bytes | None:
 
     Notes
     -----
-    Any error raised while Python serializes the figure means that the figure cannot be
-    stored. The usual cause is a local function, which Python cannot pickle by name, but a
-    third-party artist can raise other errors. The other output formats do not depend on this
-    file, so the failure becomes a warning. Compression level 6 is the usual gzip tradeoff
-    between file size and time. A fixed modification time (``mtime=0``) gives the same bytes
-    for the same figure.
+    Any serialization error means that the figure cannot be stored. The usual cause is a local
+    function, but a third-party artist can raise other errors. The other output formats do not
+    depend on this file, so the failure becomes a warning. Compression level 6 is the usual
+    gzip tradeoff between file size and time. A fixed gzip modification time (``mtime=0``)
+    gives the same bytes for the same figure.
     """
     record = {"matplotlib_version": matplotlib.__version__, "figure": figure}
     try:
@@ -770,11 +722,13 @@ def load_figure(path: str | Path) -> Figure:
     """Open an editable figure file as a live figure registered with pyplot.
 
     The function reads ``<name>.pickle.gz``, which :func:`save_figure` or
-    :func:`save_print_figure` writes, and returns the stored figure. The figure joins the
-    figures of :mod:`matplotlib.pyplot` as the current figure, so ``plt.show()`` shows it and
-    the mouse rotates its three-dimensional axes. Every property can change, for example
+    :func:`save_print_figure` writes. The figure becomes the current figure of
+    :mod:`matplotlib.pyplot`, so ``plt.show()`` shows it and the mouse rotates its
+    three-dimensional axes. Every property can change, for example
     ``figure.axes[0].view_init(elev=20, azim=45)`` or a title, and the figure can be saved
-    again.
+    again. A failed load leaves pyplot as it was: the call closes the figures that it
+    registered and restores the previous current figure, also when a warning filter turns
+    the version warning into an error.
 
     Parameters
     ----------
@@ -802,11 +756,6 @@ def load_figure(path: str | Path) -> Figure:
 
     Notes
     -----
-    A failed load leaves pyplot as it was. Matplotlib registers a figure that was made with
-    pyplot while it unpickles it, before the record is checked. On any error, also a warning
-    that a warning filter turns into an error, the function closes the figures that the call
-    registered and makes the previous current figure current again.
-
     Load only files that you made or trust. Loading a pickle can run any code that the file
     asks for, so a file from an unknown source can harm the computer.
 
@@ -879,11 +828,10 @@ def save_print_figure(
 ) -> tuple[Path, ...]:
     """Save a figure in one or more formats with physical size, paper, and color controls.
 
-    The function validates controls before changing the figure. Successful exports retain the
-    selected figure settings. A failed export restores the figure settings; the Notes give the
-    details. Each image except EPS shows the whole figure canvas, so it has the physical size
-    of the figure. It also writes ``<name>.pickle.gz``, the editable figure file that
-    :func:`load_figure` opens again, unless ``pickle_file`` is false.
+    The function checks the controls before it changes the figure. A successful export keeps
+    the new size, color, and ``figure_options`` on the figure; a failed export restores them
+    (see Notes). Each image except EPS shows the whole figure canvas, so it has the physical
+    size of the figure. The output is staged (see the module docstring).
 
     Parameters
     ----------
@@ -892,19 +840,19 @@ def save_print_figure(
     filename : path_like
         Base destination filename; each requested format replaces its suffix.
     units : str, default="centimeters"
-        Length unit of ``size`` and ``position``: inches, centimeters, millimeters, points
-        (72 per inch), or pixels (``figure.dpi`` per inch), with the spellings of
-        :func:`set_figure_size`. It is used only when ``size`` or ``position`` is given.
-    size : sequence of float, optional
-        Two positive figure dimensions in ``units``. ``None`` keeps the current size.
-    position : sequence of float, optional
-        Two coordinates in ``units`` of the top-left corner of the graphical user interface
-        (GUI) window, measured from the top-left screen corner. ``None`` keeps the window
-        where it is.
+        Length unit of ``size`` and ``position``, with the spellings of
+        :func:`set_figure_size`. It is used and checked only when ``size`` or ``position``
+        is given.
+    size : sequence of float or None, default=None
+        Two positive figure dimensions in ``units``. None keeps the current size.
+    position : sequence of float or None, default=None
+        Two coordinates in ``units`` of the top-left corner of the figure window, as in
+        :func:`set_figure_size`. None keeps the window where it is.
     color : color-like, default="white"
         Figure background color applied before export.
     paper_type : str, default="A4"
-        Nonempty paper name used for oriented Encapsulated PostScript (EPS) output.
+        Nonempty paper name of Encapsulated PostScript (EPS) output. It is used only when
+        ``paper_orientation`` is not ``"current"``.
     paper_orientation : {"current", "portrait", "landscape"}, default="current"
         Orientation used for EPS output when not ``"current"``. The name follows the
         choice-name rule of :mod:`designoptpy.core.choices`.
@@ -914,18 +862,18 @@ def save_print_figure(
         and ``"pickle"`` (the editable figure file ``<name>.pickle.gz``). The names follow the
         choice-name rule of :mod:`designoptpy.core.choices`; a leading dot, as in a file
         suffix, is ignored.
-    resolution : int, optional
-        Pixel-image dots per inch (DPI). ``None`` uses
-        :data:`~designoptpy.core.plotting.style.RASTER_DPI` (200); zero uses the current
-        figure DPI.
+    resolution : int or None, default=None
+        Raster-image dots per inch (DPI), at least 0. None uses
+        :data:`~designoptpy.core.plotting.style.RASTER_DPI`; 0 uses the current figure DPI.
     eps_bounding_box : {"tight", "loose"}, default="tight"
         Bounding box of EPS output: ``"tight"`` cuts it to the drawn content, ``"loose"``
         keeps the whole figure. ``"loose"`` requires EPS output.
-    figure_options : mapping, optional
+    figure_options : mapping or None, default=None
         Properties applied through :meth:`Figure.set` before saving.
     pickle_file : bool, default=True
-        Whether to add the format ``"pickle"``. The file stores the figure after the size,
-        color, and ``figure_options`` are applied, so a reloaded figure has the printed size.
+        Whether to add the format ``"pickle"``, as in :func:`save_figure`. The file stores the
+        figure after the size, color, and ``figure_options`` are applied, so a reloaded figure
+        has the printed size.
     crop : bool, default=False
         Whether to cut the images other than EPS to the drawn content, as in
         :func:`save_figure`. A cropped image loses the physical size and the shape of the
@@ -941,6 +889,8 @@ def save_print_figure(
 
     Raises
     ------
+    TypeError
+        If ``paper_orientation``, ``eps_bounding_box``, or a format name is not a string.
     ValueError
         If an option, a format, or a destination is invalid.
     OSError
@@ -951,8 +901,8 @@ def save_print_figure(
     Warns
     -----
     UserWarning
-        If the figure cannot be pickled, as described in :func:`save_figure`. The other
-        formats are still written.
+        If the figure cannot be pickled, as in :func:`save_figure`. The other formats are
+        still written.
 
     Notes
     -----
@@ -962,15 +912,11 @@ def save_print_figure(
     EPS output, so this function offers none. For grayscale EPS output, give the artists gray
     colors and request ``"eps"``. Enhanced Metafile (EMF) output is not available.
 
-    All formats render to temporary files before committing completed outputs. Handled
-    rendering or commit failures preserve prior destination bytes and remove newly created
-    outputs. Recovery failures retain backups as described by
-    :func:`designoptpy.core.io.outputs.staged_output_files`. Before changing the figure, the
-    exporter stores every readable, settable figure property. A failed export restores changed
-    properties only. Resolution is restored before physical size because both affect pixel
-    dimensions. Layout aliases share the saved layout engine and its settings. The exporter
-    does not store the window position of the graphical user interface (GUI), so a supported
-    window movement can remain after an export failure.
+    Before it changes the figure, the function stores every readable, settable figure
+    property and the layout engine with its settings. A failed export restores only the
+    changed properties, the resolution before the physical size, because both affect the
+    pixel dimensions. The window position is not stored, so a window movement can remain
+    after a failed export.
     """
 
     normalized_orientation = parse_choice(
@@ -1164,7 +1110,8 @@ def save_gif_video_3d_azimuth_rotation(
     The function turns the camera once around the vertical axis at a constant elevation and
     saves the views as an animated Graphics Interchange Format (GIF) file, a video, or both.
     Azimuth is the viewing angle around the vertical axis. Elevation is the viewing angle
-    above the horizontal plane. The caller's view is restored after success or failure.
+    above the horizontal plane. The output is staged (see the module docstring), and the
+    caller's view is restored after success or failure.
 
     Parameters
     ----------
@@ -1173,24 +1120,26 @@ def save_gif_video_3d_azimuth_rotation(
     filename : path_like
         Base output filename. ``.gif`` and the video suffix replace its suffix. Missing
         parent folders are created.
-    axes : Axes3D, optional
-        Rotated axes; the first 3-D axes in ``figure`` is used when omitted. It must belong
-        to ``figure``.
-    initial_azimuth : float, optional
-        Finite azimuth of the first frame in degrees. ``None`` uses the current azimuth.
-    camera_position : sequence of float, optional
+    axes : Axes3D or None, default=None
+        Rotated axes, which must belong to ``figure``. None selects the first 3-D axes of
+        ``figure``.
+    initial_azimuth : float or None, default=None
+        Finite azimuth of the first frame in degrees. None uses the current azimuth.
+    camera_position : sequence of float or None, default=None
         Three finite camera coordinates that are not all zero. Its direction sets both
         angles: the azimuth ``atan2(y, x)`` and the elevation ``atan2(z, hypot(x, y))``, in
-        degrees. It cannot be combined with ``initial_azimuth`` or ``elevation``.
+        degrees. The existing projection is kept; only the direction sets the angles. An
+        angle given together with it would have no effect, so it cannot be combined with
+        ``initial_azimuth`` or ``elevation``.
     duration : float, default=5.0
         Positive, finite animation length in seconds.
     frames_per_second : float, default=30.0
         Positive, finite frame rate.
-    elevation : float, optional
-        Finite constant elevation in degrees. ``None`` uses the current elevation.
+    elevation : float or None, default=None
+        Finite constant elevation in degrees. None uses the current elevation.
     save_gif, save_video : bool, default=True
-        Select at least one output type.
-    gif_options : mapping or name/value sequence, optional
+        Output types to write; at least one must be True.
+    gif_options : mapping, name/value sequence, or None, default=None
         GIF settings, used when ``save_gif`` is true. The accepted keys are:
 
         - ``"loop"``: integer from 0 to 65535, default 0. It is the count of the looping
@@ -1203,20 +1152,21 @@ def save_gif_video_3d_azimuth_rotation(
 
         Any other key raises ``ValueError``.
     video_writer_profile : str, default="Motion JPEG 2000"
-        Compatibility profile determining extension and default codec: ``"MPEG-4"``,
-        ``"Motion JPEG AVI"``, ``"Motion JPEG 2000"``, ``"Uncompressed AVI"``, or
-        ``"Archival"``. The canonical names are the lowercase forms; the name follows the
-        choice-name rule of :mod:`designoptpy.core.choices`. Motion JPEG 2000
-        retains the ``.mj2`` suffix and uses an explicit QuickTime movie (MOV) container
-        with the ``mjp2`` format brand. Explicit extra_args can override these encoder options.
-    video_writer_options : mapping or name/value sequence, optional
+        Compatibility profile that sets the file suffix and the default codec:
+        ``"MPEG-4"`` (``.mp4``, H.264), ``"Motion JPEG AVI"`` (``.avi``, MJPEG),
+        ``"Motion JPEG 2000"`` (``.mj2``, JPEG 2000), ``"Uncompressed AVI"`` (``.avi``, raw
+        video), or ``"Archival"`` (``.avi``, FFV1). The canonical names are the lowercase
+        forms; the name follows the choice-name rule of :mod:`designoptpy.core.choices`.
+        Motion JPEG 2000 uses a QuickTime movie (MOV) container with the ``mjp2`` format
+        brand; a caller ``extra_args`` follows these encoder options and can override them.
+    video_writer_options : mapping, name/value sequence, or None, default=None
         FFmpeg writer controls, used when ``save_video`` is true: ``codec``, ``bitrate``
         (integer, default -1), ``metadata``, ``extra_args``, and ``dpi``. The names are exact.
 
     Returns
     -------
     pathlib.Path or tuple of pathlib.Path
-        One path when a single format is created, otherwise GIF and video paths.
+        One path when one output type is written, otherwise ``(gif_path, video_path)``.
 
     Raises
     ------
@@ -1230,29 +1180,20 @@ def save_gif_video_3d_azimuth_rotation(
 
     Notes
     -----
-    The original axes view is restored even if export fails. Requested media render to temporary
-    output files before any destination is replaced. Handled rendering or commit failures
-    preserve prior output bytes and remove newly created outputs, using
-    :func:`designoptpy.core.io.outputs.staged_output_files`.
-
-    The frame count is ``round(duration * frames_per_second)``. Python ``round`` rounds half to
-    even, so ``0.25 * 10 = 2.5`` gives 2 frames. Frame ``k`` uses azimuth
-    ``start + 360 * k / frame_count`` degrees. The last frame therefore stops one step before
-    the start view, and a looping animation does not repeat a frame. The view keeps the
-    original roll and vertical axis. The 3-D view is orthographic, so only the direction of
-    ``camera_position`` matters, and that direction replaces both angles. An angle given
-    together with it would have no effect, so the combination is an input error.
+    The frame count is ``round(duration * frames_per_second)``; a count below 1 raises
+    ``ValueError``. Python ``round`` rounds half to even, so ``0.25 * 10 = 2.5`` gives 2
+    frames. Frame ``k`` uses azimuth ``start + 360 * k / frame_count`` degrees. The last frame
+    therefore stops one step before the start view, and a looping animation does not repeat a
+    frame. The view keeps the original roll and vertical axis.
 
     The GIF writer writes each frame before it captures the next one. Memory therefore does
-    not grow with the frame count, and the frame count has no limit; a long animation takes a
-    long capture time and makes a large file. Every frame is stored whole, with its own
-    palette of at most 256 colors. Identical consecutive views stay separate frames, so the
-    file always holds ``frame_count`` frames with the requested delay. The file stores the
+    not grow with the frame count; a long animation takes a long capture time and makes a
+    large file. Every frame is stored whole, with its own palette of at most 256 colors.
+    Identical consecutive views stay separate frames, so the file always holds
+    ``frame_count`` frames with the requested delay. Tradeoff: the file is larger than one
+    that stores each frame as a cropped difference to the previous frame. The file stores the
     delay in whole hundredths of a second, truncated: 33 ms becomes 30 ms, and a delay under
     10 ms becomes 0, which viewers replace with their own default.
-
-    Tradeoff: the GIF file is larger than a file that stores each frame as a cropped
-    difference to the previous frame, because each frame is stored whole with its own palette.
     """
 
     if not save_gif and not save_video:
@@ -1306,18 +1247,9 @@ def save_gif_video_3d_azimuth_rotation(
         )
 
     def update(frame: int) -> tuple[()]:
-        """Set the selected axes view for the requested animation frame.
+        """Set the view of zero-based animation frame ``frame``; return no artists.
 
-        Parameters
-        ----------
-        frame : int
-            Frame index starting at zero mapped linearly over one full revolution.
-
-        Returns
-        -------
-        tuple
-            Empty graphics-object tuple because each frame redraws the complete view.
-            Blitting, which redraws only changed image regions, is disabled.
+        The empty tuple suits ``blit=False``: each frame redraws the complete view.
         """
         selected.view_init(
             target_elevation,
@@ -1374,25 +1306,12 @@ def save_gif_video_3d_azimuth_rotation(
     )
 
     def capture(frame: int) -> Image.Image:
-        """Draw the view of one animation frame and return it as an indexed image.
+        """Draw zero-based frame ``frame`` and return it as a new indexed image.
 
-        Parameters
-        ----------
-        frame : int
-            Zero-based frame index, passed to ``update``.
-
-        Returns
-        -------
-        PIL.Image.Image
-            New palette ("P" mode) image of the drawn canvas with an adaptive palette of at
-            most 256 colors. The caller closes it.
-
-        Notes
-        -----
-        An indexed image stores, for each pixel, a number into a color table (a palette)
-        instead of three color channels. GIF frames must be indexed images. The temporary
-        red, green, blue, and alpha (RGBA) copy of the canvas is closed before the function
-        returns, so only the indexed frame stays alive.
+        An indexed image, Pillow mode "P", stores for each pixel a number into a color
+        table (a palette) of at most 256 colors. GIF frames must be indexed images. The
+        temporary RGBA copy of the canvas is closed before the return, so only the indexed
+        frame stays alive. The caller closes the returned image.
         """
         from PIL import Image
 
@@ -1454,7 +1373,7 @@ def _gif_settings(
     Returns
     -------
     loop : int
-        Count of the looping extension from 0 to 65535; default 0, which repeats forever.
+        Count of the looping extension, in [0, 65535]; default 0, which repeats forever.
     delay : float
         Resolved frame delay in milliseconds, in (0, 655350].
     comment : str, bytes, or None
@@ -1528,12 +1447,7 @@ def _write_gif_frames(
         Positive delay of every frame in milliseconds. The file stores
         ``int(delay / 10)`` hundredths of a second.
     comment : str, bytes, or None
-        Comment written once in the header. ``None`` or an empty comment writes none.
-
-    Returns
-    -------
-    None
-        The function writes ``destination``.
+        Comment written once in the header. None or an empty comment writes none.
 
     Raises
     ------
@@ -1555,8 +1469,7 @@ def _write_gif_frames(
     Pillow's module-level GIF helpers ``getheader`` and ``getdata`` build the blocks. The
     function never passes ``optimize`` to them: an optimized palette is remapped, and it
     would then no longer match the frame data. Before it writes a frame, the function stores
-    the frame's palette as plain red, green, and blue (RGB) values, the format of a GIF color
-    table.
+    the frame's palette as plain RGB values, the format of a GIF color table.
     """
     from PIL import GifImagePlugin
 

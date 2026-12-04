@@ -1,10 +1,4 @@
-//! Bind the optimization progress views: objective, gradient, line-search, constraint, and
-//! population progress, with their pair and limit helpers.
-//!
-//! Each view draws retained run evidence that the caller supplies; no view runs a solver or
-//! evaluates a model. `frame=None` draws the static view, and `frame=k` draws animation frame `k`;
-//! `write_frame_sequence` and `write_gif` write a list of frames. Background contours are
-//! `ContourData` objects, for example from `LandscapeGrid.contours`.
+//! Optimization progress views: objective, gradient, line-search, constraint, and population progress.
 
 use super::plotting::{PyContourData, PySvgPlot, check_keys, plot_options, required};
 use super::plotting_point_results::renderer_name;
@@ -14,8 +8,7 @@ use designopt_plotting::*;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-/// Return finite display limits `(low, high)` of one design coordinate from its bounds and its
-/// recorded values.
+/// Return finite display limits `(low, high)` of one design coordinate from its bounds and its history.
 ///
 /// Inputs: `lower <= upper` (either may be infinite, not NaN), the recorded values `history`
 /// (nonfinite entries are ignored), and `use_design_space_limits`. Output: the two finite bounds
@@ -34,8 +27,7 @@ fn py_design_limits(
     design_limits(lower, upper, &history.0.to_vec(), use_design_space_limits).map_err(native_error)
 }
 
-/// Return the shown coordinate pairs of `objective_progress_svg` and the number of available
-/// pairs.
+/// Return the shown coordinate pairs of `objective_progress_svg` and the number of available pairs.
 ///
 /// Inputs: the design `dimension`, optional `selected_pairs` (zero-based `[across, up]`, in
 /// panel order; a pair may repeat), and an optional positive `panel_budget`. Output:
@@ -52,8 +44,7 @@ fn py_objective_progress_pairs(
         .map_err(native_error)
 }
 
-/// Return the zero-based `[across, up]` pairs of the lower-triangle population matrix in panel
-/// order.
+/// Return the zero-based `[across, up]` pairs of the lower-triangle population matrix, in panel order.
 ///
 /// Inputs: the problem `dimension` (at least 2) and an optional selection of at least two
 /// distinct zero-based variables below `dimension`, in display order. `None` selects the first
@@ -67,15 +58,22 @@ fn py_population_matrix_pairs(
     population_matrix_pairs(dimension, selected_variables.as_deref()).map_err(native_error)
 }
 
-/// Draw the objective progress of a point-optimization run: one panel per shown coordinate pair
-/// with the path, and the objective history.
+/// Draw the objective progress of a point-optimization run.
+///
+/// The figure has one panel per shown coordinate pair with the path, and the objective history.
+///
+/// The progress views draw supplied run records; they run no solver and evaluate no model.
+/// `frame=None` draws the static view, and `frame=k` draws animation frame `k`;
+/// `write_frame_sequence` and `write_gif` write a list of frames. Background contours are
+/// `ContourData` objects, for example from `LandscapeGrid.contours`.
 ///
 /// Inputs: `path` (start then recorded designs, at least two finite columns), `iterations` (one
 /// nonnegative solver iteration per row, 0 for the start), `objective` (one value per row;
 /// nonfinite values are skipped and counted), and the bounds. Optional `populations` gives the
 /// population of each path row. Optional `contours` holds `{"pair": [i, j], "contour":
-/// ContourData}` backgrounds of shown pairs. `line_type` takes the six `HistoryRenderer` names and
-/// sets the objective panel; each panel chooses its own scales, so `options` must keep linear axes.
+/// ContourData}` backgrounds of shown pairs. `line_type` ("line", "stairs", "stem", "semilogx", "semilogy",
+/// or "loglog") sets the objective panel; each panel chooses its own scales, so `options` must keep linear
+/// axes.
 #[pyfunction(name="objective_progress_svg",signature=(path,iterations,objective,lower,upper,*,populations=None,contours=None,frame=None,algorithm=None,selected_pairs=None,panel_budget=None,include_legend=true,include_arrow=true,arrow_scale=0.01,line_type="line",variable_names=None,use_design_space_as_axis_limits=true,background_label="objective",options=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -231,9 +229,7 @@ fn py_gradient_progress(
     })
 }
 
-/// Copy line-search trial mappings: `step_size` (a nonfinite value omits and counts the trial),
-/// `objective_value` (float, or None when the proposal was not evaluated), and `phase` (the saved
-/// phase name, such as "bracketing", "sectioning", or "backtracking").
+/// Copy the line-search trial mappings with the keys that `line_search_progress_svg` lists.
 fn line_search_trials(trials: &[Bound<'_, PyDict>]) -> PyResult<Vec<(f64, Option<f64>, String)>> {
     trials
         .iter()
@@ -248,7 +244,7 @@ fn line_search_trials(trials: &[Bound<'_, PyDict>]) -> PyResult<Vec<(f64, Option
         .collect()
 }
 
-/// Borrow copied trial values as native `LineSearchTrial` records.
+/// Borrow copied trial values as `LineSearchTrial` records.
 fn native_trials(trials: &[(f64, Option<f64>, String)]) -> Vec<LineSearchTrial<'_>> {
     trials
         .iter()
@@ -262,12 +258,13 @@ fn native_trials(trials: &[(f64, Option<f64>, String)]) -> Vec<LineSearchTrial<'
 
 /// Draw the trials of one line search and the step that the solver record retained.
 ///
-/// Inputs: `trials` (at least one mapping with `step_size`, `objective_value`, and `phase`),
-/// `iteration` (one-based solver record), `search_step_size` (the returned step, finite),
-/// `design_step_size` (the step of the solver record, zero after a rejected search),
-/// `converged` (the completion test of the search), and `selected_objective_value` (the record
-/// objective). Optional `curve` holds at least two objective values at the steps of
-/// `line_search_curve_step_sizes(trials, search_step_size=..., discretization=len(curve))`.
+/// Inputs: `trials` (at least one mapping with `step_size`, `objective_value`, and `phase`; a nonfinite
+/// `step_size` omits and counts the trial, `objective_value` is None when the proposal was not evaluated, and
+/// `phase` is the saved phase name, such as "bracketing", "sectioning", or "backtracking"), `iteration`
+/// (one-based solver record), `search_step_size` (the returned step, finite), `design_step_size` (the step of
+/// the solver record, zero after a rejected search), `converged` (the completion test of the search), and
+/// `selected_objective_value` (the record objective). Optional `curve` holds at least two objective values at
+/// the steps of `line_search_curve_step_sizes(trials, search_step_size=..., discretization=len(curve))`.
 #[pyfunction(name="line_search_progress_svg",signature=(trials,*,iteration,search_step_size,design_step_size,converged,selected_objective_value,curve=None,frame=None,options=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -336,8 +333,10 @@ struct SliceArrays {
     equality: Vec<RealArray2>,
 }
 
-/// Draw the constrained progress of a run: the design panel (two variables), the objective
-/// history, and the largest constraint violation.
+/// Draw the constrained progress of a run.
+///
+/// The figure has the design panel (two variables), the objective history, and the largest constraint
+/// violation.
 ///
 /// Inputs: `path`, `iterations` (one per path row, 0 for the start), `objective`, and `records`
 /// (at least one mapping with `path_row`, `violation` (nonnegative; NaN or `+inf` is skipped and

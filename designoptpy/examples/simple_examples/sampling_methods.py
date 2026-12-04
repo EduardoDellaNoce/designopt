@@ -18,27 +18,29 @@ One random generator draws every sample, region by region, in the method order r
 Latin hypercube, hit-and-run. The full factorial grid needs no random draw and is made for
 the box only, because a grid cannot follow a region criterion.
 
-A call of :func:`run`, and also direct execution, prints for each region and method the row
-count and the smallest distance between two returned rows, and the level count of the full
-factorial grid. It records this console output in a new ``RESULTS/sampling_methods/
-<timestamp>`` folder below the current folder and saves one figure per region,
-``sampling_box.png``, ``sampling_outside_circle.png``, and ``sampling_corner.png``. Then it
-shows the figures and waits until their windows close. ``results_folder=None``, or the
-script option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows
-no window. ``keep_figures=True`` keeps the figures open after the call for interactive
-inspection. The three hit-and-run chains take most of the run time.
-
 Theory: full factorial levels give every combination of equally spaced coordinate values.
 A Latin hypercube divides each coordinate into ``number_samples`` equal intervals (strata)
 and puts one value in each stratum before rejection. Rejection sampling discards proposals
 outside the region, so a constrained Latin batch can lose the global stratification.
 Hit-and-run is a Markov chain: each next point depends on the current one, so neighboring
 samples can stay dependent. Burn-in discards the first transitions, and thinning keeps one
-state per group of transitions. The default thinning keeps the state of each group that lies
-farthest from the rows already returned (max-distance thinning), which spreads the returned
-rows. Neither proves uniform or independent samples. The smallest distance between two rows
-is a simple coverage cue: a grid or a stratified design keeps it larger than independent
-random rows do. A chain can return close neighbors, unless its thinning spreads the rows.
+state per group of transitions. The library default thinning keeps the state of each group
+that lies farthest from the rows already returned (max-distance thinning), which spreads the
+returned rows. Neither burn-in nor thinning proves uniform or independent samples.
+
+The smallest distance between two rows is a simple coverage cue: a grid or a stratified
+design keeps it larger than independent random rows do. A chain can return close neighbors,
+unless its thinning spreads the rows.
+
+A call of :func:`run`, and also direct execution, prints for each region and method the row
+count and the smallest distance between two returned rows, and the level count of the full
+factorial grid. It records this console output in a new
+``RESULTS/sampling_methods/<timestamp>`` folder below the current folder and saves one figure
+per region, ``sampling_box.png``, ``sampling_outside_circle.png``, and ``sampling_corner.png``.
+Then it shows the figures and waits until their windows close. ``results_folder=None``, or the
+script option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows
+no window. ``keep_figures=True`` keeps the figures open after the call for interactive
+inspection. The three hit-and-run chains take most of the run time.
 """
 
 from __future__ import annotations
@@ -297,17 +299,7 @@ def run(
 
 
 def _thinning_steps(value: object) -> tuple[int, int, int]:
-    """Return the three hit-and-run thinning steps as built-in integers.
-
-    Parameters
-    ----------
-    value : object
-        Candidate sequence of three positive integers, one per region.
-
-    Returns
-    -------
-    tuple of three int
-        The steps of the regions box, outside-circle, and corner, each at least 1.
+    """Return the three hit-and-run thinning steps (box, outside-circle, corner) as integers.
 
     Raises
     ------
@@ -329,17 +321,7 @@ def _thinning_steps(value: object) -> tuple[int, int, int]:
 def _print_cue(method: str, rows: FloatArray) -> None:
     """Print the row count and the smallest distance between two rows of one method.
 
-    Parameters
-    ----------
-    method : str
-        Printed method name.
-    rows : numpy.ndarray of shape (n_rows, 2)
-        Returned sample rows.
-
-    Returns
-    -------
-    None
-        The function prints one line. With fewer than two rows, the distance is unavailable.
+    With fewer than two rows, the distance is printed as unavailable.
     """
     smallest = f"{float(np.min(pdist(rows))):.4f}" if rows.shape[0] > 1 else "unavailable"
     print(
@@ -349,26 +331,11 @@ def _print_cue(method: str, rows: FloatArray) -> None:
 
 
 def _draw_region(axes: Axes, region: RegionSamples) -> None:
-    """Draw the samples of every method and the region boundary on one axes.
+    """Draw the samples of every method and the region boundary on ``axes``.
 
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Empty destination axes, created inside the figure style.
-    region : RegionSamples
-        Samples of one region.
-
-    Returns
-    -------
-    None
-        The function adds the series, the boundary, the axis labels, the legend, and the title.
-
-    Notes
-    -----
-    No sample is good or bad here, so the methods take the item colors with the markers
-    circle, square, diamond, and triangle. A light item color (cyan, yellow) gets a darker
-    marker edge, so it stays visible on white. The region boundary is a grey dashed
-    reference line; the box region has none, because its boundary is the axes frame.
+    No sample is good or bad here, so the methods take the item colors, not the good and bad
+    colors. A light item color gets a darker marker edge, so it stays visible on white. The box
+    region has no boundary line, because its boundary is the axes frame.
     """
     from designoptpy.core.plotting.style import (
         NEUTRAL_COLOR,

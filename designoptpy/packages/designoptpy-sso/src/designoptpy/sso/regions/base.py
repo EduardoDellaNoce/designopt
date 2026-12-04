@@ -1,13 +1,59 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Define region interfaces, evidence records, and input validation.
+"""Region interfaces, evidence records, and measure estimates shared by all candidate regions.
 
-Membership queries return aligned inside labels and scores. Each point-matrix row is one sample.
-The shared records preserve region evidence, classification results, and measure estimates.
-Validation checks dimensions and values before region algorithms use them.
-The evidence helpers merge labeled rows, derive evidence boxes, and mark shape rows. Planar and
-corner regions also label their evidence by their own geometric membership.
+The :mod:`designoptpy.sso.regions` package docstring defines a candidate region of component
+solution space optimization (SSO). The interfaces are :class:`typing.Protocol` classes. An
+object qualifies when it has the listed members (structural typing), so a custom region needs no
+base class:
+
+- :class:`RegionQuery` answers membership only.
+- :class:`CandidateRegion` adds the boxes, the measure, the evidence, and growth.
+- :class:`TrimmableCandidateRegion` adds initialization from a box and trimming.
+- :class:`GeometryComparable`, a separate interface, declares the geometry hooks that a
+  custom region needs for the convergence tests of :mod:`designoptpy.sso.regions.geometry`.
+
+Evidence (:class:`RegionDefinition`) is the finite set of labeled sample rows that a region
+keeps. Labels alone do not define membership between the rows. Each region type turns its
+evidence into geometry by its own rule. Box and hull regions fit their geometry to the inside
+rows. Planar and corner regions define membership by their cuts and recompute every evidence
+label from that membership. Shape rows are the evidence rows that a region keeps to describe
+its extent: coordinate extrema and, for cut regions, the cut anchors. Finite evidence does not
+describe every point of the boundary.
+
+Three boxes describe a region. They coincide only for some region types:
+
+- ``bounds`` is the declared design domain.
+- ``sampling_box`` is the proposal box. Samplers draw new candidates from it. A region can
+  accept points outside it.
+- ``membership_box`` contains every accepted point. Unlike ``sampling_box``, it can prove,
+  together with ``bounds``, that a set of regions has no common design.
+
+Planar and corner regions are cut regions: a box without the points that their cuts remove.
+They share three terms:
+
+- The envelope is the box that the default membership requires: ``sampling_bounds`` when set,
+  else the tight box of the in-domain inside evidence rows. An update keeps the envelope; growth
+  enlarges it.
+- A pending region is a region made by ``initialize_from_box``: an envelope without cuts and
+  without evidence. It is exactly its envelope box.
+- An uninitialized region has neither evidence nor ``sampling_bounds``. It has no envelope, so
+  membership uses ``bounds``, and it has no measure. Its first update defines the envelope from
+  the new evidence.
+
+Box and hull regions compute their measure exactly. Planar and corner regions with cuts
+estimate it by Monte Carlo integration: they draw uniform rows in the proposal box and multiply
+the box volume by the inside fraction. Each row is a Bernoulli trial. With ``k`` inside rows of
+``n``, the fraction is ``p = k / n``. The Wilson score interval inverts the normal approximation
+of the score test. Let ``z = NormalDist().inv_cdf(0.5 + c / 2)`` for the confidence level ``c``.
+The center is ``(p + z**2 / (2 n)) / (1 + z**2 / n)``, and the radius is
+``z * sqrt(p (1 - p) / n + z**2 / (4 n**2)) / (1 + z**2 / n)``. The interval is clipped to
+``[0, 1]``. Zero hits set the lower end to exactly zero, and ``n`` hits set the upper end to
+exactly one. The other end keeps a positive width, for example ``z**2 / (n + z**2)`` for zero
+hits. The coverage of the interval is approximate. Neither the interval nor the standard error
+is a guaranteed error bound. A local generator with a fixed seed draws the rows, so a repeated
+query gives the same value and leaves every caller-supplied generator unchanged.
 """
 
 from __future__ import annotations
@@ -40,60 +86,37 @@ if TYPE_CHECKING:
     from .planar import PlanarRegion
 
 MEASURE_ESTIMATION_SEED = 0
-"""Seed of the local generator used by Monte Carlo region-measure estimates.
-
-Region ``measure`` properties deliberately do not accept an injected
-generator: a fixed seed keeps repeated queries of the same region equal and
-leaves any caller-supplied generator untouched.
-"""
+"""Seed of the local generator of the Monte Carlo measure estimates (see the module docstring)."""
 
 
 class TrimmingGeometryUnavailableError(ValueError):
     """Report trimming geometry that lacks sufficient evidence or reliable arithmetic.
 
-    An unavailable proposal cannot certify a removal mask or retained geometry.
-    It must not be treated as an ordinary proposal that removes no points.
+    Callers must not treat an unavailable proposal as a proposal that removes no points.
     """
 
 
 class RankDeficientEvidenceError(TrimmingGeometryUnavailableError):
     """Report hull evidence that cannot span a full-dimensional hull.
 
-    :meth:`~designoptpy.sso.regions.ConvexHullRegion.apply_trimming` raises this error when
-    the rows that its hull fit needs have at most ``d`` rows, or their differences have a
-    numerical rank below ``d``, in ``d`` coordinates. Those rows are the new inside rows of a
-    mixed-label update and the merged inside evidence.
-
-    Such rows span a lower-dimensional set: a point, a segment, or a flat polygon. The set is
-    well defined, but its measure is zero, and a hull region in ``d`` coordinates cannot
-    represent it. The error therefore marks a rank-deficient region, not a failure of the
-    floating-point arithmetic. Component trimming rejects a proposal trial that raises it and
-    counts the trial in ``rank_deficient_trials`` (see
-    :class:`~designoptpy.sso.ComponentTrimResult`). Every other caller sees
-    the parent class, so evidence refresh and the update of a selected proposal keep the
-    unavailable-geometry path.
+    :meth:`~designoptpy.sso.regions.ConvexHullRegion.apply_trimming` raises this error when the
+    rows of a hull fit, in ``d`` coordinates, are at most ``d`` rows or their differences have
+    a numerical rank below ``d``. Such rows span a set of zero measure, such as a point, a
+    segment, or a flat polygon, or a set so thin that the relative rank tolerance cannot tell it
+    from one. A hull region does not represent such a set. The error marks a rank-deficient
+    region, not an arithmetic failure. Component trimming rejects a proposal
+    trial that raises it and counts the trial in ``rank_deficient_trials`` (see
+    :class:`~designoptpy.sso.ComponentTrimResult`). Other callers handle it as the parent class.
     """
 
 
 def _binary_logical(value: object, name: str) -> bool:
-    """Normalize a scalar Boolean or a numeric zero or one to a Boolean.
-
-    Parameters
-    ----------
-    value : object
-        Boolean, or a real number equal to 0 or 1.
-    name : str
-        Option name used in the error message.
-
-    Returns
-    -------
-    bool
-        The logical value.
+    """Return a Boolean, or a finite real number equal to 0 or 1, as a Boolean.
 
     Raises
     ------
     TypeError
-        If ``value`` is neither a Boolean nor a finite 0 or 1.
+        If ``value`` is neither a Boolean nor a finite 0 or 1. ``name`` labels the message.
     """
 
     if isinstance(value, (bool, np.bool_)):
@@ -106,24 +129,12 @@ def _binary_logical(value: object, name: str) -> bool:
 
 
 def _strict_logical(value: object, name: str) -> bool:
-    """Normalize a scalar Boolean while rejecting numeric substitutes.
-
-    Parameters
-    ----------
-    value : object
-        Python or NumPy Boolean.
-    name : str
-        Option name used in the error message.
-
-    Returns
-    -------
-    bool
-        The value as a Python Boolean.
+    """Return a Python or NumPy Boolean as a Python Boolean; reject numbers.
 
     Raises
     ------
     TypeError
-        If ``value`` is not a Boolean.
+        If ``value`` is not a Boolean. ``name`` labels the message.
     """
 
     if not isinstance(value, (bool, np.bool_)):
@@ -133,18 +144,6 @@ def _strict_logical(value: object, name: str) -> bool:
 
 def _validate_region_fields(bounds: Box, definition: RegionDefinition | None) -> None:
     """Require a positive-width design domain and evidence rows with one column per variable.
-
-    Parameters
-    ----------
-    bounds : Box
-        Design domain of the region.
-    definition : RegionDefinition | None
-        Retained evidence, or ``None``.
-
-    Returns
-    -------
-    None
-        No return value.
 
     Raises
     ------
@@ -159,29 +158,13 @@ def _validate_region_fields(bounds: Box, definition: RegionDefinition | None) ->
 
 
 def _validate_contained_box(bounds: Box, box: object, name: str) -> None:
-    """Require a candidate or proposal box that lies inside the region domain.
-
-    ``name`` is the checked argument or field, such as ``initial_box`` or ``sampling_bounds``.
-    A value that is not a :class:`~designoptpy.core.geometry.Box` raises the dimension error.
-
-    Parameters
-    ----------
-    bounds : Box
-        Design domain of the region.
-    box : object
-        Candidate box.
-    name : str
-        Argument name used in error messages.
-
-    Returns
-    -------
-    None
-        No return value.
+    """Require a candidate or proposal box that lies inside the region domain ``bounds``.
 
     Raises
     ------
     ValueError
         If ``box`` is not a ``Box`` of the domain dimension or extends outside ``bounds``.
+        ``name`` labels the message, for example ``initial_box`` or ``sampling_bounds``.
     """
     if not isinstance(box, Box) or box.dimension != bounds.dimension:
         raise ValueError(f"{name} and candidate-region dimensions differ")
@@ -192,34 +175,25 @@ def _validate_contained_box(bounds: Box, box: object, name: str) -> None:
 def _merge_labeled_evidence(
     region: BoundingBoxRegion | ConvexHullRegion, samples: ArrayLike, is_inside: ArrayLike | None
 ) -> tuple[FloatArray, BoolArray]:
-    """Merge evidence, restricting prior inside rows by the new labeled fit.
+    """Merge new labeled rows into the evidence of a box or hull region.
 
-    New labels override old labels at duplicate coordinates. When new evidence
-    includes both inside and outside rows, the geometry fitted to its inside
-    rows restricts which previously inside rows may remain inside.
+    New labels override old labels at repeated coordinates. When the new rows have both
+    labels, the region's ``_fitted_membership`` fits geometry to the new rows. A prior inside
+    row stays inside only when that geometry accepts it.
 
     Parameters
     ----------
-    region : CandidateRegion
-        Box or hull candidate whose previous definition supplies retained evidence.
+    region : BoundingBoxRegion or ConvexHullRegion
+        Region whose definition supplies the prior evidence.
     samples : array_like
-        New finite rows with one column per local design variable.
+        New finite rows with one column per region coordinate.
     is_inside : array_like or None
         Binary row labels. ``None`` labels every new row inside.
 
     Returns
     -------
-    tuple of numpy.ndarray and numpy.ndarray
+    tuple of FloatArray and BoolArray
         Unique sample rows and aligned labels. The last label at each coordinate wins.
-
-    Notes
-    -----
-    A mixed-label fit supplies a geometric restriction on prior inside evidence.
-    Labels alone do not establish membership between the sampled points.
-    The region's ``_fitted_membership`` performs this fit and test. A built-in box region fits
-    only its box; hull regions and box subclasses fit a complete region and classify with it.
-    A built-in box or hull region tests only the prior rows that are still labeled inside,
-    because a row labeled outside stays outside; other regions test every prior row.
     """
     points = _points(samples, region.bounds.dimension)
     labels = (
@@ -252,29 +226,14 @@ def _merge_labeled_evidence(
 def _inside_evidence_box(definition: RegionDefinition, bounds: Box) -> Box:
     """Return the tight box of the inside evidence rows that lie in the design domain.
 
-    The box uses the coordinate extrema of the inside rows inside ``bounds``, so it lies in
-    ``bounds``. Planar and corner regions without an explicit envelope use it as their envelope:
-    their membership is the domain, this box, and the cuts. Box and hull regions use the
-    clipped extrema of :func:`_definition_boxes` instead.
-
-    Parameters
-    ----------
-    definition : RegionDefinition
-        Evidence rows and inside labels.
-    bounds : Box
-        Design domain of the region.
-
-    Returns
-    -------
-    Box
-        Tight box of the in-domain inside rows.
+    Planar and corner regions without an explicit envelope use this box as their envelope.
+    Box and hull regions use the clipped boxes of :func:`_definition_boxes` instead.
 
     Raises
     ------
     ValueError
-        No inside row lies in ``bounds``. A cut region then has no envelope, and the
-        domain is not a substitute: the cuts alone do not state where evidence supports the
-        region.
+        No inside row lies in ``bounds``. The domain is not a substitute envelope, because
+        the cuts alone do not state where evidence supports the region.
     """
     rows = definition.samples
     inside = rows[definition.is_inside & bounds.contains(rows)]
@@ -284,25 +243,16 @@ def _inside_evidence_box(definition: RegionDefinition, bounds: Box) -> Box:
 
 
 def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, Box]:
-    """Return tight and relaxed evidence boxes clipped to the design domain.
+    """Return the tight and relaxed evidence boxes, clipped to the design domain ``bounds``.
 
-    Parameters
-    ----------
-    definition : RegionDefinition
-        Finite sample rows and aligned inside labels.
-    bounds : Box
-        Outer domain containing the inside evidence.
+    The tight box spans the inside coordinate extrema. The relaxed box extends each face to
+    the nearest outside row whose other coordinates project inside the tight box. Without
+    such a row, the extremum of all rows sets that face.
 
     Returns
     -------
     tuple of Box and Box
         Tight and relaxed boxes. Without inside evidence, both equal ``bounds``.
-
-    Notes
-    -----
-    The tight box uses inside coordinate extrema. The relaxed box extends each face
-    to the nearest outside point whose other coordinates project inside the tight box.
-    If no such point exists, the corresponding data extremum sets that face.
     """
 
     if not np.any(definition.is_inside):
@@ -328,28 +278,24 @@ def _shape_definition(
     *,
     include_anchors: bool = True,
 ) -> BoolArray:
-    """Mark coordinate extrema and optional cut anchors as shape evidence.
+    """Return the shape-row mask: coordinate extrema and, optionally, rows equal to a cut anchor.
 
     Parameters
     ----------
-    samples : FloatArray
-        Finite sample matrix with shape ``(n_samples, dimension)``.
-    is_inside : BoolArray
+    samples : FloatArray, shape (n_samples, dimension)
+        Finite sample rows.
+    is_inside : BoolArray, shape (n_samples,)
         Aligned membership labels.
     anchors : sequence of FloatArray
-        Cut anchors in the same coordinates as ``samples``.
-    include_anchors : bool
-        Also mark rows exactly equal to an anchor.
+        Cut anchors in the coordinates of ``samples``.
+    include_anchors : bool, default=True
+        Also mark rows numerically equal to an anchor.
 
     Returns
     -------
-    BoolArray
-        Row mask marking global extrema, inside extrema, and selected anchors.
-
-    Notes
-    -----
-    Extrema retain evidence for coordinate bounds. Anchors retain known cut locations.
-    This finite evidence does not describe every point on the geometric boundary.
+    BoolArray, shape (n_samples,)
+        True for a row that holds a coordinate minimum or maximum of all rows or of the
+        inside rows, or that equals a selected anchor.
     """
 
     shape = np.zeros(samples.shape[0], dtype=bool)
@@ -376,57 +322,33 @@ def _shape_definition(
 
 
 def _extreme_evidence(definition: RegionDefinition) -> FloatArray:
-    """Return the evidence rows that hold coordinate extrema of all rows and of inside rows.
+    """Return the evidence rows that hold a coordinate extremum of all rows or of inside rows.
 
-    Corner and planar updates, and corner growth, keep only these earlier rows. They add the
-    new samples, moved copies, and cut anchors. Corner
-    growth also keeps every row outside the design domain unchanged. The kept
-    rows preserve the lower and upper bound of every coordinate, for all and for inside
-    evidence. Without this rule the evidence grows every iteration. Measure estimates draw
-    ``measure_estimation_factor`` samples per evidence row, so their cost would grow with it.
-
-    Parameters
-    ----------
-    definition : RegionDefinition
-        Evidence rows and inside labels.
+    Corner and planar updates, and corner growth, keep only these earlier rows, so the
+    evidence stays bounded while every coordinate keeps its limits. Unbounded evidence would
+    also raise the default sample count of the measure estimate, which grows with the rows.
 
     Returns
     -------
     FloatArray, shape (n_kept, n_variables)
-        Rows that hold a coordinate minimum or maximum of all rows or of the inside rows.
+        The kept rows, in their stored order.
     """
     keep = _shape_definition(definition.samples, definition.is_inside, include_anchors=False)
     return np.asarray(definition.samples[keep], dtype=np.float64)
 
 
 def _inside_labels(region: RegionQuery, samples: ArrayLike) -> BoolArray:
-    """Return the inside labels of ``region.classify(samples)``, without scores where possible.
+    """Return ``region.classify(samples).is_inside``, without the scores where possible.
 
-    Parameters
-    ----------
-    region : RegionQuery
-        Region that labels the rows.
-    samples : array_like
-        Rows with one column per region coordinate.
+    The exact built-in box, hull, corner, and planar classes answer with their label-only
+    ``contains`` method. Errors that only the score arithmetic raises therefore do not occur
+    for them, nor do the errors of a skipped planar cut. Every other region, also a subclass,
+    answers with ``classify``, because a subclass can change ``classify``.
 
     Returns
     -------
     BoolArray, shape (n_samples,)
-        The labels of ``region.classify(samples).is_inside``.
-
-    Raises
-    ------
-    ValueError
-        As for the label query of ``region``.
-
-    Notes
-    -----
-    Most callers read only the labels. A built-in box, hull, corner, or planar region answers
-    with its label-only ``contains`` method, which gives the labels of ``classify`` without
-    the score arithmetic. Errors that only that score arithmetic, or a skipped cut of a planar
-    region, raises therefore do not occur for these regions. Every other region answers with
-    ``classify``. This includes a subclass of a built-in class, because a subclass can change
-    ``classify``.
+        Inside label of each row.
     """
     from .bounding_box import BoundingBoxRegion
     from .convex_hull import ConvexHullRegion
@@ -441,21 +363,16 @@ def _inside_labels(region: RegionQuery, samples: ArrayLike) -> BoolArray:
 
 
 def _labels_are_row_independent(region: RegionQuery) -> bool:
-    """Return whether the label of each row of ``region`` is independent of the other rows.
-
-    Parameters
-    ----------
-    region : RegionQuery
-        Region whose label queries a caller wants to group.
+    """Return whether ``region`` labels each row independently of the other rows of a call.
 
     Returns
     -------
     bool
         True for the exact built-in box, hull, corner, and planar classes. Their labels are
-        comparisons and deficits of one row, summed in a fixed coordinate order, so a row gets
-        the same label in any call. False for every other region, also a subclass, because the
-        region protocol does not promise it. A caller may then group rows into one call only
-        when the result cannot depend on the grouping.
+        comparisons and deficits of one row, summed in a fixed coordinate order. False for
+        every other region, also a subclass, because the region protocol does not promise it.
+        A caller may group rows of such a region into one call only when the result cannot
+        depend on the grouping.
     """
     from .bounding_box import BoundingBoxRegion
     from .convex_hull import ConvexHullRegion
@@ -476,17 +393,18 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
 ) -> R:
     """Return a cut region whose evidence labels come from its own geometric membership.
 
-    The function gives ``region`` the new cuts, envelope, and cadence count. It classifies
-    every evidence row with the default membership: the design bounds, the envelope, and the
-    cuts. It stores these labels and the shape rows of :func:`_shape_definition` as the new
-    definition.
+    The function gives ``region`` the new cuts, envelope, and redundancy-check count. It labels
+    every evidence row with the default membership: the domain, the envelope, and the cuts. It
+    stores these labels and the shape rows as the new definition. Every row labeled inside is
+    a member of the result. A row outside the envelope is labeled outside, even when it
+    satisfies every cut.
 
     Parameters
     ----------
     region : PlanarRegion or CornerRemovalRegion
         Region whose configuration the result keeps.
-    evidence : FloatArray
-        Finite rows with shape ``(n_samples, dimension)``.
+    evidence : FloatArray, shape (n_samples, dimension)
+        Finite evidence rows.
     cuts : tuple
         Cuts of the result, of the cut type of ``region``.
     sampling_bounds : Box or None
@@ -494,14 +412,13 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     redundancy_check_count : int
         Completed pruning events since the last detailed redundancy check.
     shape_definition : str, default="extremes-and-anchors"
-        ``none`` marks no shape row. ``extremes`` marks coordinate extrema of all and inside
-        evidence. ``extremes-and-anchors`` also marks rows equal to a cut anchor. The region
-        constructor validates and normalizes this setting.
+        ``"none"`` marks no shape row. ``"extremes"`` marks the coordinate extrema of all and
+        of inside rows. ``"extremes-and-anchors"`` also marks rows equal to a cut anchor.
 
     Returns
     -------
     PlanarRegion or CornerRemovalRegion
-        New read-only region with the same type as ``region``.
+        New read-only region of the type of ``region``.
 
     Raises
     ------
@@ -511,20 +428,10 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
 
     Notes
     -----
-    Planar and corner membership is a geometric rule. Supplied labels cannot define membership
-    between sampled rows, so these regions recompute every label from their cuts. Without an
-    explicit envelope, the first definition labels every row inside only so that the region
-    counts as generated while it classifies its own evidence; its inside rows then give the
-    provisional envelope. With an explicit envelope, membership reads only that envelope and
-    the cuts, so the provisional region has no definition.
-
-    The labels use the same test as :meth:`classify` with its default
-    ``include_bounding_box=True``, so every row labeled inside is a member. A row outside the
-    envelope is labeled outside, even when it satisfies every cut. With an explicit envelope,
-    the provisional and the returned region have the same envelope and cuts, so the labels
-    equal the membership of the returned region exactly. Without one, the provisional envelope
-    is the box of every in-domain row; the returned envelope is the box of the inside rows,
-    which contains every inside row.
+    With an explicit envelope, the labels equal the membership of the result exactly. Without
+    one, a provisional definition labels every row inside, so that the provisional envelope is
+    the box of every in-domain row. The returned envelope is the box of the inside rows, which
+    contains every inside row, so the labels stay members.
     """
     # With an explicit envelope, membership reads only the envelope and the cuts, so the
     # provisional region needs no evidence record. Without one, the provisional record of every
@@ -558,17 +465,16 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
 
 @dataclass(frozen=True, slots=True, eq=False)
 class RegionClassification(ImmutableArrayRecord):
-    """Inclusive region-membership mask and signed or ranked score.
-
-    Both arrays have shape ``(n_samples,)``.  ``is_inside`` is authoritative;
-    implemented region scores use nonpositive values for inside points.
+    """Membership labels and ranking scores of sample rows, in row order.
 
     Attributes
     ----------
-    is_inside : BoolArray
-        Row-aligned inclusive region-membership mask.
-    score : FloatArray
-        One ranking score or one score per row.
+    is_inside : BoolArray, shape (n_samples,)
+        Inclusive membership: a point on the boundary is inside. The labels decide
+        membership; the scores only rank.
+    score : FloatArray, shape (n_samples,)
+        Ranking score of each row. The built-in geometric regions give inside rows a
+        nonpositive score. A score is not necessarily a physical distance.
     """
 
     is_inside: BoolArray
@@ -579,66 +485,45 @@ class RegionClassification(ImmutableArrayRecord):
 class MeasureEstimate:
     """Report a Monte Carlo measure estimate, its sampling inputs, and its uncertainty.
 
-    Monte Carlo estimation multiplies proposal-box volume by the fraction of sampled points inside
-    the region.
-
-    ``standard_error`` estimates sampling uncertainty from the observed inside fraction and proposal
-    volume. It is zero when no sample or every sample is inside, although such a sample does not
-    certify an empty or a full box. The Wilson score intervals keep a positive width in these
-    cases. Neither value proves feasibility or gives a guaranteed error bound. ``evaluations`` is
-    zero on a cache hit. ``sample_count`` describes the estimate actually returned.
-
-    A region without cuts is exactly its envelope box, so its measure is exact. A corner region
-    whose anchor-coordinate cells fit their cap also has an exact measure. The estimate
-    then draws no sample. ``sample_count`` and ``evaluations`` are zero, ``standard_error`` is
-    zero, ``accepted_count`` is ``None``, and both intervals have zero width.
+    The module docstring states the estimator and the Wilson score interval. An exact measure
+    draws no sample: a region without cuts is exactly its envelope box, and a corner region
+    whose anchor-coordinate cells fit their cap is computed exactly. Undefined geometry is a
+    region without evidence and without an envelope.
 
     Attributes
     ----------
     value : float or None
-        Estimated geometric measure in physical coordinates. ``None`` means undefined geometry.
+        Measure in physical coordinates. ``None`` for undefined geometry.
     sample_count : int
-        Number of rows used for the returned estimate; zero for undefined geometry and for an
-        exact measure.
+        Rows of the returned estimate. Zero for undefined geometry and for an exact measure.
     evaluations : int
-        Membership rows evaluated during this request; zero on a cache hit and for an exact
-        measure.
+        Membership rows evaluated by this request. Zero on a cache hit, for undefined geometry,
+        and for an exact measure.
     seed : int
         Seed of the local random number generator.
     cache_hit : bool
-        Whether an existing estimate supplied the result.
+        Whether a stored estimate of the same sample count and seed supplied the result.
     standard_error : float or None
-        Estimated sampling error in measure units; ``None`` for undefined geometry and zero for
-        an exact measure.
+        Estimated sampling error in measure units. ``None`` for undefined geometry, zero for
+        an exact measure. It is also zero when no sampled row or every sampled row is inside,
+        although such a sample does not prove an empty or a full box; the intervals keep a
+        positive width in these cases.
     accepted_count : int or None
-        Number of sampled rows inside the region; ``None`` for undefined geometry and for an
-        exact measure, which samples no row.
+        Sampled rows inside the region. ``None`` for undefined geometry and for an exact
+        measure.
     confidence_level : float
-        Coverage requested for the intervals, strictly between zero and one.
+        Coverage requested for the intervals, in (0, 1).
     fraction_interval : tuple of float or None
         Wilson score interval ``(lower, upper)`` of the inside fraction, within ``[0, 1]``.
-        An exact measure has one value, its measure divided by the proposal-box volume, or
-        ``1.0`` for a zero-volume box. It is ``None`` for undefined geometry.
+        For an exact measure, both ends are the measure divided by the proposal-box volume,
+        at most ``1.0``, or ``1.0`` for a zero-volume box. ``None`` for undefined geometry.
     measure_interval : tuple of float or None
-        ``fraction_interval`` multiplied by the proposal-box volume, in measure units;
+        ``fraction_interval`` multiplied by the proposal-box volume, in measure units.
         ``None`` for undefined geometry.
     evaluation_batch_size : int or None, default=None
         Requested positive cap on the rows drawn and classified per batch, or ``None`` for one
-        batch. Every return path echoes the request, also an exact measure, undefined
-        geometry, and a cache hit, which draw no row. The batch size bounds temporary memory;
-        it does not change the other fields.
-
-    Notes
-    -----
-    Each sampled row is a Bernoulli trial: inside or outside. With ``k`` inside rows of ``n``,
-    the fraction is ``p = k / n``. The Wilson score interval inverts the normal approximation of
-    the score test. Let ``z`` be the normal quantile ``NormalDist().inv_cdf(0.5 + c / 2)`` for
-    the confidence level ``c``. The center is ``(p + z**2 / (2 n)) / (1 + z**2 / n)``. The
-    radius is ``z * sqrt(p (1 - p) / n + z**2 / (4 n**2)) / (1 + z**2 / n)``. The interval is
-    clipped to ``[0, 1]``. Zero hits set the lower end to exactly zero and ``n`` hits set the
-    upper end to exactly one. The other end then stays away from the observed fraction, for
-    example ``z**2 / (n + z**2)`` for zero hits. The finite-sample coverage of the interval is
-    approximate.
+        batch. Every result echoes the request, also when no row is drawn. The batch size
+        bounds temporary memory; it does not change the other fields.
     """
 
     value: float | None
@@ -656,37 +541,34 @@ class MeasureEstimate:
 
 @dataclass(frozen=True, slots=True)
 class MeasureOptions:
-    """Monte Carlo measure policy of the component measurements of a component SSO run.
+    """Monte Carlo measure policy of the component regions of a component SSO run.
 
-    Component solution space optimization (SSO) measures each component region with
-    ``region.estimate_measure(number_samples, seed=..., confidence_level=..., refresh=...,
-    evaluation_batch_size=...)`` when the region has that method, and with its ``measure``
-    property otherwise. The options hold these five inputs. Planar and corner regions have the
-    method; box and hull regions compute their measure exactly.
+    Component SSO measures each region with ``region.estimate_measure(number_samples, seed=...,
+    confidence_level=..., refresh=..., evaluation_batch_size=...)`` when the region has that
+    method, and with its ``measure`` property otherwise. Planar and corner regions have the
+    method; box and hull regions compute their measure exactly. The defaults reproduce the
+    ``measure`` property for component 0. The estimates never draw from the run generator, so
+    they do not change the design draws of the run.
 
     Attributes
     ----------
     number_samples : int or None, default=None
-        Positive Monte Carlo sample count of each estimate. ``None`` uses the default count
-        of the region: its ``measure_samples`` when set, otherwise
-        ``measure_estimation_factor`` rows per evidence row.
+        Positive sample count of each estimate. ``None`` uses the default count of the
+        region: its ``measure_samples`` when set, otherwise ``measure_estimation_factor`` rows
+        per evidence row.
     seed : int, default=MEASURE_ESTIMATION_SEED
         Nonnegative seed of component 0. Component ``i`` (zero-based, in layout order) uses
-        the seed ``seed + i``, so the estimates of different components use independent
-        draws, and each estimate records its seed in :attr:`MeasureEstimate.seed`.
+        ``seed + i``, so different components use independent draws.
     confidence_level : float, default=0.95
-        Coverage of the Wilson score intervals of each estimate, strictly between zero and
-        one. It changes the reported intervals, not the measure value.
+        Coverage of the Wilson score intervals, in (0, 1). It changes the intervals, not the
+        measure value.
     refresh : bool, default=False
-        Recompute an estimate even when the region already holds one for the same count and
-        seed. The value is the same, because the seed fixes the draws; only the work grows.
+        Recompute an estimate even when the region holds one for the same count and seed.
+        The value is the same, because the seed fixes the draws; only the work grows.
     evaluation_batch_size : int or None, default=None
-        Positive cap on the Monte Carlo rows that each estimate draws and classifies per
-        batch, or ``None`` for one batch. It bounds the temporary memory of the sample and its
-        labels. For the built-in regions, every batch size gives the same estimate, bit for
-        bit: the batches continue one row-major generator stream, and the membership of a row
-        does not depend on the other rows of its batch. Each estimate records the value in
-        :attr:`MeasureEstimate.evaluation_batch_size`.
+        Positive cap on the rows that each estimate draws and classifies per batch, or
+        ``None`` for one batch. It bounds temporary memory. For the built-in regions, every
+        batch size gives the same estimate, bit for bit.
 
     Raises
     ------
@@ -695,14 +577,7 @@ class MeasureOptions:
         Boolean is not an integer), or ``refresh`` is not a Boolean.
     ValueError
         If ``number_samples`` or ``evaluation_batch_size`` is below one, ``seed`` is negative,
-        or ``confidence_level`` is not a real number strictly between zero and one.
-
-    Notes
-    -----
-    The defaults reproduce the ``measure`` property of component 0: the property estimates
-    with the default count and :data:`MEASURE_ESTIMATION_SEED`. The estimates never draw from
-    the run generator, so they never change the design draws of the run. The other fields
-    pass unchanged to every component.
+        or ``confidence_level`` is not a real number in (0, 1).
     """
 
     number_samples: int | None = None
@@ -712,24 +587,7 @@ class MeasureOptions:
     evaluation_batch_size: int | None = None
 
     def __post_init__(self) -> None:
-        """Validate the measure policy with the rules of ``estimate_measure``.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        TypeError
-            If ``number_samples``, ``seed``, or ``evaluation_batch_size`` is not an integer,
-            or ``refresh`` is not a Boolean.
-        ValueError
-            If ``number_samples`` or ``evaluation_batch_size`` is below one, ``seed`` is
-            negative, or ``confidence_level`` is not strictly between zero and one.
-        """
+        """Validate and normalize the fields; the class docstring states their domains."""
         if self.number_samples is not None:
             object.__setattr__(
                 self,
@@ -755,26 +613,15 @@ class MeasureOptions:
 
 
 def _wilson_interval(accepted: int, count: int, confidence_level: float) -> tuple[float, float]:
-    """Return the Wilson score interval of a binomial fraction.
+    """Return the Wilson score interval of ``accepted`` successes in ``count`` trials.
 
-    Parameters
-    ----------
-    accepted : int
-        Number of successes, from zero to ``count``.
-    count : int
-        Positive number of trials.
-    confidence_level : float
-        Coverage strictly between zero and one.
+    The module docstring states the formula. ``count`` is positive, ``accepted`` lies in
+    ``[0, count]``, and ``confidence_level`` lies in (0, 1).
 
     Returns
     -------
     tuple of float
-        ``(lower, upper)`` within ``[0, 1]``. Zero successes give the lower end zero, and
-        ``count`` successes give the upper end one.
-
-    Notes
-    -----
-    See :class:`MeasureEstimate` for the formula and its theory.
+        ``(lower, upper)`` within ``[0, 1]``.
     """
     z = NormalDist().inv_cdf(0.5 + confidence_level / 2.0)
     fraction = accepted / count
@@ -797,40 +644,34 @@ def _estimate_measure(
     exact_measure: float | None = None,
     evaluation_batch_size: int | None = None,
 ) -> MeasureEstimate:
-    """Estimate one read-only region without changing caller random number generator (RNG) state.
+    """Estimate the measure of a planar or corner region with a local generator.
 
-    The function counts uniformly sampled points inside the region and multiplies their
-    fraction by proposal-box volume. This is Monte Carlo estimation.
-    Reusing the saved estimate for an identical count and seed is memoization. A local generator
-    isolates sampling from caller state. The rows are drawn and classified in consecutive
-    batches of at most ``evaluation_batch_size`` rows, and the inside counts are added.
+    The region caches the inside count of each sample-count-and-seed pair. A cache hit with
+    another confidence level therefore needs no new membership work.
 
     Parameters
     ----------
     region : PlanarRegion or CornerRemovalRegion
-        Read-only geometry whose proposal box and membership define the estimate.
+        Region whose proposal box and membership define the estimate.
     number_samples : int or None
-        Positive requested count. ``None`` uses ``measure_samples``, or
+        Positive sample count. ``None`` uses ``measure_samples``, or
         ``measure_estimation_factor`` rows per evidence row.
     seed : int
-        Local random number generator seed.
+        Seed of the local generator.
     confidence_level : float
-        Coverage of the Wilson intervals, strictly between zero and one.
+        Coverage of the Wilson intervals, in (0, 1).
     refresh : bool
-        Recompute even when the count and seed already have a cached estimate.
+        Recompute even when the count and seed have a cached estimate.
     exact_measure : float or None, default=None
-        Exact measure that the region computed, or ``None`` to draw the samples.
+        Exact measure that the region computed, or ``None`` to sample.
     evaluation_batch_size : int or None, default=None
         Positive cap on the rows drawn and classified per batch, or ``None`` for one batch.
 
     Returns
     -------
     MeasureEstimate
-        Value, inside count, standard error, and Wilson intervals. A region without evidence
-        and without an envelope (``definition`` and ``sampling_bounds`` both ``None``) is
-        undefined: it returns ``None`` fields and zero work. A region without cuts returns the
-        exact envelope measure with zero work and zero-width intervals. A supplied
-        ``exact_measure`` has the same form. Every return echoes ``evaluation_batch_size``.
+        The estimate. :class:`MeasureEstimate` states the fields of undefined geometry and of
+        an exact measure. A region without cuts gives the exact envelope measure.
 
     Raises
     ------
@@ -838,23 +679,14 @@ def _estimate_measure(
         ``seed``, ``number_samples``, or ``evaluation_batch_size`` is not an integer.
     ValueError
         ``number_samples`` or ``evaluation_batch_size`` is below one, or ``confidence_level``
-        is not a real number strictly between zero and one.
+        is not a real number in (0, 1).
 
     Notes
     -----
-    The cache stores the inside count of each count-and-seed pair, so a cache hit with another
-    confidence level computes its intervals without new membership work. Without cuts,
-    membership is the domain intersected with the envelope, and the envelope lies in the
-    domain, so the region is exactly the envelope box. Its measure is then known without
-    sampling. This covers a region initialized from a box, which has an envelope but no
-    evidence.
-
     NumPy fills a ``(rows, d)`` sample row by row from one generator stream, so consecutive
-    batches from one generator give the rows of one large draw. The membership of a row does
-    not depend on the other rows of its batch for the built-in regions. The estimate, its
-    counts, and its intervals therefore do not depend on the batch size, bit for bit, and the
-    count-and-seed cache stays valid for every batch size. The batch size bounds only the
-    temporary memory of the sample and its labels.
+    batches give the rows of one large draw. A built-in region labels each row independently
+    of the other rows. The estimate therefore does not depend on the batch size, bit for bit,
+    and the cache stays valid for every batch size.
     """
     seed = validate_integer(seed, "seed")
     if evaluation_batch_size is not None:
@@ -941,27 +773,12 @@ def _estimate_measure(
 
 
 def _measure_property_count(region: PlanarRegion | CornerRemovalRegion) -> int:
-    """Return the Monte Carlo sample count of the scalar ``measure`` property.
+    """Return the sample count of the ``measure`` property of a planar or corner region.
 
-    An explicit ``measure_samples`` is the caller's choice and is returned unchanged. Otherwise
-    the count is ``measure_estimation_factor`` rows per evidence row, with at least one row.
-
-    Parameters
-    ----------
-    region : PlanarRegion or CornerRemovalRegion
-        Generated region whose configuration and evidence set the count.
-
-    Returns
-    -------
-    int
-        Positive sample count.
-
-    Notes
-    -----
-    The count has no upper cap. A region with many evidence rows therefore uses
-    more samples and gets a smaller sampling error. The work grows linearly with the evidence.
-    Updates keep only the coordinate extrema of earlier evidence, so the evidence of a
-    component run stays bounded.
+    The count is ``measure_samples`` when set. Otherwise it is ``measure_estimation_factor``
+    rows per evidence row, counting at least one row, without an upper cap. More evidence
+    therefore gives a smaller sampling error at a linearly larger cost; updates keep the
+    evidence bounded (see :func:`_extreme_evidence`).
     """
     if region.measure_samples is not None:
         return region.measure_samples
@@ -970,7 +787,7 @@ def _measure_property_count(region: PlanarRegion | CornerRemovalRegion) -> int:
 
 
 class SamplingMethod(Protocol):
-    """Generate samples from a box with scoped keyword options. Each row is one point."""
+    """Box sampler that the region samplers call to draw proposals or hit-and-run directions."""
 
     def __call__(
         self,
@@ -979,7 +796,7 @@ class SamplingMethod(Protocol):
         rng: np.random.Generator,
         **options: object,
     ) -> object:
-        """Generate the requested number of points inside a box.
+        """Return ``number_samples`` points inside ``box``, one point per row.
 
         Parameters
         ----------
@@ -988,114 +805,66 @@ class SamplingMethod(Protocol):
         number_samples : int
             Required row count.
         rng : numpy.random.Generator
-            Generator for the method's draws.
+            Generator of the draws.
         **options : object
-            Scoped keyword choices interpreted by this method.
+            Keyword options of this sampler only.
 
         Returns
         -------
         object
-            Finite real matrix with shape ``(number_samples, box.dimension)`` inside the box.
-            The configured method determines the proposal distribution.
+            Finite real matrix of shape ``(number_samples, box.dimension)`` inside ``box``.
+            The sampler chooses the proposal distribution.
         """
         ...
 
 
 @runtime_checkable
 class RegionQuery(Protocol):
-    """Declare read-only membership rules for region and family interfaces.
+    """Read-only membership interface of a region.
 
-    Built-in box, planar, corner, hull and analytical regions implement these rules.
-    Classification returns an authoritative label for each sample row.
-    Sampling and trimming are independent capabilities. A caller-supplied analytical score
-    controls its own boundary convention. Product-family searches accept any object with these
-    members, including small adapters that have no sampling or trimming.
-
-    Objects qualify by providing the listed methods and properties. This is structural typing;
-    Protocol declares the required interface.
-
-    Notes
-    -----
-    A membership box is an axis-aligned box outside which :meth:`classify` accepts no point.
-    Every design that the region accepts therefore lies in it. The membership box and the
-    proposal box coincide only for some regions. ``None`` states that the region gives no
-    membership box.
-
-    Product-family searches intersect the declared domains ``bounds`` and the available
-    membership boxes. A product's solution space lies inside its declared design space, so a
-    shared design must lie in every member's ``bounds``, also when ``classify`` accepts points
-    outside them. A shared design must also lie in every membership box. An empty intersection
-    of these boxes therefore proves that the family problem has no shared design. A proposal box
-    such as ``sampling_box`` cannot give this proof, because a region can accept points outside
-    it.
+    The built-in box, hull, planar, corner, and analytical regions implement it. Sampling and
+    trimming are separate capabilities, so product-family searches accept any object with
+    these members, also a small adapter without sampling or trimming. Product-family searches
+    intersect ``bounds`` and the available membership boxes; the
+    :mod:`designoptpy.sso.family.common_design` module docstring explains why an empty
+    intersection proves that no shared design exists.
     """
 
     @property
     def bounds(self) -> Box:
-        """Return the read-only declared design domain.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        Box
-            Coordinate limits used by the region's declared domain and proposals.
-        """
+        """Read-only declared design domain."""
         ...
 
     @property
     def membership_box(self) -> Box | None:
-        """Return a box outside which :meth:`classify` accepts no point.
+        """Finite box of ``bounds.dimension`` coordinates that contains every accepted point.
 
-        No call-time inputs.
-
-        Returns
-        -------
-        Box | None
-            Finite box with ``bounds.dimension`` coordinates that contains every accepted point,
-            or ``None`` when the region gives no such box.
+        ``None`` when the region gives no such box.
         """
         ...
 
     def classify(self, samples: ArrayLike) -> RegionClassification:
-        """Return row-aligned membership and geometric scores.
-
-        Parameters
-        ----------
-        samples : array_like
-            Finite matrix with one sample per row and one column per local coordinate.
-
-        Returns
-        -------
-        RegionClassification
-            Authoritative labels and nonpositive-inside scores in the same row order.
-        """
+        """Return the membership labels and scores of finite rows, one column per coordinate."""
         ...
 
 
 @runtime_checkable
 class GeometryComparable(Protocol):
-    """Custom geometry hooks used by bounded component optimization.
+    """Geometry hooks that a custom region needs for the component convergence tests.
 
-    Hooks accept a scoped ``policy`` keyword, honor its applicable work limits,
-    and raise when a proof cannot be completed. Change is a finite nonnegative
-    normalized distance; subset returns a Boolean result supported by a containment proof.
+    :func:`~designoptpy.sso.regions.geometry_change` and
+    :func:`~designoptpy.sso.regions.geometry_is_subset` call these hooks for a region that is
+    not built in. Each hook honors the work limits of ``policy`` that apply to it, and raises
+    when it cannot complete a proof.
     """
 
     def geometry_change(self, current: RegionQuery, *, policy: GeometryWorkPolicy) -> float:
-        """Return normalized geometric change against the matching domain.
-
-        Parameters
-        ----------
-        current : RegionQuery
-            Region with the same declared domain.
-        policy : GeometryWorkPolicy
-            Applicable reconstruction and comparison work limits.
+        """Return the normalized geometric change from this region to ``current``.
 
         Returns
         -------
         float
-            Finite nonnegative change supported by the custom geometric comparison.
+            Finite nonnegative change. ``current`` has the same declared domain.
 
         Raises
         ------
@@ -1105,155 +874,84 @@ class GeometryComparable(Protocol):
         ...
 
     def is_geometry_subset_of(self, container: RegionQuery, *, policy: GeometryWorkPolicy) -> bool:
-        """Prove that every retained point also belongs to the container.
-
-        Parameters
-        ----------
-        container : RegionQuery
-            Proposed containing region with the same declared domain.
-        policy : GeometryWorkPolicy
-            Applicable reconstruction and comparison work limits.
-
-        Returns
-        -------
-        bool
-            Containment result supported by a geometric proof.
+        """Return whether a geometric proof shows that every member lies in ``container``.
 
         Raises
         ------
         GeometryUnavailableError
-            Containment cannot be certified. Finite sample agreement alone is insufficient.
+            Containment cannot be certified. Agreement on finite samples is not a proof.
         """
         ...
 
 
 @runtime_checkable
 class CandidateRegion(RegionQuery, Protocol):
-    """Portable geometry required interface shared by component candidate regions.
+    """Geometry interface of a component candidate region.
 
-    ``bounds`` is the read-only outer design domain, while ``sampling_box`` is
-    a possibly tighter proposal box. ``membership_box``, inherited from :class:`RegionQuery`,
-    contains every accepted point; product-family searches use it for their proofs. Component
-    optimization does not read it. ``measure`` may be ``None`` when no
-    candidate geometry has yet been generated; component optimization then uses the measure
-    of ``sampling_box``. Built-in regions initialized from a box report the exact box measure.
-    ``plot_envelope`` is the box that the candidate-space plotters cover with their grid.
-    ``definition`` exposes retained
-    evidence semantically without requiring an ``active_design`` convenience
-    property or a particular internal storage layout.
-    A required interface specifies methods and properties. Any region object providing them can use
-    this interface.
-
-    Accepting any object that provides this interface is structural typing. Python Protocol declares
-    the required geometry methods and properties.
+    The module docstring defines the three boxes. Component optimization does not read
+    ``membership_box``; product-family searches use it.
     """
 
     @property
     def bounds(self) -> Box:
-        """Return the read-only outer design-space box.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        Box
-            Lower and upper limits shared by all geometry in the region.
-        """
+        """Read-only declared design domain."""
         ...
 
     @property
     def sampling_box(self) -> Box:
-        """Return the box from which new candidate points should be sampled.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        Box
-            Proposal limits, which may be tighter than :attr:`bounds`.
-        """
+        """Proposal box of new candidate points; it can be tighter than :attr:`bounds`."""
         ...
 
     @property
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
 
-        No call-time inputs.
-
-        :func:`designoptpy.sso.plotting.plot_candidate_space_1d`, ``_2d``, and ``_3d`` classify
-        a regular grid over this box at the displayed coordinates. They can draw only the
-        membership inside it.
+        The plotters draw only the membership inside this box. The "Candidate-space slices"
+        section of the :mod:`designoptpy.sso.plotting` module docstring describes the grid.
 
         Returns
         -------
         Box
-            Box inside :attr:`bounds` that contains every point of the region inside
+            Box inside :attr:`bounds` that contains every member of the region inside
             :attr:`bounds`. The region class owns the rule.
 
         Notes
         -----
-        A box close to the region gives the same number of grid nodes a finer spacing near
-        the region, so a plot resolves smaller features. A box that cuts the region would
-        hide part of it. A class whose membership can extend past its evidence must therefore
-        use a larger box, for example the domain.
+        A box close to the region gives the grid a finer spacing near the region, so a plot
+        resolves smaller features. A box that cuts the region would hide part of it, so a
+        class whose membership can extend past its evidence uses a larger box, such as the
+        domain.
         """
         ...
 
     @property
     def measure(self) -> float | None:
-        """Return the region's geometric measure when available.
+        """Volume of the region, or ``None`` when it is not available.
 
-        No call-time inputs.
-
-        Returns
-        -------
-        float | None
-            Region volume, or ``None`` when it has not been computed.
+        ``None`` before any candidate geometry exists makes component optimization use the
+        measure of :attr:`sampling_box`. A built-in region initialized from a box reports the
+        exact box measure. A fitted :class:`~designoptpy.sso.regions.ConvexHullRegion` reports
+        ``None`` when its volume is outside the floating-point range; component optimization
+        then reports unavailable geometry (status ``arithmetic-unavailable``).
         """
         ...
 
     @property
     def definition(self) -> RegionDefinition | None:
-        """Return retained candidate-region evidence when available.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        RegionDefinition | None
-            Samples and membership/shape labels, or ``None`` before the region
-            has retained definition evidence.
-        """
+        """Retained evidence, or ``None`` before the region holds evidence."""
         ...
 
     def classify(self, samples: ArrayLike) -> RegionClassification:
-        """Classify sample rows against the candidate-region geometry.
-
-        Parameters
-        ----------
-        samples : array_like
-            Values with samples on the first axis.
-
-        Returns
-        -------
-        RegionClassification
-            Inclusive membership mask and nonpositive-inside score for each row.
-        """
+        """Return the membership labels and scores of rows, one column per coordinate."""
         ...
 
     def expanded(self, growth_rate: float) -> Self:
-        """Return a copy whose geometry is expanded within ``bounds``.
+        """Return a new read-only region whose geometry grows within :attr:`bounds`.
 
         Parameters
         ----------
         growth_rate : float
-            Nonnegative fractional or absolute growth amount defined by the
-            concrete region type.
-
-        Returns
-        -------
-        Self
-            New read-only region expanded within its design bounds.
+            Nonnegative growth amount. The region type defines its unit.
 
         Raises
         ------
@@ -1265,51 +963,37 @@ class CandidateRegion(RegionQuery, Protocol):
 
 @runtime_checkable
 class TrimmableCandidateRegion(CandidateRegion, Protocol):
-    """Candidate geometry that performs its own initialization and trimming.
+    """Candidate region that performs its own initialization and trimming.
 
-    The component coordinator passes proposal data back to its region without interpreting that
-    data. Proposal masks have one row per supplied sample and one column per geometry description.
-    Each creation or update method returns a separate read-only region while retaining object
-    configuration.
-    Component factories must additionally produce a supported built-in shape or
-    implement GeometryComparable; capability validation precedes evaluator work.
+    Component trimming passes the proposal descriptions back to the region without reading
+    them. Each method returns a new read-only region with the same configuration. A component
+    factory must also produce a built-in shape or a :class:`GeometryComparable` region; the
+    run checks this before any evaluator call.
 
-    An optional Boolean attribute ``exact_proposal_masks`` states that applying a proposal
-    removes from the current members exactly the rows of its mask, and that proposals do not
-    depend on the cuts already applied. Component trimming then ranks proposals on their masks
-    without building trial regions. A region without the attribute, or with False, is ranked
-    on trial copies. A region that refits its geometry, such as a box or a hull, can remove
-    other rows too.
+    Optional members let component trimming rank proposals without building trial regions:
 
-    An optional method ``trial_membership(samples, is_inside)`` returns the exact membership of
-    the trial that ``apply_trimming(samples, is_inside, ...)`` would give, or ``None``. Component
-    trimming then ranks the proposal on that membership and builds the trial copy only when a
-    ranking reads a measure. The built-in box and hull regions provide it. The method receives no
-    cuts, so component trimming can reuse its result for a repeated trial of the same region
-    object and labels.
-
-    An optional method ``shortcut_trial_membership(samples, is_inside)`` has the same inputs. It
-    returns a membership from a shortcut that skips part of the trial update, or ``None``.
-    Component trimming asks it first, and it counts each trial that it decides in
-    ``ComponentTrimResult.shortcut_trials``. The built-in hull region provides it, active only
-    with ``fast_trial_membership=True``.
+    - ``exact_proposal_masks`` (bool): True states that applying a proposal removes exactly
+      the rows of its mask from the current members, and that proposals do not depend on the
+      cuts already applied. Trimming then ranks proposals on their masks. A region without the
+      attribute, or with False, is ranked on trial copies. A region that refits its geometry,
+      such as a box or a hull, can remove other rows too.
+    - ``trial_membership(samples, is_inside)``: the exact membership of the trial that
+      ``apply_trimming(samples, is_inside, ...)`` gives, or ``None``. Trimming then ranks the
+      proposal on that membership and builds the trial copy only when a ranking reads a
+      measure. The method receives no cuts, so trimming
+      can reuse its result for a repeated trial with the same region and labels. The built-in
+      box and hull regions provide it.
+    - ``shortcut_trial_membership(samples, is_inside)``: a membership from a shortcut that
+      skips part of the trial update, or ``None``. Trimming asks it first and counts each
+      trial that it decides in ``ComponentTrimResult.shortcut_trials``. The built-in hull
+      region provides it, active only with ``fast_trial_membership=True``.
     """
 
     def initialize_from_box(self, initial_box: Box) -> Self:
-        """Return a region initialized from a local box inside its design bounds.
+        """Return a new region initialized from ``initial_box``, a box inside :attr:`bounds`.
 
-        Parameters
-        ----------
-        initial_box : Box
-            Proposal envelope contained in the declared domain.
-
-        Returns
-        -------
-        Self
-            Separate read-only region with the same configuration. The representation decides
-            whether initialization also constructs explicit geometry. Every built-in region
-            initialized from a box is that box until evidence arrives. Its membership is the
-            box and its measure is the box measure, zero for a flat box.
+        Every built-in region initialized from a box is that box until evidence arrives: its
+        membership is the box and its measure is the box measure, zero for a flat box.
         """
         ...
 
@@ -1323,14 +1007,15 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         samples : array_like
             Local component rows currently inside this region.
         remove_index : int
-            Zero-based rejected-row index within ``samples``.
+            Zero-based index of the rejected row in ``samples``.
         is_keep : array_like
-            Binary row mask selecting evidence to protect.
+            Binary row mask of the rows to protect.
 
         Returns
         -------
-        tuple of numpy.ndarray and sequence
-            Boolean masks with shape ``(n_samples, n_proposals)`` and aligned opaque descriptions.
+        tuple of BoolArray and sequence
+            Removal masks of shape ``(n_samples, n_proposals)`` and one opaque description
+            per proposal.
 
         Raises
         ------
@@ -1349,53 +1034,51 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         *,
         trial: bool = False,
     ) -> Self:
-        """Return an updated region from labels and selected proposal descriptions.
+        """Return a new region from updated labels and the selected proposal descriptions.
+
+        Box and hull regions refit their geometry to the labels. Planar and corner regions add
+        the selected cuts and recompute their membership. Unavailable geometry raises an error
+        instead of giving a false empty region.
 
         Parameters
         ----------
         samples : array_like
-            Local component rows used to refresh evidence.
+            Local component rows that refresh the evidence.
         is_inside : array_like
-            Membership labels after applying selected removal masks.
+            Membership labels after the selected removals.
         information : sequence of object
-            Selected descriptions returned by this region's proposal method.
+            Selected descriptions from :meth:`propose_trimming`.
         trial : bool, default=False
-            If true, the result is a temporary copy that only ranks or measures a proposal. The
-            region can then skip work that changes membership at most within its own redundancy
-            tolerance. Component trimming keeps only a result of ``trial=False``. For a region
-            with exact proposal masks, that is one update with all accepted cuts of the
-            selected pass.
-
-        Returns
-        -------
-        Self
-            Separate read-only region retaining its configured options.
-
-        Notes
-        -----
-        Each representation interprets its own descriptions. Box and hull regions refit labels.
-        Planar and corner regions add cuts and recompute geometric membership.
-        Of the built-in regions, planar and box regions have a cheaper trial form. Planar
-        regions skip the detailed redundancy check. Box regions keep the fitted box but skip the
-        evidence record, so their trial membership and measure are exact. Box subclasses return the
-        full result.
-        Unavailable geometry raises an error instead of producing a false empty result.
+            True returns a temporary copy that only ranks or measures a proposal. The region can
+            then skip work that changes membership at most within its own redundancy tolerance.
+            Component trimming keeps only a result of ``trial=False``. Of the built-in regions,
+            a planar trial skips the detailed redundancy check, and a box trial skips the
+            evidence record but keeps an exact membership and measure. Box subclasses return
+            the full result.
         """
         ...
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class RegionDefinition(ImmutableArrayRecord):
-    """Samples and membership/shape labels retained as region evidence.
+    """Evidence of a region: sample rows with inside and shape labels (see the module docstring).
+
+    The record keeps read-only copies of the arrays.
 
     Parameters
     ----------
-    samples : array-like, shape (n_samples, dimension)
-        Finite evaluated or constructed points.
-    is_inside : array-like of bool, shape (n_samples,)
-        Region-membership evidence.
-    is_shape : array-like of bool, optional
-        Rows defining the boundary.  Defaults to ``is_inside``.
+    samples : array_like, shape (n_samples, dimension)
+        Finite evaluated or constructed rows.
+    is_inside : array_like of bool, shape (n_samples,)
+        Inside label of each row. Numeric zero and one are accepted.
+    is_shape : array_like of bool, shape (n_samples,), default=None
+        Shape label of each row. ``None`` uses ``is_inside``.
+
+    Raises
+    ------
+    ValueError
+        The samples are not a finite real matrix, or a label vector does not have one binary
+        entry per row.
     """
 
     samples: FloatArray
@@ -1403,20 +1086,7 @@ class RegionDefinition(ImmutableArrayRecord):
     is_shape: BoolArray | None = None
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data.
-
-        No call-time inputs.
-
-        The method reads ``samples``, ``is_inside``, and optional ``is_shape`` from the
-        definition. Samples are a finite real matrix with one row per point. Binary label
-        vectors have one entry per row. Missing shape labels use the inside labels. Read-only
-        copies preserve the association between coordinates and classification evidence.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields and store read-only copies; the class docstring states the rules."""
         samples = as_samples(self.samples, name="definition samples")
         inside = _binary_labels(self.is_inside, samples.shape[0])
         shape = (

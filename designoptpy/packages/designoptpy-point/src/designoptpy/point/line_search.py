@@ -1,21 +1,46 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Select scalar steps along a supplied design direction and retain search evaluations.
+"""Line searches: choose a step length along a given search direction.
 
-Golden-section search brackets and refines a local minimum. Armijo backtracking requires sufficient
-objective decrease. Both methods inspect objective values along one line; they do not certify a
-global minimum. Both accept a step only with evidence of decrease at the returned step itself:
-golden-section search requires a strictly lower value than the start, and backtracking requires
-the Armijo decrease. A rejected search returns step zero with ``converged=False``, so the caller
-keeps its current design.
+A line search reduces the objective along ``x + t * d`` for steps ``0 <= t <= maximum_step``.
+The design solvers call it after they choose a direction d. An infinite ``maximum_step``
+describes a ray without a restricting bound.
 
-Both searches start at the absolute first trial ``initial_step``, default ``1``. Newton and
-quasi-Newton directions reach the minimum of their quadratic model at step one, so a unit first
-trial keeps their fast local convergence (Nocedal and Wright, Numerical Optimization, section
-3.5). An infinite ``maximum_step`` is allowed: it describes a ray without a restricting bound.
-Both searches accept optional ``bounds``: they then limit the step by the box and clip each trial
-design to it, so no evaluated design leaves the callback domain.
+Golden-section search first brackets a local minimum, then shrinks the bracket. It assumes
+unimodality: along the line, the values decrease toward one minimum and increase after it.
+Each comparison of two interior values can then discard one section of the interval. Noisy or
+multimodal values can violate this assumption and discard a better region. A final quadratic
+interpolation through three values proposes the step.
+
+Armijo backtracking shortens a trial step until it gives sufficient decrease: the actual
+decrease must be at least a fraction of the decrease that the directional derivative
+predicts. This local test does not prove that the step minimizes the line.
+
+Both searches accept a step only with evidence of decrease at that step itself.
+Golden-section search requires a value strictly lower than at the start, and backtracking
+requires the Armijo decrease. A rejected search returns step zero, so the caller keeps its
+design. Neither search certifies a global minimum.
+:class:`~designoptpy.point.results.LineSearchResult` defines the result fields.
+
+A unit first trial suits Newton and quasi-Newton directions: they reach the minimum of their
+quadratic model at step one, so a unit trial keeps their fast local convergence (Nocedal and
+Wright, Numerical Optimization, section 3.5). With ``bounds``, both searches limit the step by
+the box and clip each trial design to it. The rounded ``x + t * d`` at the step limit can land
+one unit in the last place outside a bound, and clipping removes this, so no evaluated design
+leaves the callback domain.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designoptpy.point import backtracking_search, golden_section_search
+>>> result = backtracking_search(
+...     lambda x: float(x @ x), [1.0], [-1.0], np.inf, directional_derivative=-2.0)
+>>> result.step_size, result.converged
+(1.0, True)
+>>> result = golden_section_search(lambda x: float((x[0] - 0.3) ** 2), [0.0], [1.0], 1.0)
+>>> round(result.step_size, 6), result.converged
+(0.3, True)
 """
 
 from __future__ import annotations
@@ -35,57 +60,49 @@ from designoptpy.point.results import LineSearchIteration, LineSearchResult, Obj
 
 @dataclass(frozen=True, slots=True)
 class GoldenSectionOptions:
-    """Bracketing, golden-section, and final interpolation controls.
-
-    A sampled bracket has a middle value no higher than its endpoint values.
-    Expansion can also reach the admissible upper endpoint while values still decrease.
-    Sectioning refines either interval by comparing interior objective samples.
-    The search always evaluates its returned step and accepts it only for a strictly lower value
-    than the start.
+    """Options of :func:`golden_section_search`.
 
     Attributes
     ----------
-    max_iterations : int
-        Separate positive iteration cap for bracketing and for sectioning.
-        The two phases can each use this many iterations. This is not an
-        objective-evaluation cap: initial and sectioning setup probes also evaluate
-        the objective, as does the final evaluation of the returned step.
-    sectioning_relative_tolerance : float
-        Sectioning stops when the interval width is at most this fraction of the interval width
-        at the start of sectioning; a value in ``(0, 1]``, default 0.1. One stops sectioning at
-        once, so a larger value has no other meaning.
-    initial_step : float
-        Positive finite first trial step; default ``1``. Bracketing starts here when
-        ``initial_step <= maximum_step``. A unit step is the natural trial of Newton and
-        quasi-Newton directions.
-    initial_step_relative_factor : float
-        Fraction of ``maximum_step`` used as the first trial step when ``initial_step`` exceeds
-        a finite ``maximum_step``; default ``0.01``.
-    bracketing_update_factor : float
-        Factor by which the trial step is expanded or contracted while
-        searching for a bracket. Finite and greater than one.
-    reuse_bracket_point : bool
-        False (default) starts sectioning with two new interior samples at the golden
-        fractions of the interval. True keeps the interior middle sample of the bracket as one
-        of them and evaluates one new sample at the golden fraction of the larger
-        subinterval, so a search makes one objective call fewer. The middle can sit anywhere
-        inside the bracket, so every later reduction also places its new sample at the golden
-        fraction of the larger subinterval beside the retained sample. This rule keeps the
-        minimizer of a unimodal line inside the interval for any spacing, and the spacing tends
-        to the golden one. A middle that is not interior keeps the default sectioning.
-        Tradeoff: the sampled steps change, so the selected step, the iterates, and the counts
-        of every golden-section solver change; the interval reductions are not exactly 0.618
-        until the spacing is golden.
-    retain_history : bool
-        True (default) keeps every evaluation record in ``LineSearchResult.iterations``. False
-        returns ``iterations == ()``; the steps, the decision, the objective calls,
-        ``accepted_trial``, ``last_rejected_trial``, and ``n_evaluations`` do not change. A solver
-        that receives these options through ``LocalOptions.line_search`` or
-        ``SqpOptions.line_search_options`` then keeps line-search results with empty traces: its
-        steps, statuses, and counts do not change, because it reads only ``step_size``,
-        ``converged``, and ``last_rejected_trial``. ``plot_line_search`` then shows only the
-        selected step, and ``plot_point_line_search_progress`` raises ``ValueError`` for such an
-        iteration.
+    max_iterations : int, default=20
+        Largest number of iterations of the bracketing phase, and separately of the sectioning
+        phase, at least 1. It does not cap the objective calls: the setup probes and the final
+        evaluation of the selected step also call the objective.
+    sectioning_relative_tolerance : float, default=1e-1
+        Sectioning stops when the interval width is at most this fraction of its width at the
+        start of sectioning, in ``(0, 1]``. 1 stops sectioning at once.
+    initial_step : float, default=1.0
+        Finite positive first trial step. Bracketing starts here when
+        ``initial_step <= maximum_step``.
+    initial_step_relative_factor : float, default=1e-2
+        Fraction of ``maximum_step`` used as the first trial when ``initial_step`` exceeds a finite
+        ``maximum_step``, in ``(0, 1]``.
+    bracketing_update_factor : float, default=2.0
+        Finite factor, greater than 1, by which bracketing expands or shortens the trial step.
+    reuse_bracket_point : bool, default=False
+        False starts sectioning with two new interior samples at the golden fractions of the
+        interval. True keeps the interior middle sample of the bracket as one of them and evaluates
+        one new sample at the golden fraction of the larger subinterval, so a search makes one
+        objective call fewer. The middle can sit anywhere in the bracket, so every later reduction
+        also places its new sample beside the kept one. This rule keeps the minimizer of a
+        unimodal line inside the interval for any spacing, and the spacing tends to the golden one.
+        A middle that is not interior keeps the default sectioning. Tradeoff: the sampled steps
+        change, so the selected step, the iterates, and the counts of every golden-section solver
+        change; the interval reductions are not exactly 0.618 until the spacing is golden.
+    retain_history : bool, default=True
+        True keeps every evaluation record in ``LineSearchResult.iterations``. False keeps none;
+        the steps, the decision, and the other result fields do not change. A solver that receives
+        these options, such as through ``LocalOptions.line_search`` or
+        ``SqpOptions.line_search_options``, keeps the same steps, statuses, and counts. Then
+        ``plot_line_search`` shows only the selected step, and ``plot_point_line_search_progress``
+        raises ValueError for such an iteration.
+
+    Raises
+    ------
+    TypeError
+        ``max_iterations`` is not an integer, or a switch is not a bool.
+    ValueError
+        A value is outside its domain.
     """
 
     max_iterations: int = 20
@@ -97,21 +114,7 @@ class GoldenSectionOptions:
     retain_history: bool = True
 
     def __post_init__(self) -> None:
-        """Validate bracketing, sectioning, first-trial, and iteration controls.
-
-        The method requires positive finite step scales and an expansion factor greater than one.
-        These controls bracket and refine a line interval without changing its admissible
-        endpoint.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`GoldenSectionOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this GoldenSectionOptions instance in place. It
-            returns no value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         if isinstance(self.max_iterations, bool) or not isinstance(
             self.max_iterations, (int, np.integer)
@@ -143,34 +146,34 @@ class GoldenSectionOptions:
 
 @dataclass(frozen=True, slots=True)
 class BacktrackingOptions:
-    """Armijo backtracking controls.
-
-    Backtracking repeatedly shortens a trial step.
-    The Armijo rule compares actual objective decrease with a fraction of gradient-predicted
-    decrease.
+    """Options of :func:`backtracking_search`.
 
     Attributes
     ----------
-    sufficient_decrease_fraction : float
-        Armijo sufficient-decrease constant: minimum fraction of the
-        predicted linear decrease that a step must achieve to be accepted.
-    step_contraction_factor : float
-        Contraction factor applied to the step size after each rejected
-        trial. Strictly between zero and one.
-    max_iterations : int
-        Maximum number of algorithm iterations. A positive integer.
-    initial_step : float
-        Positive finite first trial step; default ``1``. The first trial is
-        ``min(initial_step, maximum_step)``. Backtracking can only shorten its first trial, so
-        a unit step keeps the Newton step available.
-    retain_history : bool
-        True (default) keeps every trial record in ``LineSearchResult.iterations``. False
-        returns ``iterations == ()``; the steps, the decision, the objective calls,
-        ``accepted_trial``, ``last_rejected_trial``, and ``n_evaluations`` do not change. A solver
-        that receives these options through ``SqpOptions.line_search_options`` then keeps
-        line-search results with empty traces, with unchanged steps, statuses, and counts.
-        Gauss-Newton and limited-memory BFGS build their own options with the default True, so
-        their records keep full traces.
+    sufficient_decrease_fraction : float, default=0.3
+        Armijo constant c, in (0, 1): the smallest fraction of the predicted linear decrease that
+        an accepted step must achieve.
+    step_contraction_factor : float, default=0.707
+        Factor in (0, 1) that multiplies the step after each rejected trial.
+    max_iterations : int, default=30
+        Largest number of trials, at least 1.
+    initial_step : float, default=1.0
+        Finite positive first trial step. The first trial is ``min(initial_step, maximum_step)``.
+        Backtracking can only shorten its first trial, so a unit step keeps the Newton step
+        available.
+    retain_history : bool, default=True
+        True keeps every trial record in ``LineSearchResult.iterations``. False keeps none; the
+        steps, the decision, and the other result fields do not change. A solver that receives
+        these options through ``SqpOptions.line_search_options`` keeps the same steps, statuses, and
+        counts. Gauss-Newton and limited-memory BFGS build their own options, so their records
+        keep full traces.
+
+    Raises
+    ------
+    TypeError
+        ``max_iterations`` is not an integer, or ``retain_history`` is not a bool.
+    ValueError
+        A value is outside its domain.
     """
 
     sufficient_decrease_fraction: float = 0.3
@@ -180,21 +183,7 @@ class BacktrackingOptions:
     retain_history: bool = True
 
     def __post_init__(self) -> None:
-        """Validate decrease fractions, step contraction, the first trial, and the trial limit.
-
-        The method requires both fractions strictly between zero and one and a positive finite
-        first trial. Contraction shortens rejected steps, while the decrease fraction sets Armijo
-        acceptance.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`BacktrackingOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this BacktrackingOptions instance in place. It
-            returns no value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         if not 0.0 < self.sufficient_decrease_fraction < 1.0:
             raise ValueError("sufficient_decrease_fraction must be strictly between zero and one.")
@@ -215,13 +204,12 @@ class BacktrackingOptions:
 class _SearchObjective:
     """Count the objective calls of one search and keep the record of its latest evaluation.
 
-    A search calls this wrapper in place of its objective. The wrapper counts each call, which
-    gives ``LineSearchResult.n_evaluations``. With an :class:`ObjectiveEvaluator` it evaluates
-    each design with :meth:`ObjectiveEvaluator.evaluate_deferred` and keeps only the record
-    builder of the latest call. Both searches evaluate their accepted trial last, so the kept
-    builder gives the decomposition record of the accepted design without building the records
-    of the rejected trials. A record builder is a function that builds the record of one row on
-    request.
+    A search calls this wrapper in place of its objective, and the count gives
+    ``LineSearchResult.n_evaluations``. With an :class:`ObjectiveEvaluator`, the wrapper evaluates
+    each design with :meth:`ObjectiveEvaluator.evaluate_deferred` and keeps only the record builder
+    of the latest call. A record builder is a function that builds the record of one row on request.
+    Both searches evaluate their accepted trial last, so the kept builder gives the record of the
+    accepted design, and the records of the rejected trials are never built.
 
     Parameters
     ----------
@@ -232,25 +220,14 @@ class _SearchObjective:
     __slots__ = ("_evaluator", "_function", "_latest", "calls")
 
     def __init__(self, objective: Callable[[FloatArray], float] | ObjectiveEvaluator) -> None:
-        """Wrap one search objective with a zero call count.
-
-        Parameters
-        ----------
-        objective : Callable[[FloatArray], float] | ObjectiveEvaluator
-            Scalar callback of one design vector, or a problem evaluator.
-
-        Returns
-        -------
-        None
-            The constructor stores the objective. It evaluates nothing.
-        """
+        """Wrap one search objective with a zero call count."""
         self._evaluator = objective if isinstance(objective, ObjectiveEvaluator) else None
         self._function = None if isinstance(objective, ObjectiveEvaluator) else objective
         self._latest: tuple[FloatArray, Callable[[int], ObjectiveEvaluation]] | None = None
         self.calls = 0
 
     def __call__(self, point: FloatArray) -> float:
-        """Evaluate one design, count the call, and return its scalar.
+        """Evaluate one design and count the call.
 
         Parameters
         ----------
@@ -260,8 +237,8 @@ class _SearchObjective:
         Returns
         -------
         float
-            Objective value, unchanged, or the evaluator merit at ``point``. The search
-            validates the value as before.
+            The callback value, unchanged, or the evaluator merit at ``point``. The search validates
+            it.
         """
         self.calls += 1
         if self._function is not None:
@@ -283,8 +260,8 @@ class _SearchObjective:
         Returns
         -------
         ObjectiveEvaluation | None
-            Decomposition record of ``point``, or None without an evaluator or for another
-            design.
+            Decomposition record of ``point``. None without an evaluator, or when the latest
+            evaluation was at another design.
         """
         if self._latest is None or not np.array_equal(self._latest[0], point):
             return None
@@ -301,61 +278,42 @@ def golden_section_search(
     starting_value: float | None = None,
     bounds: Bounds | None = None,
 ) -> LineSearchResult:
-    """Minimize a scalar objective along a bounded nonnegative line.
+    """Minimize a scalar objective along a bounded line by golden-section search.
 
-    The function returns a nonnegative line step and its evaluation trace.
+    The module docstring explains the method and its assumption. The first trial is
+    ``initial_step``, or ``initial_step_relative_factor * maximum_step`` when ``initial_step``
+    exceeds a finite ``maximum_step``. Bracketing expands or shortens the trial until it finds a
+    sampled bracket (a middle value no higher than its endpoint values) or reaches
+    ``maximum_step``. In the second case the interval can hold an endpoint minimum. Sectioning
+    then shrinks the interval, also when bracketing used all its iterations. A guarded quadratic
+    interpolation selects the step, and the search evaluates it. A fit on a flat or
+    rounding-dominated line can propose a step with a higher value than the start; the final
+    decrease test then rejects it, so a caller never moves uphill.
 
-    The search starts at the first trial ``initial_step``, or at
-    ``initial_step_relative_factor * maximum_step`` when ``initial_step`` exceeds a finite
-    ``maximum_step``. It expands or shortens the trial to find a sampled bracket or reach the
-    admissible upper endpoint. It refines that interval with golden-section comparisons. Then it
-    tries guarded quadratic interpolation. Bracketing and sectioning have separate max_iterations
-    caps. Refinement still runs if bracketing exhausts its cap. Finally the search evaluates the
-    selected step. It accepts the step only when its value is strictly lower than the value at the
-    start; otherwise it returns step zero with ``converged=False``.
-
-    The trace retains every objective value that the search uses and labels all three phases.
-    The first record is the start of the line (step zero). With ``starting_value`` that record
-    reuses the supplied value, so the search makes one objective call fewer. The last record is
-    the evaluated selected step, also when the search rejects it.
-
-    With ``bounds``, the search limits ``maximum_step`` by the box and clips each trial design to
-    it. The rounded product and sum of ``x + t * d`` at the step limit can land one unit in the
-    last place outside a bound. Clipping keeps every evaluated design inside the callback domain.
-
-    A sampled bracket has a middle value no higher than its endpoint values.
-    If values keep decreasing at maximum_step, the interval can contain an endpoint minimum instead.
-    Interval reduction assumes a single minimum: values decrease toward it and increase afterward.
-    This property is unimodality. It lets each interior comparison discard one interval section.
-    Noisy or multimodal values can violate this assumption and discard a better region.
-    Quadratic interpolation fits a parabola through three values and proposes its minimum.
-    The fitted proposal is guarded and clipped to the retained interval. The fit can propose a
-    point with a higher value than the start, for example on a flat or rounding-dominated line.
-    The final decrease test then rejects it, so a caller never moves uphill.
+    The trace labels the three phases. Its first record is the start (step zero) and its last
+    record is the selected step, also when the search rejects it.
 
     Parameters
     ----------
     objective : Callable[[FloatArray], float] | ObjectiveEvaluator
-        Callback taking one design vector of shape (n_variables,) and returning one scalar, or
-        an :class:`ObjectiveEvaluator` of a problem. The search then minimizes the evaluator
-        merit, and an accepted search returns the decomposition record of its accepted design in
-        ``accepted_evaluation``. Each evaluator call runs the full decomposition, penalty and
-        barrier policies included; the callback rows are those of ``ObjectiveEvaluator.scalar``.
-    starting_point : object
-        Point from which the line search begins.
+        Callback that maps one design vector, shape (n_variables,), to one scalar, or an
+        :class:`ObjectiveEvaluator` of a problem. With an evaluator the search minimizes its merit,
+        and an accepted search returns the decomposition record of the accepted design. Each
+        evaluator call runs the full decomposition, penalty and barrier terms included, with the
+        callback rows of ``ObjectiveEvaluator.scalar``.
+    starting_point : ArrayLike
+        Finite start design x.
     direction : object
-        Search direction applied to the starting point.
+        Finite search direction d, with the size of the start.
     maximum_step : float
-        Largest admissible scalar step along the direction, nonnegative. ``inf`` describes a
-        ray without a restricting bound; the search then expands from ``initial_step``.
+        Largest admissible step, at least 0. ``inf`` describes a ray; the search then expands from
+        ``initial_step``.
     options : GoldenSectionOptions | None
-        First-trial, bracketing, sectioning tolerance, and iteration controls;
-        :class:`GoldenSectionOptions` defaults are used when omitted.
+        None uses ``GoldenSectionOptions()``.
     starting_value : float | None
         ``objective(starting_point)`` when the caller already has it, for example the current
-        scalar of a solver. It must equal that value; a different value can change the bracket
-        and the acceptance. None evaluates the objective at the start. For a deterministic
-        objective the selected step is the same either way.
+        value of a solver. This saves one objective call. It must equal that value; another value
+        can change the bracket and the acceptance. None evaluates the objective at the start.
     bounds : Bounds | None
         Optional callback domain that contains ``starting_point``. The search limits
         ``maximum_step`` by ``bounds.maximum_step`` and clips each trial design to the box; each
@@ -364,25 +322,19 @@ def golden_section_search(
     Returns
     -------
     LineSearchResult
-        Selected scalar step and ordered search records. ``converged`` is True when the
-        returned step lowers the objective strictly below its value at the start. A rejected
-        search returns ``step_size=0.0`` and keeps the rejected trial as the last record. A
-        zero-length line, with ``maximum_step=0`` after the bound reduction or a zero direction,
-        returns step zero with ``converged=False`` and one ``"zero_length"`` start record. The
-        start is the only admissible point, so its record is the ``last_rejected_trial`` at step
-        zero: a caller reports that no evaluated step lowers the objective. The search evaluates
-        the start only when ``starting_value`` is None, because further evaluations at the start
-        add no evidence and spend budget rows.
-        Acceptance is evidence of decrease, not an optimality certificate.
-        ``accepted_trial`` is the ``"quadratic_interpolation"`` record of an accepted search,
-        ``last_rejected_trial`` the selected record of a rejected search (the start record of a
-        zero-length line), and ``n_evaluations`` the objective calls. With
-        ``options.retain_history=False``, ``iterations`` is empty and these fields stay.
+        Selected step and the ordered records. A zero-length line (``maximum_step`` zero after
+        the bound reduction, or a zero direction) returns step zero with ``converged=False`` and
+        one ``"zero_length"`` start record. The search then evaluates the start only when
+        ``starting_value`` is None, because further evaluations at the start add no evidence and
+        spend budget rows.
 
     Raises
     ------
+    TypeError
+        ``maximum_step`` is a bool.
     ValueError
-        The start, direction, maximum step, or bounds are invalid, before any objective call.
+        The start, direction, maximum step, or bounds are invalid. All checks run before any
+        objective call.
     """
 
     options = GoldenSectionOptions() if options is None else options
@@ -407,32 +359,31 @@ def golden_section_search(
         starting_value = _as_real_scalar(starting_value, name="starting_value")
 
     def trial_point(step: float) -> FloatArray:
-        """Return the design at ``step``; clipping removes a last-bit rounding past a bound.
+        """Return the design at ``step``, clipped to the bounds when they are supplied.
 
         Parameters
         ----------
         step : float
-            Nonnegative line multiplier selected within the current search interval.
+            Nonnegative step inside the current search interval.
 
         Returns
         -------
         FloatArray
-            Design vector start + step * search_direction, with shape (n_variables,). Apply bounds
-            when supplied.
+            Design ``start + step * search_direction``, shape (n_variables,).
         """
         trial = start + step * search_direction
         return trial if bounds is None else bounds.clip(trial)[0]
 
     def evaluate(step: float) -> tuple[FloatArray, float]:
-        """Evaluate the design at ``step`` once and keep the design for its record.
+        """Evaluate the design at ``step`` once and keep a copy of the design for its record.
 
-        The copy is taken before the callback, so an objective that changes its argument
-        cannot change the recorded design.
+        The copy is taken before the callback, so an objective that changes its argument cannot
+        change the recorded design.
 
         Parameters
         ----------
         step : float
-            Nonnegative line multiplier.
+            Nonnegative step.
 
         Returns
         -------
@@ -538,11 +489,11 @@ def golden_section_search(
     def golden_step_beside(kept: float) -> float:
         """Return the step at the golden fraction of the larger subinterval beside ``kept``.
 
-        The kept sample splits the interval ``[left, right]`` into two subintervals. The new
-        step lies in the larger one, ``sectioning_ratio`` of its width away from ``kept``. For a
-        kept sample at a golden position this is the other golden position of the interval.
-        For any other position the two samples are still two ordered interior steps, and their
-        spacing tends to the golden one in later reductions.
+        The kept sample splits ``[left, right]`` into two subintervals. The new step lies in the
+        larger one, ``sectioning_ratio`` of its width away from ``kept``. For a kept sample at a
+        golden position, this is the other golden position of the interval. For any other position
+        the two samples are still two ordered interior steps, and their spacing tends to the golden
+        one in later reductions.
 
         Parameters
         ----------
@@ -709,34 +660,30 @@ def _line_search_record(
     left: float,
     right: float,
 ) -> LineSearchIteration:
-    """Build one line-search trace record with independent data copies.
+    """Build one line-search trace record.
 
-    The function stores one evaluated design and its search interval in a trace record. The
-    record takes its own read-only snapshot of the design, so later changes cannot alter
-    previous search evidence. ``point`` is the evaluated design at ``step``, clipped to the
-    bounds when the search has them.
+    The record keeps its own read-only copy of the design, so later changes cannot alter the
+    search evidence.
 
     Parameters
     ----------
     iteration : int
-        Nonnegative trial identifier in the current line search.
+        Nonnegative trial identifier within the search phase.
     search_type : str
-        Trace label identifying the search phase or stopping condition.
+        Label of the search phase.
     step : float
-        Line multiplier used at this recorded design.
+        Step of this trial.
     point : FloatArray
-        Evaluated real design vector with shape (n_variables,).
+        Evaluated design, shape (n_variables,), clipped to the bounds when the search has them.
     objective : float | None
-        Evaluated scalar merit, including a positive-infinity barrier rejection, or None when
-        unavailable.
+        Evaluated merit, possibly a positive-infinity barrier rejection, or None when unavailable.
     left, right : float
-        Endpoints of the working multiplier interval recorded for this trial.
+        Endpoints of the working step interval of this trial.
 
     Returns
     -------
     LineSearchIteration
-        Trace record containing an independent design copy and the supplied objective and interval
-        evidence.
+        The trace record.
     """
 
     return LineSearchIteration(
@@ -753,37 +700,31 @@ def _quadratic_interpolation_step(
     steps: FloatArray,
     objectives: FloatArray,
 ) -> float:
-    """Return a guarded three-point quadratic minimizer.
+    """Return the vertex of the parabola through three samples, with safeguards.
 
-    The function fits a quadratic to three objective samples and returns a guarded minimizer.
-    It uses safeguards when curvature or the fitted step cannot provide an admissible improvement.
-    It centers and scales the step coordinates before fitting. This preserves the parabola's
-    minimum while avoiding overflow from squaring very large line multipliers.
+    The function returns the sampled step with the lowest value when the steps coincide, a value is
+    not finite, the fit matrix is ill-conditioned (1-norm condition number at least 1e12), the
+    fitted curvature is not resolved as positive, or the vertex overflows. The caller clips the
+    returned step to its search interval.
 
-    The safeguards return the sampled step with the lowest objective when the steps coincide,
-    an objective is not finite, the fit matrix is ill-conditioned, the fitted curvature is not
-    resolved as positive, or the mapped vertex overflows. Ill-conditioned means a 1-norm
-    condition number of at least 1e12. Every safeguard keeps the best sample.
-    The caller clips the returned step to its search interval.
-
-    The centered coordinate ``c = (t - origin) / width`` lies in ``[-1, 1]`` at every bracket
-    position. The fit conditioning therefore does not depend on where the bracket lies on the
-    line or on the units of the multiplier. A raw ``[1, t, t**2]`` fit at ``t`` near ``1e7`` is
+    The fit uses the centered coordinate ``c = (t - origin) / width``, which lies in ``[-1, 1]`` at
+    every bracket position. The fit conditioning therefore does not depend on where the bracket lies
+    on the line or on the units of the step. A raw ``[1, t, t**2]`` fit at ``t`` near ``1e7`` is
     singular to working precision, while the centered fit still interpolates. The curvature test
     compares the scaled coefficients, so it measures curvature against the objective magnitude.
 
     Parameters
     ----------
     steps : FloatArray
-        Three line multipliers, shape (3,); the middle entry is the fit origin.
+        Three steps, shape (3,). The middle entry is the fit origin.
     objectives : FloatArray
         Objective values at ``steps``, shape (3,).
 
     Returns
     -------
     float
-        Vertex of the fitted parabola or the sampled step with the lowest objective. The vertex
-        can lie outside the sampled interval.
+        Vertex of the fitted parabola, which can lie outside the sampled interval, or the sampled
+        step with the lowest value.
     """
 
     best_sample = float(steps[int(np.argmin(objectives))])
@@ -819,65 +760,52 @@ def backtracking_search(
     bounds: Bounds | None = None,
     options: BacktrackingOptions | None = None,
 ) -> LineSearchResult:
-    """Perform an Armijo sufficient-decrease line search.
+    """Find a step with Armijo sufficient decrease by backtracking.
 
-    The search starts at ``min(initial_step, maximum_step)`` and shortens the step after each
-    rejected objective value. It accepts values at or below the Armijo sufficient decrease
-    threshold. If no step is accepted, it returns zero while retaining the last rejected trial
-    separately. With ``bounds``, the search keeps every line trial and every derivative probe
-    inside the box: it limits ``maximum_step`` by the box and clips each trial to it.
-
-    The Armijo threshold is ``f(x) + c * t * g_d``, where c is ``sufficient_decrease_fraction``,
-    t the trial step, and ``g_d`` the directional derivative ``gradient @ direction`` at the
-    start. The decrease predicted by the linear model is ``-t * g_d``. A scalar directional
-    derivative is the only derivative quantity that this test uses. When it is omitted, the
-    search estimates the gradient by bound-aware finite differences. This local test does not
-    prove that the selected step minimizes the entire line.
+    The first trial is ``min(initial_step, maximum_step)``, and each rejected trial multiplies the
+    step by ``step_contraction_factor``. A trial t is accepted when
+    ``f(x + t * d) <= f(x) + c * t * g_d``, where c is ``sufficient_decrease_fraction`` and ``g_d``
+    is the directional derivative ``gradient @ d`` at the start. The linear model predicts the
+    decrease ``-t * g_d``. Without ``directional_derivative``, the search estimates the gradient by
+    finite differences; the probes stay inside ``bounds`` and are not trace records.
 
     Parameters
     ----------
     objective : Callable[[FloatArray], float] | ObjectiveEvaluator
-        Callback taking one design vector of shape (n_variables,) and returning one scalar, or
-        an :class:`ObjectiveEvaluator` of a problem. The search then uses the evaluator merit,
-        and an accepted search returns the decomposition record of its accepted design in
-        ``accepted_evaluation``. Each evaluator call, also a finite-difference probe, runs the
-        full decomposition; the callback rows are those of ``ObjectiveEvaluator.scalar``.
-    starting_point : object
-        Point from which the line search begins, inside ``bounds`` when they are supplied.
+        Callback that maps one design vector, shape (n_variables,), to one scalar, or an
+        :class:`ObjectiveEvaluator` of a problem, as for :func:`golden_section_search`. Each
+        evaluator call, finite-difference probes included, runs the full decomposition.
+    starting_point : ArrayLike
+        Finite start design x, inside ``bounds`` when they are supplied.
     direction : object
-        Search direction applied to the starting point.
+        Finite search direction d, with the size of the start.
     maximum_step : float
-        Largest admissible scalar step along the direction, nonnegative. ``inf`` describes a
-        ray without a restricting bound.
+        Largest admissible step, at least 0. ``inf`` describes a ray.
     directional_derivative : float | None
-        Finite ``gradient @ direction`` at ``starting_point`` when the caller already has it.
-        None estimates the gradient by finite differences inside ``bounds``, reusing
-        ``starting_value``. Derivative probes are not retained as line-search trial records.
+        Finite ``gradient @ direction`` at ``starting_point`` when the caller already has it. None
+        estimates the gradient by finite differences, reusing the start value.
     starting_value : float | None
         ``objective(starting_point)`` when the caller already has it. It must equal that value.
         None evaluates the objective at the start.
     bounds : Bounds | None
-        Optional callback domain. The search limits ``maximum_step`` by
-        ``bounds.maximum_step``, clips each trial design to the box, and keeps the
-        finite-difference probes inside it. None leaves line trials and probes unrestricted.
+        Optional callback domain. The search limits ``maximum_step`` by ``bounds.maximum_step``,
+        clips each trial design to the box, and keeps the finite-difference probes inside it. None
+        leaves the trials and probes unrestricted.
     options : BacktrackingOptions | None
-        Armijo decrease fraction, contraction factor, first trial, and iteration limit;
-        :class:`BacktrackingOptions` defaults are used when omitted.
+        None uses ``BacktrackingOptions()``.
 
     Returns
     -------
     LineSearchResult
-        Accepted scalar step, acceptance flag ``converged``, and every rejected or accepted
-        trial evaluation in order. A non-descent direction (``directional_derivative >= 0``)
-        or a zero admissible step returns step zero with ``converged=False`` and no rejected
-        trial. ``accepted_trial`` is the accepted trial, ``last_rejected_trial`` the last trial
-        of a rejected search, and ``n_evaluations`` the objective calls, probes included. With
-        ``options.retain_history=False``, ``iterations`` is empty and these fields stay.
+        Accepted step and every trial in order. A non-descent direction
+        (``directional_derivative >= 0``) or a zero admissible step returns step zero with
+        ``converged=False`` and no rejected trial.
 
     Raises
     ------
     ValueError
-        The start, direction, bounds, or derivative are invalid, before any objective call.
+        The start, direction, maximum step, bounds, or directional derivative are invalid. All
+        checks run before any objective call.
     """
 
     options = BacktrackingOptions() if options is None else options

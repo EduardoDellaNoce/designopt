@@ -12,8 +12,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Return frame `k` of a growing history on a 640 by 480 pixel figure. The size is explicit, so
-/// the frame sizes that the tests expect do not depend on the default figure size.
+/// Return frame `k` of a growing history at an explicit 640 x 480 pixels, not the default size.
 fn history_frame(k: usize) -> Result<SvgPlot> {
     let values: Vec<f64> = (0..=k).map(|i| (i as f64 * 0.7).sin()).collect();
     let options = PlotOptions {
@@ -50,17 +49,12 @@ fn decode(path: &Path) -> Decoded {
     }
 }
 
-/// Six frames at 5 frames per second and scale 0.5 give six 320 by 240 frames with a delay of 20
-/// hundredths and an infinite loop; an explicit delay of 250 ms and `loop_count: 2` give 25
-/// hundredths and two repeats; a rate of 0.001 frames per second (a default delay of 1,000,000 ms)
-/// is an input error before any render call. Decoded values compare exactly.
-///
-/// Regression: wrong timing, loop, truncated GIF files, or a delay above the 16-bit GIF field
-/// written silently.
+/// GIF export writes every frame with the requested delay and loop and rejects a too-long delay.
 #[test]
 fn gif_export_streams_every_frame_with_the_requested_delay() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("history.gif");
+    // 5 frames per second give 20 hundredths of a second per frame.
     let summary = write_gif(
         &path,
         6,
@@ -101,6 +95,7 @@ fn gif_export_streams_every_frame_with_the_requested_delay() {
     assert!(decoded.delays.iter().all(|&delay| delay == 25));
     assert_eq!(decoded.repeat, gif::Repeat::Finite(2));
 
+    // 0.001 frames per second give 1,000,000 ms, above the 16-bit GIF delay field.
     let calls = AtomicUsize::new(0);
     let slow = write_gif(&path, 3, 0.001, &GifOptions::default(), |k| {
         calls.fetch_add(1, Ordering::Relaxed);
@@ -110,10 +105,7 @@ fn gif_export_streams_every_frame_with_the_requested_delay() {
     assert_eq!(calls.into_inner(), 0);
 }
 
-/// A render error at frame 2 leaves an existing GIF file byte-identical and no temporary file in
-/// the folder.
-///
-/// Regression: a failed export that truncated or replaced the earlier file.
+/// A failed GIF export keeps the previous file byte-identical and leaves no temporary file.
 #[test]
 fn failed_gif_export_keeps_the_previous_file() {
     let folder = tempfile::tempdir().unwrap();

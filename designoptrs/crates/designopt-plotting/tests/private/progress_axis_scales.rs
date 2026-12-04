@@ -44,18 +44,7 @@ fn close(actual: f64, expected: f64, what: &str) {
     );
 }
 
-/// Every case of `G128-progress-axis-scales.json` gives the recorded objective-axis scale of the
-/// design view or of the history-only view, the off-scale start flag, the violation-axis scale, its
-/// threshold and upper limit, and the tolerance-line flag; every case of
-/// `G130-objective-axis-scales.json` gives the recorded horizontal and vertical scales of the
-/// objective panel for each renderer.
-///
-/// Fixture: the cases of the two files. Scales and flags compare exactly (by their Matplotlib
-/// names), numbers with relative tolerance `1e-12`. The SVG holds screen coordinates only, so this
-/// test reads the private rules that the views use.
-/// Regression: a scale decision that differs from DesignOptPy, for example a logarithmic axis for a
-/// nonpositive start, a symmetric logarithmic axis with another threshold or limit, or a renderer
-/// that gets another axis scale.
+/// Progress axis scales, thresholds, limits, and flags match the reference vectors.
 #[test]
 fn progress_axis_scales_match_reference_vectors() {
     let file = vectors("G128-progress-axis-scales.json");

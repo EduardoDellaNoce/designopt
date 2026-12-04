@@ -1,19 +1,94 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Analyze pin-jointed trusses with the direct-stiffness method.
+"""Linear static analysis of pin-jointed trusses with the direct-stiffness method.
 
-The solver returns nodal displacements, support reactions, tension-positive axial forces,
-strain, and stress. Connectivity starts at node index zero, and any positive spatial
-dimension is allowed. Coordinates, forces, areas, and Young's moduli must use consistent
-engineering units. The model assumes small displacements and linear axial elasticity. The
-solver assembles bar stiffness, checks supported rigidity, and solves equilibrium. A truss
-joins axial bars at joints that allow rotation. Direct stiffness assembles element
-force/displacement relations into a whole-structure matrix. Sparse storage retains nonzero
-matrix entries instead of the complete dense matrix.
+A truss joins straight bars at pin joints. A pin joint allows rotation, so each bar carries
+only an axial force and has no bending stiffness. A degree of freedom (DOF) is one nodal
+displacement coordinate. A support prescribes the value of a DOF; the other DOFs are free.
+The model assumes small displacements and linear elasticity: Young's modulus ``E`` converts
+infinitesimal axial strain to stress. Nodes can have any positive number of coordinates.
+Coordinates, forces, areas, and Young's moduli must use one consistent unit system.
 
-Supported input domain: ordinary engineering magnitudes in double precision. Formulas are written
-in their plain form. A response that is not finite raises ValueError that names the quantity.
+Direct-stiffness method
+-----------------------
+The direct-stiffness method assembles the force-displacement relation of each bar into one
+stiffness matrix ``K`` of the whole structure. A bar from node ``i`` to node ``j`` has the
+length ``L``, the unit direction ``d``, and the axial stiffness ``k = E A / L``. Its element
+matrix is ``k [-d, d]^T [-d, d]`` over the coordinates of its two nodes. Sparse storage keeps
+only the nonzero entries of ``K``. With the free DOFs ``f`` and the prescribed DOFs ``p``, the
+solver solves ``K_ff u_f = f_f - K_fp u_p`` for the free displacements. The reactions are
+``K_pf u_f + K_pp u_p - f_p``. The axial force of the bar is ``t = k d . (u_j - u_i)``;
+positive ``t`` is tension.
+
+The compatibility matrix ``C`` maps nodal displacements to first-order bar extensions, so
+``t = k (C u)`` and the internal nodal forces are ``C^T t``. A mechanism is a free motion with
+no first-order bar extension. No mechanism exists exactly when the free columns ``C_f`` have
+full column rank. The solver tests this rank with QR factorization with column pivoting. QR
+writes a matrix as an orthogonal factor ``Q`` times an upper triangular factor ``R``. Column
+pivoting moves the most independent remaining column forward at each step, so the diagonal of
+``R`` reveals the numerical rank.
+
+:attr:`TrussResult.strain` is the constitutive strain ``stress / E`` of this linear model.
+:func:`truss_strain` gives the geometric strain from the deformed lengths. The two differ for
+large transverse motion.
+
+Verified solve
+--------------
+The solve has four steps, so that a returned response satisfies equilibrium to a known
+accuracy:
+
+1. Equilibration. The solver scales the free equations and unknowns by
+   ``S = sqrt(diag(K_ff))``. The scaled matrix ``A = S^-1 K_ff S^-1`` has a unit diagonal.
+   This removes the stiffness contrasts that come only from coordinate scales.
+2. Factorization. Small systems use dense Cholesky factorization. Larger systems use sparse LU
+   (lower-upper) factorization with a symmetric ordering and no pivot exchanges. Positive
+   pivots certify that ``A`` is positive definite.
+3. Iterative refinement. One step computes the residual ``r = b - A y`` and adds the
+   correction ``A^-1 r`` with the same factor. After a normwise stable solve, a single
+   equation can keep a relative error well above rounding level. One refinement step in
+   working precision improves componentwise backward stability when ``A`` is not too
+   ill-conditioned (Skeel, 1980). It costs one matrix-vector product and one solve.
+4. Equilibrium checks. The solver checks two componentwise backward errors: of the solved
+   equations ``A y = b``, and of the recovered axial forces, ``C_f^T t = f_f``.
+
+The residual of an equation is its force mismatch. The componentwise backward error of the
+equation is the magnitude of its residual divided by the sum of the magnitudes of the terms
+that form it. This ratio is the smallest relative change of those terms that makes the
+equation exact. It does not change with the units or with diagonal equilibration. For
+``A y = b`` the terms are ``|A| |y|`` and ``|b|``. For the recovered forces they are
+``|C_f|^T (k (|C| |u|))`` and ``|f_f|``, the bar forces before cancellation. The scale ``|t|``
+alone is not sufficient: in a zero-force bar the terms of ``t`` cancel, and the rounding
+error of a correct solve would look large. Each equation uses its own scale, so large forces
+cannot hide the errors of small forces.
+
+Conditioning
+------------
+The condition number of a matrix ``M`` is ``norm(M) norm(M^-1)`` in the one-norm, the
+largest absolute column sum. It measures how much a small input change can change the
+solution. The solver computes it twice:
+
+- The scaled condition number of ``A`` decides a second rank test, on ``A`` itself. Near
+  ``1 / eps``, rounding can decide the displacements despite a small residual. Here ``eps``
+  is the gap between one and the next larger double-precision number. Equilibration removes
+  the contrasts of coordinate scales, so orthogonal bars with very different moduli can still
+  pass.
+- The condition number of ``K_ff`` is the reported diagnostic. A high value describes
+  sensitivity. It does not by itself show a large equilibrium residual.
+
+The exact method solves for every column of the inverse. Hager's method with Higham's
+refinements (Hager, 1984; Higham, 1988), the method of LAPACK ``xLACN2``, estimates the norm
+of the inverse ``B`` from a few products ``B x`` instead. ``norm_1(B)`` is the largest value
+of the convex function ``norm_1(B x)`` on the unit ball of the one-norm. The vertices of this
+ball are the signed unit vectors. The method climbs from vertex to vertex with a gradient
+test. Higham's safeguards bound the work and catch matrices on which the climb stops early.
+Every candidate equals ``norm_1(B x) / norm_1(x)`` for some ``x``, so the estimate is a lower
+bound. It is often exact. It can be low by a large factor only for special matrices. Neither
+method draws random numbers.
+
+Supported input domain: ordinary engineering magnitudes in double precision. The formulas are
+written in their plain form. A response that is not finite raises ValueError that names the
+quantity.
 """
 
 from __future__ import annotations
@@ -44,17 +119,14 @@ from designoptpy.core.choices import parse_choice
 type ConditionMethod = Literal["exact", "hager-higham-estimate"]
 """Method of the one-norm condition numbers of one analysis.
 
-``"exact"`` forms every inverse column, so it needs one solve per free coordinate.
-``"hager-higham-estimate"`` estimates each inverse norm from at most 10 solves with the existing
-factor, whatever the number of free coordinates. The estimate is a lower bound, so the rank
-rejection at ``1 / eps`` and the conditioning warning at ``1e12`` can accept or not warn where the
-exact method rejects or warns. :func:`analyze_truss` describes both methods.
+The ``condition_method`` parameter of :func:`analyze_truss` describes both methods and their
+tradeoff.
 """
 
 CONDITION_METHODS: tuple[ConditionMethod, ...] = ("exact", "hager-higham-estimate")
 """Accepted values of the ``condition_method`` option, the default first."""
 
-# Limits of the equilibrium solve. The per-design solver and the stacked solver both use them.
+# Limits of the equilibrium solve, shared by the per-design solver and the stacked solver.
 _RANK_CONDITION_LIMIT = 1.0 / np.finfo(float).eps
 """Largest accepted scaled condition number; a larger value rejects the design."""
 _WARNING_CONDITION_LIMIT = 1e12
@@ -68,45 +140,40 @@ _STACK_ENTRY_LIMIT = 2**20
 
 
 class TrussDesignRejectedError(ValueError):
-    """Report a known geometry or equilibrium failure for a truss design.
+    """Report a truss design that has no usable equilibrium response.
 
-    A zero-length element, a structural mechanism, or an unresolved equilibrium prevents a
-    usable model response. Application evaluators can reject that design without aborting other
-    rows. Malformed inputs and nonfinite responses remain separate errors and must not be
-    converted into a rejection signal.
+    A zero-length element, a mechanism, or an equilibrium that the verified solve cannot
+    resolve raises this error. Application evaluators reject that design and continue with the
+    other rows. Malformed inputs and responses that are not finite raise a plain ValueError
+    instead, because they are caller errors, not design properties.
     """
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TrussModel(ImmutableArrayRecord):
-    """Store validated truss geometry, materials, loads, and supports.
+    """Truss geometry, bar properties, loads, and supports, validated as read-only arrays.
 
     Parameters
     ----------
     node_positions : array-like, shape (n_node, dimension)
-        Undeformed Cartesian coordinates.
+        Finite undeformed Cartesian coordinates, with at least one node and one dimension.
     connectivity : array-like of int, shape (n_element, 2)
-        Endpoint node indices starting at zero for the first node; a self-connected element
-        is invalid.
+        Start and end node index of each bar; index zero is the first node. The two ends of
+        a bar must differ.
     cross_section_areas, young_moduli : float or array-like, shape (n_element,)
-        Positive finite bar properties; scalar values repeat for every element.
+        Positive finite bar properties. A scalar repeats for every element.
     node_forces : array-like, shape (n_node, dimension)
-        Applied nodal loads.
+        Finite applied nodal loads.
     prescribed_displacements : array-like, shape (n_node, dimension)
-        Boolean ``True`` fixes a degree of freedom (DOF) at zero. Numeric finite values
-        prescribe a displacement, and ``NaN`` marks a free degree of freedom.
+        Supports, one entry per degree of freedom (DOF; see the module docstring). A Boolean
+        array fixes each True DOF at zero; the record stores it as ``0.0`` there and ``NaN``
+        at the free DOFs. A numeric array prescribes each finite value and marks a free DOF
+        with ``NaN``.
 
     Raises
     ------
     ValueError
-        If geometry, material values, loads, or support values have invalid shapes or domains.
-
-    Notes
-    -----
-    A degree of freedom is one nodal displacement coordinate. A support prescribes that
-    coordinate's value. Young's modulus converts infinitesimal axial strain to stress under the
-    linear elastic material law. A pin joint allows rotation, so these elements transfer axial
-    forces without bending stiffness.
+        If a shape or domain above is violated, including an infinite prescribed displacement.
     """
 
     node_positions: FloatArray
@@ -117,21 +184,7 @@ class TrussModel(ImmutableArrayRecord):
     prescribed_displacements: FloatArray | BoolArray
 
     def __post_init__(self) -> None:
-        """Validate the constructor fields and store them as read-only arrays.
-
-        No call-time inputs.
-
-        The inputs are the fields listed in the class Parameters, with the domains stated
-        there. Scalar areas and moduli repeat for every element. A Boolean support mask becomes
-        ``0.0`` (fixed) and ``NaN`` (free), so the solver reads one numeric form. The method
-        returns None. It raises ValueError if a shape or domain is invalid, including an
-        infinite prescribed displacement.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields and store them in the one numeric form that the solver reads."""
         positions = as_samples(self.node_positions, name="node_positions")
         if positions.shape[0] == 0 or positions.shape[1] == 0:
             raise ValueError("node_positions must be nonempty")
@@ -164,43 +217,34 @@ class TrussModel(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TrussResult(ImmutableArrayRecord):
-    """Store the equilibrium response returned by :func:`analyze_truss`.
+    """Equilibrium response and diagnostics of :func:`analyze_truss`.
 
     Attributes
     ----------
-    displacements, reactions : ndarray, shape (n_node, dimension)
-        Nodal vectors; reactions are nonzero only at prescribed degrees of freedom (DOFs).
+    displacements : ndarray, shape (n_node, dimension)
+        Nodal displacements.
+    reactions : ndarray, shape (n_node, dimension)
+        Support reactions; zero at the free degrees of freedom (DOFs).
     axial_force : ndarray, shape (n_element,)
-        Axial force carried by each bar. Positive values are tension and negative values are
+        Axial force of each bar. Positive values are tension and negative values are
         compression. The compressive force of a bar is ``max(-axial_force, 0)``.
-    strain, stress : ndarray, shape (n_element,)
-        Infinitesimal axial strain and tensile-positive stress, satisfying ``stress =
-        young_moduli * strain`` and ``stress = axial_force / cross_section_areas``. Geometric
-        extension at the returned displacement is available separately from
-        :func:`truss_strain`.
-    conditioning_estimate : float
-        One-norm stiffness condition number. It measures sensitivity to small input changes.
-        With ``condition_method="exact"`` it is exact up to rounding; the name remains
-        ``conditioning_estimate`` because arithmetic is finite precision. With
-        ``"hager-higham-estimate"`` it is a lower bound of the exact value. It is one when no
-        coordinates are free. Values above 1e12 emit a conditioning warning.
-    equilibrium_backward_error : float
-        Maximum dimensionless error of each free equilibrium equation, for the solved stiffness
-        equations and for the recovered axial forces. Accepted responses are at most 1e-8.
-    condition_method : {"exact", "hager-higham-estimate"}
+    strain : ndarray, shape (n_element,)
+        Infinitesimal axial strain ``stress / young_moduli``. :func:`truss_strain` gives the
+        geometric strain (see the module docstring).
+    stress : ndarray, shape (n_element,)
+        Axial stress ``axial_force / cross_section_areas``; positive values are tension.
+    conditioning_estimate : float, default=1.0
+        One-norm condition number of the free stiffness ``K_ff`` (see the module docstring).
+        With ``condition_method="exact"`` it is exact up to rounding; with
+        ``"hager-higham-estimate"`` it is a lower bound. It is 1.0 when no coordinate is
+        free. A value above ``1e12`` emits a RuntimeWarning.
+    equilibrium_backward_error : float, default=0.0
+        Largest componentwise backward error of the two equilibrium checks (see the module
+        docstring). An accepted response has at most ``1e-8``. It is 0.0 when no coordinate
+        is free.
+    condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         Method that computed ``conditioning_estimate`` and the scaled condition number of the
-        rank test (see :data:`ConditionMethod`).
-
-    Notes
-    -----
-    The force mismatch in an equilibrium equation is its residual. Dividing its magnitude by the
-    sum of the magnitudes of the terms that form the equation gives a componentwise backward
-    error. This error is the smallest relative change of those terms that makes the equation
-    exact. For the
-    stiffness equations ``K u = f``, the terms are ``|K| |u|`` and ``|f|``. For the recovered
-    forces, the terms are the bar forces before cancellation, ``k |C| |u|`` per bar (see
-    :func:`analyze_truss`), and ``|f|``. A high condition number describes ill-conditioning;
-    it does not by itself show a large equilibrium residual.
+        rank test.
     """
 
     displacements: FloatArray
@@ -215,39 +259,57 @@ class TrussResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TrussGeometry(ImmutableArrayRecord):
-    """Prepare read-only geometry data once from source coordinates and connectivity.
+    """Geometry data and rigidity check, prepared once for repeated solves.
+
+    Reuse saves the preparation, the rigidity check, and the compatibility assembly for
+    designs that share coordinates and supports. Each solve still rebuilds the material
+    stiffness and its factorization.
 
     Parameters
     ----------
-    node_positions, connectivity : array-like
-        Finite coordinates and two-node element connectivity starting at index zero.
-    fixed_dofs : array-like of bool | None
-        Optional support mask flattened by node. When supplied, material-independent
-        rigidity is checked at construction and reused only for matching supports.
+    node_positions : array-like, shape (n_node, dimension)
+        Finite, nonempty undeformed coordinates.
+    connectivity : array-like of int, shape (n_element, 2)
+        Start and end node index of each bar, from zero. The two ends of a bar must differ.
+    fixed_dofs : array-like of bool, shape (n_node * dimension,), or None, default=None
+        Support mask, flattened node by node. A mask runs the rigidity check here, and a
+        solve reuses it only when its supports equal the mask. None skips the check here;
+        each solve then runs it.
+
+    Attributes
+    ----------
+    lengths : ndarray, shape (n_element,)
+        Bar lengths.
+    directions : ndarray, shape (n_element, dimension)
+        Unit direction of each bar, from its start node to its end node.
+    element_dofs : ndarray of int, shape (n_element, 2 * dimension)
+        Global DOF indices of each bar: the start-node coordinates, then the end-node
+        coordinates.
+    rows, columns : ndarray of int, shape (n_element * (2 * dimension)**2,)
+        Sparse assembly indices of the element stiffness entries.
+    compatibility : csr_matrix, shape (n_element, n_node * dimension)
+        Compatibility matrix ``C`` (see the module docstring).
+    compatibility_magnitude : csr_matrix, shape (n_element, n_node * dimension)
+        Entrywise absolute value ``|C|``. It scales the recovered-force equilibrium check.
+    free_compatibility_magnitude : csr_matrix or None
+        ``|C_f|``, the free columns of ``|C|`` for ``fixed_dofs``. None without a mask or
+        without free coordinates.
 
     Raises
     ------
     TrussDesignRejectedError
-        If an element is numerically zero length or the supports leave a mechanism.
+        If a bar length is not resolved by the double precision of its endpoint coordinates,
+        or the supports of ``fixed_dofs`` leave a mechanism.
     ValueError
-        If coordinates, connectivity, or the support mask are invalid.
+        If the coordinates, the connectivity, or the mask are invalid, or a length is not
+        finite.
 
     Notes
     -----
-    Lengths, directions, sparse assembly indices, and the compatibility matrices are derived
-    fields, never caller inputs. The compatibility matrix ``compatibility`` maps nodal
-    displacements to first-order bar extensions (see :func:`analyze_truss`).
-    ``compatibility_magnitude`` holds its entrywise absolute value, which scales the
-    recovered-force equilibrium check. With ``fixed_dofs``, ``free_compatibility_magnitude``
-    holds the absolute value of its free columns; it is ``None`` without supports or without
-    free coordinates. These three sparse matrices depend only on the geometry and the supports.
-    Their data and index arrays are read-only. They are excluded from record comparison, because
-    the source fields determine them. A pickled geometry stores only the source fields and
-    rebuilds every derived field on load.
-
-    Each solve rebuilds material stiffness and its factorization. Reusing the geometry avoids
-    repeated preparation, rigidity checks, and compatibility assembly for designs that share
-    coordinates and supports.
+    The derived fields are read-only, including the data and index arrays of the sparse
+    matrices. The three sparse matrices are excluded from record comparison, because the
+    source fields determine them. A pickled geometry stores only the source fields and
+    rebuilds the derived fields on load.
     """
 
     node_positions: FloatArray
@@ -269,23 +331,7 @@ class TrussGeometry(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate geometry; derive read-only lengths, directions, and assembly indices.
-
-        No call-time inputs.
-
-        The method reads node positions, connectivity, and the optional fixed-coordinate
-        mask. Positions are a nonempty finite matrix, and connectivity has two distinct valid
-        node indices per bar. The method computes finite lengths above the
-        coordinate-resolution tolerance, unit directions, stiffness assembly indices, and the
-        compatibility matrices. A supplied Boolean mask has one entry per coordinate and
-        triggers a free-motion rank check. Read-only geometry can be reused across material
-        changes, because these quantities depend on coordinates and supports.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the source fields and derive the read-only fields."""
         positions = as_samples(self.node_positions, name="node_positions")
         if not positions.size:
             raise ValueError("node_positions must be nonempty")
@@ -339,20 +385,22 @@ class TrussGeometry(ImmutableArrayRecord):
     def __reduce_ex__(
         self, protocol: SupportsIndex
     ) -> tuple[object, tuple[type[object], tuple[tuple[str, object], ...]]]:
-        """Describe how Python pickle saves this geometry: by its source fields only.
+        """Pickle the geometry by its source fields, for every protocol.
+
+        Loading calls the constructor, so the derived fields are rebuilt read-only and
+        consistent with the sources.
 
         Parameters
         ----------
         protocol : int
-            Pickle protocol version. Every version uses the same description.
+            Pickle protocol version.
 
         Returns
         -------
         tuple
-            ``(_rebuild_record, (TrussGeometry, source_fields))`` with the ``(name, value)``
-            pairs of ``node_positions``, ``connectivity``, and ``fixed_dofs``. Loading calls the
-            constructor, which validates the sources and rebuilds every derived field. The
-            sparse derived fields therefore stay read-only and consistent after a load.
+            ``(_rebuild_record, (TrussGeometry, source_fields))``, where ``source_fields``
+            holds the ``(name, value)`` pairs of ``node_positions``, ``connectivity``, and
+            ``fixed_dofs``.
         """
         del protocol
         return _rebuild_record, (
@@ -366,35 +414,25 @@ class TrussGeometry(ImmutableArrayRecord):
 
 
 def _rebuild_record(record_type: type[object], values: tuple[tuple[str, object], ...]) -> object:
-    """Rebuild a record from its source fields with its constructor (pickle loading).
-
-    Parameters
-    ----------
-    record_type : type
-        Record class to construct, such as :class:`TrussGeometry`.
-    values : tuple of (str, object) pairs
-        Constructor keyword arguments.
-
-    Returns
-    -------
-    object
-        New record; its constructor validates the values and derives the other fields.
-    """
+    """Rebuild a pickled record by calling its constructor with ``values`` as keywords."""
     return record_type(**dict(values))
 
 
 def prepare_truss_geometry(model: TrussModel) -> TrussGeometry:
-    """Prepare geometry, supports, and the rigidity check for reuse.
+    """Prepare the geometry and the rigidity check of a model for reuse.
 
     Parameters
     ----------
     model : TrussModel
-        Validated geometry and supports; material values and loads do not affect rigidity.
+        Source of the coordinates, the connectivity, and the supports. Its bar properties
+        and loads do not affect the result.
 
     Returns
     -------
     TrussGeometry
-        Read-only geometry data reusable with identical coordinates and connectivity.
+        Geometry with ``fixed_dofs`` from the supports of ``model``. Pass it to
+        :func:`analyze_truss` for models with the same coordinates and connectivity; the
+        rigidity check is reused when the supports also match.
 
     Raises
     ------
@@ -414,97 +452,53 @@ def analyze_truss(
     geometry: TrussGeometry | None = None,
     condition_method: ConditionMethod = "exact",
 ) -> TrussResult:
-    """Solve a pin-jointed truss with direct stiffness and verified equilibrium.
+    """Solve a pin-jointed truss with the verified direct-stiffness solve.
+
+    The solve runs the four steps of the module docstring. A design that a step rejects
+    raises :class:`TrussDesignRejectedError`. An accepted response satisfies both equilibrium
+    checks, and the result reports its diagnostics.
 
     Parameters
     ----------
     model : TrussModel
-        Validated coordinates, connectivity, bar data, load, and supports.
-    geometry : TrussGeometry, optional
-        Precomputed geometry from :func:`prepare_truss_geometry`. Coordinates and connectivity
-        must match the model exactly.
+        Coordinates, connectivity, bar properties, loads, and supports.
+    geometry : TrussGeometry or None, default=None
+        Prepared geometry from :func:`prepare_truss_geometry`. Its coordinates and
+        connectivity must equal those of ``model``. None prepares the geometry in this call.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
-        Method of the two condition numbers. ``"exact"`` solves one unit column per free
-        coordinate. ``"hager-higham-estimate"`` needs at most 10 solves per condition number
-        and gives lower bounds. This trades accuracy for speed: near the ``1 / eps`` rejection
-        limit and the ``1e12`` warning limit, the estimate can accept a design that the exact
-        method rejects, or omit a warning. The result records the method.
+        Method of the two condition numbers (see the module docstring). ``"exact"`` needs one
+        solve per free coordinate. ``"hager-higham-estimate"`` needs at most 10 solves per
+        condition number and gives lower bounds. Tradeoff: the estimate is faster on large
+        trusses, but near the ``1 / eps`` rejection limit and the ``1e12`` warning limit it
+        can accept a design that the exact method rejects, or omit a warning. In one
+        measurement on braced lattices with prepared geometry, the estimate made one analysis
+        about 9 times faster at 580 free coordinates and about 23 times faster at 1416. With
+        few free coordinates it is not faster, because the exact method then needs one block
+        solve.
 
     Returns
     -------
     TrussResult
-        Nodal displacements/reactions and per-element tension-positive axial force, strain,
-        and tensile-positive stress.
+        Response and diagnostics, with ``condition_method`` recorded.
 
     Raises
     ------
     TrussDesignRejectedError
-        If an element is numerically zero length, the structure is a mechanism, or the
-        scaled stiffness is numerically singular or cannot satisfy equilibrium.
+        If an element is numerically zero length, the supports leave a mechanism, the
+        factorization finds the scaled stiffness not positive definite, the scaled condition
+        number exceeds ``1 / eps``, or a backward error exceeds ``1e-8``.
     ValueError
-        If inputs are invalid, ``condition_method`` is not a method name, or a response is not
-        finite.
+        If ``geometry`` does not match ``model``, ``condition_method`` is not a method name,
+        or a stiffness or response value is not finite.
 
     Notes
     -----
-    Each element contributes ``k = E * A / L`` along its unit direction ``d``. The element
-    matrix is ``k * [d, -d]^T [d, -d]`` over the displacement coordinates of its two nodes.
-    Summing these matrices assembles the global stiffness ``K``. The solver partitions the
-    coordinates into free and prescribed sets and solves ``K_ff u_f = f_f - K_fp u_p`` for
-    the free displacements. Reactions follow from ``K_pf u_f + K_pp u_p - f_p``. The axial
-    force of a bar from node ``i`` to node ``j`` is ``t = k * d . (u_j - u_i)``; positive
-    ``t`` is tension.
-
-    This is a small-displacement linear model. ``TrussResult.strain`` is the constitutive strain
-    related to stress by the material law; geometric length-change strain can differ for large
-    transverse motion. The compatibility matrix ``C`` maps nodal displacement to bar extension,
-    so ``t = k * (C u)`` and the internal nodal forces are ``C^T t``. The rank of ``C`` detects
-    mechanisms: free motions with no first-order bar extension.
-
-    The solve has four steps:
-
-    1. The solver scales the free equations by the square roots of their diagonal stiffness
-       values. This equilibration reduces disparities between equations.
-    2. It factors the scaled matrix and solves. Up to 100 free coordinates (250 in three
-       dimensions), it uses dense Cholesky factorization. Larger systems use sparse LU
-       (lower-upper) factorization with symmetric ordering and no pivot exchanges. Positive
-       pivots certify positive definiteness. Sparse global assembly bounds memory even when
-       many prescribed coordinates surround a small free system.
-    3. It applies one step of iterative refinement with the same factor. It computes the
-       residual ``r = b - A x`` and adds the correction ``A^-1 r``. A single equation can keep
-       a relative error well above rounding level after a normwise stable solve. One
-       refinement step in working precision improves componentwise backward stability when the
-       matrix is not too ill-conditioned (Skeel, 1980). It costs one matrix-vector product and
-       one extra solve with the existing factors per design.
-    4. It checks two componentwise backward errors against ``1e-8``.
-
-       - The first is the solved stiffness equations, scaled by ``|A| |x| + |b|``.
-       - The second is the equilibrium of the recovered axial forces, ``C_f^T t = f_f``. It
-         scales each equation by ``|C_f|^T (k * (|C| |u|)) + |f_f|``.
-       - These scales are the magnitudes of the terms summed when ``t`` and ``C_f^T t`` are
-         formed, so they bound the rounding error.
-       - The scale ``|t|`` alone is not sufficient. In a zero-force bar the terms of ``t``
-         cancel and ``|t|`` is about zero. The rounding error of a correct solve would then
-         look like a large error.
-
-    The condition number of a matrix ``M`` is ``norm(M) * norm(M^-1)`` in the one-norm. The
-    one-norm of a matrix is its largest absolute column sum. The solver computes it twice: for
-    the equilibrated matrix ``A`` (the rank test) and for ``K_ff`` (the reported diagnostic).
-    With the default ``condition_method="exact"``, both storage paths solve blocks of at most
-    64 unit columns with the existing factor. The inverse norms are then exact up to rounding,
-    and inverse storage stays below ``64 * n_free`` entries. This costs one solve per free
-    coordinate, which dominates the analysis of a large truss with prepared geometry. With
-    ``"hager-higham-estimate"``, Hager's method with Higham's refinements (the method of LAPACK
-    ``xLACN2``) estimates each inverse norm from at most 10 solves. Each candidate value is
-    ``norm(M^-1 x) / norm(x)`` for one vector ``x``, so the estimate is a lower bound. It is often
-    exact, but it can be low, so a design near a limit can change its status. Neither method
-    draws random numbers.
-
-    A scaled condition number above ``1 / eps`` rejects the design: rounding can then decide its
-    displacements despite a small residual. Here ``eps`` is the gap between one and the next
-    larger double-precision number. Equilibration removes stiffness contrasts caused only by
-    coordinate scales, so orthogonal bars with very different moduli can still pass. The result
-    reports the condition number before equilibration.
+    Up to 100 free coordinates (250 in three dimensions), the solve uses dense Cholesky
+    factorization; larger systems use sparse LU factorization. Sparse global assembly bounds
+    memory even when many prescribed coordinates surround a small free system. The exact
+    condition numbers solve blocks of at most 64 unit columns, so the inverse storage stays
+    below ``64 * n_free`` entries. Their cost dominates the analysis of a large truss with
+    prepared geometry.
     """
     condition_method = _validate_condition_method(condition_method)
     prepared = prepare_truss_geometry(model) if geometry is None else geometry
@@ -534,7 +528,10 @@ def _solve_truss(
     *,
     warning_stacklevel: int,
 ) -> TrussResult:
-    """Run the four solve steps of :func:`analyze_truss` on validated arrays.
+    """Run the four solve steps (see the module docstring) on arrays the caller validated.
+
+    The function does not validate its inputs, so a caller that validates a whole batch once
+    avoids repeating the checks and copies of a :class:`TrussModel` per design.
 
     Parameters
     ----------
@@ -547,7 +544,7 @@ def _solve_truss(
     prescribed_displacements : ndarray of shape (n_node, dimension)
         Finite prescribed displacements, with ``NaN`` at the free coordinates.
     condition_method : {"exact", "hager-higham-estimate"}
-        Method of the condition numbers (see :func:`analyze_truss`).
+        Method of the condition numbers.
     warning_stacklevel : int
         Stack level of the conditioning warning, counted from this function, so that the
         warning names the line that called the public entry point.
@@ -555,20 +552,12 @@ def _solve_truss(
     Returns
     -------
     TrussResult
-        The response and diagnostics described in :func:`analyze_truss`.
+        Response and diagnostics.
 
     Raises
     ------
     TrussDesignRejectedError, ValueError
-        As in :func:`analyze_truss`, for the rejections and range failures of the solve.
-
-    Notes
-    -----
-    This function does not validate its inputs; the caller has done so. :func:`analyze_truss`
-    validates one :class:`TrussModel` and its geometry. The application evaluators validate the
-    geometry, loads, supports, areas, and moduli of a whole batch once, and then call this
-    function for each design. A per-design model would repeat those checks and copies without
-    changing any result.
+        As in :func:`analyze_truss`.
     """
     positions = prepared.node_positions
     connectivity = prepared.connectivity
@@ -615,12 +604,7 @@ def _solve_truss(
                     dense_factor = cho_factor(equilibrated.toarray(), check_finite=False)
 
                     def solve_dense(value: FloatArray) -> FloatArray:
-                        """Solve scaled vector or matrix right-hand sides with the dense factor.
-
-                        ``value`` has one finite entry per free coordinate in each column.
-                        The function returns the solution with the same shape, using the
-                        stored factor.
-                        """
+                        """Solve ``A x = value`` with the dense factor."""
                         return np.asarray(cho_solve(dense_factor, value, check_finite=False))
 
                     solve = solve_dense
@@ -641,12 +625,7 @@ def _solve_truss(
                         )
 
                     def solve_sparse(value: FloatArray) -> FloatArray:
-                        """Solve scaled vector or matrix right-hand sides with the sparse factor.
-
-                        ``value`` has one finite entry per free coordinate in each column.
-                        The function returns the solution with the same shape, using the
-                        stored factor.
-                        """
+                        """Solve ``A x = value`` with the sparse factor."""
                         return np.asarray(sparse_factor.solve(value))
 
                     solve = solve_sparse
@@ -722,10 +701,7 @@ def _solve_truss(
 
 @dataclass(frozen=True, slots=True)
 class _StackedSolution:
-    """Hold the equilibrium outcome of designs that share geometry, supports, and loads.
-
-    :func:`_solve_truss_stack` returns this record. Every attribute has one entry per design,
-    in the order of the input rows.
+    """Equilibrium outcome of :func:`_solve_truss_stack`, one entry per design in row order.
 
     Attributes
     ----------
@@ -761,7 +737,12 @@ def _solve_truss_stack(
     node_forces: FloatArray,
     prescribed_displacements: FloatArray,
 ) -> _StackedSolution | None:
-    """Run the four solve steps of :func:`analyze_truss` for many designs in one stack.
+    """Run the four solve steps (see the module docstring) for many designs in one stack.
+
+    The designs share geometry, supports, and loads; only the bar stiffness changes. The
+    function stores their free systems as one three-dimensional array, a stack, so that each
+    NumPy call treats every design. This removes the fixed cost of the Python calls and
+    sparse-matrix objects of one solve per design, which dominates the solve of a small system.
 
     Parameters
     ----------
@@ -777,37 +758,27 @@ def _solve_truss_stack(
     Returns
     -------
     _StackedSolution or None
-        The outcome of each design. ``None`` when the supports differ from
+        The outcome of each design. None when the supports differ from
         ``prepared.fixed_dofs``, when no coordinate is free, or when the free system is larger
-        than the dense limit of :func:`analyze_truss` (100 free coordinates, 250 in three
-        dimensions). The caller then solves every design with :func:`_solve_truss`.
+        than the dense limit (:func:`_dense_limit`). The caller then solves every design with
+        :func:`_solve_truss`.
 
     Notes
     -----
-    The function stores the free systems of all designs as one three-dimensional array, a
-    stack. Each NumPy call then treats every design of the stack. This removes the fixed cost
-    of the Python calls and sparse-matrix objects of one solve per design, which dominates
-    the solve of a small system. The steps are those of :func:`_solve_truss` with the exact
-    condition numbers:
+    The steps are those of :func:`_solve_truss` with the exact condition numbers:
 
     - Assembly forms ``K_ff = C_f^T diag(k) C_f`` from the dense free columns ``C_f`` of the
-      compatibility matrix and the bar stiffness ``k = E A / L``. The right-hand side is
-      ``f_f - C_f^T diag(k) C_p u_p``.
-    - Step 1 equilibrates each matrix with the square roots of its diagonal.
+      compatibility matrix. The right-hand side is ``f_f - C_f^T diag(k) C_p u_p``.
     - Step 2 factors the stack with Cholesky factorization (LAPACK ``potrf`` through NumPy).
-      Triangular solves of the unit columns give every inverse column, so the condition
-      numbers are exact up to rounding. A scaled condition number above ``1 / eps`` rejects
-      the design.
-    - Step 3 applies one step of iterative refinement with the same factor.
-    - Step 4 checks the two componentwise backward errors against ``1e-8``. Between the two
-      checks it marks the conditioning warning above ``1e12``, where the per-design solver
-      emits it.
+      Triangular solves of the unit columns give every inverse column.
+    - Step 4 marks the conditioning warning between the two backward-error checks, where the
+      per-design solver emits it.
 
-    The mathematics is that of the per-design solver, but the summation order and the LAPACK
-    routines differ. Results therefore agree up to rounding error amplified by the condition
-    number of each design, and a design within rounding of a limit (``1 / eps``, ``1e12``, or
-    ``1e-8``) can change its status. The support reactions are not returned; their finiteness
-    check uses the equivalent form ``C_p^T t - f_p``.
+    The summation order and the LAPACK routines differ from those of the per-design solver.
+    Results therefore agree up to rounding error amplified by the condition number of each
+    design, and a design within rounding of a limit (``1 / eps``, ``1e12``, or ``1e-8``) can
+    change its status. The support reactions are not returned; their finiteness check uses the
+    equivalent form ``C_p^T t - f_p``.
 
     Some designs go to :func:`_solve_truss` instead (``per_design``), so that every error and
     rejection of that solver keeps its type and message:
@@ -815,11 +786,9 @@ def _solve_truss_stack(
     - a design whose bar stiffness exceeds ``max_float / (2 n_element)``, because only the full
       sparse assembly tells whether one of its stiffness entries overflows;
     - a design whose stacked step gives a value outside the finite range;
-    - a design whose matrix the Cholesky factorization rejects. One such matrix stops the
-      stacked call, so the function halves the stack until it isolates the failing matrices.
+    - a design whose matrix the Cholesky factorization rejects.
 
     Chunks of designs bound the working arrays to about ``_STACK_ENTRY_LIMIT`` entries each.
-    No random numbers are drawn.
     """
     n_node, dimension = prepared.node_positions.shape
     prescribed = prescribed_displacements.reshape(-1)
@@ -852,12 +821,7 @@ def _solve_truss_stack(
     per_design = np.zeros(n_designs, dtype=np.bool_)
 
     def solve(lower: FloatArray, value: FloatArray) -> FloatArray:
-        """Solve ``L L^T x = value`` for each design with its lower Cholesky factor ``L``.
-
-        ``lower`` has shape ``(n, n_free, n_free)`` and ``value`` has shape
-        ``(n, n_free, n_columns)``. The function returns ``x`` with the shape of ``value``,
-        from a forward and a backward triangular solve.
-        """
+        """Solve ``L L^T x = value`` per design; ``value`` has shape (n, n_free, n_columns)."""
         return np.asarray(np.linalg.solve(np.swapaxes(lower, 1, 2), np.linalg.solve(lower, value)))
 
     chunk = max(1, _STACK_ENTRY_LIMIT // (n_free * max(n_free, n_element)))
@@ -993,18 +957,7 @@ def _one_norms(matrices: FloatArray) -> FloatArray:
 
 
 def _dense_limit(dimension: int) -> int:
-    """Return the largest free-coordinate count that uses the dense Cholesky factorization.
-
-    Parameters
-    ----------
-    dimension : int
-        Positive number of coordinates per node.
-
-    Returns
-    -------
-    int
-        250 in three dimensions, otherwise 100. Larger free systems use sparse factorization.
-    """
+    """Return the largest free-coordinate count of the dense path (see :func:`analyze_truss`)."""
     return 250 if dimension == 3 else 100
 
 
@@ -1013,34 +966,32 @@ def truss_strain(
     node_displacements: ArrayLike,
     connectivity: ArrayLike,
 ) -> FloatArray:
-    """Compute engineering axial strain from undeformed and deformed bar lengths.
+    """Compute the geometric (engineering) axial strain from the deformed bar lengths.
+
+    This strain keeps the full length change, not only its first-order part, so it can differ
+    from :attr:`TrussResult.strain` (see the module docstring).
 
     Parameters
     ----------
     node_positions : array_like of shape (n_nodes, dimension)
-        Undeformed Cartesian node coordinates.
+        Finite undeformed Cartesian node coordinates.
     node_displacements : array_like of shape (n_nodes, dimension)
-        Displacement vector at every node in the same coordinate system.
+        Finite displacement of every node, in the same coordinate system.
     connectivity : array_like of shape (n_elements, 2)
-        Endpoint indices starting at zero for the first node for each bar.
+        Start and end node index of each bar; index zero is the first node.
 
     Returns
     -------
     ndarray of shape (n_elements,)
-        Engineering strain ``(deformed_length - undeformed_length) / undeformed_length``.
-        Positive values denote tension.
+        Dimensionless strain ``(deformed_length - undeformed_length) / undeformed_length``.
+        Positive values are tension.
 
     Raises
     ------
     ValueError
-        If coordinate and displacement shapes differ, connectivity is invalid, an undeformed
-        element has zero length, or the strain is not finite.
-
-    Notes
-    -----
-    Length change divided by original length is engineering strain, a dimensionless ratio. This
-    geometric measure uses deformed lengths. It can differ from infinitesimal strain, which
-    keeps only first-order displacement effects in the linear truss model.
+        If the coordinate and displacement shapes differ, a value is not finite, the
+        connectivity is invalid, an undeformed element has zero length, or the strain is not
+        finite.
     """
     positions = as_samples(node_positions, name="node_positions")
     displacements = as_samples(node_displacements, name="node_displacements")
@@ -1059,7 +1010,7 @@ def truss_strain(
 
 
 def truss_stress(axial_force: ArrayLike, cross_section_areas: ArrayLike) -> FloatArray:
-    """Compute tensile-positive engineering stress from bar axial forces.
+    """Compute the axial stress of each bar from its axial force.
 
     Parameters
     ----------
@@ -1095,34 +1046,16 @@ def truss_stress(axial_force: ArrayLike, cross_section_areas: ArrayLike) -> Floa
 
 
 def _row_norm(value: FloatArray) -> FloatArray:
-    """Return the Euclidean length of each row of a coordinate-difference matrix.
+    """Return the Euclidean length of each row; a length beyond the float range is ``inf``.
 
-    Parameters
-    ----------
-    value : ndarray of shape (n_rows, dimension)
-        Real coordinate differences, one vector per row.
-
-    Returns
-    -------
-    ndarray of shape (n_rows,)
-        Nonnegative lengths ``sqrt(sum(value**2, axis=1))``. A length beyond the
-        floating-point range is ``inf``; the callers reject it.
-
-    Notes
-    -----
-    ``numpy.hypot`` returns ``sqrt(a**2 + b**2)`` without forming the squares. The reduction
-    applies it along each row, so coordinates near the floating-point limits do not overflow
-    or underflow before the length is formed.
+    ``numpy.hypot`` does not form the squares, so coordinates near the floating-point limits
+    do not overflow or underflow before the length is formed.
     """
     return np.asarray(np.hypot.reduce(value, axis=1), dtype=np.float64)
 
 
 def _compatibility(directions: FloatArray, element_dofs: IntArray, n_dof: int) -> csr_matrix:
-    """Return the sparse matrix that maps nodal displacements to first-order bar extensions.
-
-    A degree of freedom (DOF) is one nodal displacement coordinate. The first-order extension
-    of a bar is its change of length to first order in the displacements, which is the
-    small-displacement approximation.
+    """Return the compatibility matrix ``C`` (see the module docstring).
 
     Parameters
     ----------
@@ -1137,9 +1070,8 @@ def _compatibility(directions: FloatArray, element_dofs: IntArray, n_dof: int) -
     Returns
     -------
     csr_matrix of shape (n_elements, n_dof)
-        Compatibility matrix ``C``. Row ``e`` holds ``-d_e`` at the start-node coordinates and
-        ``d_e`` at the end-node coordinates, so ``(C u)[e] = d_e . (u_end - u_start)`` is the
-        first-order extension of element ``e``.
+        Row ``e`` holds ``-d_e`` at the start-node coordinates and ``d_e`` at the end-node
+        coordinates, so ``(C u)[e] = d_e . (u_end - u_start)``.
     """
     projections = np.concatenate((-directions, directions), axis=1)
     return coo_matrix(
@@ -1154,21 +1086,9 @@ def _compatibility(directions: FloatArray, element_dofs: IntArray, n_dof: int) -
 def _read_only_sparse(matrix: csr_matrix) -> csr_matrix:
     """Mark the data and index arrays of a sparse matrix read-only and return the matrix.
 
-    Parameters
-    ----------
-    matrix : csr_matrix
-        Matrix that a record stores as derived data.
-
-    Returns
-    -------
-    csr_matrix
-        The same matrix. A write into its stored entries or indices raises ``ValueError``.
-
-    Notes
-    -----
-    The record copying of :class:`~designoptpy.core.arrays.ImmutableArrayRecord` protects
-    NumPy arrays but not SciPy sparse objects. Read-only buffers give the derived sparse fields
-    the same protection. Operations that build new matrices, such as slicing, products, and
+    :class:`~designoptpy.core.arrays.ImmutableArrayRecord` protects NumPy arrays but not
+    SciPy sparse objects. A write into the stored entries or indices then raises
+    ``ValueError``. Operations that build new matrices, such as slicing, products, and
     ``abs``, still work.
     """
     for array in (matrix.data, matrix.indices, matrix.indptr):
@@ -1177,42 +1097,31 @@ def _read_only_sparse(matrix: csr_matrix) -> csr_matrix:
 
 
 def _require_rigidity(compatibility: csr_matrix) -> None:
-    """Reject free motion that gives no bar extension.
+    """Reject a mechanism with the rank test of ``C_f`` (see the module docstring).
 
     Parameters
     ----------
     compatibility : csr_matrix of shape (n_elements, n_free_coordinates)
-        Map from free displacement coordinates to first-order axial extensions.
-
-    Returns
-    -------
-    None
-        No return value.
+        Free columns ``C_f`` of the compatibility matrix.
 
     Raises
     ------
     TrussDesignRejectedError
-        If free coordinate directions are dependent or unresolved at numerical precision.
+        If the free columns are dependent or not resolved at double precision.
 
     Notes
     -----
-    A free displacement pattern with zero bar extension is a mechanism. Full column rank means
-    no such nonzero motion exists. Connected components of the sparse structure isolate
-    independent supported subsystems, and each block is checked on its own. Two free
-    coordinates share a block when one bar extension depends on both, directly or through a
-    chain of such bars. A connected truss usually forms one large block, but bars with
-    axis-aligned directions can split it. Each block's columns are divided by their lengths
-    (column equilibration) and factored by QR with column pivoting. QR writes a matrix as an
-    orthogonal factor ``Q`` times an upper triangular factor ``R``. Column pivoting moves the
-    most independent remaining column forward at each step, so the diagonal of ``R`` reveals
-    the numerical rank. A diagonal entry of R at or below ``eps * max(block.shape)`` reveals a
-    dependent column. Here ``eps`` is the double-precision machine epsilon, the gap between
-    one and the next larger floating-point number (about 2.2e-16).
+    Two free coordinates share a block when one bar extension depends on both, directly or
+    through a chain of such bars. The function tests each block on its own. A connected truss
+    usually forms one large block, but bars with axis-aligned directions can split it. Each
+    block's columns are divided by their lengths (column equilibration) before the pivoted QR
+    factorization. A diagonal entry of ``R`` at or below ``eps * max(block.shape)`` reveals a
+    dependent column.
 
-    Only ``R`` is computed (``mode="r"``). The rank certificate needs no ``Q``, and skipping it
-    removes most of the work. The factorization is dense: for a block with ``m`` bars and ``n``
-    free coordinates it costs ``O(m n**2)`` operations and ``O(m n)`` memory. This cost
-    dominates the analysis of trusses with many hundreds of nodes.
+    Only ``R`` is computed (``mode="r"``), because the rank test needs no ``Q``. The
+    factorization is dense: for a block with ``m`` bars and ``n`` free coordinates it costs
+    ``O(m n**2)`` operations and ``O(m n)`` memory. This cost dominates the analysis of trusses
+    with many hundreds of nodes, which is why :class:`TrussGeometry` lets a caller reuse it.
     """
     number_free = compatibility.shape[1]
     column_scale = np.sqrt(np.asarray(compatibility.power(2).sum(axis=0)).reshape(-1))
@@ -1259,8 +1168,8 @@ def _condition_numbers(
         Solve ``A X = B`` for vector or matrix right-hand sides. The caller supplies its
         existing factorization.
     method : {"exact", "hager-higham-estimate"}
-        ``"exact"`` solves every unit column. ``"hager-higham-estimate"`` gives lower bounds
-        from at most 10 solves per condition number (see :func:`_estimate_one_norm`).
+        ``"exact"`` solves every unit column, in blocks of at most 64 columns.
+        ``"hager-higham-estimate"`` uses :func:`_estimate_one_norm`.
 
     Returns
     -------
@@ -1271,13 +1180,11 @@ def _condition_numbers(
 
     Notes
     -----
-    The one-norm is the largest absolute column sum. Solving every unit column gives that norm
-    for the inverse exactly. Blocks of at most 64 columns bound storage without changing the
-    answer. For the unscaled diagnostic, the function divides ``K`` by its largest entry
-    magnitude first. Uniform scaling preserves condition number and prevents uniform
-    engineering-unit changes from overflowing an inverse that is otherwise well conditioned.
-    The inverse is ``D^-1 A^-1 D^-1``, where ``D = S / sqrt(max(abs(K)))``. Both inverses are
-    symmetric, as the estimate requires. No random draws occur.
+    For the unscaled diagnostic, the function divides ``K`` by its largest entry magnitude
+    first. Uniform scaling preserves the condition number, and it prevents a uniform change of
+    units from overflowing an inverse that is otherwise well conditioned. The inverse is then
+    ``D^-1 A^-1 D^-1``, where ``D = S / sqrt(max(abs(K)))``. Both inverses are symmetric, as
+    the estimate requires.
     """
     normalization = float(np.max(np.abs(free_stiffness.data)))
     diagnostic_scale = scale / np.sqrt(normalization)
@@ -1287,11 +1194,7 @@ def _condition_numbers(
     if method == "hager-higham-estimate":
 
         def apply_inverse(vector: FloatArray) -> FloatArray:
-            """Apply ``D^-1 A^-1 D^-1`` to one vector: divide, solve, and divide again.
-
-            ``vector`` has one finite entry per free coordinate. The function returns the
-            image with the same shape; an out-of-range entry is infinite or NaN.
-            """
+            """Apply ``D^-1 A^-1 D^-1`` to one vector; an out-of-range entry is inf or NaN."""
             with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
                 return np.asarray(solve(vector / diagnostic_scale) / diagnostic_scale)
 
@@ -1320,7 +1223,9 @@ def _condition_numbers(
 
 
 def _estimate_one_norm(apply: Callable[[FloatArray], FloatArray], dimension: int) -> float:
-    """Estimate the one-norm of a symmetric operator ``B`` from a few products ``B x``.
+    """Estimate the one-norm of a symmetric operator ``B`` with Hager's method.
+
+    The module docstring explains the method and why the estimate is a lower bound.
 
     Parameters
     ----------
@@ -1339,21 +1244,12 @@ def _estimate_one_norm(apply: Callable[[FloatArray], FloatArray], dimension: int
     -----
     The iteration starts from the uniform vector ``x = (1/n, ..., 1/n)``. In each step it
     computes ``y = B x``, keeps the largest ``norm_1(y)``, and computes the gradient
-    ``z = B^T sign(y)``. When no entry of ``z`` exceeds ``z^T x`` in magnitude, the iteration
-    stops. Otherwise ``x`` becomes the unit vector of the largest ``|z_j|``. A repeated sign
-    vector, an estimate that does not grow, or the limit of five steps also stops it. A last
-    product with the alternating vector ``x_i = (-1)^i (1 + i / (n - 1))`` gives the candidate
-    ``2 norm_1(B x) / (3 n)``.
-
-    Theory: ``norm_1(B)`` is the largest value of the convex function ``norm_1(B x)`` on the
-    unit ball of the one-norm. The vertices of this ball are the signed unit vectors. The
-    gradient test is the condition of a local maximum, so the iteration climbs from vertex to
-    vertex. This is Hager's method (Hager, 1984). Every candidate equals
-    ``norm_1(B x) / norm_1(x)`` for some ``x``, so each is a lower bound. Higham's safeguards
-    (the sign test, the step limit, and the alternating vector; Higham, 1988) bound the work
-    and catch matrices on which the climb stops early. LAPACK ``xLACN2`` uses the same method.
-    The estimate is often exact. It can be low by a large factor only for special matrices.
-    ``B`` is symmetric, so ``B^T sign(y)`` needs one product with ``B``.
+    ``z = B^T sign(y)``. ``B`` is symmetric, so this needs one product with ``B``. When no
+    entry of ``z`` exceeds ``z^T x`` in magnitude, no vertex improves, and the iteration stops.
+    Otherwise ``x`` becomes the unit vector of the largest ``|z_j|``. Higham's safeguards also
+    stop it: a repeated sign vector, an estimate that does not grow, or the limit of five
+    steps. A last product with the alternating vector ``x_i = (-1)^i (1 + i / (n - 1))`` gives
+    the candidate ``2 norm_1(B x) / (3 n)``.
     """
     x = np.full(dimension, 1.0 / dimension)
     estimate = 0.0
@@ -1393,29 +1289,17 @@ def _estimate_one_norm(apply: Callable[[FloatArray], FloatArray], dimension: int
 
 
 def _validate_condition_method(condition_method: str) -> ConditionMethod:
-    """Return the canonical condition method that ``condition_method`` names.
+    """Return the canonical method name; raise ValueError if it is not in CONDITION_METHODS.
 
-    Parameters
-    ----------
-    condition_method : str
-        Requested method; one of :data:`CONDITION_METHODS`.
-
-    Returns
-    -------
-    ConditionMethod
-        The canonical method. Names follow the choice-name rule of
-        :mod:`designoptpy.core.choices`.
-
-    Raises
-    ------
-    ValueError
-        If the value is not ``"exact"`` or ``"hager-higham-estimate"``.
+    Names follow the choice-name rule of :mod:`designoptpy.core.choices`.
     """
     return parse_choice(condition_method, CONDITION_METHODS, name="condition_method")
 
 
 def _relative_residual(residual: FloatArray, denominator: FloatArray) -> FloatArray:
-    """Return the largest residual divided by its own equation's force scale, per system.
+    """Return the largest componentwise backward error of each system.
+
+    The module docstring defines the componentwise backward error.
 
     Parameters
     ----------
@@ -1432,14 +1316,8 @@ def _relative_residual(residual: FloatArray, denominator: FloatArray) -> FloatAr
         Largest dimensionless ratio ``|residual| / denominator`` of each system, in
         ``[0, inf]``. A one-dimensional input gives a zero-dimensional array. A zero scale
         with a nonzero residual gives infinity; a zero residual and scale gives zero. A value
-        that is not finite in either input gives infinity for its system.
-
-    Notes
-    -----
-    Each equation uses its own scale, so large forces cannot hide small-force errors. With
-    the term magnitudes as the scale, the ratio is a componentwise backward error: the
-    smallest relative change of those terms that makes the equation exact. A correct
-    floating-point evaluation gives a ratio near the unit roundoff, about ``1e-16``.
+        that is not finite in either input gives infinity for its system. A correct
+        floating-point evaluation gives a ratio near the unit roundoff, about ``1e-16``.
     """
     finite = np.isfinite(residual) & np.isfinite(denominator)
     ratios = np.full(residual.shape, np.inf)
@@ -1449,7 +1327,7 @@ def _relative_residual(residual: FloatArray, denominator: FloatArray) -> FloatAr
 
 
 def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: FloatArray) -> float:
-    """Measure componentwise backward error ``|A x - b| / (|A| |x| + |b|)``.
+    """Return the largest ratio ``|A x - b| / (|A| |x| + |b|)``, in ``[0, inf]``.
 
     Parameters
     ----------
@@ -1461,13 +1339,7 @@ def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: F
     Returns
     -------
     float
-        Largest equation ratio in ``[0, inf]`` (see :func:`_relative_residual`).
-
-    Notes
-    -----
-    The scale of each equation is its own participating force magnitude. The measure
-    therefore does not change with engineering units or with diagonal equilibration of the
-    equations.
+        Largest componentwise backward error (see :func:`_relative_residual`).
     """
     return float(
         _relative_residual(
@@ -1536,12 +1408,8 @@ def _validate_connectivity(
     ValueError
         If the array is not ``n_elements``-by-2, or holds a value that is not a finite whole
         number. Also if it holds an index outside the node range, or connects a node to
-        itself when distinct nodes are required.
-
-    Notes
-    -----
-    The function checks finiteness, integer values, and node-index bounds before integer
-    conversion, so a fractional index is rejected instead of truncated.
+        itself when distinct nodes are required. The checks run before integer conversion,
+        so a fractional index is rejected instead of truncated.
     """
     raw = as_float_array(connectivity, name="connectivity")
     if (

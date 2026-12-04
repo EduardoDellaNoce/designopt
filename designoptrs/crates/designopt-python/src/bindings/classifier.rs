@@ -1,5 +1,4 @@
-//! Expose native Boolean classifiers without treating margins as calibrated probabilities.
-//! Support-vector machines (SVM) return signed margins. Two-class logistic fits return log-odds.
+//! Boolean classifiers: support-vector machines (SVM) and two-class logistic regression.
 
 use super::scalars::checked_extract;
 use super::{BooleanArray1, RealArray1, RealArray2, native_error};
@@ -12,13 +11,13 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-/// Read the SVM hyperparameter-search validation record.
+/// Read the `search_validation` option of an SVM classifier.
 ///
-/// Input: `{"method": "k-fold", "fold_count": 5, "repartition": False}`, `{"method": "holdout", "fraction": f,
-/// "repartition": False}`, or `{"method": "partition", "folds": [...]}` with one zero-based fold per training row.
-/// An omitted `method` is `"k-fold"`; omitted `fold_count` and `repartition` keep 5 and False. Output: the native
-/// validation; the fit checks the domains (`fold_count >= 2`, `fraction` in (0, 1), every fold validates once).
-/// Errors: `ValueError` for an unknown method, a key of another method, or a missing `fraction` or `folds`.
+/// Accepted forms: `{"method": "k-fold", "fold_count": 5, "repartition": False}`, `{"method": "holdout",
+/// "fraction": f, "repartition": False}`, or `{"method": "partition", "folds": [...]}` with one zero-based fold
+/// per training row. An omitted `method` is "k-fold"; omitted `fold_count` and `repartition` are 5 and False.
+/// The fit checks the domains: `fold_count >= 2`, `fraction` in (0, 1), and every fold validates once.
+/// Raises `ValueError` for an unknown method, a key of another method, or a missing `fraction` or `folds`.
 fn search_validation(value: &Bound<'_, PyDict>) -> PyResult<SvmSearchValidation> {
     let method = value
         .get_item("method")?
@@ -77,19 +76,18 @@ fn search_validation(value: &Bound<'_, PyDict>) -> PyResult<SvmSearchValidation>
     )
 }
 
-/// Keep concrete classifier families so their different fit evidence remains available.
+/// The concrete classifier family, which keeps its own fit diagnostics.
 #[derive(Clone)]
 pub(super) enum NativeClassifier {
     Svm(Box<SvmClassifier>),
     Logistic(Box<LogisticClassifier>),
 }
 
-/// Native support-vector or logistic classification with copied Boolean training labels.
+/// A Boolean classifier: a support-vector machine (SVM) or two-class logistic regression.
 ///
-/// Both families preserve their own defaults. SVM margins have no calibrated
-/// probabilities. A one-label SVM fit learns the occupied design region; a
-/// one-label logistic fit is explicitly constant. Failed fitting preserves the
-/// last successful native state. Numerical convergence is not predictive accuracy.
+/// The SVM decision is a signed margin without a calibrated probability. The logistic decision is the
+/// log-odds. A one-label SVM fit learns the occupied design region; a one-label logistic fit is constant.
+/// A failed fit keeps the last successful state. Numerical convergence does not measure predictive accuracy.
 #[pyclass(name = "Classifier", module = "designoptrs")]
 pub(super) struct PyClassifier {
     pub(super) inner: NativeClassifier,
@@ -97,7 +95,16 @@ pub(super) struct PyClassifier {
 
 #[pymethods]
 impl PyClassifier {
-    /// Construct an unfitted svm or logistic family with checked named native options.
+    /// Create an unfitted classifier of `kind` "svm" (default) or "logistic".
+    ///
+    /// SVM `options` and defaults: `kernel` ("radial-basis", "linear", or "polynomial"; default
+    /// "radial-basis"), `c` (1.0), `gamma` (None: 1 / design width), `degree` (3), `coefficient` (0.0),
+    /// `standardize` (True), `balance_classes` (True), `hyperparameter_trials` (50; None disables the search),
+    /// `search_seed` (0), `search_validation` (5-fold), `nu` (0.05), `tolerance` (1e-6), `maximum_iterations`
+    /// (100000), `allow_nonconvergence` (False), `retain_history` (False), and `workers` (1). Logistic
+    /// `options` and defaults: `ridge` (1.0), `maximum_iterations` (100), `gradient_tolerance` (1e-8),
+    /// `standardize` (True), `balance_classes` (True), and `retain_history` (False). An unknown kind or key
+    /// raises `ValueError`.
     #[new]
     #[pyo3(signature=(kind="svm", *, options=None))]
     fn new(kind: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -196,8 +203,10 @@ impl PyClassifier {
         Ok(Self { inner })
     }
 
-    /// Fit finite sample-major designs against actual Boolean labels and optional nonnegative row weights.
-    /// SVM rejects nonfinite designs. Logistic fitting filters paired rows. Each family commits only accepted fits.
+    /// Fit designs (one per row) to Boolean labels with optional nonnegative row weights.
+    ///
+    /// The SVM rejects nonfinite designs; the logistic fit filters the paired rows. A failed fit keeps the
+    /// previous state. Numeric labels raise `TypeError`.
     #[pyo3(signature=(samples, labels, *, weights=None))]
     fn fit(
         &mut self,
@@ -215,8 +224,11 @@ impl PyClassifier {
         .map_err(native_error)
     }
 
-    /// Classify finite query rows with copied labels, positive-for-true scores, and optional model probabilities.
-    /// Missing SVM probabilities remain None. Logistic probabilities are model values, not accuracy guarantees.
+    /// Classify finite query rows; return `{labels, decision, probability_true}`.
+    ///
+    /// `decision` is positive for True. To use it as a signed deficit when True means good, negate it.
+    /// `probability_true` is None for the SVM; the logistic probabilities are model values, not accuracy
+    /// guarantees.
     fn classify<'py>(&self, py: Python<'py>, samples: RealArray2) -> PyResult<Bound<'py, PyDict>> {
         let prediction = match &self.inner {
             NativeClassifier::Svm(model) => model.classify(samples.as_array()),
@@ -235,7 +247,7 @@ impl PyClassifier {
         Ok(result)
     }
 
-    /// Return copied family-specific numerical fit evidence, or None before successful fitting.
+    /// Return the fit diagnostics of the family as a dict with `kind`, or None before a successful fit.
     #[getter]
     fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let result = PyDict::new(py);
@@ -281,7 +293,9 @@ impl PyClassifier {
         Ok(Some(result))
     }
 
-    /// Return copied original-coordinate SVM support vectors, or None before fitting or for logistic models.
+    /// Return a copy of the SVM support vectors in original coordinates.
+    ///
+    /// The value is None before a fit and for logistic models.
     #[getter]
     fn support_vectors<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
         match &self.inner {
@@ -329,7 +343,7 @@ impl ClassifierModel for NativeClassifier {
 }
 
 impl designopt_surrogate::TrainableClassifier for NativeClassifier {
-    /// Fit Boolean labels and explicit weights without changing their native numerical semantics.
+    /// Fit Boolean labels with optional weights through the selected family.
     fn fit_labels(
         &mut self,
         samples: ndarray::ArrayView2<'_, f64>,
@@ -343,7 +357,7 @@ impl designopt_surrogate::TrainableClassifier for NativeClassifier {
     }
 }
 
-/// Register the selected native SVM and logistic classification families.
+/// Register the `Classifier` class.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyClassifier>()?;
     Ok(())

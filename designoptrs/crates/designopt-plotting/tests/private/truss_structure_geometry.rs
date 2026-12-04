@@ -55,15 +55,7 @@ fn members(value: &Value) -> Vec<[usize; 2]> {
         .collect()
 }
 
-/// The load arrows follow the DesignOptPy rules: one common scale, the pull rule along a bar,
-/// and overflow-safe norms.
-///
-/// Fixture: `G284-load-arrows.json`: the 4-bar initial geometry with its load along the bar to
-/// node 2 (pull), a two-bar truss with an inclined load along the bar to node 0 (pull), the 12-bar
-/// tip load with `load_length` 0.3 in 3D (push), and the first case with loads times `1e200`.
-/// Tolerance: starts and ends within absolute `1e-12` times the largest coordinate span; loaded
-/// nodes and pull flags exact. Regression: arrows that hide behind a bar, lose the load ratios, or
-/// overflow for huge loads.
+/// The load arrows follow the DesignOptPy scale, pull rule, and overflow-safe norms.
 #[test]
 fn load_arrows_match_reference_vectors() {
     let vectors = reference_vector("G284-load-arrows.json");
@@ -107,11 +99,6 @@ fn load_arrows_match_reference_vectors() {
 }
 
 /// The wall covers the supported nodes plus a margin and never collapses to a point.
-///
-/// Fixture: `G284-wall-extent.json`: a two-bar 2D truss, the 12-bar initial geometry in 3D, one
-/// covered node with a zero range, and the first case with margin fraction 0. Tolerance: absolute
-/// `1e-12`. Regression: walls that miss the supports, collapse, or get a margin from a zero
-/// fraction.
 #[test]
 fn wall_extent_matches_reference_vectors() {
     let vectors = reference_vector("G284-wall-extent.json");
@@ -140,11 +127,7 @@ fn wall_extent_matches_reference_vectors() {
     }
 }
 
-/// The private fill of the figure equals the DesignOptPy fill of movable node coordinates.
-///
-/// Fixture: `G284-movable-node-positions.json` (the file of the truss crate test): partial and full
-/// NaN rows, the 12-bar spatial truss, and a base without NaN with two empty designs. Tolerance:
-/// exact. Regression: a figure that draws another geometry than the model evaluates.
+/// The figure fills movable node coordinates as DesignOptPy does.
 #[test]
 fn design_fill_matches_reference_vectors() {
     let vectors = reference_vector("G284-movable-node-positions.json");
@@ -168,12 +151,7 @@ fn design_fill_matches_reference_vectors() {
     }
 }
 
-/// Line widths follow the DesignOptPy area rule, without the display floor of the diagnostic figure.
-///
-/// Fixture, maximum 3 pixels: areas `[1, 3]` with the origin rule give `[1, 3]` (a 1.5-pixel floor
-/// would give `[1.5, 3]`); areas `[1, 3]` with a 2-pixel minimum give `[2, 3]`; equal areas `[2, 2]`
-/// give `[3, 3]`; no areas give the maximum. Tolerance: absolute `1e-12`. Regression: widths
-/// that drift from the DesignOptPy rule.
+/// Line widths follow the DesignOptPy area rule without the diagnostic display floor.
 #[test]
 fn line_widths_follow_area_rule() {
     let close = |actual: Vec<f64>, expected: [f64; 2]| {
@@ -185,6 +163,7 @@ fn line_widths_follow_area_rule() {
             "{actual:?} against {expected:?}"
         );
     };
+    // A 1.5-pixel display floor would give [1.5, 3].
     close(line_widths(Some(&[1.0, 3.0]), 2, None, 3.0), [1.0, 3.0]);
     close(
         line_widths(Some(&[1.0, 3.0]), 2, Some(2.0), 3.0),

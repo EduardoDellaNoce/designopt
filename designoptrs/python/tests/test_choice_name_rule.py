@@ -14,38 +14,26 @@ class ChoiceNameRuleBehavior(unittest.TestCase):
     """Choice arguments match their canonical names under one rule, as in DesignOptPy."""
 
     def test_case_and_separator_variants_select_the_canonical_choice(self) -> None:
-        """`SqEuclidean` and `Worst_Case` select `sqeuclidean` and `worst-case`; a near miss fails.
-
-        The squared Euclidean distance of `(0, 0)` and `(3, 4)` is 25 for both spellings. The deficit
-        row `[0.5, 2.0]` is bad, and its worst-case score is the largest deficit, 2. A name with a space
-        keeps the space under the rule, so it names no metric.
-
-        Regression: the binding compared choice names exactly and rejected spellings that DesignOptPy
-        accepted.
-        """
+        """Case and separator variants of a choice name select the canonical choice, and a near miss fails."""
         first = np.array([[0.0, 0.0]])
         second = np.array([[3.0, 4.0]])
         canonical = pairwise_distances(first, second, metric="sqeuclidean")
         variant = pairwise_distances(first, second, metric="SqEuclidean")  # type: ignore[arg-type]
         np.testing.assert_array_equal(variant, canonical)
+        # The squared Euclidean distance of (0, 0) and (3, 4) is 25.
         np.testing.assert_array_equal(canonical, np.array([[25.0]]))
+        # The bad row [0.5, 2.0] has the worst-case score of its largest deficit, 2.
         labels, scores = score_deficits(
             np.array([[0.5, 2.0]]), bad_policy="Worst_Case"  # type: ignore[arg-type]
         )
         self.assertEqual(labels.tolist(), [False])
         self.assertEqual(scores.tolist(), [2.0])
         with self.assertRaises(ValueError):
+            # A name with a space keeps the space under the rule, so it names no metric.
             pairwise_distances(first, second, metric="sq euclidean")  # type: ignore[arg-type]
 
     def test_gaussian_selector_variants_select_the_canonical_setting(self) -> None:
-        """`LENGTH-SCALE` selects `length_scale` for `optimize_hyperparameters`; a near miss lists the names.
-
-        Two Gaussian processes fit the same five points, one with each spelling, so their predictions are
-        equal. The name with a space matches no setting, and the error lists every canonical name.
-
-        Regression: the binding compared the hyperparameter selectors exactly and rejected `LENGTH-SCALE`,
-        which DesignOptPy accepts.
-        """
+        """`LENGTH-SCALE` selects `length_scale` for `optimize_hyperparameters`, and a near miss lists the names."""
         designs = np.linspace(0.0, 1.0, 5)[:, None]
         responses = np.sin(3.0 * designs)
         means = []
@@ -61,13 +49,7 @@ class ChoiceNameRuleBehavior(unittest.TestCase):
             Surrogate("gaussian-process", options={"optimize_hyperparameters": "length scale"})  # type: ignore[arg-type]
 
     def test_xray_configuration_json_reads_choice_values_under_the_rule(self) -> None:
-        """A configuration with `"MATRIX"` and `"omega1"` loads as `matrix` and `Omega1`; writing is canonical.
-
-        The fixture is the configuration of a small domain with its choice values respelled. Field names stay
-        exact, and an unknown value fails with the canonical names.
-
-        Regression: the X-Ray configuration reader compared the choice values exactly, so `"MATRIX"` failed.
-        """
+        """The X-Ray configuration reader accepts respelled choice values and writes the canonical names."""
         domain = XRayDomain(DesignBox([0.0, 0.0], [1.0, 1.0]), DesignBox([0.2, 0.2], [0.4, 0.4]), ["performance"],
                             samples_per_pair=4)
         configuration = json.loads(domain.configuration_json)

@@ -34,11 +34,17 @@ On average the noise moves each response up by 0.5 and each design coordinate up
 design shift of 0.05 along the common direction raises the model by ``10 * 0.05 = 0.5``, so the
 two shifts cancel in the shifted intercept. Read the printed coefficient array
 with this in mind: its individual values carry little meaning, but the two combinations and the
-predictions are reliable inside the range of the data.
+predictions are reliable inside the range of the data. Over many seeds the slope sums have a
+standard deviation of about 0.04 and the shifted intercepts of about 0.3, while a single slope
+can change by more than 10.
 
 A call of :func:`run`, and also direct execution, prints the coefficient table, the designs,
-the responses, the predictions, the residuals and their root-mean-square error (RMSE), the
-slope sums, and the shifted intercepts. It records this console output in a new
+the responses, the predictions, the residuals and their root-mean-square error (RMSE) per
+response, the slope sums, and the shifted intercepts. The RMSE is
+``sqrt(mean((prediction - observation) ** 2))`` over the ten designs, in response units. It
+measures the scatter that the affine model cannot follow. The response noise has a standard
+deviation of ``sqrt(1 / 12)``, about 0.29, so the RMSE is a few tenths. The run records the
+console output in a new
 ``RESULTS/surrogate_linear_model/<timestamp>`` folder below the current folder.
 ``results_folder=None``, or the script option ``--no-save``, writes no file. The lesson draws
 no figure.
@@ -98,12 +104,8 @@ def run(
 ) -> LinearModelLessonResult:
     """Generate the ten noisy designs, fit the affine model, and print what the data determine.
 
-    The function draws the design noise with ``generator.random((10, 3))`` and then the
-    response noise with ``generator.random((10, 2))``. It fits
-    :class:`designoptpy.surrogate.LinearSurrogate` with an intercept and prints the coefficient
-    table, the data, the predictions, the residuals with their RMSE per response, the slope sums
-    with the reference value 10, and the shifted intercepts with the reference values 100 and
-    300.
+    One generator draws the design noise first, with ``generator.random((10, 3))``, and then
+    the response noise, with ``generator.random((10, 2))``.
 
     Parameters
     ----------
@@ -128,15 +130,6 @@ def run(
     ValueError
         If ``rng`` is a negative integer seed. Both checks run before the run folder is
         created, so an invalid ``rng`` writes no file.
-
-    Notes
-    -----
-    The RMSE of the residuals is ``sqrt(mean((prediction - observation) ** 2))`` over the ten
-    designs, in response units. It measures the scatter that the affine model cannot follow.
-    The response noise is uniform on ``[0, 1)``, with a standard deviation of ``sqrt(1 / 12)``,
-    about 0.29, so the RMSE is a few tenths.
-    Over many seeds the slope sums have a standard deviation of about 0.04 and the shifted
-    intercepts of about 0.3, while a single slope can change by more than 10.
     """
     generator = np.random.default_rng(rng)
     with (

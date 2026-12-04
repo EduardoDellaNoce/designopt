@@ -1,10 +1,9 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test result signals that the box and component SSO workflows share.
+"""Test that the box and component SSO workflows give the same result signals.
 
-Each test runs both workflows with the same controlled samples and deficits. Both workflows must
-apply the same scoring, budget, retention, growth, and trimming rules.
+Each test runs both workflows on the same controlled samples and deficits.
 """
 
 from __future__ import annotations
@@ -53,45 +52,12 @@ from designoptpy.sso.models import (
 
 
 def _constant(samples: FloatArray) -> DesignEvaluation:
-    """Return a satisfying one-requirement evaluation for controlled rows.
-
-    Parameters
-    ----------
-    samples : ndarray of float
-        Finite real design matrix with one row per sample and one column per coordinate.
-
-    Returns
-    -------
-    DesignEvaluation
-        Evaluation with one performance column filled with -1 and a physical matrix of shape (n,
-        0).
-
-    Notes
-    -----
-    The deficit is -1 for one performance requirement and the physical matrix has zero columns.
-    Every input row is acceptable.
-    """
+    """Return one satisfied performance deficit (-1) and no physical column for each row."""
     return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
 def _fixed_candidate_sampler(points: FloatArray) -> Callable[..., SamplingResult]:
-    """Return a candidate sampler that supplies the same controlled rows on every call.
-
-    Parameters
-    ----------
-    points : ndarray of float
-        Controlled design rows in global coordinate order.
-
-    Returns
-    -------
-    callable
-        Sampling callback with the controlled row-generation behavior described above.
-
-    Notes
-    -----
-    The returned closure retains the supplied matrix and ignores changing candidates. Callers
-    use it only when those rows lie inside every requested candidate.
-    """
+    """Return a candidate sampler that gives the same rows on every call."""
 
     def sampler(
         regions: Sequence[CandidateRegion],
@@ -101,118 +67,30 @@ def _fixed_candidate_sampler(points: FloatArray) -> Callable[..., SamplingResult
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Return the controlled rows and no padding.
-
-        Parameters
-        ----------
-        regions : Sequence[CandidateRegion]
-            Candidate component regions in layout order. Ignored by this controlled callback.
-        layout : ComponentLayout
-            Component-to-global coordinate mapping and complete design dimension. Ignored by
-            this controlled callback.
-        count : int
-            Requested sample count, a nonnegative integer.
-        rng : np.random.Generator
-            Local NumPy random generator supplied by the caller. Ignored by this controlled
-            callback.
-        controls : SamplingControls
-            Typed work and retention controls supplied at the callback boundary. Ignored by this
-            controlled callback.
-
-        Returns
-        -------
-        SamplingResult
-            Controlled sample rows, padding rows, proposal count, and batch count. No model
-            evaluations occur here.
-        """
+        """Return the controlled rows and no padding."""
         return SamplingResult(points, np.empty((0, points.shape[1])), count, 1)
 
     return sampler
 
 
 def _good(points: FloatArray) -> DesignEvaluation:
-    """Return strictly good, physically feasible labels for every controlled row.
-
-    Parameters
-    ----------
-    points : ndarray of float
-        Controlled design rows in global coordinate order.
-
-    Returns
-    -------
-    DesignEvaluation
-        Evaluation with one performance and one physical column, both filled with -1 for every
-        input row.
-
-    Notes
-    -----
-    Both requirement groups receive -1, so every row is jointly acceptable and useful.
-    """
+    """Return good and physically feasible labels (-1 deficits) for every row."""
     return DesignEvaluation(-np.ones((len(points), 1)), -np.ones((len(points), 1)))
 
 
 def _fixed_sampler(points: ArrayLike) -> Callable[[Box, int, np.random.Generator], FloatArray]:
-    """Create a box sampler for a controlled example with literal values.
-
-    Parameters
-    ----------
-    points : array-like
-        Controlled design rows in global coordinate order.
-
-    Returns
-    -------
-    callable
-        Sampling callback with the controlled row-generation behavior described above.
-
-    Notes
-    -----
-    The closure returns a fresh float array copy each time. It is used only where the literal
-    rows match the requested sample count and box.
-    """
+    """Return a box sampler that gives a fresh copy of the same rows on every call."""
     values = np.asarray(points, dtype=float)
     return lambda box, count, rng: values.copy()
 
 
 @pytest.mark.parametrize("component", [False, True])
 def test_workflow_retained_scores_use_the_same_scoring_policy(component: bool) -> None:
-    """Both geometry workflows retain the configured ranking and deficit labels.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Maximum bad-deficit aggregation ranks [4, 0], [3, 3], and [-1, -1] as 4, 3, and -1.
-
-    Regression: Retain scores from the configured policy in both optimizer families.
-    """
+    """Both workflows retain design scores from the configured scoring policy."""
     points = np.array([[0.2], [0.5], [0.8]])
 
     def evaluator(samples: FloatArray) -> DesignEvaluation:
-        """Return controlled deficits whose ranking is known by inspection.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Fixed three-row performance matrix [[4, 0], [3, 3], [-1, -1]] and no physical
-            columns. The controlled input must have three rows.
-
-        Notes
-        -----
-        Maximum bad-deficit aggregation ranks [4, 0], [3, 3], and [-1, -1] as 4, 3, and -1.
-        """
+        """Return the performance deficits [[4, 0], [3, 3], [-1, -1]]."""
         return DesignEvaluation([[4, 0], [3, 3], [-1, -1]], np.empty((len(samples), 0)))
 
     common = dict(
@@ -246,6 +124,7 @@ def test_workflow_retained_scores_use_the_same_scoring_policy(component: bool) -
             options=BoxSsoOptions(**common, sampler=lambda box, count, rng: points),
         )
     record = result.iterations[0]
+    # Worst-case aggregation scores the rows [4, 0], [3, 3], and [-1, -1] as 4, 3, and -1.
     np.testing.assert_allclose(record.design_score, [4, 3, -1], atol=1e-12, rtol=0)
     np.testing.assert_array_equal(record.is_good_performance, [False, False, True])
 
@@ -268,49 +147,11 @@ _RETENTION_EXPECTATIONS = [
 def test_retention_flags_select_only_requested_observations(
     component: bool, flags: dict[str, bool], retained: set[str]
 ) -> None:
-    """Each retention control keeps its requested observation and leaves the others None.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-    flags : dict
-        Retention options enabled for this case; omitted options remain disabled.
-    retained : set[str]
-        Exact record-field names that this case must retain.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The rows 0.2 and 0.8 have performance deficits -0.3 and 0.3 against the limit 0.5.
-
-    Regression: Retention flags dropping requested observations or populating unrequested fields.
-    """
+    """Each retention flag keeps only its requested observation; other fields stay None."""
     points = np.array([[0.2], [0.8]])
 
     def evaluator(samples: FloatArray) -> DesignEvaluation:
-        """Return controlled deficits and evaluator metadata.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance matrix samples - 0.5, no physical columns, and metadata
-            cost [2, 3] for the controlled two-row batch.
-
-        Notes
-        -----
-        Independent fields stay None unless requested; retaining the evaluation also retains its
-        output metadata.
-        """
+        """Return the performance deficit samples - 0.5 and the metadata cost [2, 3]."""
         return DesignEvaluation(samples - 0.5, np.empty((len(samples), 0)), {"cost": [2, 3]})
 
     common = dict(
@@ -345,6 +186,7 @@ def test_retention_flags_select_only_requested_observations(
     record = result.iterations[0]
     expected = {
         "evaluated_samples": points,
+        # The rows 0.2 and 0.8 give the deficits -0.3 and 0.3 against the limit 0.5.
         "design_score": [-0.3, 0.3],
         "is_good_performance": [True, False],
         "is_physically_feasible": [True, True],
@@ -375,21 +217,7 @@ def test_retention_flags_select_only_requested_observations(
 
 
 def test_iteration_record_snapshots_retained_observations() -> None:
-    """A record owns read-only copies, so caller changes cannot rewrite retained samples.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The record copies and freezes numerical observations at construction time.
-
-    Regression: Prevent caller edits from rewriting stored iteration samples or scores.
-    """
+    """An iteration record keeps read-only copies, so caller edits cannot change it."""
     samples = np.array([[0.2], [0.8]])
     score = np.array([-0.1, 0.3])
     record = SsoIterationRecord(
@@ -418,40 +246,11 @@ def test_iteration_record_snapshots_retained_observations() -> None:
 def _capped_trim_run(
     component: bool, trimmer: BoxTrimmingStrategy | ComponentTrimmingStrategy
 ) -> BoxOptimizationResult | ComponentOptimizationResult:
-    """Run one exploration iteration with a one-pass cap and a controlled kept/excluded pair.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-    trimmer : callable
-        Box or component trimming callback supplied to the matching workflow.
-
-    Returns
-    -------
-    BoxOptimizationResult | ComponentOptimizationResult
-        Run one exploration iteration with a one-pass cap and a controlled kept/excluded pair.
-
-    Notes
-    -----
-    The controlled rows 0.2 and 0.8 straddle the limit 0.5. One full-search pass cannot complete
-    the anchor search.
-    """
+    """Run one exploration iteration with a one-pass trimming cap on a good and a bad row."""
     points = np.array([[0.2], [0.8]])
 
     def evaluator(samples: FloatArray) -> DesignEvaluation:
-        """Classify the lower point good and the upper point bad.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance matrix samples - 0.5 and physical shape (n, 0).
-        """
+        """Return the performance deficit samples - 0.5, so 0.2 is good and 0.8 is bad."""
         return DesignEvaluation(samples - 0.5, np.empty((len(samples), 0)))
 
     common = dict(
@@ -493,27 +292,7 @@ def _capped_trim_run(
 def test_wrapped_builtin_trimmer_gives_the_plain_capped_result(
     component: bool, wrapper: str
 ) -> None:
-    """Wrapping a built-in trimmer cannot waive or change the workflow pass cap.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-    wrapper : str
-        Trimmer binding form: partial or lambda.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The controls record governs plain, partial, and lambda calls regardless of callback
-    identity.
-
-    Regression: Prevent trimmer wrappers from waiving a workflow's search-pass cap.
-    """
+    """A wrapped built-in trimmer cannot change or waive the workflow pass cap."""
     builtin: Callable[..., object] = trim_components if component else trim_box
     wrapped: Callable[..., object] = (
         partial(builtin, passes=TrimmingPasses.FULL)
@@ -549,45 +328,12 @@ def test_wrapped_builtin_trimmer_gives_the_plain_capped_result(
 
 @pytest.mark.parametrize("component", [False, True])
 def test_custom_trimmer_receives_the_configured_controls(component: bool) -> None:
-    """A custom trimmer receives the configured pass cap and retention choice.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The extension boundary forwards the same typed control record used by the built-in trimmer.
-
-    Regression: Custom trimmers losing configured pass limits or diagnostic-retention controls.
-    """
+    """A custom trimmer receives the configured pass cap and diagnostic-retention choice."""
     received: list[object] = []
     points = np.array([[0.2], [0.8]])
 
     def evaluator(samples: FloatArray) -> DesignEvaluation:
-        """Classify the lower point good and the upper point bad.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance matrix samples - 0.5 and physical shape (n, 0).
-
-        Notes
-        -----
-        The extension boundary forwards the same typed control record used by the built-in
-        trimmer.
-        """
+        """Return the performance deficit samples - 0.5, so 0.2 is good and 0.8 is bad."""
         return DesignEvaluation(samples - 0.5, np.empty((len(samples), 0)))
 
     common = dict(
@@ -604,28 +350,7 @@ def test_custom_trimmer_receives_the_configured_controls(component: bool) -> Non
         def component_trimmer(
             *args: object, controls: ComponentTrimmingControls, **kwargs: object
         ) -> ComponentTrimResult:
-            """Record the received controls and delegate to the built-in trimmer.
-
-            Parameters
-            ----------
-            controls : ComponentTrimmingControls
-                Typed work and retention controls supplied at the callback boundary.
-            *args : object
-                Remaining positional arguments of the wrapped callback interface.
-            **kwargs : object
-                Additional keyword options forwarded by the workflow.
-
-            Returns
-            -------
-            ComponentTrimResult
-                Component regions, their measures, and selected cut descriptions, with only the
-                work facts explicitly supplied by this callback.
-
-            Notes
-            -----
-            The extension boundary forwards the same typed control record used by the built-in
-            trimmer.
-            """
+            """Record the received controls and call the built-in trimmer."""
             received.append(controls)
             return trim_components(*args, controls=controls, **kwargs)
 
@@ -648,27 +373,7 @@ def test_custom_trimmer_receives_the_configured_controls(component: bool) -> Non
         def box_trimmer(
             *args: object, controls: BoxTrimmingControls, **kwargs: object
         ) -> BoxTrimResult:
-            """Record the received controls and delegate to the built-in trimmer.
-
-            Parameters
-            ----------
-            controls : BoxTrimmingControls
-                Typed work and retention controls supplied at the callback boundary.
-            *args : object
-                Remaining positional arguments of the wrapped callback interface.
-            **kwargs : object
-                Additional keyword options forwarded by the workflow.
-
-            Returns
-            -------
-            BoxTrimResult
-                Record the received controls and delegate to the built-in trimmer.
-
-            Notes
-            -----
-            The extension boundary forwards the same typed control record used by the built-in
-            trimmer.
-            """
+            """Record the received controls and call the built-in trimmer."""
             received.append(controls)
             return trim_box(*args, controls=controls, **kwargs)
 
@@ -687,24 +392,7 @@ def test_custom_trimmer_receives_the_configured_controls(component: bool) -> Non
 
 @pytest.mark.parametrize("component", [False, True])
 def test_workflow_evaluation_budget_spans_iterations(component: bool) -> None:
-    """A run keeps its retained geometry when its evaluated-design cap stops later batches.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    One admitted row exhausts the run budget and leaves the accepted geometry unchanged.
-
-    Regression: Prevent each iteration from restarting the total evaluated-design allowance.
-    """
+    """The evaluated-design cap spans all iterations, not each iteration."""
     common = dict(
         number_samples=1,
         maximum_exploration_iterations=2,
@@ -724,53 +412,18 @@ def test_workflow_evaluation_budget_spans_iterations(component: bool) -> None:
         )
     else:
         result = optimize_box(_constant, domain, domain, options=BoxSsoOptions(**common))
+    # One admitted row exhausts the budget of the whole run.
     assert sum(item.number_evaluated_samples for item in result.iterations) == 1
     assert result.termination_reason is SsoTerminationReason.EVALUATION_LIMIT
 
 
 def _useful_below(samples: FloatArray) -> DesignEvaluation:
-    """Accept every row; rows with x0 above 0.6 are physically infeasible, so not useful.
-
-    Parameters
-    ----------
-    samples : ndarray of float
-        Finite real design matrix with one row per sample and one column per coordinate.
-
-    Returns
-    -------
-    DesignEvaluation
-        Evaluation with performance column -1 and physical column x0 - 0.6 for every input row.
-
-    Notes
-    -----
-    Performance is always satisfied, but physical deficit x0 - 0.6 rejects the upper part of the
-    unit interval.
-    """
+    """Return good rows that are physically feasible only up to x0 = 0.6."""
     return DesignEvaluation(-np.ones((len(samples), 1)), samples[:, :1] - 0.6)
 
 
 def _end_only_run(component: bool, iterations: int, maximum_evaluations: int | None) -> Box:
-    """Run an END_ONLY consolidation search on [0, 1] and return the box of its result.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-    iterations : int
-        Requested nonnegative consolidation-iteration limit; exploration is disabled.
-    maximum_evaluations : int or None
-        Maximum evaluated designs in the controlled run, or None for no cap.
-
-    Returns
-    -------
-    Box
-        Run an END_ONLY consolidation search on [0, 1] and return the box of its result.
-
-    Notes
-    -----
-    The final box includes requested end-only leanness even when the evaluation budget ends the
-    run before its iteration limit.
-    """
+    """Run END_ONLY consolidation on [0, 1] and return the box of the result."""
     common = dict(
         maximum_exploration_iterations=0,
         maximum_consolidation_iterations=iterations,
@@ -796,26 +449,9 @@ def _end_only_run(component: bool, iterations: int, maximum_evaluations: int | N
 
 @pytest.mark.parametrize("component", [False, True])
 def test_end_only_leanness_applies_after_an_evaluation_stop(component: bool) -> None:
-    """A run stopped by its evaluated-design cap still removes geometry that no useful row supports.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The cap of 8 rows admits one 8-row consolidation iteration, then stops the run with
-    evaluation-limit. Final leanness must give the geometry of an uncapped one-iteration run.
-    Without leanness, the box would keep its infeasible part above x0 = 0.6.
-
-    Regression: Prevent evaluation-budget termination from skipping requested final leanness.
-    """
+    """A run stopped by its evaluation cap still applies the requested final leanness."""
+    # The cap of 8 rows admits one 8-row consolidation iteration and then stops the run.
+    # Without final leanness, the box would keep its infeasible part above x0 = 0.6.
     capped = _end_only_run(component, 3, 8)
     uncapped = _end_only_run(component, 1, None)
     np.testing.assert_allclose(capped.as_array(), uncapped.as_array(), rtol=0, atol=1e-12)
@@ -824,48 +460,11 @@ def test_end_only_leanness_applies_after_an_evaluation_stop(component: bool) -> 
 
 @pytest.mark.parametrize("component", [False, True])
 def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) -> None:
-    """Explicit iteration limits cannot override total or additional phase caps.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The exploration cap of 3 rows refuses the second exploration batch. Consolidation then runs
-    two pure batches until the total cap of 9 and the consolidation cap of 6 refuse the third.
-    Every triggered reason stays in ``termination_reasons``, in the SsoTerminationReason priority.
-    The exploration cap does not name a run with a consolidation phase.
-
-    Regression: Prevent explicit iteration limits from overriding total or phase evaluation budgets.
-    """
+    """Total and phase evaluation caps stop the run before its iteration limits."""
     evaluated_rows = 0
 
     def counting(points: FloatArray) -> DesignEvaluation:
-        """Count actual model rows independently of optimizer diagnostics.
-
-        Parameters
-        ----------
-        points : ndarray of float
-            Controlled design rows in global coordinate order.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with one performance and one physical column, both filled with -1, after
-            counting the actual input rows.
-
-        Notes
-        -----
-        Complete batches are admitted only when every relevant remaining row allowance can fund
-        them.
-        """
+        """Count the evaluated rows independently of the optimizer diagnostics."""
         nonlocal evaluated_rows
         evaluated_rows += len(points)
         return _good(points)
@@ -875,6 +474,8 @@ def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) ->
         maximum_exploration_iterations=4,
         maximum_consolidation_iterations=4,
         maximum_function_evaluations=9,
+        # The exploration cap refuses the second exploration batch. Consolidation runs two
+        # batches until the total cap of 9 and the consolidation cap of 6 refuse the third.
         maximum_exploration_evaluations=3,
         maximum_consolidation_evaluations=6,
         apply_leanness=LeannessPolicy.NEVER,
@@ -904,6 +505,8 @@ def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) ->
         )
         == 3
     )
+    # Every triggered reason is kept, in SsoTerminationReason priority. The exploration cap
+    # is not named, because the run has a consolidation phase.
     assert result.termination_reasons == (
         SsoTerminationReason.CONSOLIDATION_COMPLETE,
         SsoTerminationReason.EVALUATION_LIMIT,
@@ -913,25 +516,7 @@ def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) ->
 
 @pytest.mark.parametrize("component", [False, True])
 def test_adaptation_uses_the_actual_pre_growth_measure(component: bool) -> None:
-    """The .04 to .16 growth and .09 trim controlled test example yields rate .120742.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Growth from 0.04 to 0.16 and trim to 0.09 supply distinct evidence for the volume adaptation
-    formula.
-
-    Regression: Growth adaptation using the trimmed measure as the previous geometric volume.
-    """
+    """Growth-rate adaptation does not take the trimmed measure as the previous measure."""
     points = np.array([[0.4, 0.4], [0.6, 0.4], [0.4, 0.6], [0.6, 0.6]])
     domain, initial, trimmed = (
         Box([0, 0], [1, 1]),
@@ -940,25 +525,7 @@ def test_adaptation_uses_the_actual_pre_growth_measure(component: bool) -> None:
     )
 
     def evaluator(values: FloatArray) -> DesignEvaluation:
-        """Return the controlled purity .75 and usefulness one.
-
-        Parameters
-        ----------
-        values : ndarray of float
-            Controlled numeric values supplied by the selected case. Ignored by this controlled
-            callback.
-
-        Returns
-        -------
-        DesignEvaluation
-            Fixed four-row performance column [-1, -1, -1, 1] and physical column -1, giving
-            purity 0.75 and usefulness one.
-
-        Notes
-        -----
-        Growth from 0.04 to 0.16 and trim to 0.09 supply distinct evidence for the volume
-        adaptation formula.
-        """
+        """Return three good rows and one bad row, so the purity is 0.75."""
         return DesignEvaluation(np.array([[-1], [-1], [-1], [1]]), -np.ones((4, 1)))
 
     def trimmer(
@@ -969,39 +536,7 @@ def test_adaptation_uses_the_actual_pre_growth_measure(component: bool) -> None:
         *args: object,
         **kwargs: object,
     ) -> ComponentTrimResult | tuple[Box, float]:
-        """Keep the controlled .09 geometric measure after each trim.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-            Ignored by this controlled callback.
-        viable : ndarray of bool
-            Boolean mask of evaluated rows that the selected requirement space protects. Ignored
-            by this controlled callback.
-        order : ndarray of int
-            Zero-based removal indices, as a vector or a matrix with one removal order per
-            column. Ignored by this controlled callback.
-        candidate : Box | Sequence[CandidateRegion]
-            Current box or component-region sequence supplied at the trimming callback boundary.
-            Ignored by this controlled callback.
-        *args : object
-            Remaining positional arguments of the wrapped callback interface. Ignored by this
-            controlled callback.
-        **kwargs : object
-            Additional keyword options forwarded by the workflow. Ignored by this controlled
-            callback.
-
-        Returns
-        -------
-        ComponentTrimResult | tuple[Box, float]
-            Keep the controlled .09 geometric measure after each trim.
-
-        Notes
-        -----
-        Growth from 0.04 to 0.16 and trim to 0.09 supply distinct evidence for the volume
-        adaptation formula.
-        """
+        """Return the trimmed geometry with the measure 0.09."""
         if component:
             return ComponentTrimResult(
                 (PlanarRegion(domain, sampling_bounds=trimmed),), np.array([0.09]), (None,)
@@ -1037,49 +572,17 @@ def test_adaptation_uses_the_actual_pre_growth_measure(component: bool) -> None:
             domain,
             options=BoxSsoOptions(**common, sampler=_fixed_sampler(points)),
         )
+    # Growth takes the measure from 0.04 to 0.16 and the trim to 0.09, with purity 0.75.
+    # The volume adaptation of this evidence gives 0.120742.
     assert result.iterations[1].growth_rate == pytest.approx(0.120742, abs=1e-6)
 
 
 @pytest.mark.parametrize("component", [False, True])
 def test_trimmed_iteration_times_order_trim_and_leanness_apart(component: bool) -> None:
-    """A trimmed iteration reports the removal order, the trim, and the leanness pass apart.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Box and component SSO use the same stage names, so their times are comparable. The stage
-    times never overlap, so their sum fits in the iteration total.
-
-    Regression: Timing records merging trimming stages or counting overlapping time twice.
-    """
+    """Iteration timings report the removal order, the trim, and leanness as separate stages."""
 
     def disk(samples: FloatArray) -> DesignEvaluation:
-        """Accept the designs inside the disk of radius sqrt(0.5).
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance shape (n, 1) containing sum(samples**2) - 0.5 and
-            physical shape (n, 0).
-
-        Notes
-        -----
-        Nonoverlapping stage durations must fit inside the total elapsed iteration time.
-        """
+        """Accept the designs inside the disk of radius sqrt(0.5)."""
         return DesignEvaluation(
             np.sum(samples**2, axis=1, keepdims=True) - 0.5, np.empty((len(samples), 0))
         )
@@ -1138,46 +641,11 @@ def test_trimmed_iteration_times_order_trim_and_leanness_apart(component: bool) 
 def test_no_trim_consolidation_uses_latest_useful_evidence(
     component: bool, policy: LeannessPolicy
 ) -> None:
-    """Latest accepted evidence retains .7/.9 and removes useless .1/.2.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-    policy : LeannessPolicy
-        Per-iteration or end-only leanness policy selected by the case.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    All rows have acceptable performance, but only 0.7 and 0.9 satisfy physical usefulness.
-
-    Regression: A consolidation purity shortcut losing current evidence for final leanness.
-    """
+    """Final leanness after consolidation keeps the useful rows 0.7 and 0.9 only."""
     points = np.array([[0.1], [0.2], [0.7], [0.9]])
 
     def evaluator(values: FloatArray) -> DesignEvaluation:
-        """Separate acceptability from usefulness on the controlled rows.
-
-        Parameters
-        ----------
-        values : ndarray of float
-            Controlled numeric values supplied by the selected case.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance matrix -1 and physical matrix 0.6 - values, both with
-            the input shape (n, d).
-
-        Notes
-        -----
-        All rows have acceptable performance, but only 0.7 and 0.9 satisfy physical usefulness.
-        """
+        """Return good rows that are physically feasible only above 0.6."""
         return DesignEvaluation(-np.ones_like(values), 0.6 - values)
 
     common = dict(
@@ -1214,69 +682,14 @@ def test_no_trim_consolidation_uses_latest_useful_evidence(
 
 @pytest.mark.parametrize("component", [False, True])
 def test_rejected_growth_cannot_replace_retained_leanness_evidence(component: bool) -> None:
-    """Final leanness uses the accepted candidate after a later growth rollback.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A later rejected batch cannot authorize cuts against the earlier retained region.
-
-    Regression: Keep accepted leanness evidence after a later growth rollback.
-    """
+    """Final leanness uses the accepted candidate after a later growth rollback."""
 
     def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
-        """Return box endpoints after wider growth and repeated midpoints for the earlier accepted
-        box.
-
-        Parameters
-        ----------
-        box : Box
-            Box that defines the coordinate bounds of the requested samples.
-        count : int
-            Requested sample count, a nonnegative integer. Ignored by this controlled callback.
-        rng : np.random.Generator
-            Local NumPy random generator supplied by the caller. Ignored by this controlled
-            callback.
-
-        Returns
-        -------
-        ndarray of float
-            Two-row endpoint matrix when box.lower[0] < 0.25; otherwise the literal
-            one-coordinate midpoint rows [[0.5], [0.5]].
-
-        Notes
-        -----
-        A later rejected batch cannot authorize cuts against the earlier retained region.
-        """
+        """Return the box ends below a lower bound of 0.25, else two midpoints 0.5."""
         return box.as_array().copy() if box.lower[0] < 0.25 else np.array([[0.5], [0.5]])
 
     def evaluator(points: FloatArray) -> DesignEvaluation:
-        """Only the retained midpoint meets the performance requirement.
-
-        Parameters
-        ----------
-        points : ndarray of float
-            Controlled design rows in global coordinate order.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance matrix abs(points - 0.5) - 0.05 and physical matrix -1,
-            both with the input shape (n, d).
-
-        Notes
-        -----
-        A later rejected batch cannot authorize cuts against the earlier retained region.
-        """
+        """Return a good deficit only within 0.05 of the midpoint 0.5."""
         return DesignEvaluation(np.abs(points - 0.5) - 0.05, -np.ones_like(points))
 
     common = dict(
@@ -1310,51 +723,17 @@ def test_rejected_growth_cannot_replace_retained_leanness_evidence(component: bo
             options=BoxSsoOptions(**common, sampler=sampler),
         )
         box = result.candidate_box
+    # The rejected second batch, at 0.2 and 0.8, cannot authorize cuts of the accepted box.
     np.testing.assert_allclose(box.as_array(), [[0.3], [0.7]], atol=1e-12)
 
 
 @pytest.mark.parametrize("component", [False, True])
 def test_partial_trim_search_records_honest_iteration_evidence(component: bool) -> None:
-    """A one-pass full-search cap does not claim exhaustive convergence.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Removing the observed rejection does not establish that every configured anchor/order pass
-    was searched.
-
-    Regression: Prevent a one-pass bounded search from claiming exhaustive convergence.
-    """
+    """A one-pass full-search cap reports an incomplete search, not convergence."""
     points = np.array([[0.2], [0.8]])
 
     def evaluator(values: FloatArray) -> DesignEvaluation:
-        """The upper row is excluded, while the lower row is jointly viable.
-
-        Parameters
-        ----------
-        values : ndarray of float
-            Controlled numeric values supplied by the selected case.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance matrix values - 0.5 and physical matrix -1, both with
-            the input shape (n, d).
-
-        Notes
-        -----
-        Removing the observed rejection does not establish that every configured anchor/order
-        pass was searched.
-        """
+        """Return the performance deficit values - 0.5, so 0.2 is viable and 0.8 is excluded."""
         return DesignEvaluation(values - 0.5, -np.ones_like(values))
 
     common = dict(
@@ -1390,6 +769,7 @@ def test_partial_trim_search_records_honest_iteration_evidence(component: bool) 
     assert result.termination_reason.value == "work-limit"
     assert result.iterations[0].trimming_search_complete is False
     assert result.iterations[0].trimming_passes_completed == 1
+    # Removing the observed rejection does not prove that every anchor and order was searched.
     assert result.iterations[0].residual_exclusions == 0
     if component:
         assert result.iterations[0].trimming_timings is not None
@@ -1397,45 +777,10 @@ def test_partial_trim_search_records_honest_iteration_evidence(component: bool) 
 
 @pytest.mark.parametrize("component", [False, True])
 def test_custom_trim_unknown_work_facts_remain_unavailable(component: bool) -> None:
-    """A configured function can return geometry without falsely reporting a completed search.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The workflow can compute residual membership but cannot infer unreported pass counts or
-    search completeness.
-
-    Regression: Prevent omitted custom-trimmer work facts from being fabricated as completed search.
-    """
+    """Work facts that a custom trimmer omits stay None, not a completed search."""
 
     def evaluator(points: FloatArray) -> DesignEvaluation:
-        """The upper evaluated row is a requested exclusion.
-
-        Parameters
-        ----------
-        points : ndarray of float
-            Controlled design rows in global coordinate order.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance matrix points - 0.5 and physical matrix -1, both with
-            the input shape (n, d).
-
-        Notes
-        -----
-        The workflow can compute residual membership but cannot infer unreported pass counts or
-        search completeness.
-        """
+        """Return the performance deficit points - 0.5, so 0.8 is a requested exclusion."""
         return DesignEvaluation(points - 0.5, -np.ones_like(points))
 
     def trimmer(
@@ -1446,38 +791,7 @@ def test_custom_trim_unknown_work_facts_remain_unavailable(component: bool) -> N
         *args: object,
         **kwargs: object,
     ) -> ComponentTrimResult | tuple[Box, float]:
-        """Return the candidate unchanged, with search work facts omitted.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-            Ignored by this controlled callback.
-        viable : ndarray of bool
-            Boolean mask of evaluated rows that the selected requirement space protects. Ignored
-            by this controlled callback.
-        order : ndarray of int
-            Zero-based removal indices, as a vector or a matrix with one removal order per
-            column. Ignored by this controlled callback.
-        candidate : Box | Sequence[CandidateRegion]
-            Current box or component-region sequence supplied at the trimming callback boundary.
-        *args : object
-            Remaining positional arguments of the wrapped callback interface. Ignored by this
-            controlled callback.
-        **kwargs : object
-            Additional keyword options forwarded by the workflow. Ignored by this controlled
-            callback.
-
-        Returns
-        -------
-        ComponentTrimResult | tuple[Box, float]
-            The candidate unchanged, with search work facts omitted.
-
-        Notes
-        -----
-        The workflow can compute residual membership but cannot infer unreported pass counts or
-        search completeness.
-        """
+        """Return the candidate unchanged and report no search work facts."""
         if component:
             return ComponentTrimResult(tuple(candidate), np.array([1.0]), (None,))
         return candidate, 1.0
@@ -1512,6 +826,7 @@ def test_custom_trim_unknown_work_facts_remain_unavailable(component: bool) -> N
         )
     assert result.iterations[0].trimming_search_complete is None
     assert result.iterations[0].trimming_passes_completed is None
+    # The workflow can count residual exclusions but cannot infer unreported pass counts.
     assert result.iterations[0].residual_exclusions == 1
     if component:
         assert result.iterations[0].trimming_timings is None
@@ -1536,56 +851,12 @@ def test_both_optimizer_callbacks_receive_joint_anchors_and_distinct_exclusions(
     expected: list[bool],
     excluded: set[int],
 ) -> None:
-    """All requirement spaces preserve the distinct joint and acceptance roles.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-    consolidation : bool
-        Whether the callback observation occurs in consolidation rather than exploration.
-    space : RequirementSpace
-        Requirement-space policy that defines acceptable, useful, and excluded designs.
-    expected : list[bool]
-        Independently specified result for the selected case.
-    excluded : set[int]
-        Expected set of zero-based removal indices passed to the trimmer.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Acceptance and usefulness have separate roles; each requirement space resolves their
-    conjunction and exclusion set.
-
-    Regression: Requirement-space mapping conflating viable anchors with requested exclusions.
-    """
+    """Each requirement space gives the trimmer its own viable anchors and exclusions."""
     points = np.array([[0.1], [0.3], [0.6], [0.9]])
     observed: list[tuple[np.ndarray, set[int]]] = []
 
     def evaluator(values: FloatArray) -> DesignEvaluation:
-        """Produce the four literal performance/physical combinations.
-
-        Parameters
-        ----------
-        values : ndarray of float
-            Controlled numeric values supplied by the selected case. Ignored by this controlled
-            callback.
-
-        Returns
-        -------
-        DesignEvaluation
-            Fixed four-row evaluation with performance column [-1, -1, 1, 1] and physical column
-            [-1, 1, -1, 1].
-
-        Notes
-        -----
-        Acceptance and usefulness have separate roles; each requirement space resolves their
-        conjunction and exclusion set.
-        """
+        """Return the four combinations of good or bad and feasible or infeasible."""
         return DesignEvaluation(np.array([[-1], [-1], [1], [1]]), np.array([[-1], [1], [-1], [1]]))
 
     def trimmer(
@@ -1596,37 +867,7 @@ def test_both_optimizer_callbacks_receive_joint_anchors_and_distinct_exclusions(
         *args: object,
         **kwargs: object,
     ) -> ComponentTrimResult | tuple[Box, float]:
-        """Observe joint anchors and rejected indices at the extension boundary.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-            Ignored by this controlled callback.
-        viable : ndarray of bool
-            Boolean mask of evaluated rows that the selected requirement space protects.
-        order : ndarray of int
-            Zero-based removal indices, as a vector or a matrix with one removal order per
-            column.
-        candidate : Box | Sequence[CandidateRegion]
-            Current box or component-region sequence supplied at the trimming callback boundary.
-        *args : object
-            Remaining positional arguments of the wrapped callback interface. Ignored by this
-            controlled callback.
-        **kwargs : object
-            Additional keyword options forwarded by the workflow. Ignored by this controlled
-            callback.
-
-        Returns
-        -------
-        ComponentTrimResult | tuple[Box, float]
-            Observe joint anchors and rejected indices at the extension boundary.
-
-        Notes
-        -----
-        Acceptance and usefulness have separate roles; each requirement space resolves their
-        conjunction and exclusion set.
-        """
+        """Record the viable mask and the removal indices that the trimmer receives."""
         np.testing.assert_array_equal(viable, expected)
         assert set(order.ravel()) == excluded
         observed.append((viable.copy(), set(order.ravel())))
@@ -1678,52 +919,10 @@ def test_sampler_rejects_outside_and_nonreal_rows_before_evaluation(
     component: bool,
     values: NDArray[np.float64] | NDArray[np.complex128],
 ) -> None:
-    """Extension samples must be real and contained in the active candidate.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-    values : ndarray of float64 or complex128
-        Invalid one-row sampler output: real point 0.9 outside [0.4, 0.6], or complex point 0.5
-        + 1j.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Rows must be real and contained in the active candidate before model work begins.
-
-    Regression: Prevent invalid extension samples from reaching either optimizer's evaluator.
-    """
+    """Sampler rows outside the candidate or with complex values fail before evaluation."""
 
     def evaluator(points: FloatArray) -> Never:
-        """Make premature evaluator work fail loudly for this boundary controlled test example.
-
-        Parameters
-        ----------
-        points : ndarray of float
-            Controlled design rows in global coordinate order. Ignored by this controlled
-            callback.
-
-        Returns
-        -------
-        Never
-            No normal return; this controlled failure always raises the exception described
-            below.
-
-        Raises
-        ------
-        AssertionError
-            Always raised when this deliberately failing callback is invoked.
-
-        Notes
-        -----
-        Rows must be real and contained in the active candidate before model work begins.
-        """
+        """Fail if a sample reaches the evaluator."""
         raise AssertionError("invalid sample reached evaluator")
 
     common = dict(
@@ -1759,46 +958,11 @@ def test_sampler_rejects_outside_and_nonreal_rows_before_evaluation(
 
 @pytest.mark.parametrize("component", [False, True])
 def test_optimizer_trims_infinite_requirement_rejection(component: bool) -> None:
-    """Both optimizers preserve two acceptable rows and remove an explicit rejection.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The explicit rejection score remains sortable and removable while finite satisfied evidence
-    is protected.
-
-    Regression: Positive-infinity model rejection breaking trimming or removing acceptable rows.
-    """
+    """A positive-infinity rejection is trimmed, and both acceptable rows are kept."""
     points = np.array([[0.2], [0.4], [0.8]])
 
     def evaluator(samples: FloatArray) -> DesignEvaluation:
-        """Return finite acceptable measures or the declared positive-infinity rejection.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance -1 where samples <= 0.5 and positive infinity elsewhere.
-            Physical deficits are -1; both matrices retain the input shape.
-
-        Notes
-        -----
-        The explicit rejection score remains sortable and removable while finite satisfied
-        evidence is protected.
-        """
+        """Return a satisfied deficit up to 0.5 and positive infinity above it."""
         performance = np.where(samples <= 0.5, -1.0, np.inf)
         return DesignEvaluation(performance, -np.ones_like(samples))
 
@@ -1842,34 +1006,15 @@ def test_optimizer_trims_infinite_requirement_rejection(component: bool) -> None
 def test_runs_from_an_infeasible_initial_design_warn_to_check_it(
     component: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The seed (0.9, 0.9) violates x0**2 <= 0.25 and x1**2 <= 0.25 and lies in a corner.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise component optimization rather than box optimization.
-    caplog : pytest.LogCaptureFixture
-        Pytest log-capture fixture; its context restores the selected logger level after the
-        call.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    No sample near it is acceptable, so both runs end with an invalid consolidation sample and
-    report ``no-valid-sample``: the returned region keeps no evaluated witness.
-
-    Regression: Infeasible seeds receiving a successful result without a useful retained witness.
-    """
+    """A run from an infeasible initial design ends with no-valid-sample and a warning."""
 
     evaluator = MappingEvaluator(
         lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
         performance_upper=np.array([0.25, 0.25]),
     )
     domain = Box(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
+    # The seed violates x0**2 <= 0.25 and x1**2 <= 0.25 and lies in a corner,
+    # so no sample near it is acceptable.
     seed = np.array([0.9, 0.9])
     with caplog.at_level(logging.WARNING, logger="designoptpy.sso"):
         if component:

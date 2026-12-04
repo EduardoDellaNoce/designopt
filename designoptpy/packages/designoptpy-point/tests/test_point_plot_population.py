@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check population progress and algorithm stage plots against recorded population evidence.
-
-Literal traces distinguish donors, trials, offspring, survivors, and swarm velocities.
-Caller-supplied artist identifiers expose the public coordinate data of each stage series.
-Sparse traces keep their own starting populations and retained iteration numbers.
-"""
+"""Check population progress and algorithm stage plots against recorded population data."""
 
 from __future__ import annotations
 
@@ -49,23 +44,7 @@ from designoptpy.point.results import (
 
 
 def _styles(**overrides: dict[str, str | float]) -> ProgressStyleOptions:
-    """Tag the tested series through caller-controlled Matplotlib style options.
-
-    Parameters
-    ----------
-    overrides : dict[str, str | float]
-        Per-series Matplotlib style mappings merged over the fixture's artist identifiers.
-
-    Returns
-    -------
-    ProgressStyleOptions
-        Style record whose tested semantic series carry their own artist identifiers.
-
-    Notes
-    -----
-    Caller identifiers locate semantic series independently of artist creation order. Per-
-    series overrides preserve unspecified defaults.
-    """
+    """Return style options that set each tested series name as its ``gid``."""
 
     names = (
         "current_population",
@@ -93,93 +72,25 @@ def _styles(**overrides: dict[str, str | float]) -> ProgressStyleOptions:
 
 
 def _scatters(axis: plt.Axes) -> tuple[PathCollection, ...]:
-    """Return every scatter artist of one axis in creation order.
-
-    Parameters
-    ----------
-    axis : plt.Axes
-        Matplotlib axes containing the artists or projection inspected by this helper.
-
-    Returns
-    -------
-    tuple[PathCollection, ...]
-        Scatter artists in axes creation order; the tuple is empty when no scatters exist.
-
-    Notes
-    -----
-    Only public scatter collections are returned; lines and other collection types are
-    excluded.
-    """
+    """Return every scatter artist of one axis in creation order."""
 
     return tuple(artist for artist in axis.collections if isinstance(artist, PathCollection))
 
 
 def _scatter_by_id(axis: plt.Axes, identifier: str) -> PathCollection:
-    """Return the scatter artist for one semantic stage series.
-
-    Parameters
-    ----------
-    axis : plt.Axes
-        Matplotlib axes containing the artists or projection inspected by this helper.
-    identifier : str
-        Artist identifier to match exactly with ``get_gid()``.
-
-    Returns
-    -------
-    PathCollection
-        First scatter artist carrying the requested identifier; a missing match raises
-        StopIteration.
-
-    Notes
-    -----
-    The caller supplies an identifier unique within the inspected axes; a missing scatter
-    raises StopIteration.
-    """
+    """Return the first scatter artist of the axis with the given ``gid``."""
 
     return next(artist for artist in _scatters(axis) if artist.get_gid() == identifier)
 
 
 def _face_color(artist: PathCollection) -> FloatArray:
-    """Return red, green, and blue components from the scatter artist's first face color.
-
-    Parameters
-    ----------
-    artist : PathCollection
-        Scatter collection with at least one face color to inspect.
-
-    Returns
-    -------
-    FloatArray
-        Three floating-point red, green, and blue color components from the first face
-        color.
-
-    Notes
-    -----
-    The controlled scatter has at least one face color. The fourth color component, opacity,
-    is deliberately excluded.
-    """
+    """Return the red, green, and blue parts of the first face color of a scatter."""
 
     return np.asarray(artist.get_facecolor())[0, :3]
 
 
 def test_default_stage_keeps_the_generic_current_next_projection() -> None:
-    """Generic progress displays the previous and next populations.
-
-    Regression: Default population progress must preserve the previous and next population
-    projections.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Two variables give one panel with the first variable across; it projects the stored
-    members with the requested variable labels.
-    """
+    """Default population progress draws the previous and next populations."""
 
     result = population_stage_result("genetic_algorithm")
     names = ("length", "width")
@@ -201,23 +112,7 @@ def test_default_stage_keeps_the_generic_current_next_projection() -> None:
 
 
 def test_population_progress_shows_each_pair_once_with_style_overrides() -> None:
-    """Three variables produce three current/next-population projections, one per pair.
-
-    Regression: Three-variable population progress must show every unordered pair exactly once,
-    with the lower-numbered variable across, and preserve styled data.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The lower triangle of the scatterplot matrix holds each pair once; a swapped panel would
-    repeat the same designs.
-    """
+    """Three variables give one styled panel per unordered pair, lower index across."""
 
     result = population_trace_result()
     names = ("length", "width", "height")
@@ -256,24 +151,7 @@ def test_population_progress_shows_each_pair_once_with_style_overrides() -> None
 
 
 def test_population_progress_selected_variables_show_every_selected_pair() -> None:
-    """A variable selection shows each selected pair once, also beyond the default cap.
-
-    Regression: the generic view could not show variables beyond the matrix cap.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The selection (0, 3, 7) of eight variables gives the lower triangle of a two-by-two
-    matrix: (0, 3), (0, 7), and (3, 7), each with the first selected variable across. Variable 7
-    lies beyond the default cap of six. The last frame starts from the population of the
-    preceding record and produces the population of the last record.
-    """
+    """A variable selection shows each selected pair once, also beyond the default cap."""
 
     result = population_trace_result(8)
     names = tuple("abcdefgh")
@@ -290,6 +168,7 @@ def test_population_progress_selected_variables_show_every_selected_pair() -> No
     )
     assert isinstance(plotted, PlotResult)
     shown = [(axis.get_xlabel(), axis.get_ylabel()) for axis in plotted.axes]
+    # Variable 7 (h) lies beyond the default cap of six variables.
     assert shown == [("a", "d"), ("a", "h"), ("d", "h")]
     for axis, columns in zip(plotted.axes, ([0, 3], [0, 7], [3, 7]), strict=True):
         assert_xy_data((axis,), "current", result.history[-2].population[:, columns])
@@ -298,27 +177,13 @@ def test_population_progress_selected_variables_show_every_selected_pair() -> No
 
 
 def test_population_progress_shows_more_variables_than_the_default_cap_on_request() -> None:
-    """Selecting all nine variables shows all 36 pairs without a truncation note.
-
-    Regression: a fixed cap without override.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Nine variables have ``9 * 8 / 2 = 36`` unordered pairs. Every variable is shown, so the
-    title names no subset.
-    """
+    """Selecting all nine variables shows all 36 pairs without a subset note."""
 
     plotted = plot_population_progress(
         population_trace_result(9), show_contour=False, selected_variables=range(9)
     )
     assert isinstance(plotted, PlotResult)
+    # Nine variables have 9 * 8 / 2 = 36 unordered pairs.
     assert len(plotted.axes) == 36
     assert "variables" not in plotted.figure.get_suptitle()
 
@@ -337,38 +202,11 @@ def test_population_progress_shows_more_variables_than_the_default_cap_on_reques
 def test_population_progress_rejects_invalid_variable_selections(
     selection: tuple[int, ...], stage: str, error: type[Exception], message: str
 ) -> None:
-    """Malformed or inapplicable variable selections raise the documented errors.
-
-    Regression: a malformed or ignored selection.
-
-    Parameters
-    ----------
-    selection : tuple[int, ...]
-        Requested variable indices. Cases: one index, a repeated index, an index equal to the
-        dimension, a Boolean entry, and two valid indices for views that would ignore them.
-    stage : str
-        ``"none"`` (generic view of an eight-variable result), ``"particle_swarm"`` (a
-        two-variable particle-swarm trace), or ``"no records"`` (the eight-variable result
-        without generation records, which falls back to the initial and final populations).
-    error : type[Exception]
-        Expected exception class.
-    message : str
-        Expected part of the error message.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The selection is checked before any drawing. Only the generic view with generation
-    records shows a variable matrix, so the other views reject a selection instead of ignoring
-    it.
-    """
+    """Malformed or inapplicable variable selections raise instead of being ignored."""
 
     if stage == "particle_swarm":
         result = population_stage_result("particle_swarm")
+    # Without records, the view falls back to the initial and final populations.
     elif stage == "no records":
         result = replace(population_trace_result(8), history=(), n_iterations=0)
     else:
@@ -383,25 +221,7 @@ def test_population_progress_rejects_invalid_variable_selections(
 
 
 def test_population_progress_swapped_selection_keeps_its_contour() -> None:
-    """A two-variable selection (1, 0) puts variable 1 across and keeps the objective contour.
-
-    Regression: the contour of a swapped two-variable panel dropped silently by the
-    ``(row, column)`` cache key.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The panel evaluates the grid of its own orientation, so the contour lines lie on the
-    panel axes: x is variable 1 and y is variable 0. The quadratic objective is symmetric,
-    so any orientation error would show only in the labels; the test therefore checks both
-    the labels and the presence of the contour set.
-    """
+    """A swapped selection (1, 0) puts variable 1 across and keeps the objective contour."""
 
     plotted = plot_population_progress(
         population_trace_result(2), selected_variables=(1, 0), contour_resolution=5
@@ -409,26 +229,13 @@ def test_population_progress_swapped_selection_keeps_its_contour() -> None:
     assert isinstance(plotted, PlotResult)
     assert len(plotted.axes) == 1
     axis = plotted.axes[0]
+    # The quadratic objective is symmetric, so only the labels show the orientation.
     assert (axis.get_xlabel(), axis.get_ylabel()) == ("$x_{2}$", "$x_{1}$")
     assert any(isinstance(item, QuadContourSet) for item in axis.collections)
 
 
 def test_population_observed_limits_enclose_shifted_samples() -> None:
-    """Observed-range population plots keep their nonzero samples on screen.
-
-    Regression: Observed-range limits must not hide populations shifted away from zero.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Finite plotted offsets must lie within the observed horizontal and vertical limits.
-    """
+    """Observed-range limits keep populations shifted away from zero on screen."""
     from designoptpy.point.methods.genetic_algorithm import (
         GeneticAlgorithmOptions,
         genetic_algorithm,
@@ -467,27 +274,13 @@ def test_population_observed_limits_enclose_shifted_samples() -> None:
 
 
 def test_sparse_population_uses_explicit_pre_step_population() -> None:
-    """Current-population markers show the actual generation-five coordinates.
-
-    Regression: Sparse population progress must use each record's explicit starting population.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    History storage can omit the preceding generation, so the record carries its own
-    starting population.
-    """
+    """Sparse population progress draws the starting population stored in each record."""
     base = sparse_gradient_result()
     record = PopulationIteration(
         iteration=6,
         point=np.array([0.0, 0.0]),
         objective_value=0.0,
+        # History storage can omit generation 5, so the record carries its own start.
         starting_population=np.array([[1.0, 2.0], [3.0, 4.0]]),
         population=np.array([[0.0, 0.0], [1.0, 1.0]]),
         population_objectives=np.array([0.0, 2.0]),
@@ -524,28 +317,7 @@ def test_sparse_population_uses_explicit_pre_step_population() -> None:
 
 @pytest.mark.parametrize("dimension", [1, 2])
 def test_population_fallback_styles_identify_both_populations_and_history(dimension: int) -> None:
-    """Caller styles identify displayed population multisets, including repeated coordinates.
-
-    Regression: Fallback plotting must not merge initial and final populations or lose duplicate
-    members.
-
-    Parameters
-    ----------
-    dimension : int
-        Positive design width selected by the test or controlled result fixture. Cases:
-        ``1``, ``2``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    One-variable plots separate initial and final populations onto rows zero and one.
-    Higher-dimensional plots project the first two coordinates. The no-record progress
-    fallback keeps styles attached to these distinct algorithm stages.
-    """
+    """The no-record fallback draws both populations, duplicates included, in caller styles."""
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
         np.zeros(dimension),
@@ -583,6 +355,7 @@ def test_population_fallback_styles_identify_both_populations_and_history(dimens
         ),
     )
     assert isinstance(plotted, PlotResult)
+    # One variable puts the initial population on row 0 and the final one on row 1.
     expected_initial = (
         [[0.5, 0.0], [0.5, 0.0], [-0.5, 0.0]]
         if dimension == 1
@@ -602,22 +375,7 @@ def test_population_fallback_styles_identify_both_populations_and_history(dimens
 
 
 def test_simple_population_history_uses_retained_iteration_numbers() -> None:
-    """Sparse population traces keep their true iteration spacing on the axis.
-
-    Regression: Sparse population history must retain true iteration coordinates.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The trace stores generations three and six. Plotting them at one and two would hide the
-    work omitted by retention.
-    """
+    """Sparse population history keeps the retained iteration numbers on the axis."""
     result = population_stage_result("differential_evolution")
     result = replace(
         result,
@@ -628,26 +386,12 @@ def test_simple_population_history_uses_retained_iteration_numbers() -> None:
         n_iterations=6,
     )
     plot = plot_population(result)
+    # Plotting generations 3 and 6 at 1 and 2 would hide the work omitted by retention.
     np.testing.assert_allclose(plot.axes[1].lines[0].get_xdata(), [0, 3, 6], atol=1e-12)
 
 
 def test_simple_population_animation_uses_finite_observed_unbounded_extents() -> None:
-    """Missing bounds display all recorded populations within finite axes.
-
-    Regression: Unbounded population animation must derive finite limits containing all
-    observations.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Finite recorded members provide display limits when design-space bounds are infinite.
-    """
+    """Population animation with infinite bounds uses finite limits around all members."""
     result = population_stage_result("differential_evolution")
     result = replace(
         result, problem=replace(result.problem, bounds=Bounds([-np.inf, -np.inf], [np.inf, np.inf]))
@@ -662,22 +406,7 @@ def test_simple_population_animation_uses_finite_observed_unbounded_extents() ->
 
 
 def test_auto_stage_selects_the_renderer_of_each_recorded_algorithm() -> None:
-    """Automatic stages display the algorithm's recorded proposal data.
-
-    Regression: Automatic stage selection must not render the wrong algorithm's proposal data.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The recorded algorithm determines whether donors, offspring, or the next swarm supply
-    the stage series.
-    """
+    """The automatic stage draws the proposal data of the recorded algorithm."""
 
     for result, identifier, attribute, panel in (
         (population_stage_result("differential_evolution"), "donor_vector", "donor_vectors", 1),
@@ -693,21 +422,7 @@ def test_auto_stage_selects_the_renderer_of_each_recorded_algorithm() -> None:
 
 
 def test_invalid_stage_requests_are_rejected() -> None:
-    """Unknown stages and mismatched traces raise informative errors.
-
-    Regression: Unknown stages, mismatched traces, and invalid stage layouts must fail clearly.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A stage renderer requires matching population evidence and a supported panel layout.
-    """
+    """Unknown stages, mismatched traces, and unsupported stage layouts raise errors."""
 
     result = population_stage_result("particle_swarm")
     with pytest.raises(ValueError, match="stage"):
@@ -723,55 +438,25 @@ def test_invalid_stage_requests_are_rejected() -> None:
 
 
 def test_single_column_stage_figure_has_print_width_and_text_size() -> None:
-    """A one-column stage figure is 3.4 inches wide with 9-point text.
-
-    Regression: ``column="single"`` must draw the stage figure at the width of one column of
-    a two-column paper, with text that keeps 9 points in print. An unknown column, and a
-    particle-swarm grid wider than two columns at one column (its panels collapsed to almost
-    nothing), must fail clearly.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Tick labels take the base text size of the figure style.
-    """
+    """A one-column stage figure is 3.4 inches wide with 9-point text; bad layouts raise."""
 
     result = population_stage_result("differential_evolution")
     plotted = plot_population_progress(result, stage="differential_evolution", column="single")
     assert not isinstance(plotted, AnimationController)
     assert plotted.figure.get_figwidth() == pytest.approx(3.4)
     tick_label = plotted.axes[0].get_xticklabels()[0]
+    # Tick labels take the base text size of the figure style.
     assert tick_label.get_fontsize() == pytest.approx(9.0)
     with pytest.raises(ValueError, match="column"):
         plot_population_progress(result, stage="differential_evolution", column="half")  # type: ignore[arg-type]
+    # One row of all pairs is wider than two columns, so its panels would collapse.
     swarm = population_stage_result("particle_swarm", 6)
     with pytest.raises(ValueError, match="at most two columns"):
         plot_population_progress(swarm, stage="particle_swarm", column="single", number_of_rows=1)
 
 
 def test_static_stage_plot_saves_through_plot_options() -> None:
-    """The stage drawing routine reuses the shared save and close policy.
-
-    Regression: Static stage export must save readable media and honor the figure-close policy.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A completed PNG contains nonempty image geometry and its source figure closes after
-    saving.
-    """
+    """A static stage plot saves a readable image through plot options and closes."""
 
     with TemporaryDirectory() as folder:
         plotted = plot_population_progress(
@@ -791,24 +476,7 @@ def test_static_stage_plot_saves_through_plot_options() -> None:
 
 
 def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
-    """Donor vectors, targets, and recorded trial vectors come from the retained trace.
-
-    Regression: Differential stage plots must not swap donors, trials, targets, or accepted-member
-    evidence.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Binomial crossover mixes target and donor per coordinate, so the recombination panel
-    draws the recorded trials themselves, joined to their targets, instead of a whole-row
-    split.
-    """
+    """Differential evolution panels draw the recorded donors, targets, trials, and acceptance."""
 
     result = population_stage_result("differential_evolution")
     plotted = plot_population_progress(
@@ -823,6 +491,7 @@ def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
     assert_xy_data((plotted.axes[2],), "target_vector", current)
     assert_xy_data((plotted.axes[2],), "recombination_donor", donors)
     assert_xy_data((plotted.axes[2],), "trial_vector", trials)
+    # Binomial crossover mixes coordinates, so each recorded trial joins its target.
     recombination_lines = next(
         artist for artist in plotted.axes[2].collections if isinstance(artist, LineCollection)
     ).get_segments()
@@ -851,22 +520,7 @@ def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
 
 
 def test_differential_evolution_style_options_override_every_stage_marker() -> None:
-    """Caller style options control each differential evolution stage artist.
-
-    Regression: Differential stage styles must reach every matching marker and line series.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Artist identifiers locate each semantic series while native Matplotlib properties expose
-    the requested colors and opacity.
-    """
+    """Caller style options reach every differential evolution stage artist."""
 
     plotted = plot_population_progress(
         population_stage_result("differential_evolution"),
@@ -923,22 +577,7 @@ def test_differential_evolution_style_options_override_every_stage_marker() -> N
 
 
 def test_animation_and_multiple_pairs_use_a_row_per_variable_pair() -> None:
-    """Three variables produce three pair rows of four stage panels.
-
-    Regression: Multi-pair stage animations must give each variable pair its own panel row.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Three variables have three unordered pairs, each requiring the four differential-
-    evolution stage panels.
-    """
+    """A multi-pair stage animation gives each variable pair its own row of panels."""
 
     result = population_stage_result("differential_evolution", 3)
     controller = plot_population_progress(
@@ -976,22 +615,7 @@ def test_animation_and_multiple_pairs_use_a_row_per_variable_pair() -> None:
 
 
 def test_stage_artists_show_the_recorded_offspring_and_survivors() -> None:
-    """Offspring, mutated, and survivor artists come from the retained trace.
-
-    Regression: Genetic stage plots must retain the recorded parent, mutation, and survivor masks.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The survivor mask selects which old members are removed and which mutated members
-    replace them.
-    """
+    """Genetic algorithm panels draw the recorded parents, mutated members, and survivors."""
 
     result = population_stage_result("genetic_algorithm")
     plotted = plot_population_progress(
@@ -1004,6 +628,7 @@ def test_stage_artists_show_the_recorded_offspring_and_survivors() -> None:
     is_parent[np.unique(np.asarray(record.parent_indices))] = True
     assert_xy_data((plotted.axes[0],), "selection_parents", current[is_parent])
     assert_xy_data((plotted.axes[2],), "mutation_population_mutated", np.asarray(record.mutated))
+    # The survivor mask selects the removed members and the mutated members that replace them.
     use_new = np.asarray(record.survivor_is_new)
     assert_xy_data((plotted.axes[3],), "selection_population_not_maintained", current[use_new])
     assert_xy_data(
@@ -1012,24 +637,7 @@ def test_stage_artists_show_the_recorded_offspring_and_survivors() -> None:
 
 
 def test_genetic_stage_plot_without_parent_couples_draws_no_parent_lines() -> None:
-    """A genetic generation without a complete parent couple still gets its four stage axes.
-
-    Regression: Genetic stage plots must not fail when a valid run records zero parent couples,
-    for example a population of one member.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A population of one member cannot form a couple, so the solver records parent indices of
-    shape (0, 2). The selection and crossover axes then hold no connector segments. The
-    mutation axis still shows the recorded mutated row.
-    """
+    """A genetic generation without parent couples draws four stage axes and no parent lines."""
     from designoptpy.point.methods.genetic_algorithm import (
         GeneticAlgorithmOptions,
         genetic_algorithm,
@@ -1044,6 +652,7 @@ def test_genetic_stage_plot_without_parent_couples_draws_no_parent_lines() -> No
         problem, options=GeneticAlgorithmOptions(population_size=1, max_iterations=1, rng=7)
     )
     record = result.history[-1]
+    # One member cannot form a couple, so the parent indices have shape (0, 2).
     assert np.asarray(record.parent_indices).shape == (0, 2)
     plotted = plot_population_progress(
         result, stage="genetic_algorithm", show_contour=False, style_options=_styles()
@@ -1058,23 +667,7 @@ def test_genetic_stage_plot_without_parent_couples_draws_no_parent_lines() -> No
 
 
 def test_genetic_algorithm_style_options_override_every_stage_marker() -> None:
-    """Caller style options control each genetic algorithm stage artist.
-
-    Regression: Genetic stage styles must reach every parent, offspring, mutation, and survivor
-    series.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Caller colors apply to the semantic marker series identified by their supplied
-    identifiers.
-    """
+    """Caller style options reach every genetic algorithm stage artist."""
 
     plotted = plot_population_progress(
         population_stage_result("genetic_algorithm"),
@@ -1117,22 +710,7 @@ def test_genetic_algorithm_style_options_override_every_stage_marker() -> None:
 
 
 def test_panel_carries_positions_best_positions_and_velocity_arrows() -> None:
-    """One panel per pair shows both swarms, both bests, and the velocities.
-
-    Regression: Swarm panels must keep velocity origins paired with recorded displacements.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    An arrow represents one previous position plus its displacement; regrouping arrows
-    cannot change those pairings.
-    """
+    """A swarm panel draws both swarms, both bests, and each velocity from its origin."""
 
     result = population_stage_result("particle_swarm")
     plotted = plot_population_progress(
@@ -1169,22 +747,7 @@ def test_panel_carries_positions_best_positions_and_velocity_arrows() -> None:
 
 
 def test_subplot_grid_honors_the_requested_rows_and_columns() -> None:
-    """``number_of_rows``/``number_of_columns`` control the swarm panel layout.
-
-    Regression: Swarm subplot policies must honor the requested grid and reject insufficient space.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Four variables give six unordered pairs, so a one-by-two grid cannot hold all pair
-    panels.
-    """
+    """Swarm panel grids honor the requested rows and columns and reject too small a grid."""
 
     result = population_stage_result("particle_swarm", 4)
     plotted = plot_population_progress(
@@ -1205,6 +768,7 @@ def test_subplot_grid_honors_the_requested_rows_and_columns() -> None:
     assert not isinstance(single_row, AnimationController)
     row_grid = single_row.axes[0].get_subplotspec().get_gridspec()
     assert (row_grid.nrows, row_grid.ncols) == (1, 6)
+    # Four variables give six pairs, which a 1-by-2 grid cannot hold.
     with pytest.raises(ValueError, match="subplot grid"):
         plot_population_progress(
             result,
@@ -1220,22 +784,7 @@ def test_subplot_grid_honors_the_requested_rows_and_columns() -> None:
 
 
 def test_first_frame_uses_the_initial_swarm_and_style_overrides_apply() -> None:
-    """Frame zero shows the initial population and the initial optimum.
-
-    Regression: Swarm frame zero must show initial personal and global bests with caller styles.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Before any update, each particle's personal best is its initial position and the
-    incumbent is the initial best.
-    """
+    """Swarm frame zero shows the initial personal and global bests in caller styles."""
 
     result = population_stage_result("particle_swarm")
     controller = plot_population_progress(
@@ -1252,6 +801,7 @@ def test_first_frame_uses_the_initial_swarm_and_style_overrides_apply() -> None:
     assert isinstance(controller, AnimationController)
     controller.set_frame(0)
     axis = controller.figure.axes[0]
+    # Before any update, each personal best is the initial position.
     assert_xy_data((axis,), "individual_best_position", np.asarray(result.initial_population))
     assert_xy_data((axis,), "global_best_position", np.asarray(result.initial_point).reshape(1, -1))
     np.testing.assert_allclose(
@@ -1266,22 +816,7 @@ def test_first_frame_uses_the_initial_swarm_and_style_overrides_apply() -> None:
 
 
 def test_stage_selected_pair_uses_two_by_two_stage_grid() -> None:
-    """One selected coordinate pair gives the four stages a two-by-two grid of that pair.
-
-    Regression: ``selected_pairs`` must choose the shown coordinates of a stage figure, place
-    the four stages of one pair in a two-by-two grid, and be rejected by the generic view.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A three-variable result has three pairs; selecting (0, 2) shows variables 1 and 3 only.
-    """
+    """One selected pair gives a two-by-two stage grid; the generic view rejects pairs."""
     result = population_stage_result("differential_evolution", 3)
     plotted = plot_population_progress(
         result,
@@ -1307,36 +842,17 @@ def test_stage_selected_pair_uses_two_by_two_stage_grid() -> None:
 
 @pytest.mark.parametrize(
     "selected_pairs",
+    # int(0.7) is 0 and int(True) is 1, so truncation would select the valid pairs
+    # (0, 1) and (1, 2). (True, 1) would not detect it: (1, 1) is rejected as equal.
     [[(0.7, 1)], [(True, 2)], [(0, 1, 2)], [(0,)], []],
     ids=["float", "boolean", "three-entries", "one-entry", "empty"],
 )
 def test_stage_pair_selection_rejects_non_integer_coordinates(
     selected_pairs: list[tuple[float | int, ...]],
 ) -> None:
-    """A stage figure rejects a selection that is not a list of integer coordinate pairs.
-
-    Regression: a float or Boolean coordinate was truncated with ``int``, so another pair was
-    drawn silently, and a pair of the wrong length raised an unpacking error that did not
-    name the option.
-
-    Parameters
-    ----------
-    selected_pairs : list[tuple[float | int, ...]]
-        Invalid selection for a three-variable differential-evolution result.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    ``int(0.7)`` is 0 and ``int(True)`` is 1, so the first two cases would select the valid
-    pairs ``(0, 1)`` and ``(1, 2)``. ``(True, 1)`` would not detect the defect, because the
-    truncated pair ``(1, 1)`` is already rejected as equal. The check runs before the figure
-    is created, so no figure stays open.
-    """
+    """A stage pair selection rejects non-integer, wrong-length, and empty pairs."""
     result = population_stage_result("differential_evolution", 3)
+    # The check runs before the figure exists, so no figure stays open.
     before = set(plt.get_fignums())
     with pytest.raises(ValueError, match="selected_pairs"):
         plot_population_progress(

@@ -308,7 +308,8 @@ fn main() -> Result<()> {
         out.write_svg("objective_error.svg", &errors)?;
     }
     // The results file is the last result file. A `--no-save` run builds and checks it and writes nothing.
-    // Rust has one conjugacy coefficient function, the Fletcher-Reeves default, so the file names it.
+    // The library has one built-in conjugacy coefficient function, the Fletcher-Reeves default. The lesson
+    // passes it, so the file names it.
     out.write_results(
         json!({
             "initial_design": numbers(settings.initial_design),

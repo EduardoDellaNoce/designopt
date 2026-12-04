@@ -17,12 +17,17 @@ use crate::{DesignBox, DesignOptError, Result};
 // usize stores counts and indices. as f64 converts an index for arithmetic and can round large integers.
 // random::<f64>() selects its generic type explicitly. Rust calls the ::<...> form turbofish syntax.
 
-/// Draw a randomized Latin hypercube with one sample in each equal-width coordinate interval.
+/// Draw a randomized Latin hypercube of `count` rows in `bounds`.
 ///
-/// Return `count` finite sample rows. Each free coordinate uses every interval exactly once.
-/// Independent coordinate permutations reduce alignment between dimensions.
-/// Fixed coordinates retain their bound. Zero count returns a zero-row matrix.
-/// This implementation uses random permutations and jitter without a maximin optimization stage.
+/// Each free coordinate range is split into `count` intervals of equal width. Each interval holds exactly one
+/// row, at a uniform random position. An independent random permutation per coordinate pairs the intervals of
+/// different coordinates. The design gets no space-filling optimization; use
+/// [`sample_latin_hypercube_with_options`](crate::sample_latin_hypercube_with_options) for that.
+/// A fixed coordinate keeps its bound. Zero `count` returns a zero-row matrix.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when the matrix is too large to address.
 pub fn sample_latin_hypercube(
     bounds: &DesignBox,
     count: usize,
@@ -47,13 +52,16 @@ pub fn sample_latin_hypercube(
     Ok(samples)
 }
 
-/// Return all coordinate combinations of `levels` equally spaced values per coordinate.
+/// Return all combinations of `levels` equally spaced values per coordinate.
 ///
-/// `levels` must be positive. The matrix has `levels.pow(dimension)` rows.
-/// The first coordinate changes fastest. One level uses each interval midpoint.
-/// `condensed` excludes endpoints using fractions `i / (levels + 1)`, for `i` from one through levels.
-/// Otherwise include both endpoints when more than one level is requested.
-/// Fixed coordinates can produce repeated rows. Sample count grows exponentially with dimension.
+/// The matrix has `levels.pow(dimension)` rows, and the first coordinate changes fastest. The row count grows
+/// exponentially with the dimension. With more than one level, the values include both bounds; with `condensed`,
+/// they are the interior fractions `i / (levels + 1)` for `i` in `1..=levels`. One level gives the midpoint.
+/// A fixed coordinate can produce repeated rows.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for zero `levels`, or a row count or matrix that overflows.
 pub fn sample_full_factorial(
     bounds: &DesignBox,
     levels: usize,
@@ -96,16 +104,17 @@ pub fn sample_full_factorial(
 // Rust represents this choice with Option<SamplingHistory>.
 // None means evidence is unavailable. Some with empty arrays still holds an available record.
 
-/// Optional evidence for all evaluated proposals, including rows unused after the target was reached.
+/// Every evaluated proposal of a region sampling run, also those after the target count was reached.
 #[derive(Debug, Clone, Serialize)]
 pub struct SamplingHistory {
     /// Proposed finite design rows, in evaluation order.
     pub proposals: Array2<f64>,
-    /// Criterion result for each proposal row.
+    /// True when the acceptance criterion accepted the proposal row.
     pub accepted: Array1<bool>,
 }
 
-/// Accepted design rows with work counts, timing, and optional proposal evidence.
+/// Accepted design rows of a region sampling run, with work counts, timing, and optional history.
+///
 /// A result exists only when the requested number of rows was accepted.
 #[derive(Debug, Clone, Serialize)]
 pub struct SamplingResult {
@@ -117,11 +126,11 @@ pub struct SamplingResult {
     pub batches: usize,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
-    /// Optional proposal evidence.
+    /// Every evaluated proposal, when the caller asked to keep it; otherwise `None`.
     pub history: Option<SamplingHistory>,
 }
 
-/// Reject matrix shapes whose byte count exceeds signed pointer range before allocation.
+/// Reject a matrix shape whose byte count exceeds `isize::MAX`, before allocation.
 fn validate_size(rows: usize, columns: usize) -> Result<()> {
     if rows
         .checked_mul(columns)

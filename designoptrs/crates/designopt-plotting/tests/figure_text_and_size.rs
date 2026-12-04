@@ -1,6 +1,5 @@
-//! Protects the figure text sizes, the text interpreter, the physical figure size, the rule that
-//! an empty legend label gives no legend entry, and the rule that text sizes that cannot fit give
-//! an input error.
+//! Figure text sizes, the text interpreter, and physical figure sizes.
+//! Also empty legend labels and text sizes that cannot fit.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -35,8 +34,7 @@ fn own_size(tag: &BytesStart<'_>) -> Option<f64> {
         .and_then(|attribute| String::from_utf8_lossy(&attribute.value).parse().ok())
 }
 
-/// Parse a generated SVG document and return its text elements with their effective sizes. The
-/// parse fails on malformed XML.
+/// Parse an SVG document and return its text elements with their effective sizes.
 fn texts(svg: &str) -> Vec<DrawnText> {
     let mut reader = quick_xml::Reader::from_str(svg);
     // Inherited size of each open element, and the open text element, if any.
@@ -99,8 +97,7 @@ fn number_after(svg: &str, start: &str, name: &str) -> f64 {
         .expect("a number")
 }
 
-/// Return the nested panels of a scatter matrix in document order: the top of the data area in
-/// panel coordinates (the clip rectangle) and the panel content.
+/// Return the nested panels of a scatter matrix as (data-area top, panel content).
 fn matrix_panels(svg: &str) -> Vec<(f64, &str)> {
     svg.split("<svg x=\"")
         .skip(1)
@@ -142,8 +139,7 @@ fn sized(title: &str) -> PlotOptions {
     }
 }
 
-/// Return a diagnostic figure with a title, both axis labels, and two labeled curves, the second
-/// with one missing value (so it also gets an "unavailable" legend entry).
+/// Return a diagnostic figure with a title, axis labels, and two curves, one with a missing value.
 fn curves(options: PlotOptions) -> designopt_plotting::SvgPlot {
     let curve = |label: &str, points: Vec<[f64; 2]>, color| Series2d {
         label: label.into(),
@@ -172,8 +168,7 @@ fn curves(options: PlotOptions) -> designopt_plotting::SvgPlot {
     diagnostic_svg(&series, &[], &[], &options).unwrap()
 }
 
-/// Check the sizes of the five categories in a curve figure: the title, the two axis labels, every
-/// tick label (a text that reads as a number), the two legend entries, and the count note.
+/// Assert the sizes of the title, axis labels, tick labels, legend entries, and count note.
 fn assert_categories(drawn: &[DrawnText], [text, axes, label, title, legend]: [f64; 5]) {
     assert_eq!(size_of(drawn, "Sizes"), Some(title), "title");
     assert_eq!(size_of(drawn, "step"), Some(label), "horizontal label");
@@ -196,15 +191,7 @@ fn assert_categories(drawn: &[DrawnText], [text, axes, label, title, legend]: [f
     assert_eq!(note.size, Some(text), "count note");
 }
 
-/// The size options reach each text category: a diagnostic figure with sizes 9 (text), 10
-/// (axes), 11 (label), 13 (title), and 12 (legend) draws its title at 13, its axis labels at 11,
-/// its tick labels at 10 (through the root group), its legend entries at 12, and its count note
-/// at 9. The title check repeats for the titles of the other frames: `scatter_matrix_svg`,
-/// `scene3d_svg`, `projection_svg`, `objective_progress_svg`, and `population_stage_svg` (title
-/// lines 15/18 of the title size). Sizes compare exactly; the population title within `1e-12`.
-///
-/// Regression: a renderer, or a converted frame, that still writes a fixed text size and ignores
-/// the size options.
+/// The size options reach each text category and the titles of the other figure frames.
 #[test]
 fn text_size_options_reach_each_text_category() {
     let drawn = texts(&curves(sized("Sizes")).svg);
@@ -302,11 +289,7 @@ fn text_size_options_reach_each_text_category() {
     assert!((title - 13.0 * 15.0 / 18.0).abs() <= 1e-12, "{title}");
 }
 
-/// The default options keep the former figure text: the same curve figure draws its title at 18,
-/// its axis labels at 16, its tick labels at 14, its legend entries at 14, and its count note at
-/// 12 pixels. Exact.
-///
-/// Regression: the new options changing figures that use the defaults.
+/// The default options keep the former figure text sizes.
 #[test]
 fn default_text_sizes_keep_the_current_figure_text() {
     let options = PlotOptions {
@@ -317,11 +300,7 @@ fn default_text_sizes_keep_the_current_figure_text() {
     assert_categories(&drawn, [12.0, 14.0, 16.0, 18.0, 14.0]);
 }
 
-/// The interpreter decides the markup: with `TextInterpreter::Tex` the label "volume (m^3)" holds a
-/// `baseline-shift="super"` power; with `TextInterpreter::None` its text is exactly
-/// `volume (m^3)`. The shared names are `tex` and `none`; `latex` has no Rust counterpart.
-///
-/// Regression: markup applied when the caller asked for literal text.
+/// The interpreter decides the markup: `Tex` writes "m^3" as a power, and `None` keeps it literal.
 #[test]
 fn literal_interpreter_keeps_carets_as_text() {
     let label = |interpreter: TextInterpreter| {
@@ -352,14 +331,7 @@ fn literal_interpreter_keeps_carets_as_text() {
     assert_eq!(TextInterpreter::from_name("latex"), None);
 }
 
-/// Physical sizes convert at 96 pixels per inch: every `in`, `cm`, `mm`, and `pt` case of
-/// `G197-figure-size-units.json` gives `width == round(96 size_inches[0])` and the same for the
-/// height (exact; the `px` case is DesignOptPy only, whose pixel depends on the figure
-/// resolution). `[2, 2]` cm (76 by 76 pixels), a nonpositive value, and a side above `u32::MAX`
-/// pixels are input errors that leave `width` and `height` unchanged.
-///
-/// Regression: a wrong unit factor, a figure below the minimum size, or a huge size that
-/// saturates silently.
+/// Physical sizes convert at 96 pixels per inch, and invalid sizes leave the figure size unchanged.
 #[test]
 fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
     let vector = reference_vector("G197-figure-size-units.json");
@@ -405,14 +377,10 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
     }
 }
 
-/// An empty legend label gives no legend entry: `scatter_svg_colored` with the categories
-/// "good design" and "" lists one legend entry, a scene whose only legend entry has an empty
-/// label draws no legend, and a projection layer with the label `Some("")` loses its entry. The
-/// legend entries are found by their distinct 13-pixel legend size.
-///
-/// Regression: keys without text, such as " (2)", for an unlabeled category or entry.
+/// An empty legend label gives no legend entry.
 #[test]
 fn empty_legend_labels_add_no_legend_entry() {
+    // The distinct 13-pixel legend size identifies the legend entries.
     let options = PlotOptions {
         legend_font_size: 13.0,
         ..PlotOptions::default()
@@ -489,10 +457,7 @@ fn empty_legend_labels_add_no_legend_entry() {
     assert!(without.iter().all(|text| !text.starts_with(" (")));
 }
 
-/// Each of `0`, `-1`, NaN, and infinity in each of the five size fields is the input error
-/// "font sizes must be finite and positive" of `PlotOptions::validate`.
-///
-/// Regression: nonfinite or nonpositive sizes reaching SVG attributes.
+/// Zero, negative, NaN, and infinite text sizes are input errors.
 #[test]
 fn invalid_text_sizes_are_rejected() {
     let fields: [fn(&mut PlotOptions) -> &mut f64; 5] = [
@@ -514,14 +479,7 @@ fn invalid_text_sizes_are_rejected() {
     }
 }
 
-/// The histogram captions of a full scatter matrix fit in the band above their data areas, and
-/// the panels of one matrix row keep one data-area top. Fixture: two variables on a 1200 by 900
-/// figure with `label_font_size` 16 (13-pixel captions) and 48 (39-pixel captions). Each caption
-/// has the size `label_font_size * 13 / 16`, its baseline lies at least one caption size below
-/// the panel top, its descenders (a quarter of the size) stay above the data area, and its data
-/// area starts where that of the scatter panel in its row starts.
-///
-/// Regression: a fixed 26-pixel band that cut larger captions off at the panel top.
+/// Histogram captions of a scatter matrix fit above their data areas and keep one top per row.
 #[test]
 fn histogram_captions_fit_above_the_data_area() {
     let samples = array![[0.0, 1.0], [1.0, 0.5], [2.0, 2.0], [0.5, 1.5]];
@@ -546,6 +504,7 @@ fn histogram_captions_fit_above_the_data_area() {
             let baseline = number_after(caption, "<text", "y");
             let size = number_after(caption, "<text", "font-size");
             assert_eq!(size, label * 13.0 / 16.0, "{name}");
+            // A caption's descenders reach a quarter of its size below the baseline.
             assert!(baseline >= size, "{name}: baseline {baseline}, size {size}");
             assert!(
                 baseline + 0.25 * size <= data_top,
@@ -556,18 +515,13 @@ fn histogram_captions_fit_above_the_data_area() {
     }
 }
 
-/// The count axis of a matrix histogram takes the axis text sizes. With `axes_font_size` 28 and
-/// `label_font_size` 32, its numbers are 24 pixels (12/14 of the tick-label size) and its name
-/// "count" 24 pixels (12/16 of the axis-label size); with the default sizes both stay 12 pixels.
-/// The count texts are the nonempty muted texts of the histogram panels. Fixture: 40 samples of
-/// two variables that take each value 0 to 9 four times, so the largest bin count is above 5.
-///
-/// Regression: count-axis numbers and name that followed `text_font_size` instead of their axis
-/// categories.
+/// The count axis of a matrix histogram follows the axis text sizes.
 #[test]
 fn histogram_count_axis_follows_the_axis_text_sizes() {
+    // Each value 0 to 9 occurs four times per variable, so the largest bin count is above 5.
     let samples = Array2::from_shape_fn((40, 2), |(r, c)| ((r * 7 + c * 3) % 10) as f64);
     let names = ["a".to_string(), "b".to_string()];
+    // Count numbers are 12/14 of the tick-label size, and the name "count" 12/16 of the label size.
     for (axes, label, expected) in [(14.0, 16.0, 12.0), (28.0, 32.0, 24.0)] {
         let options = PlotOptions {
             axes_font_size: axes,
@@ -606,14 +560,7 @@ fn histogram_count_axis_follows_the_axis_text_sizes() {
     }
 }
 
-/// Text sizes that cannot fit give an input error before any SVG is written. Cases: a scatter
-/// matrix with `text_font_size` 1e10 (bands beyond the 32768-pixel limit); a box history and an
-/// objective progress figure with `title_font_size` 1e300 (title bands beyond the limit); and a
-/// styled projection on the default 640 by 480 figure with `axes_font_size` 1000 (its data area
-/// would start right of the figure) and `f64::MAX` (a nonfinite layout).
-///
-/// Regression: an integer overflow panic in the band arithmetic, or an SVG whose data area lies
-/// outside the figure or has nonfinite coordinates.
+/// Text sizes that cannot fit give an input error before any SVG is written.
 #[test]
 fn text_sizes_that_cannot_fit_are_input_errors() {
     let samples = array![[0.0, 1.0], [1.0, 0.5]];
@@ -696,8 +643,7 @@ fn text_sizes_that_cannot_fit_are_input_errors() {
     }
 }
 
-/// Return the left edge of the data area of each nested panel of a composed figure: the `x` of
-/// the clip rectangle of its data area, in panel coordinates.
+/// Return the left edge of the data clip rectangle of each nested panel.
 fn panel_data_lefts(svg: &str) -> Vec<f64> {
     svg.split("<svg x=\"")
         .skip(1)
@@ -708,18 +654,7 @@ fn panel_data_lefts(svg: &str) -> Vec<f64> {
         .collect()
 }
 
-/// The text options of a projection style replace the text sizes of the plot options, and
-/// without them the plot options reach the projection. With `label_font_size` 32 and
-/// `legend_font_size` 20 and no style text options, the axis labels are 30 pixels (15/16 of the
-/// label size) and the legend entries 20 pixels. With `axis_label_options.font_size` 18 points
-/// and `legend_options.font_size` 12 points, they are 25 and 16.67 pixels (100/72 pixels per
-/// point) beside the same plot options.
-///
-/// Fixture: three projected rows, two valid and one that violates requirement 1, with the axis
-/// labels "first" and "second". Sizes compare exactly.
-/// Regression: the merge of the styled projection text options (P20) with the G197 text sizes
-/// (P27): a style size that the plot options override, or plot option sizes that the
-/// projection ignores (fixed 15-pixel axis labels and 14-pixel legend entries).
+/// The text options of a projection style replace the plot option sizes, which apply without them.
 #[test]
 fn projection_text_options_replace_the_plot_option_sizes() {
     use designopt_plotting::{LegendOptions, TextOptions};
@@ -745,6 +680,7 @@ fn projection_text_options_replace_the_plot_option_sizes() {
         legend_font_size: 20.0,
         ..PlotOptions::default()
     };
+    // Axis labels are 15/16 of the label size; style sizes are points at 100/72 pixels per point.
     let plain = texts(&projection_svg(&data, &labeled, &options).unwrap().svg);
     assert_eq!(size_of(&plain, "first"), Some(30.0));
     assert_eq!(size_of(&plain, "second"), Some(30.0));
@@ -765,15 +701,7 @@ fn projection_text_options_replace_the_plot_option_sizes() {
     assert_eq!(size_of(&drawn, "valid design (2)"), Some(16.67));
 }
 
-/// The Bayesian history view draws the text sizes of its plot options: with `text_font_size` 24
-/// and `label_font_size` 20, the lower panel title is 26 pixels (13/12 of the general size), the
-/// vertical label "best objective" 20 pixels, and the count note 24 pixels. The default options
-/// keep 13, 16, and 12 pixels.
-///
-/// Fixture: an initial value 0.8 and one record (iteration 1, objective 0.5, scores 0.3 and 0.2),
-/// without the legend, so the label text is the vertical label. Sizes compare exactly.
-/// Regression: the history view of P23, merged beside the G197 text sizes of P27, that kept the
-/// fixed 13-, 16-, and 12-pixel texts of its two-panel layout.
+/// The Bayesian history view draws the text sizes of its plot options.
 #[test]
 fn bayesian_history_text_follows_the_size_options() {
     use designopt_plotting::{
@@ -792,6 +720,7 @@ fn bayesian_history_text_follows_the_size_options() {
     let options = BayesianFigureOptions {
         include_legend: false,
     };
+    // The panel title is 13/12 of the general text size.
     let title = "largest acquisition value among the candidates of each iteration";
     for (plot, [title_size, label_size, note_size]) in [
         (PlotOptions::default(), [13.0, 16.0, 12.0]),
@@ -815,17 +744,7 @@ fn bayesian_history_text_follows_the_size_options() {
     }
 }
 
-/// The notes of the progress views follow the general text size: with `text_font_size` 24, the
-/// scale note of a symmetric logarithmic violation axis is 22 pixels (11/12 of the general size)
-/// and the zoom caption of a static population view 26 pixels (13/12 of it). The default options
-/// keep 11 and 13 pixels.
-///
-/// Fixture: a constraint run of five rows with objective `1e4` to `1` and violations `1e-2`,
-/// `1e-3`, `1e-4`, `0` above a `1e-6` tolerance, which draws a symmetric logarithmic violation
-/// axis; and one generation of four current and four next members of two variables inside a
-/// 4 % window of `[-1, 1]^2`, which zooms the static view. Sizes compare exactly.
-/// Regression: the P25 progress additions, merged beside the G197 text sizes of P27, that kept
-/// their fixed 11- and 13-pixel notes.
+/// The notes of the progress views follow the general text size.
 #[test]
 fn progress_notes_follow_the_general_text_size() {
     use designopt_plotting::{
@@ -833,6 +752,7 @@ fn progress_notes_follow_the_general_text_size() {
         PopulationProgressData, PopulationProgressOptions, constraint_progress_svg,
         population_progress_svg,
     };
+    // The violations draw a symmetric logarithmic axis; the 4 % population window zooms.
     let path = array![[0.0, 0.0], [0.2, 0.1], [0.4, 0.2], [0.6, 0.3], [0.8, 0.4]];
     let records: Vec<ConstraintRecord> = [1e-2, 1e-3, 1e-4, 0.0]
         .iter()
@@ -870,6 +790,7 @@ fn progress_notes_follow_the_general_text_size() {
         method: "Population",
         contour: None,
     };
+    // The scale note is 11/12 and the zoom caption 13/12 of the general text size.
     for (text_font_size, [scale_size, caption_size]) in [(12.0, [11.0, 13.0]), (24.0, [22.0, 26.0])]
     {
         let plot = PlotOptions {
@@ -903,13 +824,7 @@ fn progress_notes_follow_the_general_text_size() {
     }
 }
 
-/// The stacked panels of a per-variable summary reserve their common left margin at the text
-/// sizes of the plot options: with `axes_font_size` 28 and `label_font_size` 24, the three data
-/// areas share one left edge, at least 20 pixels right of the shared edge at the default sizes.
-///
-/// Fixture: one variable with designs `[8, 4, 1]` at iterations `[0, 1, 2]` and bounds `[0, 10]`.
-/// Regression: the P24 stack margin, merged beside the G197 text sizes of P27, computed with
-/// 14-pixel tick labels and a 16-pixel label, so larger tick labels reach past the figure edge.
+/// The stacked panels of a per-variable summary set their common left margin from the text sizes.
 #[test]
 fn summary_stack_margins_follow_the_text_sizes() {
     use designopt_plotting::{
@@ -950,15 +865,7 @@ fn summary_stack_margins_follow_the_text_sizes() {
     );
 }
 
-/// Member numbers without their own font size take the general text size, in a planar figure
-/// and in a 3D scene: with `text_font_size` 20, the number "1" is 20 pixels; with the default
-/// options, 12 pixels.
-///
-/// Fixture: a two-node truss, node 0 at the origin and node 1 movable along the first coordinate,
-/// with the initial design `[1]`, member numbers on, and wall, loads, and axes off, once with two
-/// and once with three coordinates.
-/// Regression: the P28 truss structure figure, merged beside the G197 text sizes of P27, that
-/// kept the fixed 12-pixel member numbers.
+/// Truss member numbers without their own size take the general text size, in 2D and 3D.
 #[test]
 fn truss_member_numbers_follow_the_general_text_size() {
     use designopt_plotting::{TrussStructureData, TrussStructureOptions, truss_structure_svg};
@@ -992,14 +899,7 @@ fn truss_member_numbers_follow_the_general_text_size() {
     }
 }
 
-/// The color key of the scalarized projection panels follows the interpreter: the scalar name
-/// "f^2" reads as a power with `TextInterpreter::Tex` and stays `recorded f^2` with
-/// `TextInterpreter::None`.
-///
-/// Fixture: three recorded rows of two objective columns (`[0, 1]`, `[0.25, 0.25]`, `[1, 0]`) with
-/// the recorded scalars `[0.5, 0.25, 0.5]` and the scalar name "f^2".
-/// Regression: the color-key label of the P24 projection panels, merged beside the interpreter of
-/// P27, that always applied the power markup.
+/// The color key of the scalarized projection panels follows the text interpreter.
 #[test]
 fn scalarized_color_key_follows_the_interpreter() {
     use designopt_plotting::{

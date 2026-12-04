@@ -1,11 +1,23 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Evaluate ellipse scores and distances that define spherical requirement regions.
+"""Evaluate ellipse scores and distances that define requirement regions.
 
-These dimensionless models show how numerical limits classify designs.
-:func:`dimension_scaled_sphere` is a sphere benchmark whose largest box is the unit-width
-cube ``[-0.5, 0.5]^n`` in every dimension ``n``, an analytical reference for box SSO.
+These dimensionless models show how a numerical limit on a measure classifies designs. Other
+lessons use them as requirement measures.
+
+- An ellipse score is the squared normalized radius of a point. The point is translated and
+  rotated into the coordinates of the ellipse, and each coordinate is divided by its semi-axis.
+  A score no greater than one is inside or on the ellipse.
+  :func:`two_ellipses_requirement_space` returns one score for performance and one for physical
+  feasibility. Separate scores let a requirement-space rule (Omega0 to Omega3) combine
+  goodness and physical feasibility in different ways.
+- A distance to a center with an upper limit defines a spherical region. A lower limit added
+  to it defines a hollow-spherical region (a spherical shell).
+- :func:`dimension_scaled_sphere` is a sphere benchmark whose largest box is the unit-width cube
+  ``[-0.5, 0.5]^n`` in every dimension ``n``. It is an analytical reference for box solution
+  space optimization (SSO).
+
 A call of :func:`run`, and also direct execution, prints ellipse scores and distances for small
 sample sets and evaluates the dimension-scaled sphere at three designs. It records this console
 output in a new ``RESULTS/geometric_models/<timestamp>`` folder below the current folder.
@@ -35,41 +47,32 @@ def two_ellipses_requirement_space(
     designs: ArrayLike,
     system_parameters: ArrayLike | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Return performance and physical-feasibility scores from two overlapping ellipses.
+    """Return the performance and physical feasibility ellipse scores of each design.
 
-    Translate and rotate each point into the ellipse's
-    coordinates, then compute its squared normalized radius.
-    A value no greater than one lies inside or on that ellipse.
-    Separate scores permit different Omega rules for combining performance and physical feasibility.
+    The ellipse score is defined in the module docstring.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 2)
-        Two-dimensional design coordinates.
-    system_parameters : array_like of shape (2, 5), optional
-        One ellipse per row, encoded as ``[center_x, center_y, semi_axis_x,
-        semi_axis_y, rotation_angle]``. The first row defines performance and
-        the second physical feasibility. Angles are in radians. Defaults are
-        ``[11, 5, 7, 2, 1.8]`` and ``[5, 6, 7, 2, 0.2]``.
+        Finite two-dimensional design coordinates.
+    system_parameters : array_like of shape (2, 5) or None, default=None
+        One ellipse per row, encoded as ``[center_x, center_y, semi_axis_x, semi_axis_y,
+        rotation_angle]``, with the angle in radians. The first row defines performance and
+        the second physical feasibility. None selects ``[11, 5, 7, 2, 1.8]`` and
+        ``[5, 6, 7, 2, 0.2]``.
 
     Returns
     -------
     performance : ndarray of shape (n_samples,)
-        Normalized performance ellipse score.
+        Score in the performance ellipse, in ``[0, +inf)``.
     physical_feasibility : ndarray of shape (n_samples,)
-        Squared normalized radius in the physical-feasibility ellipse.
+        Score in the physical feasibility ellipse, in ``[0, +inf)``.
 
     Raises
     ------
     ValueError
-        If designs or parameters have invalid dimensions
-        or contain NaN (not a number) or infinite values.
-
-    Notes
-    -----
-    A score no greater than one denotes membership in the corresponding
-    ellipse. Keeping the two scores separate supports Omega requirement-space
-    studies of performance goodness versus physical feasibility.
+        If ``designs`` is not a finite matrix with two columns, or ``system_parameters`` is
+        not a finite 2-by-5 matrix.
     """
 
     samples = as_samples(designs, name="designs")
@@ -92,17 +95,14 @@ def two_ellipses_requirement_space(
 
 
 def distance_to_centers(designs: ArrayLike, centers: ArrayLike | None = None) -> FloatArray:
-    """Return every design's Euclidean distance to every reference center.
-
-    Subtract each center from each design and take the vector norm.
-    Distance limits define spherical or hollow-spherical requirement regions.
+    """Return the Euclidean distance of every design to every reference center.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, n_variables)
-        Design coordinates with one sample per row.
-    centers : array_like of shape (n_centers, n_variables), optional
-        Reference centers. If omitted, the origin is used as a single center.
+        Finite design coordinates with one sample per row.
+    centers : array_like of shape (n_centers, n_variables) or None, default=None
+        Finite reference centers. None selects the origin as the single center.
 
     Returns
     -------
@@ -112,17 +112,14 @@ def distance_to_centers(designs: ArrayLike, centers: ArrayLike | None = None) ->
     Raises
     ------
     ValueError
-        If designs/centers are not finite matrices with matching widths.
+        If ``designs`` or ``centers`` is not a finite matrix, or their widths differ.
 
     Notes
     -----
-    Insert a length-one axis, called a singleton dimension, in each input matrix.
-    NumPy expands these compatible axes to pair every design with every center.
-    This array-shape rule is broadcasting. The differences have shape
-    ``(n_samples, n_centers, n_variables)`` before taking each coordinate-vector norm.
-    Computing these pairs through array operations is vectorization.
-    Applying lower and upper limits to a distance column creates spherical or
-    hollow-spherical requirement regions.
+    The function pairs every design with every center without a Python loop. A length-one
+    axis (a singleton dimension) in each input lets NumPy expand both inputs to the shape
+    ``(n_samples, n_centers, n_variables)``. This array-shape rule is broadcasting, and the
+    computation of all pairs with array operations is vectorization.
     """
 
     samples = as_samples(designs, name="designs")
@@ -170,10 +167,9 @@ def dimension_scaled_sphere(designs: ArrayLike) -> FloatArray:
     ``a = 2R / sqrt(n)``. For example, ``n = 1`` gives ``a = 2R``, ``n = 2`` gives
     ``a = sqrt(2) R``, and ``n = 3`` gives ``a = sqrt(4 / 3) R``. The radius ``R = sqrt(n) / 2``
     gives ``a = 1``: the largest box is ``[-0.5, 0.5]^n``, with volume 1, in every dimension.
-    The function is therefore an analytical reference for box SSO: with a deficit of
-    ``dimension_scaled_sphere(x)`` and the limit zero, a box search such as
-    :func:`designoptpy.sso.optimize_box` should approach a box of unit width in every
-    variable.
+    With a deficit of ``dimension_scaled_sphere(x)`` and the limit zero, a box search such as
+    :func:`designoptpy.sso.optimize_box` should therefore approach a box of unit width in
+    every variable.
 
     Examples
     --------
@@ -195,7 +191,7 @@ def run(
     """Print and return ellipse scores, origin distances, and dimension-scaled sphere values.
 
     The two designs ``[11, 5]`` and ``[5, 6]`` are the centers of the default performance and
-    physical-feasibility ellipses. The two designs ``[0, 0]`` and ``[3, 4]`` give the distances
+    physical feasibility ellipses. The two designs ``[0, 0]`` and ``[3, 4]`` give the distances
     zero and five to the origin. The three designs ``[0.5, 0.3, 0.1]``, ``[2, 3, 1]``, and
     ``[0.5, 0.5, 0.5]`` lie inside the dimension-scaled sphere, outside it, and on it, at a
     corner of its largest box.
@@ -210,9 +206,9 @@ def run(
     Returns
     -------
     performance : ndarray of shape (2,)
-        Performance-ellipse scores of the two ellipse centers. The first value is zero.
+        Performance ellipse scores of the two ellipse centers. The first value is zero.
     physical_feasibility : ndarray of shape (2,)
-        Physical-feasibility-ellipse scores of the two ellipse centers. The second value is
+        Physical feasibility ellipse scores of the two ellipse centers. The second value is
         zero.
     distances : ndarray of shape (2, 1)
         Euclidean distances of ``[0, 0]`` and ``[3, 4]`` to the origin: zero and five.
@@ -220,12 +216,6 @@ def run(
         :func:`dimension_scaled_sphere` of the three designs: ``sqrt(0.35) - sqrt(3) / 2``
         (inside), ``sqrt(14) - sqrt(3) / 2`` (outside), and zero up to rounding (on the
         sphere).
-
-    Notes
-    -----
-    Each ellipse accepts its own center with the score zero. A score no greater than one marks
-    membership in an ellipse. The corner ``[0.5, 0.5, 0.5]`` of the unit-width cube lies on the
-    dimension-scaled sphere, because the cube is the largest box inside it.
     """
     with (
         nullcontext()

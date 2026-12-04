@@ -1,17 +1,31 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Run repeatable local quality sessions for the DesignOptPy workspace.
+"""Define the Nox sessions that check the DesignOptPy workspace in isolated environments.
 
-The sessions use the checked lock for repeatable package checks. The runtime-matrix and
-dependency-range sessions install wheels built from the current source and resolve the declared
-requirements for their own runtime, so they test the packaged files.
+Nox runs named sessions. A session runs its commands in its own virtual environment: an
+isolated Python installation with its own installed packages. Run one session from the
+``designoptpy`` folder with ``uv run nox -s <session>``. ``uv run nox --list`` lists the
+sessions.
 
-Nox runs named command sessions in separate Python environments.
-A dependency lock records selected versions; uv reads it to install reproducible
-dependency sets. The static checks and the behavior tests are defined once, in
-``run_local_quality_checks.py`` and ``run_all_tests.py``; the ``quality``, ``tests``, and
-``slow`` sessions only provide their locked environments.
+The sessions install the workspace in one of two ways:
+
+- Locked sessions install the exact versions that ``uv.lock``, the dependency lock, records.
+  Their results are repeatable. ``quality``, ``tests``, ``slow``, ``base_install``,
+  ``isolated``, ``examples``, and ``security`` are locked sessions.
+- Archive sessions build archives from the current source and install them. A wheel is a
+  built installation archive. A source distribution (sdist) holds the build sources. The tests
+  then import the installed files, so a module or data file missing from an archive fails
+  them. ``matrix``, ``dependencies-minimum``, ``dependencies-latest``, and ``package`` are
+  archive sessions. Except ``package``, they resolve the declared requirements for their own
+  Python runtime instead of using the lock.
+
+The module ``tooling.workspace`` defines the terms distribution, umbrella, and component. The
+umbrella is the ``designoptpy`` distribution.
+
+The static checks and the behavior tests are defined once, in ``run_local_quality_checks.py``
+and ``run_all_tests.py``. The ``quality``, ``tests``, and ``slow`` sessions only supply their
+locked environments.
 """
 
 from __future__ import annotations
@@ -58,27 +72,25 @@ UMBRELLA_PYTHON_VERSIONS = selected_python_versions({"designoptpy": PYTHON_SUPPO
 def matrix_test_roots(
     distribution_names: Sequence[str], workspace: Path = PYTHON_ROOT
 ) -> tuple[str, ...]:
-    """Return product behavior test roots for selected distributions.
+    """Return the behavior test folders of the selected distributions.
+
+    Each component with an import package gives its ``tests`` folder. The umbrella gives only
+    ``tests/integration``, its cross-component tests, when that folder exists. Its other tests
+    check repository tooling. The ``tests`` session runs them with the development
+    dependencies, so the runtime sessions do not repeat them.
 
     Parameters
     ----------
     distribution_names : sequence of str
-        Distribution names eligible for the selected Python runtime.
-    workspace : pathlib.Path, optional
-        Workspace containing distribution metadata and source directories.
+        Normalized names of the distributions that support the selected Python runtime.
+    workspace : pathlib.Path, default=PYTHON_ROOT
+        Workspace folder that holds the distribution metadata.
 
     Returns
     -------
     tuple of str
-        Existing implementation tests and eligible umbrella integration tests.
-
-    Notes
-    -----
-    Source imports identify implementation ownership. The metadata-only umbrella and
-    development projects contain repository tooling tests. The behavior suite checks those
-    tests with development dependencies instead of repeating them on every runtime.
-    The umbrella's tests/integration directory contains cross-component behavior tests.
-    Include it only when the umbrella accepts the selected runtime.
+        Existing test folders relative to ``workspace``, in workspace discovery order.
+        Distributions that are not buildable give no folder.
     """
     selected = set(distribution_names)
     roots: list[str] = []
@@ -149,25 +161,22 @@ import designoptpy.xray
 
 
 def _configure_headless_environment(session: nox.Session) -> Path:
-    """Set plotting and temporary-directory settings before session commands start.
+    """Give the session private temporary and plotting-cache folders and the Agg backend.
 
-    The function uses private writable paths, so commands run without a display or shared
-    cache state.
-    The root ``conftest.py`` already selects the Agg backend for pytest. ``MPLBACKEND=Agg``
-    is still set here, because sessions also run Python commands outside pytest, such as
-    the installed-archive smoke test and ``designoptpy-xray --help``.
+    The root ``conftest.py`` selects the noninteractive Agg plotting backend only for pytest.
+    The sessions also run Python outside pytest, such as the installed-archive check and
+    ``designoptpy-xray --help``, so the session sets ``MPLBACKEND=Agg`` too.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
+        Active Nox session.
 
     Returns
     -------
-    Path
-        Private temporary directory assigned to TEMP, TMP, TMPDIR, and the plotting cache
-        settings.
+    pathlib.Path
+        Private temporary folder of the session. ``TEMP``, ``TMP``, and ``TMPDIR`` point to it,
+        and ``MPLCONFIGDIR`` points to its ``matplotlib`` subfolder.
     """
 
     environment_root = Path(session.create_tmp())
@@ -185,29 +194,23 @@ def _export_locked(
     selection: Sequence[str],
     label: str = "locked-requirements",
 ) -> Path:
-    """Export an exact selected dependency set from ``uv.lock`` to a requirements file.
-
-    ``selection`` holds ``uv export`` arguments that choose a package, extras (named groups
-    of optional dependencies), and dependency groups. Unless ``selection`` contains
-    ``--no-emit-workspace``, the file also lists every workspace project that the selection
-    needs as an editable path, so uv computes the local dependency closure.
+    """Export one locked dependency selection from ``uv.lock`` to a requirements file.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
-    selection : Sequence[str]
-        uv export tokens selecting the locked workspace packages, extras, and dependency
-        groups.
-    label : str, optional
-        Requirements-file stem within the session's temporary directory. The default is
-        locked-requirements.
+        Active Nox session.
+    selection : sequence of str
+        ``uv export`` arguments that choose a package, extras (named groups of optional
+        dependencies), and dependency groups. Without ``--no-emit-workspace``, the file also
+        lists each workspace project that the selection needs, as an editable path.
+    label : str, default="locked-requirements"
+        File stem in the session temporary folder.
 
     Returns
     -------
-    Path
-        Path of the exported locked requirements file. Nox raises if uv export fails.
+    pathlib.Path
+        Path of the requirements file. A failed export stops the session.
     """
 
     requirements = Path(session.create_tmp()) / f"{label}.txt"
@@ -230,28 +233,21 @@ def _sync_locked(
     selection: Sequence[str] = ("--all-extras", "--all-groups"),
     additional_selections: Sequence[Sequence[str]] = (),
 ) -> None:
-    """Install a locked dependency selection and its workspace projects in editable mode.
+    """Install locked dependency selections, with the workspace projects in editable mode.
+
+    An editable installation imports from the working source tree instead of a copy, so the
+    session checks the current source, uncommitted changes included.
 
     Parameters
     ----------
     session : nox.Session
-        Active isolated environment in which to install dependencies.
-    selection : sequence of str, optional
-        ``uv export`` arguments. The default selects the umbrella with every extra and
-        dependency group, which needs every workspace distribution.
-    additional_selections : sequence of sequences of str, optional
-        Further locked selections installed after the main one, such as test tools kept
-        separate from a distribution's runtime requirements.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Editable installation imports directly from the working source tree instead of
-    copying its packages. A Nox session runs commands in an isolated Python environment.
+        Active Nox session.
+    selection : sequence of str, default=("--all-extras", "--all-groups")
+        ``uv export`` arguments of the main selection. The default selects the umbrella with
+        every extra and dependency group, which needs every workspace distribution.
+    additional_selections : sequence of sequence of str, default=()
+        Further selections, installed after the main one. An example is the test tools, kept
+        apart from the runtime requirements of a distribution.
     """
 
     for index, current in enumerate((selection, *additional_selections)):
@@ -259,22 +255,17 @@ def _sync_locked(
 
 
 def _built_wheels(session: nox.Session) -> Path:
-    """Build a wheel of every workspace distribution and return their folder.
-
-    A wheel is a built installation archive. Sessions that install these wheels test the
-    packaged files, so a module or data file missing from a wheel fails their tests.
+    """Build a wheel of every workspace distribution.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
+        Active Nox session.
 
     Returns
     -------
-    Path
-        Session-private folder containing the built workspace wheels. A build failure stops
-        the Nox session.
+    pathlib.Path
+        Session-private folder that holds the wheels. A failed build stops the session.
     """
 
     wheels = Path(session.create_tmp()) / "wheels"
@@ -283,26 +274,29 @@ def _built_wheels(session: nox.Session) -> Path:
 
 
 def _wheel_requirements(wheels: Path, names: Sequence[str]) -> tuple[str, ...]:
-    """Return a direct reference to the built wheel of each named distribution.
+    """Return a direct file reference to the built wheel of each named distribution.
 
-    The function selects the ``all`` extra where a distribution declares one. A direct file
-    reference installs exactly the built wheel, so a package index cannot supply another
-    distribution with the same name. The named distributions must include their workspace
-    dependencies.
+    A direct reference installs exactly that wheel, so a package index cannot supply another
+    distribution with the same name. Name the workspace dependencies of each distribution too.
+    Otherwise the installer looks for them in a package index.
 
     Parameters
     ----------
-    wheels : Path
-        Folder containing one built wheel per requested distribution.
-    names : Sequence[str]
-        Known normalized workspace distribution names, in desired installation order.
+    wheels : pathlib.Path
+        Folder with one built wheel per distribution.
+    names : sequence of str
+        Normalized workspace distribution names, in installation order.
 
     Returns
     -------
-    tuple[str, ...]
-        Direct file requirements selecting each wheel, with [all] when that extra is
-        declared.
-        A missing project or wheel raises KeyError.
+    tuple of str
+        One requirement per name, such as ``name[all] @ file:///...``. The ``all`` extra is
+        selected where the distribution declares it.
+
+    Raises
+    ------
+    KeyError
+        If a name is not a workspace project or has no wheel in ``wheels``.
     """
 
     extras = {project.name: project.extras for project in discover_workspace(PYTHON_ROOT)}
@@ -316,17 +310,15 @@ def _wheel_requirements(wheels: Path, names: Sequence[str]) -> tuple[str, ...]:
 def _third_party_requirements() -> tuple[str, ...]:
     """Return every third-party requirement that a distribution declares, extras included.
 
-    No inputs.
-
-    uv applies a ``lowest-direct`` resolution only to requirements given to the installer.
-    The requirements of an installed wheel count as indirect. Passing these declarations
-    directly makes the minimum session test each declared lower bound.
+    uv applies the ``lowest-direct`` resolution only to the requirements given to the
+    installer. The requirements of an installed wheel are indirect. Passing these declarations
+    directly makes the ``dependencies-minimum`` session test each declared lower bound.
 
     Returns
     -------
-    tuple[str, ...]
-        Sorted distinct runtime and optional requirement strings, excluding dependencies on
-        local workspace distributions.
+    tuple of str
+        Sorted distinct requirement strings of the buildable projects, without the
+        requirements on workspace distributions.
     """
 
     projects = [project for project in discover_workspace(PYTHON_ROOT) if project.buildable]
@@ -347,22 +339,19 @@ def _third_party_requirements() -> tuple[str, ...]:
 
 
 def _pytest_arguments(session: nox.Session, label: str) -> tuple[str, ...]:
-    """Return private temporary-directory and cache arguments for one pytest run.
-
-    Each run keeps its test files separate from other qualification sessions.
+    """Return the pytest arguments that give one run its own temporary and cache folders.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
+        Active Nox session.
     label : str
-        Run label appended to its private pytest temporary-folder name.
+        Run label. The folder name is ``pytest-<label>``.
 
     Returns
     -------
-    tuple[str, ...]
-        --basetemp and cache_dir argument tokens for one pytest invocation.
+    tuple of str
+        The ``--basetemp`` and ``cache_dir`` argument tokens.
     """
 
     root = Path(session.create_tmp()) / f"pytest-{label}"
@@ -370,56 +359,61 @@ def _pytest_arguments(session: nox.Session, label: str) -> tuple[str, ...]:
 
 
 def _artifact_distribution(path: Path) -> str:
-    """Return the archive's normalized project name and reject unsupported projects.
+    """Return the normalized distribution name of a release archive.
 
-    A distribution is an installable project with independent metadata and a version.
-    Parse its wheel or source-distribution filename instead of guessing from a prefix.
-    A wheel contains a built installation. A source distribution contains build sources.
+    The packaging rules parse the name from the wheel or source-distribution file name, so a
+    name prefix that another distribution shares cannot cause a wrong match.
 
     Parameters
     ----------
-    path : Path
-        Wheel or .tar.gz source-archive path whose basename identifies a publishable
-        distribution.
+    path : pathlib.Path
+        Wheel or ``.tar.gz`` source-distribution path.
 
     Returns
     -------
     str
-        Normalized workspace distribution name. Invalid or foreign archive names raise
-        ValueError.
+        Normalized name of a publishable distribution.
+
+    Raises
+    ------
+    ValueError
+        If the file name is not a valid archive name or names a distribution that is not
+        publishable.
     """
 
     return artifact_identity(path.name, projects=PUBLISHABLE_DISTRIBUTIONS)[0]
 
 
 def render_citation(text: str, version: str) -> str:
-    """Return citation text with the package version supplied by project metadata.
+    """Return citation text whose ``version:`` entry holds the given version.
+
+    CFF, the Citation File Format, is a plain-text format for software citation metadata. The
+    package candidate receives the rendered text, so the authored ``CITATION.cff`` does not
+    need a version that is kept in step with the project.
 
     Parameters
     ----------
     text : str
-        Complete ``CITATION.cff`` text. CFF, the Citation File Format, is a plain-text
-        format for software citation metadata.
+        Complete ``CITATION.cff`` text.
     version : str
-        Version read from the metadata-only ``designoptpy`` project. The metadata stage
-        checks its canonical spelling.
+        Version of the metadata-only ``designoptpy`` project.
 
     Returns
     -------
     str
-        Citation metadata whose ``version:`` entry holds the supplied version. An entry is
-        added when none exists.
+        Text with the ``version:`` entry replaced, or with one entry appended when none exists.
 
     Raises
     ------
     ValueError
-        If the citation contains more than one version entry, so the intended entry is
-        ambiguous.
+        If the text has more than one ``version:`` entry, so the entry to replace is ambiguous.
 
-    Notes
-    -----
-    Packaging renders this text in its candidate copy, so the authored citation does not
-    need a synchronized version.
+    Examples
+    --------
+    >>> print(render_citation("title: DesignOptPy", "0.1.0"))
+    title: DesignOptPy
+    version: "0.1.0"
+    <BLANKLINE>
     """
 
     pattern = r"(?m)^version:[^\n]*$"
@@ -431,27 +425,32 @@ def render_citation(text: str, version: str) -> str:
 
 
 def snapshot_workspace(destination: Path, workspace: Path = PYTHON_ROOT) -> Path:
-    """Copy current source files into a private package candidate without Git.
+    """Copy the current workspace source into a new package candidate folder, without Git.
 
-    The function discovers current files with the shared workspace source policy. It excludes
-    generated output and local state. It includes modified and added files and omits deleted
-    files. It rejects source paths that leave the workspace and linked source directories.
-    It writes the umbrella version into the candidate ``CITATION.cff`` (see
-    ``render_citation``). Builds and validation use this snapshot, so archives describe the
-    same source candidate.
+    The shared workspace source policy (``tooling.repository``) selects the files. It includes
+    modified and added files and omits deleted files, generated output, and local state. The
+    candidate ``CITATION.cff`` receives the umbrella version (see :func:`render_citation`).
+    Builds and validation use this one snapshot, so all archives describe the same source.
 
     Parameters
     ----------
-    destination : Path
-        Fresh candidate directory outside workspace. Existing destinations are rejected.
-    workspace : Path, optional
-        Authored workspace to copy; the default is the directory containing this Nox
-        configuration.
+    destination : pathlib.Path
+        New candidate folder outside the workspace.
+    workspace : pathlib.Path, default=PYTHON_ROOT
+        Workspace to copy. The default is the folder of this file.
 
     Returns
     -------
-    Path
-        Destination path after copying source and rendering candidate citation metadata.
+    pathlib.Path
+        ``destination``, after the copy.
+
+    Raises
+    ------
+    FileExistsError
+        If ``destination`` already exists.
+    ValueError
+        If ``destination`` is inside the workspace, a source path leaves the workspace, or a
+        source folder is a link.
     """
     copy_workspace_source(workspace, destination)
     citation = destination / "CITATION.cff"
@@ -468,21 +467,14 @@ def snapshot_workspace(destination: Path, workspace: Path = PYTHON_ROOT) -> Path
 def quality(session: nox.Session) -> None:
     """Run the static checks of ``run_local_quality_checks.py`` in a locked environment.
 
+    The environment holds every workspace distribution and the development tools. The session
+    arguments go to the runner. The session runs no behavior tests; run the ``tests`` session
+    for them.
+
     Parameters
     ----------
     session : nox.Session
-        Environment receiving every workspace distribution and the development tools.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The runner defines the checks: Ruff, the repository policy, strict mypy, the import
-    source check, and Import Linter. It keeps its report in a new dated artifact folder.
-    Quality does not execute tests; run the ``tests`` session separately before review.
+        Active Nox session.
     """
 
     _configure_headless_environment(session)
@@ -492,21 +484,15 @@ def quality(session: nox.Session) -> None:
 
 @nox.session
 def tests(session: nox.Session) -> None:
-    """Run all selected workspace behavior tests in an isolated environment.
+    """Run the behavior tests of ``run_all_tests.py`` in strict mode in a locked environment.
 
-    Pytest discovers tests from the current source. Uncommitted changes are included.
-    A Nox session runs commands in an isolated Python environment.
+    Strict mode (``--fail-on-skips``) is defined in ``run_all_tests.py``. The session arguments
+    go to the runner, for example to select test paths.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
-
-    Returns
-    -------
-    None
-        No return value.
+        Active Nox session.
     """
 
     _configure_headless_environment(session)
@@ -521,26 +507,16 @@ def tests(session: nox.Session) -> None:
 
 @nox.session
 def slow(session: nox.Session) -> None:
-    """Run the tests marked ``slow`` in every test path, which the ordinary suite deselects.
+    """Run only the tests marked ``slow``, in strict mode, in a locked environment.
+
+    Slow tests start new Python processes, for example to check the first import of each
+    public package or to run a complete example script. The pytest configuration deselects them
+    by default (``-m 'not slow'``).
 
     Parameters
     ----------
     session : nox.Session
-        Locked environment with every workspace distribution and the test tools.
-        ``session.posargs`` can narrow the selection to test paths.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Slow tests start fresh Python processes, for example to check the first import of each
-    public package or to run a complete example script. The pytest configuration deselects
-    them by default (``-m 'not slow'``). This session selects only them through
-    ``run_all_tests.py --markers slow`` in strict mode, where a skip fails the run. The
-    pre-release checks run this session as the ``slow-tests`` stage.
+        Active Nox session. ``session.posargs`` can narrow the selection to test paths.
     """
 
     _configure_headless_environment(session)
@@ -557,22 +533,17 @@ def slow(session: nox.Session) -> None:
 
 @nox.session
 def base_install(session: nox.Session) -> None:
-    """Check numerical behavior and optional-feature errors with a base installation.
+    """Check ``designoptpy-core`` installed without its optional dependencies.
 
-    Exclude optional dependencies so the checks exercise the declared minimum
-    installation
-    interface rules.
+    The session installs ``designoptpy-core`` alone, with only its locked required
+    dependencies. It checks that no optional dependency is present, that a numerical function
+    works, and that each optional feature raises ImportError with the name of the extra to
+    install.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
-
-    Returns
-    -------
-    None
-        No return value.
+        Active Nox session.
     """
     _configure_headless_environment(session)
     requirements = _export_locked(
@@ -614,31 +585,21 @@ for callback, token in callbacks:
 @nox.session
 @nox.parametrize("target", tuple(TEST_PATHS))
 def isolated(session: nox.Session, target: str) -> None:
-    """Test one distribution (an installable Python project with its own metadata and version)
-    with only its declared dependency layer installed.
+    """Test one publishable distribution with only its declared dependencies installed.
+
+    ``uv export`` selects the distribution with all its extras, the workspace distributions
+    that it requires, and their locked third-party dependencies. The only addition is the
+    ``test`` dependency group, which holds pytest alone. Thus an undeclared import of a
+    development tool, such as ``packaging``, fails here instead of being satisfied by the
+    development environment. A distribution without behavior tests, such as the umbrella, only
+    prints its installed version.
 
     Parameters
     ----------
     session : nox.Session
-        Nox-managed isolated environment.
+        Active Nox session.
     target : str
-        Distribution selected by the Nox parameterization.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    These sessions verify that each publishable distribution is independently
-    installable using only its declared runtime dependencies. ``uv export`` selects the
-    distribution, the workspace distributions that it requires, and their locked
-    third-party dependencies. The only addition is the ``test`` dependency group, which
-    holds pytest alone. Thus an undeclared import of a development tool, such as
-    ``packaging``, fails here instead of being satisfied by the development environment.
-
-    A Nox session runs named commands in an isolated Python environment.
+        Session target of the distribution, from the Nox parameterization.
     """
 
     _configure_headless_environment(session)
@@ -665,29 +626,19 @@ def isolated(session: nox.Session, target: str) -> None:
 
 @nox.session(python=list(MATRIX_PYTHON_VERSIONS))
 def matrix(session: nox.Session) -> None:
-    """Run eligible distributions from their built wheels on selected declared Python runtimes.
+    """Test the built wheels on each selected Python runtime that the projects declare.
 
-    Each project's requires-python controls eligibility independently. The session builds the
-    wheels, installs the eligible ones with their declared dependencies, and runs the behavior
-    tests of the implementation libraries, the application, and eligible umbrella
-    integration.
-    The tests import the installed wheels, so a file missing from a wheel fails them.
-    The behavior suite checks repository tooling with its development dependencies.
-    The session resolves dependencies for this runtime rather than imposing the umbrella
-    lock's range.
-    Dependency incompatibilities fail installation instead of forcing equal ranges.
-    Nox runs commands in isolated Python environments.
+    The ``requires-python`` field of each project decides independently whether the project
+    joins the run on a runtime (see ``tooling.runtimes``). The session installs the eligible
+    wheels and resolves their declared dependencies for this runtime. A dependency conflict
+    fails the installation. The session then runs their behavior tests (see
+    :func:`matrix_test_roots`) in strict mode. It fails when no distribution supports the
+    runtime or no behavior tests apply.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
-
-    Returns
-    -------
-    None
-        No return value.
+        Active Nox session. ``session.python`` is the runtime under test.
     """
 
     _configure_headless_environment(session)
@@ -712,27 +663,15 @@ def matrix(session: nox.Session) -> None:
 
 
 def _dependency_range(session: nox.Session, resolution: str) -> None:
-    """Install the built wheels at one dependency-range edge and run their behavior tests.
-
-    The function resolves either the minimum direct requirements (``lowest-direct``) or the
-    newest compatible requirements (``highest``) for the selected environment. The declared
-    third-party requirements are passed directly, so the minimum resolution applies to them.
-    The test roots are calculated from the workspace metadata, as in the ``matrix``
-    session, so a new or removed test file needs no change here.
+    """Install the built wheels at one edge of the dependency ranges and run their tests.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
-    resolution : str
-        uv dependency policy: lowest-direct for declared minimums, or highest for newest
-        compatible versions.
-
-    Returns
-    -------
-    None
-        No return value.
+        Active Nox session.
+    resolution : {"lowest-direct", "highest"}
+        uv resolution policy. ``"lowest-direct"`` installs the declared minimum of each direct
+        requirement. ``"highest"`` installs the newest compatible versions.
     """
 
     _configure_headless_environment(session)
@@ -754,23 +693,12 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
 
 @nox.session(name="dependencies-minimum", python=UMBRELLA_PYTHON_VERSIONS[0])
 def dependencies_minimum(session: nox.Session) -> None:
-    """Test declared direct-dependency minimum versions on the oldest supported Python version.
+    """Test the declared minimum versions of the direct dependencies on the oldest Python.
 
     Parameters
     ----------
     session : nox.Session
-        Oldest selected umbrella runtime receiving lowest-direct dependencies.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Use minimum compatible direct requirements to check the lower dependency bounds.
-
-    A Nox session runs named commands in an isolated Python environment.
+        Active Nox session on the oldest selected runtime that the umbrella supports.
     """
 
     _dependency_range(session, "lowest-direct")
@@ -778,23 +706,12 @@ def dependencies_minimum(session: nox.Session) -> None:
 
 @nox.session(name="dependencies-latest", python=UMBRELLA_PYTHON_VERSIONS[-1])
 def dependencies_latest(session: nox.Session) -> None:
-    """Test newest compatible dependencies on the newest supported Python version.
+    """Test the newest compatible dependencies on the newest Python.
 
     Parameters
     ----------
     session : nox.Session
-        Newest selected umbrella runtime receiving highest-compatible dependencies.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Resolve the newest compatible requirements to check the upper supported environment.
-
-    A Nox session runs named commands in an isolated Python environment.
+        Active Nox session on the newest selected runtime that the umbrella supports.
     """
 
     _dependency_range(session, "highest")
@@ -802,26 +719,16 @@ def dependencies_latest(session: nox.Session) -> None:
 
 @nox.session
 def examples(session: nox.Session) -> None:
-    """Run integration tests across packages from the examples project.
+    """Run the example tests with every distribution that the examples use installed.
+
+    The session installs ``designoptpy-examples`` with its locked dependencies and only the
+    ``test`` dependency group (pytest). Thus an example cannot rely on a development tool that
+    its project does not declare.
 
     Parameters
     ----------
     session : nox.Session
-        Environment receiving every distribution (an installable Python project with its
-        own metadata and version) needed by the examples.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The session installs the complete distribution set, so examples exercise package
-    composition. It adds only the ``test`` dependency group (pytest), so an example cannot
-    rely on a development tool that its project does not declare.
-
-    A Nox session runs named commands in an isolated Python environment.
+        Active Nox session.
     """
 
     _configure_headless_environment(session)
@@ -842,26 +749,15 @@ def examples(session: nox.Session) -> None:
 
 @nox.session
 def security(session: nox.Session) -> None:
-    """Run the security checks: Bandit, the credential-name check, and pip-audit.
+    """Run the security checks of ``run_security_checks.py`` in a locked environment.
+
+    The module docstring of ``run_security_checks.py`` names the checks, their rules, and the
+    reviewed Bandit exclusions.
 
     Parameters
     ----------
     session : nox.Session
-        Locked environment containing the production distributions and security tools.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    ``run_security_checks.py`` is the single security entry point; its help names the rules
-    and the reviewed Bandit exclusions. Static analysis inspects source without executing
-    it. Dependency advisories identify reported vulnerabilities in locked dependency
-    versions.
-
-    A Nox session runs named commands in an isolated Python environment.
+        Active Nox session.
     """
 
     _configure_headless_environment(session)
@@ -871,27 +767,23 @@ def security(session: nox.Session) -> None:
 
 @nox.session
 def package(session: nox.Session) -> None:
-    """Build wheels and source distributions, test each exact installed set, and retain them.
+    """Build all wheels and source distributions, test each installed archive set, and keep them.
+
+    The session builds from a source snapshot (see :func:`snapshot_workspace`), or from the
+    folder in ``DESIGNOPTPY_CANDIDATE_WORKSPACE`` when that variable is set. It installs each
+    complete archive set, first the wheels and then the source distributions, in one command,
+    so the requirements between distributions resolve to the archives just built. It then
+    installs each component wheel alone with its locked runtime dependencies. When
+    ``DESIGNOPTPY_ARTIFACT_DIR`` is set, the session copies the tested archives to that folder
+    and the tested ``uv.lock`` to a sibling ``qualification-inputs`` folder. The session fails
+    when the number of wheels or source distributions differs from the number of publishable
+    distributions.
 
     Parameters
     ----------
     session : nox.Session
-        Build environment that controls the clean archive-installation environments.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Supplying each complete archive set to one installation command ensures that
-    inter-distribution requirements resolve to the exact archives just built. Each
-    component wheel is also installed alone with its locked runtime dependencies.
-    When ``DESIGNOPTPY_ARTIFACT_DIR`` is set, the session copies the tested archives there
-    and copies the tested ``uv.lock`` to ``qualification-inputs``.
-
-    A Nox session runs named commands in an isolated Python environment.
+        Active Nox session that builds the archives and creates the clean installation
+        environments.
     """
 
     _configure_headless_environment(session)
@@ -954,28 +846,18 @@ def package(session: nox.Session) -> None:
 
 
 def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None:
-    """Check each component wheel independently with its required runtime dependencies.
+    """Install each component wheel alone in a new environment and import its packages.
 
-    A wheel contains a built Python installation.
-    A component is an independently installable project.
-    The umbrella selects component dependencies and provides no implementation package.
-    Install only locked runtime dependencies and newly built sibling wheels.
-    This tests independent installation because the umbrella cannot supply missing dependencies.
-    These installation checks run in the separate package qualification session.
+    Each environment receives only the locked runtime dependencies of the component and the
+    sibling wheels just built. The umbrella is not installed, so it cannot supply a dependency
+    that the component does not declare. The check also asserts that the umbrella is absent.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
-    wheels : Sequence[Path]
-        Built archive paths. Each non-umbrella wheel is imported in its own clean
-        environment.
-
-    Returns
-    -------
-    None
-        No return value.
+        Active Nox session.
+    wheels : sequence of pathlib.Path
+        Built wheels in one folder. The umbrella wheel is skipped.
     """
     for index, wheel in enumerate(wheels):
         name = _artifact_distribution(wheel)
@@ -1024,22 +906,7 @@ def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None
 
 
 def _venv_python(venv_root: Path) -> Path:
-    """Return the Python interpreter path within a virtual environment (an isolated Python
-    installation and dependency set).
-
-    The path lies in the platform-specific Scripts or bin directory.
-
-    Parameters
-    ----------
-    venv_root : Path
-        Virtual-environment root, using the current operating system's bin or Scripts
-        layout.
-
-    Returns
-    -------
-    Path
-        Expected interpreter path. Existence and executability are not checked.
-    """
+    """Return the interpreter path of a virtual environment on this platform, without a check."""
 
     if os.name == "nt":
         return venv_root / "Scripts" / "python.exe"
@@ -1047,27 +914,7 @@ def _venv_python(venv_root: Path) -> Path:
 
 
 def _venv_script(venv_root: Path, name: str) -> Path:
-    """Return an installed console-script path within a virtual environment (an isolated Python
-    installation and dependency set).
-
-    The path uses the platform-specific executable suffix and script directory.
-
-    A console script is a command installed by a Python distribution to call its
-    configured entry function.
-
-    Parameters
-    ----------
-    venv_root : Path
-        Virtual-environment root, using the current operating system's bin or Scripts
-        layout.
-    name : str
-        Console-script basename without the Windows .exe suffix.
-
-    Returns
-    -------
-    Path
-        Expected console-script path. Existence and executability are not checked.
-    """
+    """Return the path of an installed command in a virtual environment, without a check."""
 
     suffix = ".exe" if os.name == "nt" else ""
     directory = "Scripts" if os.name == "nt" else "bin"
@@ -1081,34 +928,25 @@ def _test_artifact_set(
     locked_requirements: Path,
     build_requirements: Path,
 ) -> None:
-    """Install one exact release-archive set and check its public behavior.
+    """Install one complete release-archive set in a new environment and check its behavior.
 
-    A wheel contains a built Python installation. A source distribution contains build sources.
-    The function checks library imports and command-line interfaces from the installed
-    archives. Private environments prevent the working source tree from hiding missing package
-    contents. The function also checks that source-distribution tests can be collected after
-    isolated installation.
+    The new environment keeps the working source tree off the import path, so the source tree
+    cannot hide a file that is missing from an archive. The check runs library calls and the
+    ``designoptpy-xray --help`` command. For source distributions, it also extracts each
+    component archive and checks that pytest can collect its tests.
 
     Parameters
     ----------
     session : nox.Session
-        Active Nox session providing its isolated interpreter, environment, temporary paths,
-        and command runner.
-    kind : str
-        Archive selection: wheel or sdist. Source archives additionally install locked build
-        tools.
-    artifacts : Sequence[Path]
-        Nonempty complete archive set, including the umbrella archive, located in one
-        directory.
-    locked_requirements : Path
-        Exported locked third-party runtime requirements file.
-    build_requirements : Path
-        Exported locked build requirements file, used for source-archive installation.
-
-    Returns
-    -------
-    None
-        No return value.
+        Active Nox session.
+    kind : {"wheel", "sdist"}
+        Archive kind. Source distributions also need the locked build tools.
+    artifacts : sequence of pathlib.Path
+        Complete archive set of one kind, umbrella included, in one folder.
+    locked_requirements : pathlib.Path
+        Requirements file with the locked third-party runtime requirements.
+    build_requirements : pathlib.Path
+        Requirements file with the locked build tools.
     """
 
     environment = (Path(session.create_tmp()) / f"i-{kind}").resolve()

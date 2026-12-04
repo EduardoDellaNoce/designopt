@@ -11,13 +11,10 @@ use designopt_sso::components::{
 };
 use ndarray::{Array2, ArrayView2, Axis, array};
 
-/// Every stage that ran (`Some`) in a seeded two-component planar run is finite and nonnegative. The stages do not
-/// overlap, so their sum stays within the iteration total (clock slack `1e-3` s), and each total stays within the run.
-/// The disk fixture `x1^2 + x2^2 - 0.5` has bad rows, so the run trims, builds shape rows, and runs leanness.
-///
-/// Regression: shape and order times are hidden in other stages, or a measure counts in two stages.
+/// The stages that ran in a component iteration are finite, nonnegative, and disjoint, so they sum within the iteration.
 #[test]
 fn component_stage_times_account_for_the_iteration() -> Result<()> {
+    // The disk fixture `x1^2 + x2^2 - 0.5` has bad rows, so the run trims, builds shape rows, and runs leanness.
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
     let seed = DesignBox::new(array![-0.1, -0.1], array![0.1, 0.1])?;
     let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2)?;
@@ -84,15 +81,11 @@ fn component_stage_times_account_for_the_iteration() -> Result<()> {
 }
 
 /// A component stage that did not run is unavailable (`None`), not a measured zero.
-///
-/// Every row of the disk fixture is bad, so both exploration batches roll back, and the consolidation batch is
-/// invalid. A rolled-back exploration batch grows, adapts the rate, samples, evaluates, labels, and counts. Its grown
-/// regions are measured inside `grow`, so it has no `measure`, and it runs no shape, preparation, order, trim, leanness,
-/// or convergence stage. The invalid consolidation batch does not grow or adapt, measures its pre-trim regions, and
-/// runs none of the trimming or convergence stages either.
-/// Regression: a skipped stage reads as a measured zero, or a rolled-back batch reports a convergence test.
 #[test]
 fn component_skipped_stages_are_unavailable_not_zero() -> Result<()> {
+    // Every row is bad, so both exploration batches roll back and the consolidation batch is invalid.
+    // A rolled-back exploration batch measures its grown regions inside `grow` and runs no later stage.
+    // The invalid consolidation batch measures its pre-trim regions and runs no trimming or convergence stage.
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
     let seed = DesignBox::new(array![-0.1, -0.1], array![0.1, 0.1])?;
     let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2)?;

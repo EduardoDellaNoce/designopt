@@ -1,6 +1,4 @@
-//! Native convex hulls of point sets: facets, facet normals, and two membership tests.
-//!
-//! Every geometric decision stays in `designopt_regions::point_hull`. Point matrices hold one point per row.
+//! Convex hulls of point sets: facets, facet normals, and two membership tests. One point per row.
 
 use super::regions::{geometry_options, region_error};
 use super::shared::*;

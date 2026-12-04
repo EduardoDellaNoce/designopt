@@ -14,16 +14,6 @@ figure style (signed and magnitude), the eight maps of the viridis family, and t
 cmocean maps, normal and inverted. The cmocean maps need the optional ``cmocean`` package,
 part of the ``designoptpy-core[colors]`` extra.
 
-A call of :func:`run`, and also direct execution, prints the palette count, each palette with
-its color count, the colormap count, the usage rule, the role rule of the figure style, and
-short notes on the color scales. It records this console output in a new
-``RESULTS/color_gallery/<timestamp>`` folder below the current folder and saves two figures:
-``palettes.png``, one row of swatches per palette, and ``colormaps.png``, one bar per
-colormap. Then it shows the figures and waits until their windows close.
-``results_folder=None``, or the script option ``--no-save``, writes no file.
-``show_figures=False``, or ``--no-show``, shows no window. ``keep_figures=True`` keeps the
-figures open after the call for interactive inspection.
-
 Theory: use a palette for categories and a colormap for ordered values. The IBM, Okabe-Ito,
 and Tol palettes are designed to stay distinguishable for the common forms of color-vision
 deficiency. Viridis is perceptually uniform: equal value steps look like equal color steps,
@@ -32,6 +22,20 @@ such as ``balance``, has a neutral center for values around a reference, such as
 deficit. A cyclic colormap, such as ``phase``, has equal ends for angles. Some Tol palettes
 use their last color for missing data. The gallery shows each stored color once; it does
 not simulate color-vision deficiency.
+
+The figure style gives each color a role: green only for good designs, red only for bad
+designs, item colors for series, and grey for references and phases. A signed quantity takes
+the signed role colormap with limits symmetric about zero; a quantity of one sign takes the
+magnitude role colormap.
+
+A call of :func:`run`, and also direct execution, prints the palette count, each palette with
+its color count, the colormap count, and these usage rules. It records this console output in
+a new ``RESULTS/color_gallery/<timestamp>`` folder below the current folder and saves two
+figures: ``palettes.png``, one row of swatches per palette, and ``colormaps.png``, one bar per
+colormap. Then it shows the figures and waits until their windows close.
+``results_folder=None``, or the script option ``--no-save``, writes no file.
+``show_figures=False``, or ``--no-show``, shows no window. ``keep_figures=True`` keeps the
+figures open after the call for interactive inspection.
 """
 
 from __future__ import annotations
@@ -370,23 +374,8 @@ def run(
 def _draw_palettes(figure: Figure, palettes: Sequence[PaletteEntry]) -> None:
     """Draw the non-Tol palettes in an upper tile and the Tol palettes in a lower tile.
 
-    Parameters
-    ----------
-    figure : matplotlib.figure.Figure
-        Empty destination figure, created inside the figure style.
-    palettes : sequence of PaletteEntry
-        Gallery palettes; the family ``"tol"`` goes to the lower tile.
-
-    Returns
-    -------
-    None
-        The function adds two axes with one row of swatches per palette.
-
-    Notes
-    -----
-    Color ``k`` of a palette fills ``[k + 0.05, k + 0.95] x [row - 0.4, row + 0.4]`` with a
-    thin grey edge. Both tiles use the column count of the longest palette, so equal swatch
-    positions line up.
+    Each palette is one row of swatches. Both tiles use the column count of the longest
+    palette, so equal swatch positions line up.
     """
     from matplotlib.collections import PolyCollection
 
@@ -414,24 +403,9 @@ def _draw_palettes(figure: Figure, palettes: Sequence[PaletteEntry]) -> None:
 def _draw_colormaps(figure: Figure, colormaps: Sequence[ColormapEntry]) -> None:
     """Draw the role and viridis maps in an upper tile and the cmocean maps in two lower tiles.
 
-    Parameters
-    ----------
-    figure : matplotlib.figure.Figure
-        Empty destination figure, created inside the figure style.
-    colormaps : sequence of ColormapEntry
-        Gallery colormaps; normal cmocean maps go to the lower left tile and inverted ones to
-        the lower right tile.
-
-    Returns
-    -------
-    None
-        The function adds three axes with one bar per colormap.
-
-    Notes
-    -----
-    Each map is one bar of ``number_levels`` rectangles of width ``1 / number_levels`` from 0
-    to 1, without edges and with the height 0.8. The rectangles carry fixed face colors, so
-    the axes colormap changes no color.
+    Normal cmocean maps go to the lower left tile and inverted ones to the lower right tile.
+    Each map is one bar of sampled levels. The rectangles carry fixed face colors, so the axes
+    colormap changes no color.
     """
     from matplotlib.collections import PolyCollection
 
@@ -467,39 +441,12 @@ def _draw_colormaps(figure: Figure, colormaps: Sequence[ColormapEntry]) -> None:
 
 
 def _rectangle(left: float, right: float, bottom: float, top: float) -> FloatArray:
-    """Return the four corners of an axis-aligned rectangle as polygon vertices.
-
-    Parameters
-    ----------
-    left, right, bottom, top : float
-        Rectangle edges in data coordinates, with ``left < right`` and ``bottom < top``.
-
-    Returns
-    -------
-    numpy.ndarray of shape (4, 2)
-        Corners in counterclockwise order, starting at the lower left corner.
-    """
+    """Return the corners of an axis-aligned rectangle, counterclockwise from the lower left."""
     return np.array([[left, bottom], [right, bottom], [right, top], [left, top]])
 
 
 def _format_tile(axes: Axes, names: Sequence[str], title: str) -> None:
-    """Give a gallery tile its row names, its title, and no ruler lines.
-
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Tile with one row per entry at the y positions ``0, 1, ...``.
-    names : sequence of str
-        Row names, the first one at the top.
-    title : str
-        Tile title.
-
-    Returns
-    -------
-    None
-        The function sets the y limits (first row at the top), the y tick labels, the title
-        in a monospace font, and hides the x axis, the spines, the grid, and the tick marks.
-    """
+    """Give a gallery tile its row names (first at the top), its title, and no ruler lines."""
     axes.set_ylim(len(names) - 0.5, -0.5)
     axes.set_yticks(range(len(names)), list(names), fontsize=8)
     axes.tick_params(length=0)

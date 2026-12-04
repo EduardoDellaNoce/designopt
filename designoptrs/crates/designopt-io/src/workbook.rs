@@ -1,16 +1,107 @@
-//! Bounded native XLSX and ODS cell tables.
+//! Bounded XLSX and OpenDocument (`.ods`) cell tables with typed cells.
 //!
-//! Format rule: every reader selects the format from the file suffix. A path whose suffix is `.ods` in any
-//! letter case is an OpenDocument spreadsheet; every other path is an Office Open XML workbook (`.xlsx`,
-//! `.xlsm`, `.xltx`, `.xltm`). `.ots` templates and `.fods` flat files are not read. The writer writes XLSX only.
-//! Read numbers, text, Booleans, errors, and dates without evaluating formulas.
-//! A formula cell exposes its saved result. Formatting, macros, links, and formulas are not retained.
-//! `read_cell_fills` reads cell fill colors separately, because a fill is data in some workbook schemas.
-//! `read_workbook_with_cell_fills` reads the values and the fills of one sheet from one read of the file.
-//! Rows and columns use zero-based positions. Trailing blank rows and columns are omitted on reading.
-//! Reserved text markers preserve nonfinite numbers and typed dates/errors when this crate writes them.
-//! An OpenDocument file passes the bounded preflight of the private `opendocument` module before calamine
-//! parses it: the archive checks, a streaming scan of `content.xml` that bounds every sheet, and the grid rule.
+//! Every reader selects the format from the file suffix. A path whose suffix is `.ods` in any letter case is an
+//! OpenDocument spreadsheet; every other path is an Office Open XML workbook (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`).
+//! `.ots` templates and `.fods` flat files are not read. The writer writes XLSX only.
+//!
+//! The readers keep values only: numbers, text, Booleans, errors, and dates ([`CellValue`]). They never evaluate
+//! a formula or run a macro or an external link; a formula cell gives the result that the program saved.
+//! Formatting, merged cells, and charts are not kept. A cell fill color is data in some workbook schemas, so
+//! [`read_cell_fills`] reads the fills separately, and [`read_workbook_with_cell_fills`] reads values and fills
+//! from one read of the file. Rows and columns use zero-based positions from cell A1. Trailing blank rows and
+//! columns are omitted on reading.
+//!
+//! # Reserved text markers
+//!
+//! XLSX cannot store NaN or infinity as a number. The writer therefore writes a nonfinite number, an error, or a
+//! date as text that starts with `__designopt_io_v1__:`, and it escapes literal text with that prefix with a
+//! `text:` tag. The readers decode these markers when [`WorkbookLimits::decode_markers`] is set. NaN payloads and
+//! signed zero are not guaranteed to survive XLSX export; use a [run archive](crate::archive) for bit-exact
+//! storage. A date from an external file is the text that the parser (calamine) supplies, and an Excel date can
+//! be a serial number. No date system is converted.
+//!
+//! # Preflight
+//!
+//! The parser builds a dense cell grid, and a small compressed file can declare a very large one: a far cell
+//! reference or a repeat attribute costs a few bytes. An ODS space element (`text:s`) can also declare a very
+//! long text. Each value reader therefore checks the whole file before the parser runs. This check is the
+//! *preflight*. The file is read once into memory, within `zip.max_file_bytes`.
+//! The preflight and the parser use the same bytes, so a file that changes during the read cannot pass with one
+//! content and parse with another. The preflight is the security bound: a reader that decodes only some sheets
+//! still checks every sheet.
+//!
+//! XLSX: the ZIP rules of [`ZipLimits`] apply, and every entry expands to exactly its declared length, within
+//! `zip.max_entry_bytes` and `zip.max_total_bytes`. The worksheet entries count against `max_sheets`. A
+//! streaming scan of every XML part checks the cell references, the `dimension` elements, and the row indices
+//! against `max_rows`, `max_columns`, and `max_cells`. It also counts the cell elements and the shared strings
+//! against `max_cells`, and it rejects a document type declaration.
+//!
+//! OpenDocument: the package is a ZIP archive. Its member `mimetype` names the media type,
+//! `META-INF/manifest.xml` lists the members and any encryption, `content.xml` holds the sheets and the automatic
+//! styles, and the optional `styles.xml` holds the common styles. Step 1 below checks the archive and its
+//! members first; it parses the manifest, so the XML rules of step 2 apply to the manifest in this step. Then a
+//! streaming scan of each part applies steps 2 to 6 together, piece by piece in document order, so the first
+//! violation in the part is reported, whether it is an XML error or a sheet, position, extent, or text error.
+//! The checks:
+//!
+//! 1. Archive. The ZIP rules of [`ZipLimits`] apply, and every entry expands within `zip.max_entry_bytes` and
+//!    `zip.max_total_bytes`. Bytes that are not a readable ZIP archive give
+//!    `the .ods workbook is not a readable ZIP archive`; a limit keeps its own message. `mimetype` must hold
+//!    exactly `application/vnd.oasis.opendocument.spreadsheet`, so a template fails. The manifest and
+//!    `content.xml` must exist, and the manifest must hold no `manifest:encryption-data` element (a
+//!    password-protected package).
+//! 2. XML. Each part that the reader parses must be UTF-8 text, optionally after a byte order mark, without a
+//!    document type declaration (`declares a document type`), and well-formed XML 1.0
+//!    (`is not well-formed XML`): one root element with only white space, comments, and processing instructions
+//!    outside it; the XML declaration only at the start; matching end tags; quoted attribute values without `<`;
+//!    no repeated attribute in one tag; only the five predefined entities and character references; no `]]>` in
+//!    character data; no `--` in a comment; and only XML 1.0 characters. Names use the character classes of
+//!    XML 1.0 (fourth edition) Appendix B. Namespace prefixes are not resolved, so `a:b:c` is one name. The
+//!    declared encoding is `UTF-8` in any letter case. A part of ASCII bytes only may also declare an
+//!    ASCII-compatible encoding that Python 3.13 knows, such as `US-ASCII` or `ISO-8859-1`, because such a part
+//!    reads as the same text in every such encoding.
+//! 3. Sheets. Each `table:table` element of `content.xml` is one sheet, in document order, named by
+//!    `table:name`. A sheet without a name or with an empty name, two sheets with one name, a table inside a
+//!    table, more than `max_sheets` sheets, and a file without a sheet are errors.
+//! 4. Positions. Every `table:table-row` element, also inside row groups and header rows, advances the row by
+//!    `table:number-rows-repeated` (default 1). Every `table:table-cell` and `table:covered-table-cell` element
+//!    advances the column by `table:number-columns-repeated` (default 1). A repeat count is 1 to 4,300 ASCII
+//!    digits with a value of at least 1, so `+2`, ` 2`, and `0` are invalid. A very large count saturates, and
+//!    step 5 then rejects an occupied cell at the saturated position.
+//! 5. Extent and grid. A cell is *occupied* when it has `office:value-type`, `office:value`,
+//!    `office:string-value`, `office:date-value`, `office:time-value`, `office:boolean-value`, or
+//!    `table:formula`; other cells, also styled ones, are blank. The *extent* of a sheet is the rectangle from A1
+//!    to the last row and the last column that hold an occupied position, repeats included; it is empty without
+//!    an occupied cell. An occupied position
+//!    at zero-based row 1,048,576 or column 16,384 or later fails first, whatever the limits are, because the
+//!    parser would drop it with only a log warning. Then the extent must meet `max_rows` and `max_columns`
+//!    (`worksheet dimensions exceed workbook limits`), and the sum of the extents must meet `max_cells`
+//!    (`workbook sheets exceed max_cells together`).
+//! 6. Text. The text of an occupied cell is the unescaped `office:string-value` when present. For
+//!    `office:value-type="string"` without it, the text is the decoded character data outside `office:annotation`
+//!    elements, plus `text:c` (default 1) spaces for each `text:s`, plus one line feed for each `text:p` after
+//!    the first. Each cell text must meet `max_text_bytes` UTF-8 bytes (`workbook text exceeds its byte limit`).
+//!    The total over all sheets, counted once per repeated position, must meet `zip.max_total_bytes`
+//!    (`workbook text exceeds zip.max_total_bytes`). The total also counts each `table:formula` once per
+//!    position, because the parser keeps a copy for every position.
+//!
+//! The scan compares qualified names, such as `table:table-row`, because the parser compares them too. A
+//! namespace-resolving scan would let a prefix bound to another URI hide a sheet that the parser still builds.
+//! The occupied cells include every cell that the parser stores, so the bounds of the scan hold for the parser
+//! result, and no reader returns a silently truncated sheet. The checks need no document tree, so the scan
+//! streams each part.
+//!
+//! After the preflight, the parser reads the same bytes. Its sheet names must equal the preflight names
+//! (`the .ods workbook cannot be parsed: its sheets differ from the preflight`), and a parser failure gives
+//! `Io("parse ODS workbook: ...")`. A float, percentage, or currency cell gives `Number`, a Boolean `Bool`, a
+//! date or time `DateTime` (the ISO text), and nonempty text `Text` (with the marker rule). A blank cell, an
+//! empty text, and a formula without a saved result give `Empty`. OpenDocument has no error value type, so a
+//! program that saves an error result writes it with the extension attribute `calcext:value-type="error"`.
+//! An occupied cell with this attribute gives `Error` at each repeated position, with the parser value in the
+//! text form of Python `str`: text as it is (also empty text), a number such as `1.0` or `1e+16`, a Boolean as
+//! `True` or `False`, and a date or time such as `2024-01-02 03:04:05` for `2024-01-02T03:04:05` or `03:04:05`
+//! for `PT03H04M05S`. An error position that the parser leaves out, in a
+//! row that it returns, gives `Error("")`, so an error cell never reads as blank.
 
 use crate::bounded_zip::{ZipLimits, checked_zip, read_bounded};
 use crate::opendocument;
@@ -23,36 +114,36 @@ use std::path::Path;
 
 const MARKER: &str = "__designopt_io_v1__:";
 
-/// A workbook cell value. Empty is distinct from zero, false, empty text, and NaN.
+/// A typed workbook cell value. `Empty` is distinct from zero, `false`, NaN, and (in XLSX) empty text.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CellValue {
-    /// A missing cell.
+    /// A blank cell. An OpenDocument cell with empty text also reads as `Empty`.
     Empty,
     /// A double-precision value, including NaN and signed infinity.
     Number(f64),
-    /// Literal UTF-8 text. Text is never interpreted as a formula by the writer.
+    /// Literal UTF-8 text. The writer never writes text as a formula.
     Text(String),
     /// A Boolean value.
     Bool(bool),
-    /// An Excel error, or an OpenDocument cell that holds an error result, represented as text, such as `#DIV/0!`.
+    /// An error result as text, such as `#DIV/0!`.
     Error(String),
-    /// A date/time representation supplied by the reader, retained as typed text on writing.
+    /// A date or time as the text that the parser supplies. The writer stores it as a reserved text marker.
     DateTime(String),
 }
 
-/// A named sheet. Each nested vector is one row, starting at column zero.
+/// A named sheet. Each inner vector is one row, starting at column 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sheet {
-    /// A unique Excel sheet name.
+    /// The sheet name. The writer requires names that are unique ignoring letter case and valid in Excel.
     pub name: String,
     /// A possibly ragged cell grid. Missing tail cells are blank.
     pub rows: Vec<Vec<CellValue>>,
 }
 
-/// An ordered collection of workbook sheets.
+/// The sheets of one workbook.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkbookData {
-    /// Sheet order is preserved.
+    /// Sheets in workbook (XLSX) or document (ODS) order.
     pub sheets: Vec<Sheet>,
 }
 
@@ -60,28 +151,29 @@ pub struct WorkbookData {
 /// The key is the zero-based `(row, column)` position. A cell without a resolved fill has no entry.
 pub type CellFills = BTreeMap<(usize, usize), [u8; 3]>;
 
-/// Resource bounds for native workbook parsing and generation.
+/// Resource bounds for reading and writing workbooks. All counts must be positive.
 #[derive(Clone, Debug)]
 pub struct WorkbookLimits {
-    /// ZIP container and expanded byte limits.
+    /// ZIP container limits. `zip.max_total_bytes` also bounds the sum of all retained text.
+    /// Default: [`ZipLimits::default`].
     pub zip: ZipLimits,
-    /// Maximum number of sheets.
+    /// Maximum number of sheets. Default: 64.
     pub max_sheets: usize,
-    /// Maximum row count per sheet, measured from row zero.
+    /// Maximum row count per sheet, measured from row 0. At most 1,048,576, the Excel grid. Default: 100000.
     pub max_rows: usize,
-    /// Maximum column count per sheet, measured from column zero.
+    /// Maximum column count per sheet, measured from column 0. At most 16,384, the Excel grid. Default: 4096.
     pub max_columns: usize,
-    /// Maximum sum of dense sheet bounding rectangles, including blank cells.
+    /// Maximum sum of the dense sheet rectangles from A1, blank cells included. Default: 2000000.
     pub max_cells: usize,
-    /// Maximum UTF-8 byte length of one text cell.
+    /// Maximum UTF-8 byte length of one text cell. Default: 128 KiB.
     pub max_text_bytes: usize,
-    /// Decode this crate's reserved typed text markers. Disable for literal external text.
+    /// Decode the [reserved text markers](self#reserved-text-markers) of this crate. Set it to `false` to read
+    /// external text that may start with the marker prefix literally. Default: `true`.
     pub decode_markers: bool,
 }
 
 impl Default for WorkbookLimits {
-    /// Return 64 sheets, 100000 rows, 4096 columns, two million cells, and 128 KiB text per cell.
-    /// ZIP limits use 64 MiB input, 64 MiB per entry, 128 MiB expanded total, and 256 entries.
+    /// Return the default of each field.
     fn default() -> Self {
         Self {
             zip: ZipLimits::default(),
@@ -96,7 +188,12 @@ impl Default for WorkbookLimits {
 }
 
 impl WorkbookLimits {
-    /// Reject zero bounds and row/column bounds above Excel's fixed grid limits.
+    /// Check that the limits are usable.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ZipLimits::validate`], and `InvalidInput` when a count is 0, or `max_rows` or
+    /// `max_columns` exceeds the Excel grid.
     pub fn validate(&self) -> Result<()> {
         self.zip.validate()?;
         if self.max_sheets == 0
@@ -346,23 +443,30 @@ fn is_opendocument(path: &Path) -> bool {
         .is_some_and(|suffix| suffix.eq_ignore_ascii_case("ods"))
 }
 
-/// Read a bounded XLSX or ODS file into native typed cells, preserving leading blank positions.
+/// Read every sheet of an XLSX or ODS file into typed cells, in workbook or document order.
 ///
-/// Inputs: the file path and the resource limits. Output: every sheet in workbook or document order.
-/// A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet; every other path is an
-/// Office Open XML workbook. Formula cells return cached results. No formula, macro, or external link is executed.
-/// An `.ods` file passes the OpenDocument preflight first, which bounds every sheet (see the module documentation
-/// and `designopt-io/README.md`). Its error results read as `CellValue::Error`, and its empty text as `Empty`.
+/// The [module documentation](self) states the format rule and the cell values. Each sheet is a dense grid from
+/// cell A1, so leading blank rows and columns keep their positions.
+///
+/// # Errors
+///
+/// Invalid `limits` (see [`WorkbookLimits::validate`]); `Io` when the file cannot be read or the parser
+/// rejects it; every [preflight](self#preflight) error; and `InvalidInput` when the decoded sheets exceed the
+/// sheet, dimension, cell, or text limits, or a reserved marker has an unknown tag.
 pub fn read_workbook(path: impl AsRef<Path>, limits: &WorkbookLimits) -> Result<WorkbookData> {
     read_workbook_without_sheets(path, limits, &[])
 }
 
-/// Read a bounded XLSX or ODS file like `read_workbook`, but leave the sheets named in `skip` unread.
-/// A skipped sheet is absent from the result and its cells are neither decoded nor counted against the
-/// per-sheet dimension, total cell, or retained-text limits. Names match exactly.
-/// The file-level preflight still inspects every worksheet entry (XLSX) or every sheet (ODS), so the byte
-/// limits and the cell count of the preflight still apply to the whole file. That preflight is the security bound.
-/// The ODS parser builds every sheet when it opens the file, so a skipped `.ods` sheet still costs its parse.
+/// Read a workbook like [`read_workbook`], but leave the sheets named in `skip` undecoded.
+///
+/// Names match exactly. A skipped sheet is absent from the result, and its cells do not count against the
+/// dimension, cell, and text limits of the decoded sheets. The [preflight](self#preflight) and the `max_sheets`
+/// check still cover every sheet. The ODS parser builds every sheet
+/// when it opens the file, so a skipped `.ods` sheet still costs its parse.
+///
+/// # Errors
+///
+/// The errors of [`read_workbook`].
 pub fn read_workbook_without_sheets(
     path: impl AsRef<Path>,
     limits: &WorkbookLimits,
@@ -379,16 +483,17 @@ pub fn read_workbook_without_sheets(
     decode_workbook(&bytes, limits, skip)
 }
 
-/// Read a bounded XLSX or ODS file like `read_workbook_without_sheets`, and the fill colors of the sheet
-/// named `fill_sheet` like `read_cell_fills`, from one read of the file.
+/// Read the values like [`read_workbook_without_sheets`] and the fills of `fill_sheet` like
+/// [`read_cell_fills`], from one read of the file.
 ///
-/// Inputs: the file path, the resource limits, the sheets to leave unread, and the sheet whose
-/// fills to read. `fill_sheet` can be a skipped sheet. Output: the values and the fill map.
-/// The errors and their order are those of `read_workbook_without_sheets`, then those of
-/// `read_cell_fills`. Exception for `.ods`: the preflight also checks `styles.xml` when `fill_sheet` exists,
-/// as DesignOptPy does, so a malformed `styles.xml` fails before the values are decoded.
-/// A reader that needs both, such as a schema whose fills are data, therefore
-/// opens, reads, and bounds the file once instead of twice.
+/// `fill_sheet` can be a skipped sheet. A schema whose fills are data uses this function to open, read, and
+/// check the file once instead of twice.
+///
+/// # Errors
+///
+/// The errors of [`read_workbook_without_sheets`], then those of [`read_cell_fills`]. Exception for `.ods`:
+/// the preflight also parses `styles.xml` when `fill_sheet` exists, so a malformed `styles.xml` fails before
+/// the values are decoded.
 pub fn read_workbook_with_cell_fills(
     path: impl AsRef<Path>,
     limits: &WorkbookLimits,
@@ -432,16 +537,17 @@ pub enum SheetSelection<'a> {
     Named(&'a str),
 }
 
-/// Read one sheet of a bounded XLSX or ODS file, chosen by position or exact name, and leave the others undecoded.
+/// Read one sheet of a workbook, chosen by position or exact name, and leave the others undecoded.
 ///
-/// Inputs: the file path, the resource limits, and the sheet selection.
-/// Output: the selected sheet with the cells of `read_workbook`, or `None` when the workbook has no such sheet.
-/// The file-level preflight and the sheet count check still inspect the whole file, as in `read_workbook`.
-/// That preflight is the security bound. Only the selected sheet is decoded, so only its cells count
-/// against the per-sheet dimension, total cell, and retained-text limits.
-/// An unused sheet that would fail only in the decode stage therefore does not block this read.
-/// This saves the decode and the dense cell grid of every other sheet. The ODS parser still builds every
-/// sheet when it opens the file; the OpenDocument preflight bounds them all.
+/// Output: the selected sheet with the cells of [`read_workbook`], or `None` when the workbook has no such sheet.
+/// The [preflight](self#preflight) and the `max_sheets` check still cover every sheet. Only the selected sheet
+/// counts against the dimension, cell, and text limits of the decoded sheets, so another sheet that would fail
+/// only in the decode stage does not block this read. The ODS parser
+/// still builds every sheet when it opens the file.
+///
+/// # Errors
+///
+/// The errors of [`read_workbook`], for the selected sheet only in the decode stage.
 pub fn read_workbook_sheet(
     path: impl AsRef<Path>,
     limits: &WorkbookLimits,
@@ -661,21 +767,30 @@ const INDEXED_COLORS: [[u8; 3]; 64] = [
     [0x33, 0x33, 0x33],
 ];
 
-/// Read the fill color of each cell of one named worksheet of an XLSX or ODS file as red, green, and blue bytes.
-/// The map key is the zero-based `(row, column)` position. A cell without a resolved fill has no entry.
-/// A missing style part gives an empty map, and a missing sheet name is an error.
+/// Read the fill color of each cell of one named sheet of an XLSX or ODS file.
 ///
-/// ODS (suffix `.ods` in any letter case): the file passes the OpenDocument preflight, and a cell with
-/// `table:style-name` follows the `style:parent-style-name` chain of its table-cell styles until one holds
-/// `fo:background-color` with `#` and six hexadecimal digits; `transparent` or another value is no fill. A name
-/// of `content.xml` wins over `styles.xml`. A missing name, a cycle, or more than 16 styles give no fill. A
-/// position gets a fill only inside the sheet extent, the rectangle from A1 to the last occupied cell.
+/// Output: a [`CellFills`] map. A cell without a resolved fill has no entry. Conditional formats, row and column
+/// default styles, and gradient fills are not resolved.
 ///
-/// XLSX: a cell names a row of the `cellXfs` style table, and this row names a `fills` entry.
-/// The foreground color of a pattern fill is an `rgb` value, an `indexed` palette entry, or a `theme` entry.
-/// Excel numbers the first four theme colors in swapped pairs, because the theme lists dark 1, light 1,
-/// dark 2, and light 2, and a cell counts light 1, dark 1, light 2, and dark 2. A theme color also applies its `tint`.
-/// Limits: conditional formats, row and column default styles, and gradient fills are not resolved.
+/// XLSX: a cell names a row of the `cellXfs` style table, and this row names a `fills` entry. The foreground
+/// color of a pattern fill is an `rgb` value, an `indexed` palette entry, or a `theme` entry with its `tint`.
+/// Excel numbers the first four theme colors in swapped pairs: the theme lists dark 1, light 1, dark 2, and
+/// light 2, and a cell counts light 1, dark 1, light 2, and dark 2. A missing style part gives an empty map.
+///
+/// ODS: after the [preflight](self#preflight), the reader collects the table-cell styles (`style:style` with
+/// `style:family="table-cell"`): first those of `office:automatic-styles` in `content.xml`, then those of
+/// `office:styles` and `office:automatic-styles` in the optional `styles.xml`. The first definition of a name
+/// wins. A cell with `table:style-name` follows the `style:parent-style-name` chain until a style holds
+/// `fo:background-color` on its `style:table-cell-properties` child. `#` and six hexadecimal digits in any
+/// letter case is the fill; `transparent` or another value is no fill. A missing name, a cycle, or a chain of
+/// more than 16 styles gives no fill. A position gets a fill only inside the extent of its sheet.
+///
+/// # Errors
+///
+/// Invalid `limits`; `Io` when the file cannot be read; the ZIP rules of [`ZipLimits`] (XLSX) or every
+/// preflight error (ODS); `InvalidInput("missing worksheet: <sheet>")` when the workbook has no such sheet; and
+/// `InvalidInput` for malformed XML in a part that the reader parses, or (XLSX) a styled cell beyond `max_rows`
+/// or `max_columns`.
 pub fn read_cell_fills(
     path: impl AsRef<Path>,
     sheet: &str,
@@ -1051,7 +1166,7 @@ pub(crate) fn validate_data(data: &WorkbookData, limits: &WorkbookLimits) -> Res
 
 /// Return the cell count that the reader preflight assigns to a workbook that `encode_xlsx` encodes.
 ///
-/// The writer, rust_xlsxwriter 0.101, records each sheet dimension from A1 to its last written cell.
+/// The writer (rust_xlsxwriter) records each sheet dimension from A1 to its last written cell.
 /// An `Empty` cell and empty text are not written. A sheet without a written cell has dimension A1,
 /// so the preflight counts one cell for it. `validate_data` counts zero cells for such a sheet.
 /// Return the sum of these rectangles over all sheets. The caller has validated the dimensions.
@@ -1078,14 +1193,14 @@ fn preflight_cell_count(data: &WorkbookData) -> usize {
         .sum()
 }
 
-/// Write a fresh XLSX workbook from typed cells within `limits`.
-/// Nonfinite numbers, errors, dates, and marker-prefixed text use escaped text markers.
-/// This cell-table export preserves values. It does not preserve Excel formatting or formulas.
+/// Encode a new XLSX workbook like [`encode_xlsx`] and write it to `path`, replacing an existing file.
 ///
-/// Before the file is written, the encoded bytes pass the same ZIP limits as the reader.
-/// The cell checks of `validate_data` and `preflight_cell_count` match the reader preflight
-/// for this writer, so the bytes are not inflated and scanned again. The reader still checks every file.
-/// The function is `encode_xlsx` followed by one write of the encoded bytes, which replaces an existing file.
+/// An encoding error returns before the destination changes. For several files that must change together, see
+/// [`staged_output_files`](crate::outputs::staged_output_files).
+///
+/// # Errors
+///
+/// The errors of [`encode_xlsx`], and `Io` when the file cannot be written.
 pub fn write_xlsx(
     path: impl AsRef<Path>,
     data: &WorkbookData,
@@ -1095,19 +1210,20 @@ pub fn write_xlsx(
     std::fs::write(path, bytes).map_err(|e| io_error("write XLSX workbook", e))
 }
 
-/// Encode a fresh XLSX workbook from typed cells within `limits`, and return the archive bytes.
+/// Encode a new XLSX workbook from typed cells and return the file bytes.
 ///
-/// Inputs: the sheets and the limits. Output: the bytes of the file that `write_xlsx` writes, so a caller can choose
-/// how and where to store them, for example in a new file that must not replace another one.
-/// A finite number is a numeric cell, a Boolean a Boolean cell, and text a text cell, written with
-/// `rust_xlsxwriter` `write_string`, so text is never a formula or an error value. `Empty` and empty text write no
-/// cell. Nonfinite numbers, errors, dates, and text that starts with the reserved marker `__designopt_io_v1__:`
-/// use escaped text markers, as `write_xlsx` documents.
-/// Errors: the dimension, sheet-name, and text checks of the limits before encoding; an `Io` error when
-/// `rust_xlsxwriter` rejects a value, such as a text of more than 32,767 characters; and the ZIP limits and the
-/// reader cell count of the encoded bytes.
-/// Memory: `rust_xlsxwriter` builds the whole archive in memory, so the call needs memory for the cells and for
-/// the archive.
+/// A finite number is a numeric cell, a Boolean a Boolean cell, and text a text cell; text is never a formula
+/// or an error value. `Empty` and empty text write no cell. Nonfinite numbers, errors, dates, and text that
+/// starts with the marker prefix use [reserved text markers](self#reserved-text-markers). Values are kept;
+/// formatting and formulas are not. The whole file is built in memory.
+///
+/// # Errors
+///
+/// - Before encoding: invalid `limits`, no sheet, more than `max_sheets` sheets, sheet names that repeat
+///   ignoring letter case, or a grid or text beyond the limits, as `InvalidInput`.
+/// - `Io` when the XLSX writer rejects a sheet name or a value, such as a text of more than 32,767 characters.
+/// - `InvalidInput` when a marker text exceeds `max_text_bytes`, or the encoded bytes break the ZIP limits or
+///   exceed the cell count that the reader preflight would assign.
 pub fn encode_xlsx(data: &WorkbookData, limits: &WorkbookLimits) -> Result<Vec<u8>> {
     validate_data(data, limits)?;
     let mut workbook = rust_xlsxwriter::Workbook::new();

@@ -1,4 +1,4 @@
-//! Behavior regressions for raw evaluations, accepted training rows, and final update checkpoints.
+//! Raw evaluations, accepted training rows, and final update checkpoints of learning workflows.
 
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::*;
@@ -142,7 +142,7 @@ fn final_checkpoint_keeps_last_update_without_changing_streamed_cadence_records(
     }
 }
 
-/// Raw infinity remains in physical records and the ledger, while results return the model's accepted finite rows.
+/// Raw infinity stays in the physical records and the ledger, while results return the accepted finite rows.
 #[test]
 fn rejected_initial_rows_remain_physical_evidence_without_entering_training_results() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -207,7 +207,7 @@ fn rejected_initial_rows_remain_physical_evidence_without_entering_training_resu
     );
 }
 
-/// An infinite new row can leave a fresh fit valid, but cannot perform an append update by itself.
+/// An infinite new row can leave a fresh fit valid but cannot perform an append update by itself.
 #[test]
 fn rejected_new_batch_preserves_fresh_fit_history_but_fails_append_update() {
     for append in [false, true] {
@@ -288,8 +288,7 @@ fn classifier_predicates_normalize_absent_bounds_and_compare_channels() {
     assert!(!scalar.matches(&other));
 }
 
-/// Default counts and bounded retry counts are arithmetic decisions; testing them allocates no large candidate pools.
-/// The two-ray defaults protect the per-ray prediction budget: the pool count divided by 85 (limit) or 84 (exploration).
+/// Default candidate counts, ray counts, and classifier retry counts follow their dimension rules.
 #[test]
 fn sampler_defaults_and_classifier_retries_follow_dimension_rules() {
     for (dimension, count) in [
@@ -301,6 +300,7 @@ fn sampler_defaults_and_classifier_retries_follow_dimension_rules() {
         assert_eq!(default_candidate_count(dimension).unwrap(), count);
     }
     assert!(default_candidate_count(0).is_err());
+    // The ray defaults keep the per-ray prediction budget: the pool count divided by 85 (limit) or 84 (exploration).
     // A width of one million leaves a pool of 17 rows, so the ray rule keeps its minimum of one ray.
     for (dimension, limit, exploration) in [
         (15, 11_764, 11_904),
@@ -390,20 +390,11 @@ fn assert_matrix_close(
     }
 }
 
-/// `fit` records its accepted rows in the coordinates of the rows passed to it. `update` of a fitted model records
-/// them in the coordinates of `[retained rows; new rows as passed]`, and `update` of an unfitted model in the
-/// coordinates of the rows passed to it. The worked example of
-/// `tests/data/reference-vectors/G153-training-row-indices.json` (DesignOptPy values) fits five rows with one NaN design
-/// and one infinite measure, then updates with three rows whose first has a NaN design and whose last has an infinite
-/// measure. `LinearSurrogate` covers the default update and is checked against the vector: exact row records,
-/// retained rows, and predictions within the absolute tolerance `1e-12`. The predictions after the update also equal
-/// those of a fit on the four accepted rows within `1e-12`. A fixed-family Gaussian process, a small neural network,
-/// and a one-fit regression factory cover the three `update` overrides and report the same record.
-///
-/// Regression: an update must report the rows it dropped, in retained-then-new coordinates, instead of zero discarded
-/// rows; an update of an unfitted model must report its rows in the coordinates of the rows passed to it.
+/// An update of a fitted model reports its accepted and dropped rows in `[retained rows; new rows]` coordinates.
 #[test]
 fn update_reports_rows_in_retained_then_new_coordinates() {
+    // The DesignOptPy example fits five rows with one NaN design and one infinite measure, then updates with
+    // three rows: the first has a NaN design and the last has an infinite measure.
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors/G153-training-row-indices.json");
     let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -437,6 +428,7 @@ fn update_reports_rows_in_retained_then_new_coordinates() {
     let direct = accepted_only.predict(query.view()).unwrap().mean;
     assert_matrix_close(&updated, &direct, tolerance, "fit on accepted rows");
 
+    // An update of an unfitted model reports its rows in the coordinates of the rows passed to it.
     let mut fresh = LinearSurrogate::default();
     fresh.update(update_x.view(), update_y.view()).unwrap();
     assert_eq!(
@@ -444,6 +436,7 @@ fn update_reports_rows_in_retained_then_new_coordinates() {
         reference_record(&document["fresh_update"])
     );
 
+    // These models cover the three `update` overrides.
     let overrides: Vec<(&str, Box<dyn SurrogateModel>)> = vec![
         (
             "Gaussian process",

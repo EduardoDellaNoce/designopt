@@ -179,12 +179,7 @@ class CoreRegionBehavior(unittest.TestCase):
             grown.contains(grown_definition["samples"]))
 
     def test_distance_function_changes_selections_like_a_named_metric(self) -> None:
-        """Protect Python distance functions in the four selectors.
-
-        The weighted city-block distance |x1 - y1| + 10 |x2 - y2| reorders the selections against Euclidean
-        distance, and the work counts and the absent effective metric follow the native contract. Regression: a
-        callable metric is rejected or ignored, or a selector passes the blocks in another orientation.
-        """
+        """A Python distance function changes the selections of the four selectors like a named metric."""
         from designoptrs import boundary_samples, closest_points_with_different_labels, select_max_distance
         from designoptrs import sort_min_distance
 
@@ -196,6 +191,7 @@ class CoreRegionBehavior(unittest.TestCase):
             difference = np.abs(first[:, None, :] - second[None, :, :])
             return difference[:, :, 0] + 10.0 * difference[:, :, 1]
 
+        # The weight 10 on the second coordinate reorders the selections against Euclidean distance.
         selected = select_max_distance([[0.0, 0.0]], [[1.0, 0.0], [0.0, 0.5], [0.5, 0.2]], 3,
             options={"normalize_dimensions": False, "distance": {"metric": weighted}})
         np.testing.assert_array_equal(selected["indices"], [1, 2, 0])
@@ -220,12 +216,7 @@ class CoreRegionBehavior(unittest.TestCase):
         self.assertEqual(len(both["effective_metrics"]), 1)
 
     def test_distance_function_results_are_checked(self) -> None:
-        """Protect the checks of distance-function results and the original exception.
-
-        A wrong shape raises ValueError, a negative or NaN entry raises RuntimeError, and an exception of the
-        function propagates unchanged. Regression: an unchecked matrix reaches the selection rule, or the binding
-        replaces the caller's exception.
-        """
+        """A malformed distance-function result raises, and an exception of the function propagates unchanged."""
         from designoptrs import select_max_distance
         from designoptrs.contracts import DistanceFunction, PointDistanceOptions
 

@@ -97,17 +97,10 @@ fn close(actual: f64, expected: f64, absolute: f64, relative: f64) -> bool {
 }
 
 /// The point-matrix hull functions reproduce the DesignOptPy reference vectors.
-///
-/// Tolerances, from the file descriptions: measures relative `1e-12`; facet counts, vertex sets, and the
-/// one-coordinate facet order exact; reference points absolute `1e-15` and normals `|dot| >= 1 - 1e-12`;
-/// inward facet points and normals absolute `1e-12`, with offsets in `[0, 1e-12]`; membership labels exact and
-/// scores absolute `1e-15` plus relative `1e-12`, and the spacing cases exact in units of `spacing(e)`.
-/// Facet order and triangulation are not compared, because they are not part of the contract.
-///
-/// Regression: a port difference in the rank test, the construction, the orientation, the offsets, the
-/// automatic tolerance, or the scores.
 #[test]
 fn point_hull_functions_match_designoptpy_reference_vectors() {
+    // The tolerances come from the vector file descriptions.
+    // Facet order and triangulation are not part of the contract, so the test does not compare them.
     let policy = GeometryWorkPolicy::default();
     for case in reference_vectors("G168-compute-convex-hull.json")["cases"]
         .as_array()
@@ -271,9 +264,6 @@ fn point_hull_functions_match_designoptpy_reference_vectors() {
 }
 
 /// Points of lower affine rank have no point-matrix hull.
-///
-/// Three points on a line in two coordinates, and two points in two coordinates, span one direction only.
-/// Regression: a lower-dimensional point set reported as a hull with facets and a zero measure.
 #[test]
 fn rank_deficient_points_have_no_point_hull() {
     let policy = GeometryWorkPolicy::default();
@@ -296,17 +286,10 @@ fn rank_deficient_points_have_no_point_hull() {
 }
 
 /// The hull of the 16 corners of the four-dimensional unit cube has only facets with a well-defined normal.
-///
-/// A cube face holds eight corners, so a triangulated boundary splits it into simplices. A split can create
-/// simplices of zero volume, whose vertices span fewer than `d - 1` directions. The native construction returns
-/// none of them, so every facet passes the normal search, the inward-facet function succeeds, and with its
-/// offsets every corner classifies inside at zero tolerance. The measure is 1 within relative `1e-12`.
-///
-/// Regression: a zero-volume simplex of a flat face returned as a facet, which makes the inward-normal function
-/// fail ("facet is degenerate").
 #[test]
 fn four_dimensional_cube_hull_has_no_zero_volume_facet() {
     let policy = GeometryWorkPolicy::default();
+    // A cube face holds eight corners, so a triangulation of it can create zero-volume simplices.
     let corners = Array2::from_shape_fn((16, 4), |(row, j)| ((row >> j) & 1) as f64);
     let hull = compute_convex_hull(corners.view(), &policy).unwrap();
     assert!(close(hull.measure, 1.0, 0.0, 1e-12), "{}", hull.measure);
@@ -334,20 +317,7 @@ fn four_dimensional_cube_hull_has_no_zero_volume_facet() {
     assert!(result.is_inside.iter().all(|inside| *inside));
 }
 
-/// The vertex reference choice of the inward hull keeps the normals, facets, and measure of the center choice,
-/// and its offsets still keep every input point inside.
-///
-/// Fixtures: the five-point triangle `[[0.1, 0.2], [0.7, 0.3], [0.4, 0.9], [0.35, 0.45], [0.3, 0.6]]` and the
-/// tetrahedron with an interior point `[[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.1, 0.1, 0.1]]`. For
-/// [`FacePointPreference::Vertex`]: every facet point equals the input row of the first facet index (exact); the
-/// inward normals equal those of [`FacePointPreference::Center`] bitwise; facet indices and measures are equal;
-/// every offset lies in `[0, 1e-12)` (compared as `>= 0.0`, because an offset can be negative zero); every input
-/// point is inside with tolerance `0` and the offsets; and the queries `[[0.4, 0.45], [0.05, 0.2]]` (triangle) and
-/// `[[0.2, 0.2, 0.2], [0.6, 0.6, 0.6]]` (tetrahedron) give the labels `[true, false]` with both choices.
-/// Facet order and the first vertex of a facet are those of this implementation; the test compares within it.
-///
-/// Regression: the argument is ignored, the normals are reoriented, or the offsets refer to another point than
-/// the reference point.
+/// The vertex reference choice keeps the center-choice normals, facets, and measure, and its offsets cover the points.
 #[test]
 fn inward_hull_vertex_reference_points_keep_normals_and_cover_the_points() {
     let policy = GeometryWorkPolicy::default();
@@ -380,6 +350,7 @@ fn inward_hull_vertex_reference_points_keep_normals_and_cover_the_points() {
             &policy,
         )
         .unwrap();
+        // Facet order and the first vertex of a facet belong to this implementation, so the test compares within it.
         for facet in 0..vertex.facet_indices.nrows() {
             let first = vertex.facet_indices[[facet, 0]];
             assert_eq!(vertex.facet_points.row(facet), points.row(first));
@@ -387,6 +358,7 @@ fn inward_hull_vertex_reference_points_keep_normals_and_cover_the_points() {
         assert_eq!(vertex.inward_normals, center.inward_normals);
         assert_eq!(vertex.facet_indices, center.facet_indices);
         assert_eq!(vertex.measure.to_bits(), center.measure.to_bits());
+        // `>= 0.0` also accepts an offset of negative zero.
         assert!(
             vertex
                 .facet_offsets
@@ -420,15 +392,7 @@ fn inward_hull_vertex_reference_points_keep_normals_and_cover_the_points() {
     }
 }
 
-/// Facet membership rejects facets that define no half-space, invalid or ignored options, and callbacks that
-/// would be ignored.
-///
-/// A zero normal row and zero facets define no half-space. A batch size of zero holds no row. A coordinate range
-/// needs one nonnegative value per coordinate, and it applies only to the automatic tolerance, so it cannot be
-/// combined with an explicit tolerance. A score callback without `scoring.enabled` would not be called. Each case
-/// returns `InvalidInput`.
-/// Regression: silent acceptance of inputs that define no half-space, of an option that would be ignored or has
-/// no meaning, or of an unused callback.
+/// Facet membership rejects facets that define no half-space, invalid or ignored options, and unused callbacks.
 #[test]
 fn facet_membership_rejects_invalid_facets_options_and_unused_callbacks() {
     let queries = array![[1.0, 1.0]];
@@ -460,6 +424,7 @@ fn facet_membership_rejects_invalid_facets_options_and_unused_callbacks() {
             coordinate_range: Some(array![1.0, 1.0]),
             ..FacetMembershipOptions::default()
         },
+        // A coordinate range applies only to the automatic tolerance.
         FacetMembershipOptions {
             tolerance: Some(0.0),
             coordinate_range: Some(array![1.0]),
@@ -477,6 +442,7 @@ fn facet_membership_rejects_invalid_facets_options_and_unused_callbacks() {
             "{invalid:?}: {result:?}"
         );
     }
+    // A score callback without `scoring.enabled` would not be called.
     let mut scorer =
         |deficits: ArrayView2<'_, f64>, _: ArrayView1<'_, f64>| Ok(Array1::zeros(deficits.nrows()));
     let unused = is_in_convex_hull_with_facet_normal_with_callbacks(
@@ -502,12 +468,7 @@ fn worst_case_scoring() -> RegionScoringOptions {
     }
 }
 
-/// The facet-membership options `coordinate_range` and `membership_batch_size` reproduce the DesignOptPy
-/// reference vectors: a supplied hull range sets the automatic tolerance, and batches of one row, two rows, and
-/// all rows give the same labels and scores, with and without the worst-case variant score.
-///
-/// Tolerances, from the file description: labels exact, scores relative `1e-12`.
-/// Regression: the allowance ignores the supplied hull range, or batching changes labels or scores.
+/// Facet membership with `coordinate_range` and `membership_batch_size` reproduces the DesignOptPy reference vectors.
 #[test]
 fn facet_membership_options_match_designoptpy_reference_vectors() {
     let cases = reference_vectors("G172-facet-membership-options.json");
@@ -554,14 +515,7 @@ fn facet_membership_options_match_designoptpy_reference_vectors() {
     }
 }
 
-/// Labels and scores of facet membership do not depend on `membership_batch_size`, and a custom scorer receives
-/// one call per batch.
-///
-/// Five queries against the unit square give bitwise equal labels and scores for batch sizes 1, 2, and None,
-/// without scoring and with the worst-case variant score. For five inside queries and batch size 2, a counting
-/// good scorer that returns the largest deficit of each row receives 2, 2, and 1 rows, and one call of 5 rows
-/// without batches; both calls give bitwise equal scores.
-/// Regression: batching changes labels or scores, or a callback receives more rows than the batch size.
+/// Facet-membership results do not depend on `membership_batch_size`, and a custom scorer gets one call per batch.
 #[test]
 fn facet_membership_batch_size_does_not_change_labels_or_scores() {
     let facet_points = array![[0.0, 0.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]];

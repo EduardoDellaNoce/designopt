@@ -3,29 +3,146 @@
 
 """Evaluate bead travel time and simplified vehicle crash responses.
 
-The module provides the physical models of a bead slide, a two-variable crash, and a
-five-variable crash.
-Running the module solves a bead's fastest-descent curve and prints
-its parameters and formula-based and numerical travel times.
-car_crash_good_geometry returns the analytic region of good designs of the
-two-variable crash and its largest box, a reference for computed solution spaces.
-good_area_fraction returns the exact share of a force box that holds good designs.
-The adjacent crash_box_solution_space.py lesson uses both functions for a box study.
-The adjacent crash_score_landscape.py, crash_point_optimization.py, and xray_session.py
-examples also use the crash functions.
-Importing the module performs no simulation and creates no figures.
+The module holds the physical models of three engineering examples: a bead that slides
+down a curve, a two-variable crash, and a five-variable crash. Other examples use them:
+``bead_slide_solution_spaces.py`` uses the bead slide, and ``crash_box_solution_space.py``,
+``crash_score_landscape.py``, ``crash_point_optimization.py``, ``xray_session.py``, and
+``xray_stored_data.py`` use the crash functions. Importing the module runs no simulation,
+and the example draws no figure.
 
-Supported numeric domain: ordinary engineering magnitudes in double precision.
-The crash formulas use their plain form, for example ``0.5*m*v0**2 - F1*d1 - F2*d2``.
-They do not rescale products that leave the double-precision range.
-A crash response that is not finite raises ValueError that names the quantity.
-The cycloid functions keep a small-angle series, because near-vertical endpoints are
-ordinary geometry inside this domain.
+Run the module to solve the fastest-descent curve of a bead and compare two travel times::
 
-By default, :func:`run` records its console output in a new
-``RESULTS/engineering_applications/<timestamp>`` folder below the current folder. Direct
-execution calls :func:`run` with this default. To write no file, call
-``run(results_folder=None)`` or run the script with ``--no-save``. The example draws no figure.
+    python engineering_applications.py            # records the run below RESULTS
+    python engineering_applications.py --no-save  # writes no file
+
+A recorded run writes its console output to a new
+``RESULTS/engineering_applications/<timestamp>`` folder below the current folder and prints
+that folder first. The script then prints the line
+``brachistochrone <radius> <angle> <time>`` with the cycloid radius, its terminal angle, and
+the travel time from the closed formula. It then prints
+``sampled-polyline time``, the travel time along the sampled cycloid. On the default grid,
+the two times agree to about six significant digits; a finer grid makes them agree better.
+In an interactive session, call :func:`run` and inspect the returned solution and its
+``evidence``.
+
+Bead slide and the brachistochrone
+----------------------------------
+A bead starts at rest at the origin and slides without friction under constant gravity to an
+endpoint a horizontal distance ``x`` away and a height ``y`` lower. The fastest path is the
+brachistochrone. It is a cycloid: the curve that a point on a circle traces while the circle
+rolls along a straight line. With radius ``r`` and angle ``theta``, the cycloid is
+``x = r*(theta - sin(theta))`` and ``y = r*(1 - cos(theta))``.
+
+:func:`solve_brachistochrone` eliminates the radius. The ratio of the two equations gives
+``(theta - sin(theta))/(1 - cos(theta)) = x/y``. On ``0 < theta < 2*pi`` the left side
+increases monotonically from 0 to infinity, so the equation has exactly one root there. With
+``xs, ys`` the distances divided by their maximum, the solver finds the root of
+``f(theta) = xs*v(theta) - ys*h(theta)``, with ``h = (theta - sin(theta))/theta**2`` and
+``v = (1 - cos(theta))/theta**2``. The division by ``theta**2`` removes the false root at
+zero. Then ``f(0) = xs/2 > 0`` and ``f(2*pi) = -ys/(2*pi) < 0``, so ``[0, 2*pi]`` is a
+bracket: an interval with a sign change of ``f``. A positive ``f`` means that the angle lies
+below the root. Brent's method (SciPy ``brentq``) keeps the bracket and takes a bisection
+step when an interpolation step does not shrink the bracket enough. It therefore converges
+for every continuous residual with a sign change, and it needs no initial guess.
+
+The radius comes from the larger endpoint factor: ``r = x/(theta - sin(theta))`` when
+``theta - sin(theta) >= 1 - cos(theta)``, else ``r = y/(1 - cos(theta))``. The smaller
+factor goes to zero at one end of the bracket and would amplify its rounding error. An
+independent check then compares the reconstructed endpoint with ``(x, y)``. The cycloid is
+homogeneous in the endpoint: scaling ``x`` and ``y`` by ``c`` scales ``r`` by ``c`` and keeps
+``theta``. A check relative to each distance therefore does not depend on the length unit.
+
+Near ``theta = 0``, ``theta`` and ``sin(theta)`` are nearly equal, and their direct
+difference loses leading digits. This loss is called cancellation. Below ``abs(theta) = 1``,
+a Taylor series evaluates ``theta - sin(theta)`` instead, and the half-angle identity
+``1 - cos(theta) = 2*sin(theta/2)**2`` evaluates the vertical factor. Both keep near-vertical
+endpoints accurate.
+
+Limits of the solve. Extreme aspect ratios leave a coordinate unresolved: double precision
+cannot resolve the smaller coordinate to the default endpoint tolerance, so the endpoint
+check fails. Some shallow endpoints fail from a ratio ``x/y`` of about ``1e12``, steep
+endpoints fail from a ratio ``y/x`` of about ``6e14``, and every endpoint fails from about
+``1e16``. The threshold depends on the endpoint, the root tolerances, and the endpoint
+tolerance. For a shallow
+endpoint with ``x/y`` beyond about ``2e32``, the computed ``f(2*pi)`` stays positive:
+``sin(pi)`` is about ``1.2e-16`` instead of 0, so ``v(2*pi)`` is about ``7.6e-34`` instead
+of 0. This range
+includes every scaled vertical distance that underflows to zero. The bracket then has no
+sign change, and Brent's method raises ``ValueError`` without evidence. For a steep endpoint
+from ``y/x`` of about ``1e16``, the solve converges to the angle 0 and fails the
+``"radius"``, ``"first-arch"``, and ``"endpoint-residual"`` checks.
+
+:func:`bead_slide_time` estimates the travel time along any curve. It replaces the curve by
+straight segments (a polyline). On a straight segment, gravity gives a constant tangential
+acceleration, so the mean speed is exactly ``(v0 + v1)/2`` and the segment time is
+``2*length/(v0 + v1)``. Conservation of energy gives the speed ``sqrt(2*g*drop)``. At the
+start, the speed is zero, and the time per distance is unbounded, but the integrated time
+stays finite. This is the launch singularity. Only the polyline geometry approximates the
+curve, so more points (polyline refinement) make the time converge to the time of the curve.
+
+Crash models
+------------
+Two structures absorb the crash energy. Each structure collapses at a constant force
+``F1`` or ``F2`` over a critical displacement ``d1`` or ``d2``. The model returns three
+responses:
+
+- The energy balance ``0.5*m*v0**2 - F1*d1 - F2*d2``: the initial kinetic energy minus the
+  available absorption work. A nonpositive value means sufficient absorption capacity. A
+  negative balance is an absorption margin, not a negative kinetic energy.
+- The peak acceleration ``max(F1, F2)/m``. Each structure presses on the vehicle with its
+  collapse force, and Newton's second law ``F = m*a`` turns the larger force into the
+  acceleration.
+- The deformation order ``F1 - F2``. A nonpositive value means that the first structure
+  collapses before the second (``F1 <= F2``).
+
+The model uses constant forces. It does not simulate the stopping event, and it does not
+limit the work to the initial energy.
+
+A good design meets all performance requirements. The crash model has no physical
+feasibility requirement, so every good design is also valid. For the two-variable crash, the
+good forces meet ``d1*F1 + d2*F2 >= E`` and ``0 <= F1 <= F2 <= M``.
+:func:`car_crash_good_geometry` finds this region and its largest axis-aligned box in closed
+form:
+
+1. It computes the kinetic energy ``E = m*v0**2/2`` and the permitted force
+   ``M = m*a_max``, with the peak-acceleration limit ``a_max``.
+2. With equal forces, the smallest force that absorbs ``E`` is ``E/(d1 + d2)``. The region
+   has no positive area when ``M <= E/(d1 + d2)``.
+3. The region is a polygon with the vertices ``(E/(d1+d2), E/(d1+d2))``, ``(M, M)``, and the
+   point where the energy line meets ``F2 = M``. When that point has ``F1 < 0``, the energy
+   line meets ``F1 = 0`` first at ``F2 = E/d2``, and the region is a quadrilateral.
+4. A box with ``F1`` in ``[l, u]`` and ``F2`` in ``[u2, M]`` absorbs the least energy at
+   its corner ``(l, u2)``, and its force order is tightest at ``(u, u2)``. The largest box
+   makes the order tight, ``u2 = u``, and the energy tight when ``l > 0``. It therefore has
+   the bounds ``[l, u; u, M]``, with ``l = max(0, (E - d2*u)/d1)`` and the area
+   ``(u - l)*(M - u)``.
+5. Before ``l`` reaches zero, at ``u = E/d2``, this quadratic is largest at
+   ``u = (M + E/(d1 + d2))/2``. After that, the area is ``u*(M - u)``, largest at
+   ``u = M/2``. The function clamps each stationary point to its interval and keeps the
+   larger area.
+
+:func:`good_area_fraction` gives the exact share of good designs in a box, its purity. The
+region of good designs is an intersection of half-planes, so it is a convex polygon.
+Sutherland-Hodgman clipping cuts it with the four half-planes of the box. Clipping a convex
+polygon by a half-plane gives the convex intersection, so the clipped polygon is exact. The
+shoelace formula then gives its area. It uses coordinates relative to the lower box corner,
+which are small beside the forces, so its cross products lose fewer digits to cancellation.
+
+Numerical domain
+----------------
+The supported domain is ordinary engineering magnitudes in double precision, for example
+``F1`` and ``F2`` in ``[1e5, 1e6] N`` with ``[m, d1, d2, v0] = [2000 kg, 0.3 m, 0.3 m,
+15.6 m/s]``. The crash formulas use their plain form and do not rescale products that leave
+the double-precision range. A crash response that is not finite raises ``ValueError`` that
+names the response. Near a zero energy balance, the kinetic energy and the absorption work
+are nearly equal. Their difference then has an absolute rounding error of a few machine
+epsilons (the relative spacing of double-precision numbers, about ``2.2e-16``) times the
+kinetic energy. A balance smaller than this error does not establish its sign.
+
+References
+----------
+Zimmermann, M. and von Hoessle, J. E. (2013), "Computing solution spaces for robust design",
+*International Journal for Numerical Methods in Engineering*, 94, 290-307.
 """
 
 from __future__ import annotations
@@ -49,25 +166,19 @@ from designoptpy.core.io import RunArchive
 
 type FloatArray = NDArray[np.float64]
 type Curve = Callable[[FloatArray], FloatArray]
-#: Why the angle solve of :func:`solve_brachistochrone` stopped: ``"converged"`` (Brent's method
-#: met its tolerances), ``"iteration-limit"`` (``max_iterations`` reached first),
-#: ``"evaluation-limit"`` (the next residual evaluation would exceed
-#: ``max_function_evaluations``), or ``"callback-stop"`` (the callback returned true).
+#: Why the angle solve of :func:`solve_brachistochrone` stopped (meanings on
+#: :attr:`CycloidSolveEvidence.termination`).
 type CycloidSolveTermination = Literal[
     "converged", "iteration-limit", "evaluation-limit", "callback-stop"
 ]
-#: Qualification checks of a cycloid reference, in the order of the check: the solve converged,
-#: the radius is positive and finite, the angle lies on the first arch, and the endpoint errors
-#: meet the endpoint tolerance.
+#: Qualification checks of a cycloid reference, in the order of the check (meanings on
+#: :attr:`CycloidSolveEvidence.failed_checks`).
 type CycloidCheck = Literal["termination", "radius", "first-arch", "endpoint-residual"]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CycloidSolveStep(ImmutableArrayRecord):
     """Store one residual evaluation of the cycloid angle solve, as the callback receives it.
-
-    :func:`solve_brachistochrone` creates one record after each evaluation of the scaled angle
-    residual and passes it to its ``callback``.
 
     Attributes
     ----------
@@ -77,9 +188,8 @@ class CycloidSolveStep(ImmutableArrayRecord):
     angle : float
         Evaluated cycloid angle, in radians, in ``[0, 2*pi]``.
     residual : float
-        Scaled residual ``f(angle)`` of the angle equation (see
-        :func:`solve_brachistochrone`). A positive value means that the angle lies below the
-        root.
+        Scaled residual ``f(angle)`` of the angle equation (see the module docstring). A
+        positive value means that the angle lies below the root.
     """
 
     evaluation: int
@@ -91,15 +201,17 @@ class CycloidSolveStep(ImmutableArrayRecord):
 class CycloidSolveEvidence(ImmutableArrayRecord):
     """Store how the cycloid angle solve ended and which qualification checks it failed.
 
-    :func:`solve_brachistochrone` builds this record for every solve. A qualified solve returns
-    it in :attr:`BrachistochroneSolution.evidence`. An unqualified solve raises
-    :class:`UnqualifiedCycloidError` with the record in its ``evidence`` attribute, so a
-    failed solve can be inspected.
+    A qualified solve returns this record in :attr:`BrachistochroneSolution.evidence`. An
+    unqualified solve raises :class:`UnqualifiedCycloidError` with the record in its
+    ``evidence`` attribute, so a failed solve can be inspected.
 
     Attributes
     ----------
     termination : {"converged", "iteration-limit", "evaluation-limit", "callback-stop"}
-        Why the angle solve stopped (:data:`CycloidSolveTermination`).
+        Why the angle solve stopped. ``"converged"``: Brent's method met its tolerances.
+        ``"iteration-limit"``: ``max_iterations`` was reached first. ``"evaluation-limit"``:
+        the next residual evaluation would exceed ``max_function_evaluations``.
+        ``"callback-stop"``: the callback returned true. Only ``"converged"`` qualifies.
     iterations : int or None
         Iterations of Brent's method (``scipy.optimize.RootResults.iterations``), at least
         zero. ``None`` when an allowance stop or a callback stop interrupted the solver, which
@@ -122,8 +234,11 @@ class CycloidSolveEvidence(ImmutableArrayRecord):
         (:func:`brachistochrone_endpoint_error`), in the length unit of the distances.
         ``None`` when ``radius`` is ``None``.
     failed_checks : tuple of {"termination", "radius", "first-arch", "endpoint-residual"}
-        Failed qualification checks, in the order of :data:`CycloidCheck`. Empty for a
-        qualified solve.
+        Failed qualification checks, in this check order. ``"termination"``: the solve did not
+        converge. ``"radius"``: ``radius`` is ``None``. ``"first-arch"``: the angle is not in
+        ``0 < theta < 2*pi``. ``"endpoint-residual"``: ``endpoint_residual`` is ``None`` or not
+        finite, or ``abs(e_i) > endpoint_tolerance * d_i`` for a coordinate, with
+        ``d = [x, y]``. Empty for a qualified solve.
     max_function_evaluations : int or None
         Evaluation allowance of the solve, at least one, or ``None`` for no allowance.
     endpoint_tolerance : float
@@ -145,13 +260,13 @@ class CycloidSolveEvidence(ImmutableArrayRecord):
 class UnqualifiedCycloidError(RuntimeError):
     """Signal a cycloid reference that failed at least one qualification check.
 
-    :func:`solve_brachistochrone` raises this error. It is a ``RuntimeError``, so code that
-    catches ``RuntimeError`` also catches it.
+    It is a ``RuntimeError``, so code that catches ``RuntimeError`` also catches it.
 
     Parameters
     ----------
     message : str
-        Error text: ``"brachistochrone reference is unqualified: "`` and the reasons.
+        Error text: ``"brachistochrone reference is unqualified: "`` and the reasons, joined
+        by ``"; "``, in check order.
     evidence : CycloidSolveEvidence
         Evidence of the failed solve. Its ``failed_checks`` is not empty.
 
@@ -162,20 +277,7 @@ class UnqualifiedCycloidError(RuntimeError):
     """
 
     def __init__(self, message: str, evidence: CycloidSolveEvidence) -> None:
-        """Store the message and the evidence of the failed solve.
-
-        Parameters
-        ----------
-        message : str
-            Error text.
-        evidence : CycloidSolveEvidence
-            Evidence of the failed solve.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Store the message and the evidence of the failed solve."""
         super().__init__(message)
         self.evidence = evidence
 
@@ -183,9 +285,8 @@ class UnqualifiedCycloidError(RuntimeError):
 class _CycloidSolveStopError(Exception):
     """End the bracketed angle solve early, after an allowance stop or a callback stop.
 
-    The counted residual of :func:`solve_brachistochrone` raises this private signal, and the
-    function catches it around ``scipy.optimize.brentq``. Brent's method has no option for an
-    evaluation allowance or a callback, so an exception is the only way to end it early.
+    SciPy ``brentq`` has no option for an evaluation allowance or a callback, so an exception
+    is the only way to end it early.
 
     Parameters
     ----------
@@ -194,29 +295,16 @@ class _CycloidSolveStopError(Exception):
     """
 
     def __init__(self, termination: CycloidSolveTermination) -> None:
-        """Store the reason for the stop.
-
-        Parameters
-        ----------
-        termination : {"evaluation-limit", "callback-stop"}
-            Reason for the stop.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Store the reason for the stop."""
         super().__init__(termination)
         self.termination: CycloidSolveTermination = termination
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BrachistochroneSolution(ImmutableArrayRecord):
-    """Store cycloid parameters for a frictionless bead's fastest descent between two points.
+    """Store the cycloid of a bead's fastest descent from the origin to a lower endpoint.
 
-    This path is the brachistochrone.
-    Its start is the origin, and its endpoint lies below the origin.
-    A cycloid is the curve traced by a point on a circle as that circle rolls along a straight line.
+    This path is the brachistochrone (see the module docstring).
 
     Attributes
     ----------
@@ -241,16 +329,13 @@ class BrachistochroneSolution(ImmutableArrayRecord):
 
     @property
     def travel_time(self) -> float:
-        """Return the formula-based frictionless travel time under gravity.
-
-        No explicit inputs.
+        """Return the frictionless travel time from the closed formula ``sqrt(r/g) * theta``.
 
         Returns
         -------
         float
-            Descent time in seconds, computed with gravitational acceleration
-            ``9.80 m/s²``. Endpoint distances and ``radius`` must therefore be
-            expressed in metres for the time to be physically consistent.
+            Descent time in seconds, with the gravitational acceleration ``g = 9.80 m/s²``.
+            The time is physically consistent only for distances in metres.
         """
 
         return float(np.sqrt(self.radius / 9.80) * self.terminal_angle)
@@ -274,20 +359,14 @@ class BrachistochroneSolution(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If any requested position lies outside the solved horizontal interval.
+            If a position is not finite or lies outside the solved horizontal interval.
 
         Notes
         -----
-        The cycloid is parameterized on a dense angular grid and inverted with
-        shape-preserving cubic interpolation.
-        This is piecewise cubic Hermite interpolation (PCHIP).
-
-        Shape-preserving interpolation constructs a smooth curve without introducing
-        extra extrema between monotone data points.
-        Below ``abs(theta) = 1``, a Taylor series evaluates ``theta - sin(theta)`` without
-        subtracting nearly equal values (:func:`_angle_minus_sine`). This avoids loss of
-        significant digits, called cancellation. A half-angle identity evaluates the vertical
-        drop. The grid retains the specified endpoint coordinates and heights exactly.
+        The method samples the cycloid at 4097 angles and inverts it with piecewise cubic
+        Hermite interpolation (PCHIP). PCHIP preserves shape: it adds no extrema between
+        monotone samples. The samples use the small-angle series and the half-angle identity
+        of the module docstring, and they keep the endpoint coordinates and heights exactly.
         """
 
         positions = as_float_array(horizontal_positions, name="horizontal_positions")
@@ -312,10 +391,8 @@ class BrachistochroneSolution(ImmutableArrayRecord):
 class CrashGoodGeometry(ImmutableArrayRecord):
     """Store the analytic region of good crash designs and its largest box.
 
-    A good design meets all performance requirements. This model has no physical
-    feasibility requirement, so every good design is also valid.
-    :func:`car_crash_good_geometry` returns this record. It is an analytic reference for a
-    computed box solution space in the force plane ``(F1, F2)``.
+    The record is an analytic reference for a computed box solution space in the force plane
+    ``(F1, F2)`` (see the module docstring).
 
     Attributes
     ----------
@@ -350,10 +427,10 @@ def _angle_minus_sine_series_ratio(angle: float | FloatArray) -> FloatArray:
 
     Notes
     -----
-    ``theta - sin(theta) = theta**3/3! - theta**5/5! + theta**7/7! - ...``. Each term is the
-    previous one times ``-theta**2 / ((2k)(2k + 1))``. The nested (Horner) loop sums the terms
-    through ``theta**17/17!``, from the last term to the first. For ``abs(theta) < 1``, the
-    first omitted term, ``theta**19/19!``, is below ``0.25 * eps`` relative to the sum.
+    Each term of ``theta**3/3! - theta**5/5! + ...`` is the previous one times
+    ``-theta**2 / ((2k)(2k + 1))``. The nested (Horner) loop sums the terms through
+    ``theta**17/17!``. For ``abs(theta) < 1``, the first omitted term, ``theta**19/19!``, is
+    below ``0.25 * eps`` relative to the sum, so more terms add no accuracy.
     """
 
     square = np.square(np.asarray(angle, dtype=np.float64))
@@ -379,12 +456,10 @@ def _angle_minus_sine(angle: float | FloatArray) -> FloatArray:
 
     Notes
     -----
-    Near zero, ``theta`` and ``sin(theta)`` are nearly equal, so their direct difference loses
-    leading digits; this loss is called cancellation. Its relative error is about
-    ``3 * eps / theta**2``: ``7e-10`` at ``theta = 1e-3``. At ``theta = 1``,
-    the subtraction has a rounding bound of about ``3 * eps``. Below ``abs(theta) = 1``,
-    the Taylor series of
-    :func:`_angle_minus_sine_series_ratio` replaces the difference.
+    The direct difference has a relative cancellation error of about ``3 * eps / theta**2``,
+    for example ``7e-10`` at ``theta = 1e-3``. At ``theta = 1`` this bound falls to about
+    ``3 * eps``, so the series of :func:`_angle_minus_sine_series_ratio` replaces the
+    difference below ``abs(theta) = 1``.
     """
 
     values = np.asarray(angle, dtype=np.float64)
@@ -420,21 +495,12 @@ def brachistochrone_endpoint_error(
 
     Notes
     -----
-    A residual is the difference between a predicted endpoint coordinate and its required
-    value. The residuals are signed and not squared. A squared residual has a double root:
-    its derivative is zero at the solution. Newton-type solvers then converge slowly and
-    resolve the parameters only to about the square root of machine precision. Squaring
-    also removes the sign, which tells on which side of the endpoint the cycloid ends.
-
-    A Taylor series for ``theta - sin(theta)`` below ``abs(theta) = 1``
-    (:func:`_angle_minus_sine`) and the half-angle identity
-    ``1 - cos(theta) = 2*sin(theta/2)**2`` retain accuracy near a vertical descent. Direct
-    subtraction of nearly equal values there loses significant digits; this loss is
-    called cancellation. Near the series threshold, rounding analysis gives a relative
-    error bound of about ``3*eps`` for the horizontal factor. The half-angle identity
-    avoids the vertical subtraction. :func:`solve_brachistochrone`
-    does not use this function: it eliminates the radius and solves one bracketed angle
-    equation.
+    The residuals are signed and not squared. A squared residual has a double root: its
+    derivative is zero at the solution. Newton-type solvers then converge slowly and resolve
+    the parameters only to about the square root of machine precision. Squaring also removes
+    the sign, which tells on which side of the endpoint the cycloid ends. The factors use the
+    small-angle series and the half-angle identity of the module docstring.
+    :func:`solve_brachistochrone` uses this function only for its endpoint check.
     """
 
     candidate = _vector(radius_angle, size=2, name="radius_angle")
@@ -464,123 +530,61 @@ def solve_brachistochrone(
 ) -> BrachistochroneSolution:
     """Find the frictionless bead's fastest-descent path to a lower endpoint.
 
-    The function returns the radius and terminal angle of the cycloid joining
-    the specified positive horizontal and downward distances, with the evidence of the solve.
-    The path assumes constant gravity and no friction.
-    A bracketed angle solve selects the physical solution without an initial guess.
-    An optional evaluation allowance caps the residual evaluations, and an optional callback
-    sees every evaluation and can stop the solve. The function then checks the solved cycloid.
-    A cycloid that fails a check raises :class:`UnqualifiedCycloidError` with the evidence.
+    The function solves the angle equation of the module docstring on the bracket
+    ``[0, 2*pi]`` with Brent's method, so it needs no initial guess. It then computes the
+    radius and checks the cycloid. An optional evaluation allowance caps the residual
+    evaluations, and an optional callback sees every evaluation and can stop the solve.
 
     Parameters
     ----------
     horizontal_distance : float
-        Positive horizontal endpoint displacement.
+        Positive finite horizontal endpoint displacement.
     vertical_distance : float
-        Positive downward endpoint displacement.
+        Positive finite downward endpoint displacement.
     root_absolute_tolerance : float, default=1e-14
         Positive finite absolute angle tolerance of the bracketed root solver, in radians.
     root_relative_tolerance : float, default=1e-14
         Finite relative angle tolerance, at least four times machine epsilon.
     max_iterations : int, default=100
-        Positive maximum number of bracketed root iterations.
+        Positive maximum number of Brent iterations.
     endpoint_tolerance : float, default=1e-8
-        Positive finite relative tolerance for each reconstructed endpoint coordinate.
+        Positive finite relative tolerance for each reconstructed endpoint coordinate. A
+        tighter tolerance rejects less extreme aspect ratios.
     max_function_evaluations : int or None, default=None
-        Evaluation allowance: the largest number of residual evaluations, an integer of at
-        least one, bracket ends included. ``None`` sets no allowance. A solve that needs one
-        more evaluation stops with the termination ``"evaluation-limit"``, which never
-        qualifies.
+        Evaluation allowance: the largest number of residual evaluations, bracket ends
+        included, an integer of at least one. ``None`` sets no allowance. The count is
+        compared with the allowance before each evaluation. Brent's method evaluates the
+        bracket ends first, so an allowance of 1 or 2 always stops the solve.
     callback : callable or None, default=None
-        Function ``callback(step) -> bool`` called after each residual evaluation with a
-        :class:`CycloidSolveStep`. A true return stops the solve with the termination
-        ``"callback-stop"``, which never qualifies. An exception of the callback propagates.
-        A callback that prints each step shows the progress of the solve.
+        Function ``callback(step) -> bool``, called after each residual evaluation with a
+        :class:`CycloidSolveStep`. A true return stops the solve. An exception of the
+        callback propagates. A callback that prints each step shows the progress of the solve.
 
     Returns
     -------
     BrachistochroneSolution
-        Positive cycloid radius, terminal angle, endpoint distances,
-        derived travel-time/height evaluators, and the solve evidence in ``evidence``
-        (termination ``"converged"`` and no failed check).
+        Positive cycloid radius, terminal angle, endpoint distances, and the solve evidence
+        in ``evidence`` (termination ``"converged"`` and no failed check).
 
     Raises
     ------
     ValueError
-        If an endpoint distance or a solver option is outside its documented domain:
-        ``"max_function_evaluations must be None or a positive integer"`` for the allowance.
-        The check runs before the first residual evaluation. SciPy ``brentq`` also raises
-        ``ValueError``, without evidence, when rounding leaves no sign change on the bracket:
-        a shallow endpoint with ``x/y`` beyond about ``2e32`` (see Notes).
+        If an endpoint distance or a solver option is outside its domain, for example
+        ``"max_function_evaluations must be None or a positive integer"``. The check runs
+        before the first residual evaluation. SciPy ``brentq`` also raises ``ValueError``,
+        without evidence, for a shallow endpoint with ``x/y`` beyond about ``2e32`` (see the
+        module docstring).
     TypeError
         If ``callback`` is neither ``None`` nor callable.
     UnqualifiedCycloidError
-        A ``RuntimeError`` subclass. Raised if the solved cycloid fails a qualification
-        check. Its ``evidence`` holds the record of the failed solve. The message is
-        ``"brachistochrone reference is unqualified: "`` followed by the reasons, joined by
-        ``"; "``, in the order of the checks.
+        If the solved cycloid fails a qualification check
+        (:attr:`CycloidSolveEvidence.failed_checks`). A stop at the allowance or by the
+        callback never qualifies. The error holds the evidence of the failed solve.
 
     Notes
     -----
-    The solve enforces the parametric equations
-    ``x = r(theta - sin(theta))`` and ``y = r(1 - cos(theta))``. A bracketed
-    scalar solve on the physical angle interval avoids initial-guess dependence.
-
-    A bracket identifies an angle interval containing a sign change of the scalar residual.
-    A residual is the difference between the predicted endpoint relationship and its required value.
-
-    Theory of the angle equation. The ratio of the two parametric equations eliminates the
-    radius: ``(theta - sin(theta))/(1 - cos(theta)) = x/y``. On ``0 < theta < 2*pi`` the left
-    side increases monotonically from 0 to infinity, so the equation has exactly one root
-    there. The solved function has no false root at zero. With ``xs, ys`` the distances
-    divided by their maximum, it is ``f(theta) = xs*v(theta) - ys*h(theta)`` with
-    ``h = (theta - sin(theta))/theta**2`` and ``v = (1 - cos(theta))/theta**2``. Then
-    ``f(0) = xs/2 > 0`` and ``f(2*pi) = -ys/(2*pi) < 0``, so ``[0, 2*pi]`` is a bracket.
-    A positive ``f`` means the angle lies below the root. Below ``theta = 1``, a series
-    replaces the direct difference in ``h`` to avoid cancellation.
-
-    Evaluation allowance and callback. The allowance is a hard cap on residual evaluations.
-    Before each evaluation, the count is compared with the allowance; at the allowance, the
-    solve stops. Brent's method evaluates the bracket ends first (angle 0, then ``2*pi``), so
-    an allowance of 1 or 2 always stops. After each evaluation, the callback receives the
-    count, the angle, and the residual. Brent's method has no option for either control, so a
-    private exception ends it; the evidence then reports the last evaluated angle and no
-    iteration count.
-
-    Radius. The radius comes from the larger endpoint factor: ``r = x/(theta - sin(theta))``
-    when ``theta - sin(theta) >= 1 - cos(theta)``, else ``r = y/(1 - cos(theta))``. The
-    smaller factor vanishes at one end of the bracket and would amplify its rounding error.
-
-    Qualification checks, in this order (:data:`CycloidCheck`):
-
-    1. ``"termination"``: the angle solve converged.
-    2. ``"radius"``: the radius is positive and finite.
-    3. ``"first-arch"``: ``0 < theta < 2*pi``.
-    4. ``"endpoint-residual"``: the endpoint errors ``e`` exist, are finite, and meet
-       ``abs(e_i) <= endpoint_tolerance * d_i`` for each coordinate, with ``d = [x, y]``.
-
-    The cycloid
-    is homogeneous in the endpoint: scaling ``x`` and ``y`` by ``c`` scales ``r`` by ``c`` and
-    keeps ``theta``, so each error scales by ``c`` too. A test relative to each distance
-    therefore does not depend on the length unit. The default checks each coordinate
-    to 1e-8 of itself. Extreme aspect ratios can leave a coordinate unresolved because
-    of angle rounding or the chosen root tolerances. Beyond an aspect ratio ``y/x`` or ``x/y``
-    of about ``1e14``, double precision cannot resolve the smaller coordinate to the default
-    tolerance. The independent endpoint check
-    then raises :class:`UnqualifiedCycloidError`. A tighter endpoint tolerance can reject less
-    extreme aspect ratios. The threshold depends on the endpoint and solver settings.
-
-    Far beyond that limit, rounding at the bracket ends decides the outcome. For a shallow
-    endpoint with ``x/y`` beyond about ``2e32``, the computed ``f(2*pi)`` stays positive. In
-    double precision, ``sin(pi)`` is about ``1.2e-16`` instead of 0, so ``v(2*pi)`` is about
-    ``7.6e-34`` instead of 0, and ``ys*h(2*pi)`` is smaller than ``xs*v(2*pi)``. This range
-    includes every scaled vertical distance that underflows to zero. The interval
-    ``[0, 2*pi]`` then has no sign change, so Brent's method (SciPy ``brentq``) raises
-    ``ValueError("f(a) and f(b) must have different signs")`` after the two bracket-end
-    evaluations. That error carries no evidence. For a steep endpoint, ``f(0) = xs/2`` is
-    positive or underflows to zero, so the bracket holds. From a ratio ``y/x`` of about
-    ``1e16``, the solve converges to the angle 0 and raises :class:`UnqualifiedCycloidError`
-    with the failed checks ``"radius"``, ``"first-arch"``, and ``"endpoint-residual"``.
+    After a stop by the allowance or the callback, the evidence reports the last evaluated
+    angle and no iteration count, because a private exception ends ``brentq``.
     """
 
     distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
@@ -611,26 +615,17 @@ def solve_brachistochrone(
     scaled = distances / np.max(distances)
 
     def residual(angle: float) -> float:
-        """Return the scaled cycloid angle residual without the artificial zero-angle root.
-
-        The function divides the endpoint factors by angle squared.
-        Below an angle of 1, the series of :func:`_angle_minus_sine_series_ratio` replaces
-        the direct difference to avoid cancellation.
-
-        Cancellation loses significant digits when nearly equal terms are subtracted.
-        A series expansion evaluates the small-angle relationship using powers of the angle.
+        """Return ``f(angle) = xs*v(angle) - ys*h(angle)`` of the module docstring.
 
         Parameters
         ----------
         angle : float
-            Candidate terminal angle in radians on the first cycloid arch.
+            Candidate terminal angle in radians, in ``[0, 2*pi]``.
 
         Returns
         -------
         float
-            Scaled horizontal-to-vertical endpoint residual.
-            A sign change brackets the physical root.
-            The enclosing function supplies positive endpoint distances normalized by their maximum.
+            Scaled residual; positive below the root.
         """
         if angle < _SERIES_ANGLE_LIMIT:
             horizontal = angle / 6.0 * float(_angle_minus_sine_series_ratio(angle))
@@ -647,16 +642,6 @@ def solve_brachistochrone(
 
     def counted_residual(angle: float) -> float:
         """Evaluate the residual once, with the allowance check and the callback.
-
-        Parameters
-        ----------
-        angle : float
-            Candidate terminal angle in radians, in ``[0, 2*pi]``.
-
-        Returns
-        -------
-        float
-            Scaled residual of :func:`residual`.
 
         Raises
         ------
@@ -785,54 +770,36 @@ def bead_slide_time(
     curves: Sequence[Curve],
     system_parameters: ArrayLike,
 ) -> FloatArray:
-    """Estimate descent time along each supplied height curve.
+    """Estimate the descent time along each height curve with a polyline.
 
-    Place the horizontal points quadratically, most closely near the start at rest.
-    Integrate time exactly along each straight segment under ``9.80 m/s²`` gravity.
-    Conservation of energy sets speed from the loss of
-    height, including the integrable launch singularity.
+    The function samples each curve on the horizontal grid
+    ``distance_x * linspace(0, 1, number_points)**2``, whose short first segments resolve the
+    rapid speed change after release. It sums the exact time of each straight segment under
+    the gravitational acceleration ``9.80 m/s²`` (see the module docstring).
 
     Parameters
     ----------
     curves : sequence of callable
-        Curve functions ``height = f(horizontal_position)``. Each callable
-        must accept a one-dimensional grid and return one finite height per
-        grid point. Heights are absolute: the curve must start at
-        ``distance_y``, finish at zero, and never rise above its start.
+        Curve functions ``height = f(horizontal_position)``. Each callable must accept a
+        one-dimensional grid and return one finite height per grid point. Heights are
+        absolute: the curve must start at ``distance_y``, finish at zero (both to a relative
+        ``1e-8``), and never rise above its start.
     system_parameters : array_like of shape (3,)
-        ``[distance_x, distance_y, number_points]``. Distances must be positive
-        and ``number_points`` must be an integer of at least two. Use metres
-        for distances to obtain times in seconds.
+        ``[distance_x, distance_y, number_points]``. Distances must be positive and
+        ``number_points`` must be an integer of at least two. Use metres for distances to
+        obtain times in seconds.
 
     Returns
     -------
     ndarray of shape (n_curves,)
-        Estimated descent time for every curve, in seconds when lengths are in metres.
+        Estimated descent time of each curve. A straight descent is exact at any grid size. A
+        flat segment at the start height gives ``inf``, because the bead starts at rest.
 
     Raises
     ------
     ValueError
-        If the configuration is invalid. Also if a curve returns the wrong shape, NaN
-        (not a number) or infinite values, or inconsistent endpoints, or if it rises above
-        its start.
-
-    Notes
-    -----
-    The horizontal grid is ``distance_x * linspace(0, 1, number_points)**2``.
-    Its short initial segments resolve the rapid speed change after release.
-    On each straight segment, gravity has a constant tangential acceleration.
-    The mean speed is therefore exactly ``(v0 + v1)/2``, and segment time is
-    ``2*length/(v0 + v1)``. Only the smooth curve's polyline geometry is approximated.
-
-    A flat segment at the initial height has infinite travel time because
-    the bead starts at rest. Smooth-curve accuracy is controlled by polyline
-    refinement; every straight descent is exact at any supported grid size.
-
-    A callable is a function or object supporting a function call.
-    The launch singularity is an unbounded time-per-distance value at zero speed whose
-    integrated time remains finite.
-    Polyline refinement adds straight segments to approximate the supplied smooth curve
-    more closely.
+        If the parameters are invalid. Also if a curve returns the wrong shape, NaN or
+        infinite values, or inconsistent endpoints, or if it rises above its start.
     """
 
     parameters = _vector(system_parameters, size=3, name="system_parameters")
@@ -860,15 +827,10 @@ def bead_slide_time(
 
 
 def car_crash_2d(designs: ArrayLike, system_parameters: ArrayLike) -> FloatArray:
-    """Return signed energy balance, peak acceleration, and deformation order.
+    """Return the energy balance, peak acceleration, and deformation order of a crash.
 
-    Two structures absorb energy with constant collapse forces ``F1`` and ``F2`` over critical
-    displacements ``d1`` and ``d2``.
-    The model subtracts their available absorption work from initial kinetic energy.
-    It divides the larger collapse force by vehicle mass for the peak acceleration.
-    The force difference indicates whether the first structure collapses before the second.
-    This simplified model uses constant forces and does not represent a time-resolved crash
-    simulation.
+    The two forces ``F1`` and ``F2`` vary per design; the mass, the critical displacements,
+    and the speed are shared. The module docstring explains the model and its domain.
 
     Parameters
     ----------
@@ -893,33 +855,6 @@ def car_crash_2d(designs: ArrayLike, system_parameters: ArrayLike) -> FloatArray
         infinite values. Also if a force is negative, the mass or a critical displacement is
         not positive, the speed is negative, or a computed response is not finite. The
         message names the parameter or the response.
-
-    Notes
-    -----
-    Energy balance is initial kinetic energy minus the available force-displacement
-    work. A nonpositive value means sufficient absorption capacity in this model.
-    A negative balance is an absorption margin, not negative physical kinetic energy.
-    The model does not simulate the stopping event or limit work to the initial energy.
-    Each structure presses on the vehicle with its collapse force while it deforms.
-    Newton's second law, ``F = m*a``, turns the larger force into the peak acceleration.
-    Under the intended collapse order ``F1 <= F2``, the peak acceleration is ``F2 / mass``.
-    The signed order signal records whether this order holds.
-
-    Supported input domain: ordinary engineering magnitudes in double precision.
-    A typical domain has ``F1`` and ``F2`` in ``[1e5, 1e6] N`` with
-    ``[mass, d1, d2, v0] = [2000 kg, 0.3 m, 0.3 m, 15.6 m/s]``.
-    Each response uses its plain formula. Outside the domain, a product can overflow,
-    and the response that is not finite raises ValueError.
-    Near a zero balance, kinetic energy and absorption work are nearly equal.
-    Their difference then has an absolute rounding error of a few machine epsilons
-    times the kinetic energy. Machine epsilon, about ``2.2e-16``, is the relative spacing
-    of double-precision numbers. A balance smaller than this error does not establish its sign.
-
-    References
-    ----------
-    Zimmermann, M. and von Hoessle, J. E. (2013), "Computing solution spaces
-    for robust design", *International Journal for Numerical Methods in
-    Engineering*, 94, 290-307.
     """
 
     samples = _samples(designs, width=2, name="designs")
@@ -941,11 +876,10 @@ def car_crash_2d(designs: ArrayLike, system_parameters: ArrayLike) -> FloatArray
 
 
 def car_crash_5d(designs: ArrayLike, initial_vehicle_speed: float) -> FloatArray:
-    """Return crash measures for variable forces, vehicle mass, and deformation distances.
+    """Return the crash responses for variable forces, vehicle mass, and critical displacements.
 
-    The function uses the same constant-force energy, peak-acceleration, and deformation-order
-    equations as car_crash_2d. All rows share the specified impact speed. The five design columns
-    provide the remaining model inputs.
+    The model is that of :func:`car_crash_2d`, but each design row also sets the mass and the
+    critical displacements. All rows share the impact speed.
 
     Parameters
     ----------
@@ -971,13 +905,11 @@ def car_crash_5d(designs: ArrayLike, initial_vehicle_speed: float) -> FloatArray
 
     Notes
     -----
-    A zero critical displacement is allowed. That
-    structure then absorbs no energy, but its force still enters the peak acceleration.
-    A negative energy balance denotes available absorption margin.
-    See :func:`car_crash_2d` for the signed energy and order interpretations
-    and for the supported input domain and rounding near a zero balance.
-    The X-Ray workbook example uses ``F1`` and ``F2`` in ``[0, 1e6] N`` and mass in
-    ``[1500, 2500] kg``. It uses ``d1`` and ``d2`` in ``[0, 0.6] m`` and ``v0 = 15.4 m/s``.
+    Unlike :func:`car_crash_2d`, a zero critical displacement is allowed, so a design can
+    switch a structure off. That structure then absorbs no energy, but its force still enters
+    the peak acceleration. The X-Ray workbook example (``xray_session.py``) uses ``F1`` and
+    ``F2`` in ``[0, 1e6] N``, mass in ``[1500, 2500] kg``, ``d1`` and ``d2`` in ``[0, 0.6] m``,
+    and ``v0 = 15.4 m/s``.
     """
 
     samples = _samples(designs, width=5, name="designs")
@@ -1010,14 +942,11 @@ def car_crash_good_geometry(
 ) -> CrashGoodGeometry:
     """Return the region of good crash designs and its largest axis-aligned box.
 
-    A good design meets all performance requirements. The good forces ``(F1, F2)``
-    of :func:`car_crash_2d` meet three conditions. They absorb the initial kinetic energy.
-    They keep the force order ``F1 <= F2``. They stay below the force that the acceleration
-    limit permits. This function computes that region and its largest axis-aligned box in
-    closed form. These results serve as analytic references to check a computed box solution
-    space.
-    This model has no physical feasibility requirement, so every good design is valid.
-    The function does not choose an initial design. A caller states that choice itself.
+    The good forces ``(F1, F2)`` of :func:`car_crash_2d` absorb the initial kinetic energy,
+    keep the force order ``F1 <= F2``, and stay below the force that the acceleration limit
+    permits. The function computes this region and its largest box in closed form (see the
+    module docstring). Both serve as analytic references to check a computed box solution
+    space. The function does not choose an initial design.
 
     Parameters
     ----------
@@ -1038,33 +967,9 @@ def car_crash_good_geometry(
     ValueError
         If ``system_parameters`` fails the checks of :func:`car_crash_2d`. Also if
         ``maximum_acceleration`` is not a positive finite real scalar. Also if the kinetic
-        energy or the permitted force is not finite. Also if the region of good designs is
-        empty because the permitted force cannot absorb the initial energy.
-
-    Notes
-    -----
-    The steps are:
-
-    1. The function computes the kinetic energy ``E = m*v0**2/2`` and the permitted force
-       ``M = m*maximum_acceleration``.
-    2. The constraints are ``d1*F1 + d2*F2 >= E`` and ``0 <= F1 <= F2 <= M``. With equal
-       forces, the smallest force that absorbs ``E`` is ``E/(d1 + d2)``. The region is empty
-       when ``M <= E/(d1 + d2)``.
-    3. The function builds the polygon. Its vertices are ``(E/(d1+d2), E/(d1+d2))``,
-       ``(M, M)``, and the point where the energy line meets ``F2 = M``. When that point has
-       ``F1 < 0``, the energy line meets ``F1 = 0`` first at ``F2 = E/d2``, and the region is
-       a quadrilateral.
-    4. Energy is smallest at the lower-left box corner ``(l, u)``. When ``l > 0``, the energy
-       boundary is tight there. Force order is tight at ``(u, u)``, the lower-right corner
-       when ``F1`` is horizontal and ``F2`` vertical. A maximal box therefore has the bounds
-       ``[l, u; u, M]``, with ``l = max(0, (E - d2*u)/d1)``. Its area is ``(u - l)*(M - u)``.
-    5. Before ``l`` reaches zero, at ``u = E/d2``, this quadratic is maximized at
-       ``u = (M + E/(d1 + d2))/2``. Afterwards, the area is ``u*(M - u)``, maximized at
-       ``u = M/2`` within that second interval. The function clamps each stationary point to
-       its interval and keeps the larger area.
-
-    The formulas use their plain form, so ordinary engineering magnitudes are the supported
-    domain.
+        energy or the permitted force is not finite. Also if the region of good designs has
+        no positive area because the permitted force is too small for the initial energy
+        (``M <= E/(d1 + d2)``).
     """
 
     car_crash_2d(np.empty((0, 2)), system_parameters)
@@ -1121,8 +1026,8 @@ def good_area_fraction(geometry: CrashGoodGeometry, box: Box) -> float | None:
     """Return the exact share of a two-force box that holds good designs.
 
     The share is ``area(box ∩ good polygon) / area(box)``. It is the purity of the box: the
-    probability that a uniform design of the box is good. A good design meets every
-    performance requirement. The share has no sampling error, unlike a share of random draws.
+    probability that a uniform design of the box is good. Unlike a share of random draws, it
+    has no sampling error. The module docstring explains the clipping method.
 
     Parameters
     ----------
@@ -1145,25 +1050,8 @@ def good_area_fraction(geometry: CrashGoodGeometry, box: Box) -> float | None:
 
     Notes
     -----
-    The steps are:
-
-    1. Drop the repeated last vertex of the closed polygon.
-    2. Clip the open vertex list with the four half-planes ``F1 >= lower[0]``,
-       ``F1 <= upper[0]``, ``F2 >= lower[1]``, and ``F2 <= upper[1]``, in this order. A vertex
-       on the bound counts as inside. An edge that crosses the bound adds the crossing point,
-       with the bound coordinate set exactly. An empty list gives the share ``0.0`` at once.
-       This method is Sutherland-Hodgman clipping.
-    3. Compute the area of the clipped polygon with the shoelace formula, on coordinates
-       relative to the lower box corner, and divide it by the box area. Clamp the share to
-       ``[0, 1]`` against rounding.
-
-    Theory: the good region is an intersection of half-planes, so its polygon is convex.
-    Clipping a convex polygon by a half-plane gives the convex intersection. The clipped list
-    is therefore the exact intersection polygon, and the share is exact up to rounding.
-    Coordinates relative to the box corner are small beside the forces, so the cross products
-    of the shoelace formula lose fewer digits to cancellation. The share is available only
-    because this model has a known polygon of good designs. For a general model, estimate the
-    purity from new samples, for example with
+    The share is available only because this model has a known polygon of good designs. For
+    a general model, estimate the purity from new samples, for example with
     :func:`designoptpy.sso.estimate_solution_space_purity`.
     """
 
@@ -1255,16 +1143,10 @@ def _car_crash_outputs(
 
     Notes
     -----
-    NumPy applies shared values to every row through broadcasting, which expands compatible axes.
-    Array operations evaluate all design rows together; this is vectorization.
-    The energy balance subtracts the two work terms in sequence. This order differs from
-    the grouping ``0.5*m*v0^2 - (F1*d1 + F2*d2)`` only by rounding.
-    The product ``speed * speed`` overflows to infinity for a Python float, but
-    ``speed**2`` raises OverflowError.
-    Overflow and invalid-operation warnings are suppressed during the formulas.
-    The finiteness check after the formulas is the single range signal.
-    The deformation order needs no check: for finite, nonnegative forces,
-    ``|F1 - F2| <= max(F1, F2)``, so the difference cannot overflow.
+    The product ``speed * speed`` overflows to infinity for a Python float, but ``speed**2``
+    raises ``OverflowError``. The overflow warnings are suppressed, so the finiteness check
+    after the formulas is the single range signal. The deformation order needs no check: for
+    finite, nonnegative forces, ``|F1 - F2| <= max(F1, F2)``, so it cannot overflow.
     """
 
     with np.errstate(over="ignore", invalid="ignore"):
@@ -1291,17 +1173,13 @@ def _samples(
     width: int | None = None,
     name: str,
 ) -> FloatArray:
-    """Convert input to a finite design matrix and check its column count.
-
-    Each row represents one design.
-    The function applies the shared sample validator before it checks this model's required
-    width.
+    """Convert input to a finite design matrix, one design per row, and check its width.
 
     Parameters
     ----------
     value : ArrayLike
-        Value coercible to a floating-point NumPy array.
-    width : int or None, optional
+        Value that NumPy can convert to a real floating-point array.
+    width : int or None, default=None
         Required number of columns, or ``None`` to accept any matrix width.
     name : str
         Input name used in validation errors.
@@ -1315,11 +1193,6 @@ def _samples(
     ------
     ValueError
         If the input is complex, has the wrong matrix width, or contains nonfinite values.
-
-    Notes
-    -----
-    Coercible means NumPy can convert the input to an array. Float64 stores each
-    floating-point value in 64 bits.
     """
 
     samples = as_samples(value, name=name)
@@ -1332,14 +1205,14 @@ def _samples(
 
 
 def _vector(value: ArrayLike, *, size: int, name: str) -> FloatArray:
-    """Convert input to a finite vector with the specified number of entries.
+    """Convert input to a finite vector with ``size`` entries.
 
-    The function applies the shared vector validator, then checks the required length.
+    The length check keeps one shared parameter from being read as another.
 
     Parameters
     ----------
     value : ArrayLike
-        Input convertible to a real-valued floating-point vector.
+        Input convertible to a real floating-point vector.
     size : int
         Required number of entries.
     name : str
@@ -1348,17 +1221,12 @@ def _vector(value: ArrayLike, *, size: int, name: str) -> FloatArray:
     Returns
     -------
     ndarray of shape (size,)
-        Finite real vector accepted by the physical model.
+        Finite real vector.
 
     Raises
     ------
     ValueError
         If the input is complex, has the wrong shape or length, or contains nonfinite values.
-
-    Notes
-    -----
-    Shared physical parameters use one vector for all design rows. Checking its length prevents
-    misinterpreting one quantity as another. Nonfinite values cannot describe the model's inputs.
     """
 
     vector = as_vector(value, name=name)
@@ -1377,10 +1245,10 @@ def run(
     endpoint_tolerance: float = 1e-8,
     results_folder: str | Path | None = "RESULTS",
 ) -> tuple[BrachistochroneSolution, float]:
-    """Compare the cycloid reference with its sampled-polyline descent time.
+    """Compare the travel time of the cycloid reference with its sampled-polyline time.
 
     The function prints the cycloid radius, terminal angle, and formula-based travel time, and
-    then the sampled-polyline travel time.
+    then the sampled-polyline travel time (see the module docstring).
 
     Parameters
     ----------
@@ -1395,40 +1263,31 @@ def run(
     endpoint_tolerance : float, default=1e-8
         Positive finite relative tolerance for each reconstructed endpoint coordinate.
     results_folder : str | pathlib.Path | None, default="RESULTS"
-        Parent of a new timestamped ``engineering_applications`` run folder that records the
+        Parent of a new ``engineering_applications/<timestamp>`` run folder that records the
         console output. A relative path is relative to the current folder. The console prints
-        the run folder first. None writes no file.
+        the run folder first, and the console streams are restored after success or an
+        exception. ``None`` writes no file.
 
     Returns
     -------
     solution, numerical_time : tuple[BrachistochroneSolution, float]
-        Cycloid parameters and the sampled-polyline time in seconds. Inspect these values
-        interactively or step through this function with a debugger.
+        Cycloid parameters and the sampled-polyline time in seconds.
 
     Raises
     ------
     ValueError
-        If an input is outside its documented domain. The check runs before the run folder
-        opens, so an invalid call writes no file.
-    RuntimeError
-        If the reference solve fails its endpoint check (see :func:`solve_brachistochrone`).
+        If an input is outside its domain. The check runs before the run folder opens, so an
+        invalid call writes no file.
+    UnqualifiedCycloidError
+        A ``RuntimeError``; if the reference solve fails a qualification check.
 
     Notes
     -----
-    The polyline time converges to the cycloid's formula-based time as the grid is refined.
-    Solver convergence and the independent endpoint check remain separate result signals.
-    The run context restores console streams after success or an exception.
-
-    The reference solve keeps the iteration limit of :func:`solve_brachistochrone` (100), and
-    this function has no option for it. The solve is a bracketed root search (Brent's method)
-    on the angle interval ``[0, 2*pi]``, which holds a sign change of the residual. Brent's
-    method keeps a bracket and takes a bisection step when an interpolation step does not
-    shrink the bracket enough, so it converges for every continuous residual with a sign change.
-    In a measurement with this function, endpoint ratios ``vertical/horizontal`` from ``1e-3``
-    to ``1e3`` needed at most 19 iterations. A stop at the limit returns no solution: the solve
-    raises ``RuntimeError``. An option for the limit here could therefore only produce that
-    error.
-    The root tolerances and the endpoint check remain the accuracy controls.
+    The function has no option for the iteration limit of :func:`solve_brachistochrone`
+    (100). Brent's method converges for every residual with a sign change, and endpoint
+    ratios ``vertical/horizontal`` from ``1e-3`` to ``1e3`` needed at most 19 iterations. A
+    stop at the limit can only raise :class:`UnqualifiedCycloidError`. The root tolerances
+    and the endpoint check are the accuracy controls.
     """
     # Check the inputs before the run folder opens, so an invalid call creates no folder. The
     # checks repeat those of solve_brachistochrone and bead_slide_time.

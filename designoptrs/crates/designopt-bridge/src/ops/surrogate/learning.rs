@@ -60,7 +60,7 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut run = LearningRunOptions::default();
     let mut candidate_count = 1000;
     let mut retain_candidates = false;
-    // Zero exploration ranks pure boundary proximity, as Python `train_active` and the acquisition function do.
+    // Zero exploration ranks pure boundary proximity, as the acquisition function does.
     let mut exploration_factor = 0.0;
     let mut region = None;
     let mut limit_count = 1;

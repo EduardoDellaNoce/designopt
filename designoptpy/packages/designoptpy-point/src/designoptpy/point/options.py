@@ -1,12 +1,26 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Define controls for gradient methods, population methods, and initial feasibility recovery.
+"""Shared options of the gradient methods, the population methods, and feasible-start recovery.
 
-The module validates control values before solver work. It keeps retention limits separate from
-iteration and callback work limits.
+Each record checks its fields when it is built, so an invalid value fails before any callback
+runs. The retention options (``history_stride``, ``history_limit``, and the ``retain_*``
+switches) change what a result keeps; each states any other effect.
 
-Here, feasible means that the configured optimization constraints are satisfied.
+The gradient methods stop by the stationarity test and the stop rule that
+:mod:`designoptpy.point.methods` explains. The population methods compare designs as
+:mod:`designoptpy.point.methods.population` explains. Feasible-start recovery is a workflow
+policy of :func:`~designoptpy.point.solve`; the module docstring of
+:mod:`designoptpy.point.workflow_dispatch` explains it.
+
+Random generators. An ``rng`` option takes a NumPy ``Generator``, a nonnegative integer seed (the
+initial state of a new generator), or None. The solver converts it with
+``numpy.random.default_rng``: a Generator is used directly and advances with each solve, an
+integer seed creates a new generator at each solve so that repeated solves give the same draws,
+and None draws fresh operating-system entropy.
+
+In the step formulas of :class:`LocalOptions`, eps is the float64 machine epsilon, the gap
+between 1 and the next larger float64 value.
 """
 
 from __future__ import annotations
@@ -39,26 +53,16 @@ type ConstraintSelection = Literal["feasible-first", "scalar-merit"]
 
 
 def _validate_rng(value: object, name: str = "rng") -> None:
-    """Validate one random-generator control before any solver work.
+    """Check one ``rng`` option without creating or advancing a generator.
 
-    A random number generator (RNG) control accepts a NumPy ``Generator``, a nonnegative integer
-    seed, or None. A seed is an integer that sets the initial state of a new generator. The
-    solver later converts the value with ``numpy.random.default_rng``: a Generator is used
-    directly, an integer seed creates a new generator at each solve, and None draws fresh
-    operating-system entropy. Booleans are rejected, because ``True`` is not a meaningful seed.
+    A boolean is rejected, because ``True`` is not a meaningful seed.
 
     Parameters
     ----------
     value : object
-        Candidate control value.
+        Option value.
     name : str
-        Field name used in the error messages.
-
-    Returns
-    -------
-    None
-        The function returns normally for an accepted random-generator control without advancing or
-        creating a generator.
+        Field name for the error messages.
 
     Raises
     ------
@@ -79,24 +83,24 @@ def _validate_rng(value: object, name: str = "rng") -> None:
 def _validate_constraint_selection(
     selection: object, evaluation: EvaluationOptions
 ) -> ConstraintSelection:
-    """Validate a population constraint-selection mode against the merit terms of its policy.
+    """Check a constraint-selection mode against the merit terms of its evaluation policy.
 
-    Feasible-first selection ranks designs by their constraint excess, so it never reads a merit
-    term. A penalty, barrier, multiplier, or merit weight would then have no effect. The function
-    rejects that combination, so no option is silently ignored.
+    Feasible-first selection never reads a merit term, so a penalty, barrier, multiplier, or
+    merit weight would have no effect. Rejecting the combination keeps an option from being
+    ignored silently.
 
     Parameters
     ----------
     selection : object
-        Candidate mode: ``"feasible-first"`` or ``"scalar-merit"``, matched under the
-        choice-name rule of :mod:`designoptpy.core.choices`.
+        ``"feasible-first"`` or ``"scalar-merit"``, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
     evaluation : EvaluationOptions
-        Scalarization and merit policy of the same options record.
+        Evaluation policy of the same options record.
 
     Returns
     -------
     ConstraintSelection
-        The canonical mode of an accepted combination.
+        The canonical mode.
 
     Raises
     ------
@@ -134,30 +138,7 @@ def _validate_constraint_selection(
 
 
 def _validate_skip_infeasible_objectives(skip: object, selection: str) -> None:
-    """Validate the objective-skip option of the population methods.
-
-    The skip is valid only under feasible-first selection: that rule reads the objective of an
-    infeasible design only to break an exact excess tie, while the scalar merit reads it always.
-
-    Parameters
-    ----------
-    skip : object
-        Value of ``skip_infeasible_objectives``.
-    selection : str
-        Value of ``constraint_selection``, already validated.
-
-    Returns
-    -------
-    None
-        The function returns nothing for a valid combination.
-
-    Raises
-    ------
-    TypeError
-        The skip value is not a boolean.
-    ValueError
-        The skip is True under ``"scalar-merit"``.
-    """
+    """Require a boolean ``skip`` and, when it is True, feasible-first ``selection``."""
     if not isinstance(skip, bool):
         raise TypeError("skip_infeasible_objectives must be a boolean.")
     if skip and selection != "feasible-first":
@@ -168,64 +149,47 @@ def _validate_skip_infeasible_objectives(skip: object, selection: str) -> None:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FeasibleStartOptions(ImmutableArrayRecord):
-    """Scoped recovery controls used before a wrapper's main solver.
+    """Options of feasible-start recovery; ``solve`` runs recovery only when it receives them.
 
-    The options set separate recovery work limits, randomness, and optional callback row limits.
-    Recovery is opt-in: ``solve`` runs it only when it receives this record
-    (``feasible_start=None`` is the default). The recovery phase minimizes positive
-    nonlinear inequality residuals plus ``equality_residual_weight`` times the squared nonlinear
-    equality residuals. It keeps the bounds,
-    the linear constraints, and the integer variables as hard requirements. This is the standard
-    phase-one formulation: the linear rows are exact for SLSQP and SciPy differential evolution,
-    so the objective measures only the nonlinear part. The main solver continues from the
-    returned candidate even if the recovery attempt remains infeasible. Recovery termination and
-    original residual feasibility are separate evidence.
+    The module docstring of :mod:`designoptpy.point.workflow_dispatch` (Workflow policies)
+    explains the recovery. A continuous problem uses SLSQP (sequential least squares
+    programming); an integer problem uses SciPy differential evolution.
 
-    Polishing runs a local solver after population search.
-    A random number generator (RNG) stores and advances the state used to produce reproducible
-    draws. A seed is an integer that sets the initial state of a new generator.
-
-    Parameters
+    Attributes
     ----------
-    continuous_max_iterations : int
-        Sequential Least Squares Programming (SLSQP) recovery iterations;
-        default 200. Its ftol remains the constraint
-        tolerance floored at ``1e-12``.
-    integer_max_iterations : int
-        Differential-evolution recovery iterations; default 50. A nonnegative integer.
-    integer_population_size : int
-        Differential-evolution population multiplier per variable; default 8. A positive integer.
-    integer_polish : bool
-        Whether to enable differential-evolution local polishing; default False.
-    rng : numpy.random.Generator | int | None
-        Recovery random generator: a Generator, a nonnegative integer seed, or None. None uses
-        the ``rng`` of the main solver options when that record has one. ``solve`` converts that
-        main ``rng`` into one Generator before the run, so the same generator advances through
-        the recovery and the main solver, and one integer seed reproduces both phases. Only
-        integer recovery (SciPy differential evolution) draws random values.
-    evaluation_budget : EvaluationBudget | None
-        Independent total recovery callback row cap. The enclosing problem's cap
-        also applies to the entire workflow, including recovery and final checks. When a cap
-        denies a recovery batch, recovery stops with MAX_EVALUATIONS in ``feasibility_result``,
-        and the solver starts from the design that recovery kept.
-    stationarity : StationarityOptions
-        First-order check after a SciPy success of the continuous (SLSQP) recovery, passed to
-        ``ScipyMinimizeOptions.stationarity``. The default verifies, as ``scipy_minimize`` does.
-        Its verdict only labels ``feasibility_result``: a failed check reports STALLED instead
-        of CONVERGED. The recovered design and the main solve do not depend on it.
-        ``StationarityOptions(verify=False)`` skips the check and saves its work: one gradient
-        estimate of the recovery objective at the returned design, about ``2 * n_free`` rows of
-        each nonlinear constraint callback for ``n_free`` free coordinates, and a second one at
-        the start when the descent rate is above the unscaled tolerance (see
-        :func:`~designoptpy.point.adapters.scipy_minimize`). Then every SLSQP success reports
-        CONVERGED in ``feasibility_result``, so a stall can pass as convergence in that record.
-        Under a recovery or workflow budget, the saved rows stay available, so a budget stop can
-        occur later. Integer recovery does not use this field.
-    equality_residual_weight : float
-        Weight ``w`` of the squared equality term in the recovery objective
-        ``sum(max(c, 0)) + w * sum(h**2)`` (see :func:`nonlinear_constraint_violation`);
-        default 1. A finite positive real number. The weight changes only the objective of the
-        start preparation, not the constraints of the main solver. A larger weight moves a
+    continuous_max_iterations : int, default=200
+        SLSQP iterations, at least 0. Its ``ftol`` is the smallest constraint tolerance, floored
+        at ``1e-12``.
+    integer_max_iterations : int, default=50
+        Differential-evolution generations, at least 0.
+    integer_population_size : int, default=8
+        Differential-evolution population multiplier per variable, at least 1.
+    integer_polish : bool, default=False
+        Whether differential evolution polishes its result with a local solver.
+    rng : numpy.random.Generator | int | None, default=None
+        Random generator of the recovery. None uses the ``rng`` of the main solver options when
+        that record has one; the module docstring of :mod:`designoptpy.point.workflow_dispatch`
+        explains the shared generator. Only integer recovery draws random values.
+    evaluation_budget : EvaluationBudget | None, default=None
+        Separate row cap of the recovery; None sets no separate cap. The budget of the problem
+        also covers the recovery. When a cap denies a recovery batch, ``feasibility_result``
+        reports MAX_EVALUATIONS and the solver starts from the design that recovery kept.
+    stationarity : StationarityOptions, default=StationarityOptions()
+        First-order check after an SLSQP success, passed to ``ScipyMinimizeOptions.stationarity``;
+        the default verifies, as ``scipy_minimize`` does. Its verdict only labels
+        ``feasibility_result`` (STALLED instead of CONVERGED); the recovered design and the main
+        solve do not depend on it. ``StationarityOptions(verify=False)`` saves its work: one
+        gradient estimate of the recovery objective at the returned design, about
+        ``2 * n_free`` rows of each nonlinear constraint callback for ``n_free`` free
+        coordinates, and a second one at the start when the descent rate is above the unscaled
+        tolerance (see :func:`~designoptpy.point.adapters.scipy_minimize`). Tradeoff: every
+        SLSQP success then reports CONVERGED, so a stall can pass as convergence in that record.
+        Under a budget the saved rows stay available, so a budget stop can come later. Integer
+        recovery ignores this field.
+    equality_residual_weight : float, default=1.0
+        Weight ``w`` of the squared equality term of the recovery objective
+        ``sum(max(c, 0)) + w * sum(h**2)``, finite and positive. It changes only the
+        recovery objective, not the constraints of the main solver. A larger weight moves a
         compromise start of incompatible constraints toward the equalities. Zero is rejected,
         because recovery could then stop at an equality-violating design whose measure is zero.
 
@@ -250,27 +214,7 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     equality_residual_weight: float = 1.0
 
     def __post_init__(self) -> None:
-        """Validate recovery counts, random generator, callback budget, and equality weight.
-
-        The method requires discrete work limits before model evaluation.
-        It validates the random generator control; None remains allowed for it and for the
-        callback budget. Recovery uses its own settings while the enclosing workflow can impose a
-        total row cap. The equality weight must be finite and positive.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`FeasibleStartOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this FeasibleStartOptions instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError, ValueError
-            A field is outside its documented domain (see the class ``Raises`` section).
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         if not np.isfinite(self.equality_residual_weight) or self.equality_residual_weight <= 0.0:
             raise ValueError("equality_residual_weight must be finite and positive.")
@@ -297,199 +241,171 @@ class FeasibleStartOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LocalOptions(ImmutableArrayRecord):
-    """Shared controls for local derivative-based methods.
+    """Options of steepest descent, conjugate gradient, quasi-Newton, and modified Newton.
 
-    The options control derivative-based solver work, direction calculation, stop rules, and
-    retained records. Separate retention controls preserve work counts when callers discard
-    detailed trace data.
-
-    Steepest descent, conjugate gradient, quasi-Newton, and modified Newton use two stop
-    tolerances. ``gradient_tolerance`` is the first-order stationarity test. After each gradient
-    evaluation, before the line search, the solver measures the infinity norm of the projected
-    gradient: the gradient g with each blocked component set to zero. A component is blocked
-    when the design lies at its lower bound and ``g_i > 0``, or at its upper bound and
-    ``g_i < 0``; the negative gradient then points out of the box. The norm is zero exactly when
-    no bound-feasible first-order descent remains, which is first-order stationarity for a box.
-    A norm at most ``gradient_tolerance * max(1, ||pg_0||_inf)`` gives CONVERGED, where ``pg_0``
-    is the projected gradient at the initial design. ``objective_tolerance`` decides when
-    progress has become small. When that stop rule fires, the next pass computes the gradient at
-    the accepted design: the stationarity test then gives CONVERGED, otherwise STALLED, which is
-    not a success. This pass runs also after the last permitted iteration.
-
-    The Hessian contains second derivatives. float64 eps is the gap between 1 and the next larger
-    double-precision value. A stride keeps records at a chosen iteration spacing.
+    The stationarity test and the stop rule of :mod:`designoptpy.point.methods` end a
+    run. Several options trade derivative accuracy for fewer callback rows; each states its
+    tradeoff.
 
     Attributes
     ----------
-    history_stride : int
-        The history retains the first, latest, and each stride-th iteration; one keeps the
-        full trace. Stop callbacks still observe every completed iteration. A positive integer.
-    history_limit : int | None
-        Maximum retained iteration records after stride thinning. None keeps
-        every selected record; a positive cap keeps the most recent records.
-    retain_evaluations : bool
-        Whether to retain objective decomposition records at accepted endpoints.
-    retain_line_search : bool
-        Whether to retain the detailed line-search evaluation trace.
-    retain_derivatives : bool
-        Whether to retain gradients, directions, and method curvature matrices. False
-        stores empty arrays and disables corresponding trace visualizations.
-    retain_derivative_records : bool
-        False (default) keeps no finite-difference record. True stores in each iteration record
-        the :class:`~designoptpy.core.numdiff.DerivativeResult` of each derivative that the
-        iteration computed by finite differences: ``gradient_record``, and ``hessian_record`` of
-        modified Newton. A record holds the evaluated probe designs, their objective values,
-        the stencil offsets, the requested steps, and the row count ``evaluations``. It is None
-        for a derivative from a callback or from ``hessian_from_gradient``. The switch is
-        independent of ``retain_derivatives`` and of history thinning: every iteration record
-        passed to ``stop_callback`` carries its records. Tradeoff: a gradient record holds about
-        ``2 n`` rows and a Hessian record about ``2 n**2`` rows of ``n`` coordinates per
-        iteration; iterates, counts, and statuses do not change.
-    max_iterations : int
-        Maximum number of algorithm iterations. A nonnegative integer.
-    objective_tolerance : float
-        Finite nonnegative tolerance on the absolute change of the evaluator scalar between
-        accepted designs; default ``1e-6``. A change at most
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th iteration record, at least
+        1; 1 keeps all. ``stop_callback`` still receives every iteration.
+    history_limit : int | None, default=None
+        Keep only this many of the most recent records after stride thinning, at least 1. None
+        keeps all.
+    retain_evaluations : bool, default=True
+        Whether the records keep the merit decomposition at each accepted design.
+    retain_line_search : bool, default=True
+        Whether the records keep the trial trace of each line search.
+    retain_derivatives : bool, default=True
+        Whether the records keep gradients, directions, and curvature matrices. False stores
+        empty arrays, so the matching trace plots are not available.
+    retain_derivative_records : bool, default=False
+        False keeps no record. True stores, in each iteration record, the
+        :class:`~designoptpy.core.numdiff.DerivativeResult` of each finite-difference
+        derivative: ``gradient_record``, and ``hessian_record`` of modified Newton. A record
+        holds the probe designs, their objective values, the stencil offsets, the requested
+        steps, and the row count ``evaluations``. It is None for a derivative from a callback or
+        from ``hessian_from_gradient``. Independent of ``retain_derivatives`` and of history
+        thinning: every record passed to ``stop_callback`` carries it. Tradeoff: memory of
+        about ``2 n`` rows per gradient and ``2 n**2`` rows per Hessian for ``n`` coordinates;
+        iterates, counts, and statuses do not change.
+    max_iterations : int, default=100
+        Largest number of iterations, at least 0.
+    objective_tolerance : float, default=1e-6
+        Absolute tolerance of the stop rule on the change of the merit between accepted designs,
+        finite and at least 0. A change at most
         ``objective_tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)``
-        stops the search (see :func:`~designoptpy.point.objective_change_within_tolerance`).
-        The stop is a success only if the projected-gradient check also passes.
-    objective_relative_tolerance : float
-        Finite nonnegative tolerance on the same change, relative to
-        ``max(|f_previous|, |f_current|)``; default ``0.0``, which keeps the absolute rule bit
-        for bit. With ``objective_tolerance=0`` and a positive value, a positive rescaling of the
-        objective does not change the stop decision. Steepest descent, conjugate gradient,
-        quasi-Newton, and modified Newton read it; it is ignored when ``convergence_function``
-        is supplied.
-    gradient_tolerance : float
-        Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``. The
-        test passes when the infinity norm of the projected gradient, with blocked components
-        zero, is at most
-        ``gradient_tolerance * max(1, ||pg_0||_inf)``. The projected gradient keeps gradient
-        units, so the tolerance means the same in every box, also in a box narrower than the
-        tolerance. The relative scale keeps the test reachable for large objective magnitudes,
-        where finite-difference rounding noise of about ``eps * |f| / h`` exceeds an absolute
-        ``1e-6``. Below an initial norm of one the threshold is absolute. The relative rule is
-        less strict for badly scaled large objectives; lower the tolerance or supply
+        fires the stop rule (see :func:`~designoptpy.point.objective_change_within_tolerance`).
+    objective_relative_tolerance : float, default=0.0
+        Relative tolerance on the same change, finite and at least 0. Zero keeps the absolute
+        rule exactly. With ``objective_tolerance=0`` and a positive value, a positive rescaling
+        of the objective does not change the stop decision. Ignored when the method receives a
+        ``convergence_function``.
+    gradient_tolerance : float, default=1e-6
+        Relative tolerance of the stationarity test, finite and at least 0: the test passes when
+        ``||pg||_inf <= gradient_tolerance * max(1, ||pg_0||_inf)``. The relative scale keeps
+        the test reachable for large objective magnitudes, where finite-difference rounding
+        noise of about ``eps * |f| / h`` exceeds an absolute ``1e-6``. Tradeoff: the test is less
+        strict for badly scaled large objectives; lower the tolerance or supply
         ``gradient_function`` there. Zero accepts only an exactly stationary design.
-    gradient_step : float | FloatArray
-        Positive finite finite-difference step of the gradient, one scalar or one value per
-        design variable; default ``cbrt(eps)``, about ``6.1e-6``. Coordinate i uses
+    gradient_step : float | FloatArray, default=cbrt(eps)
+        Finite-difference step of the gradient, positive and finite, one scalar or one value per
+        variable. The default, about ``6.1e-6``, balances the truncation error ``O(h**2)`` and
+        the rounding error ``O(eps / h)`` of a three-point difference. Coordinate i uses
         ``gradient_step[i] * max(|x_i|, typical_x[i])``, or ``gradient_step[i]`` with
-        ``use_relative_step_size=False``. A three-point difference has truncation error
-        ``O(h**2)`` and rounding error ``O(eps / h)``; ``cbrt(eps)`` balances them. The default
-        does not depend on the stencil: set it to match ``gradient_relative_points``.
-    hessian_step : float | FloatArray
-        Positive finite finite-difference step of the modified-Newton Hessian, one scalar or one
-        value per design variable, relative or absolute as ``gradient_step``; default ``1e-4``.
-        A second difference has rounding error ``O(eps / h**2)``, which ``h`` near ``eps**(1/4)``
-        balances against its truncation error. When no derivative callback is given,
-        ``gradient_step`` and ``hessian_step`` are equal, ``first_derivative_stencil`` is
-        ``"three-point"``, and ``gradient_relative_points`` equals ``hessian_relative_points``
-        (both None, or equal tuples), modified Newton takes the gradient from the Hessian probes
-        and saves the gradient probes.
-    hessian_from_gradient : bool
-        False (default) estimates a missing modified-Newton Hessian from objective values with
-        the second-order stencil, about ``2 n**2`` objective rows. True differences the supplied
-        ``gradient_function`` instead, with the step ``gradient_step``: two gradient calls per
-        free coordinate and no objective row. The result is symmetrized, and ``counts.gradient``
-        includes these gradient calls. It requires ``gradient_function`` and no
-        ``hessian_function``; otherwise the solver raises ValueError. It raises ValueError with
-        ``hessian_relative_points``. Tradeoff: the Hessian then has other truncation and
-        rounding errors, so iterates, counts, and statuses can change.
-    two_probe_mixed_derivatives : bool
-        False (default) estimates each mixed entry of the modified-Newton Hessian with four corner
-        probes per pair of central coordinates. True uses the two-probe mixed formula of
-        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior
-        Hessian then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the
-        truncation error gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about
-        three times larger, so iterates, iteration counts, and statuses can change. It raises
-        ValueError with ``hessian_relative_points``.
-    typical_x : float | FloatArray
-        Positive finite typical magnitude of the design coordinates, one scalar or one value per
-        design variable; default ``1.0``. It sets the finite-difference
-        step scale where ``|x_i|`` is smaller, for example near zero. Only relative steps use it.
-    use_relative_step_size : bool
-        True (default) scales each finite-difference step by ``max(|x_i|, typical_x[i])``. False
-        uses ``gradient_step`` and ``hessian_step`` as absolute steps at every design, for every
-        finite-difference derivative of the solver, nominal or general, also the
-        gradient-difference Hessian of ``hessian_from_gradient``. Tradeoff: an absolute step can
-        round away at a large coordinate; the stencil check then raises ValueError. A relative
-        step can be too large for a function whose curvature does not grow with ``|x_i|``.
-    first_derivative_stencil : {"three-point", "two-point"}
-        Stencil of the finite-difference gradient; default ``"three-point"``.
-        ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
-        numerical first derivative costs about half the rows. Tradeoff: the truncation error
-        grows from ``O(h**2)`` to ``O(h)``. Set the step to
+        ``use_relative_step_size=False``. The default does not depend on the stencil: set it to
+        match ``gradient_relative_points``.
+    hessian_step : float | FloatArray, default=1e-4
+        Finite-difference step of the modified-Newton Hessian, positive and finite, one scalar or
+        one value per variable, relative or absolute as ``gradient_step``. The default is near
+        ``eps**(1/4)``, which balances the rounding error ``O(eps / h**2)`` of a second
+        difference against its truncation error. Without a derivative callback, when
+        ``gradient_step`` equals ``hessian_step``, ``first_derivative_stencil`` is
+        ``"three-point"``, and ``gradient_relative_points`` equals ``hessian_relative_points``,
+        modified Newton takes the gradient from the Hessian probes and saves the gradient probes.
+    two_probe_mixed_derivatives : bool, default=False
+        False estimates each mixed entry of the modified-Newton Hessian with four corner probes
+        per pair of central coordinates. True uses the two-probe mixed formula of
+        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior Hessian
+        then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the truncation error
+        gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about three times larger,
+        so iterates, counts, and statuses can change. Conflicts with ``hessian_relative_points``
+        (ValueError).
+    hessian_from_gradient : bool, default=False
+        False estimates a missing modified-Newton Hessian from objective values, about
+        ``2 n**2`` objective rows. True differences the supplied ``gradient_function`` with the
+        step ``gradient_step`` instead: two gradient calls per free coordinate and no objective
+        row. The result is symmetrized, and ``counts.gradient`` includes these calls. The solver
+        raises ValueError without ``gradient_function`` or with ``hessian_function``; the
+        options raise ValueError with ``hessian_relative_points``. Tradeoff: other truncation
+        and rounding errors, so iterates, counts, and statuses can change.
+    typical_x : float | FloatArray, default=1.0
+        Typical magnitude of the coordinates, positive and finite, one scalar or one value per
+        variable. It sets the relative step scale where ``|x_i|`` is smaller, for example near
+        zero. Absolute steps ignore it.
+    use_relative_step_size : bool, default=True
+        True scales each finite-difference step by ``max(|x_i|, typical_x[i])``. False uses
+        ``gradient_step`` and ``hessian_step`` as absolute steps for every finite-difference
+        derivative of the solver, the gradient-difference Hessian of ``hessian_from_gradient``
+        included. Tradeoff: an absolute step can round away at a large coordinate, and the stencil
+        check then raises ValueError; a relative step can be too large for a function whose
+        curvature does not grow with ``|x_i|``.
+    first_derivative_stencil : {"three-point", "two-point"}, default="three-point"
+        Stencil of the finite-difference gradient. ``"two-point"`` uses one one-sided probe per
+        free coordinate instead of two, so a gradient costs about half the rows. Tradeoff: the
+        truncation error grows from ``O(h**2)`` to ``O(h)``, so iterates, counts, and statuses
+        near a tolerance can change. With it, set the step to
         :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP` (``sqrt(eps)``) for a
-        relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
-        test then uses the less accurate derivative, so iterates, counts, and statuses near a
-        tolerance can change.
-    gradient_relative_points : tuple[int, ...] | None
-        None (default) keeps the nominal stencil of ``first_derivative_stencil``. A tuple of at
-        least two distinct integers selects a general stencil of
-        :func:`designoptpy.core.numdiff.gradient` for the gradient of steepest descent,
-        conjugate gradient, quasi-Newton, and modified Newton, with ``gradient_step``,
-        ``use_relative_step_size``, ``typical_x``, ``evaluation_batch_size``, the problem bounds,
-        and the current objective value as the known base value. Near a bound the stencil
-        shifts to the open side and its step shrinks. It raises ValueError with
-        ``first_derivative_stencil="two-point"``. Tradeoff: a wider stencil costs more rows per
-        gradient, and the step should match the stencil, because the step default does not
-        depend on it; for example the five-point central stencil ``(-2, -1, 0, 1, 2)`` balances
-        its errors near ``eps**(1/5)``.
-    hessian_relative_points : tuple[int, ...] | None
-        None (default) keeps the nominal three-point Hessian stencil. A tuple of at least three
-        distinct integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian`
-        for the modified-Newton Hessian, with ``hessian_step``. The other methods ignore it, as
-        they ignore ``hessian_step``. It raises ValueError with ``two_probe_mixed_derivatives``
-        or ``hessian_from_gradient``. Tradeoff: about ``(k - 1)**2`` rows per coordinate pair
-        for ``k`` offsets.
-    evaluation_batch_size : int | None
-        Largest number of finite-difference probe rows in one objective call; default ``1``,
-        one design row per call. None sends all probe designs of one sweep (gradient or
-        modified-Newton Hessian) to the objective in one call. An integer ``k >= 2`` cuts each
-        sweep into consecutive calls of at most ``k`` rows, and an evaluation budget admits each
-        call on its own, so a run near its row limit can spend the rows that fit. The derivative
-        is the same for an objective that treats its rows independently. Tradeoffs of large
-        calls: an evaluation budget admits or denies a whole call, so a run near its row limit
-        can stop before it spends the remaining rows (the status stays ``MAX_EVALUATIONS``), the
-        batch counts fall, and an objective whose batch arithmetic differs at rounding level
-        gives other last bits. An objective that accepts only one design per call needs ``1``.
-    curvature_tolerance : float
-        Finite nonnegative curvature threshold used by quasi-Newton updates;
-        default ``1e-12``.
-    inverse_update_form : {"product", "rank-two"}
-        Arithmetic of the quasi-Newton inverse BFGS update; default ``"product"``, two dense
-        matrix products, ``O(n**2)`` memory and ``O(n**3)`` work per iteration. ``"rank-two"``
-        evaluates the equal expanded formula with one matrix-vector product, ``O(n**2)`` work
-        (see :func:`~designoptpy.point.differentiation.bfgs_inverse_update`). Tradeoff: the
-        rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the
-        update guard and ``update_applied`` can differ. The gain matters for some hundreds of
-        variables with an analytic gradient.
-    normalize_direction : bool
-        Whether the search direction is rescaled to unit norm before the line search.
-        Only the line-search copy is rescaled. The conjugate-gradient recurrence keeps the
-        unnormalized projected direction. A line search that selects the same point for any
-        positive direction scale, such as an exact search, then gives the same iterates in
-        exact arithmetic. The default golden-section search is not such a search: its first
-        trial is the absolute multiplier ``line_search.initial_step``, so a rescaled direction
-        moves that trial to another design and can change the selected step.
-    line_search : GoldenSectionOptions
-        Controls for the golden-section line search along the descent direction.
-    adaptive_initial_step : bool
-        False (default) starts every golden-section search of steepest descent and conjugate
-        gradient at the fixed ``line_search.initial_step``. True starts each search after the
-        first at ``t0 = t_previous * slope_previous / slope``, which keeps the first-order
-        change of the objective of the previous accepted step (Nocedal and Wright, section
-        3.5). A search then needs about ``log2(initial_step / accepted_step)`` fewer contraction
-        rows when the fixed start is too long. Quasi-Newton and modified Newton keep the unit
-        start, because their directions reach the model minimum at step one. Tradeoff: the
-        sampled steps, the bracket, and the selected step change, so the path, the counts, and
-        possibly the status change; on a line with several minima a shorter start can select a
-        nearer minimum, and a start that is too short costs expansion rows.
-    evaluation : EvaluationOptions
-        Scalarization, constraint penalties, barriers, and merit weights.
-    stop_callback : StopCallback | None
-        Optional user callback invoked each iteration to request early termination.
+        relative error near ``1e-8``; the default step gives about ``6e-6``.
+    gradient_relative_points : tuple[int, ...] | None, default=None
+        None keeps the nominal stencil of ``first_derivative_stencil``. A tuple of at least two
+        distinct integers selects a general stencil of :func:`designoptpy.core.numdiff.gradient`,
+        with ``gradient_step``, ``use_relative_step_size``, ``typical_x``,
+        ``evaluation_batch_size``, the bounds, and the current objective value as the known base
+        value. Near a bound the stencil shifts to the open side and its step shrinks. Conflicts
+        with ``first_derivative_stencil="two-point"`` (ValueError). Tradeoff: a wider stencil costs
+        more rows per gradient; match the step to it, for example near ``eps**(1/5)`` for the
+        five-point central stencil ``(-2, -1, 0, 1, 2)``.
+    hessian_relative_points : tuple[int, ...] | None, default=None
+        None keeps the nominal three-point Hessian stencil. A tuple of at least three distinct
+        integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian` for the
+        modified-Newton Hessian, with ``hessian_step``; the other methods ignore it. Conflicts
+        with ``two_probe_mixed_derivatives`` and ``hessian_from_gradient`` (ValueError). Tradeoff:
+        about ``(k - 1)**2`` rows per coordinate pair for ``k`` offsets.
+    evaluation_batch_size : int | None, default=1
+        Largest number of finite-difference probe rows in one objective call. 1 sends one row
+        per call; an objective that accepts only one design per call needs it. None sends all
+        probes of one gradient or Hessian sweep in one call. An integer ``k >= 2`` cuts each
+        sweep into calls of at most ``k`` rows, and the evaluation budget admits each call on its
+        own. The derivative is the same for an objective that treats its rows independently.
+        Tradeoffs of large calls: the budget admits or denies a whole call, so a run near its row
+        limit can stop before it spends the remaining rows (the status stays MAX_EVALUATIONS);
+        the batch counts fall; and an objective whose batch arithmetic differs at rounding level
+        gives other last bits.
+    curvature_tolerance : float, default=1e-12
+        Curvature threshold of the quasi-Newton update, finite and at least 0.
+    inverse_update_form : {"product", "rank-two"}, default="product"
+        Arithmetic of the quasi-Newton inverse BFGS update. ``"product"`` uses two dense matrix
+        products: ``O(n**2)`` memory and ``O(n**3)`` work per iteration. ``"rank-two"``
+        evaluates the equal expanded formula with one matrix-vector product, ``O(n**2)`` work (see
+        :func:`~designoptpy.point.differentiation.bfgs_inverse_update`). Tradeoff: the rounding
+        differs, so iterates can differ in the last bits, and at extreme magnitudes the update guard
+        and ``update_applied`` can differ. The gain matters for some hundreds of variables with an
+        analytic gradient.
+    normalize_direction : bool, default=False
+        Whether the line search receives the direction rescaled to unit norm. The
+        conjugate-gradient recurrence keeps the unscaled projected direction. A line search that
+        selects the same point for any positive direction scale, such as an exact search, then
+        gives the same iterates in exact arithmetic. The default golden-section search does not:
+        its first trial is the absolute multiplier ``line_search.initial_step``, so a rescaled
+        direction moves that trial and can change the selected step.
+    line_search : GoldenSectionOptions, default=GoldenSectionOptions()
+        Options of the golden-section line search.
+    adaptive_initial_step : bool, default=False
+        False starts every golden-section search of steepest descent and conjugate gradient at
+        ``line_search.initial_step``. True starts each search after the first at
+        ``t0 = t_previous * slope_previous / slope``, which keeps the first-order objective change
+        of the previous accepted step (Nocedal and Wright, section 3.5). A search then needs about
+        ``log2(initial_step / accepted_step)`` fewer contraction rows when the fixed start is too
+        long. Quasi-Newton and modified Newton keep the unit start, because their directions reach
+        the model minimum at step one. Tradeoff: the sampled steps, the bracket, and the selected
+        step change, so the path, the counts, and possibly the status change; on a line with several
+        minima a shorter start can select a nearer minimum, and a start that is too short costs
+        expansion rows.
+    evaluation : EvaluationOptions, default=EvaluationOptions()
+        Scalarization and constraint merit terms.
+    stop_callback : StopCallback | None, default=None
+        Called after each iteration; a True return stops the run with STOPPED. None never stops.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type, a value outside its domain, or a conflicting
+        combination named above. The solver checks the length of per-coordinate fields against
+        the problem dimension.
     """
 
     history_limit: int | None = None
@@ -521,22 +437,7 @@ class LocalOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        """Validate derivative steps, stopping controls, and retained-history settings.
-
-        The method requires finite tolerances, positive derivative steps, and matching option
-        records. Discrete retention controls change stored evidence rather than completed solver
-        work. The per-coordinate controls must hold one scalar or one value per variable; the
-        solver checks their length against the problem dimension.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`LocalOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this LocalOptions instance in place. It returns
-            no value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=1)
@@ -610,125 +511,108 @@ class LocalOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PopulationOptions(ImmutableArrayRecord):
-    """Shared controls for population methods.
+    """Options of differential evolution, the genetic algorithm, and particle swarm optimization.
 
-    The options control population size, random sampling, stopping rules, and retained
-    generations. A population maintains several candidate designs rather than one local iterate.
-
-    ``constraint_selection`` selects how constraints enter the comparison of two designs. The
-    default ``"feasible-first"`` compares a feasible design before an infeasible one. Feasible
-    pairs compare the objective. Infeasible pairs compare the largest tolerance-adjusted excess,
-    then the objective. Thus no penalty factor must balance two units, and the result is the best
-    feasible design when one was observed. ``"scalar-merit"`` compares only the scalar merit of
-    ``evaluation``. A problem without constraints gives the same run in both modes.
-
-    Tradeoff of the default: results on a directly constrained problem differ from a scalar
-    comparison, and a run can use more evaluations, because no convergence test, the default one
-    or a supplied ``convergence_function``, can stop a population that holds an infeasible member.
-
-    The random number generator (RNG) stores the random state used for sampling and variation.
-    The solver converts ``rng`` with ``numpy.random.default_rng`` and records the state of the
-    converted generator before its first draw in ``initial_rng_state`` of the result.
-    A supplied Generator advances with each solve. An integer seed creates a new generator at
-    each solve, so repeated solves with the same options give the same draws.
+    The module :mod:`designoptpy.point.methods.population` explains how the constraints enter
+    the comparison of two designs. Tradeoff of the default ``"feasible-first"``: on a directly
+    constrained problem the results differ from a scalar comparison, and a run can use more
+    evaluations, because no convergence test, the default one or a supplied
+    ``convergence_function``, stops a population that holds an infeasible member. The result
+    records the state of the converted generator before its first draw in
+    ``initial_rng_state``.
 
     Attributes
     ----------
-    history_stride : int
-        The history retains the first, latest, and each stride-th iteration; one keeps the
-        full trace. Stop callbacks still observe every completed iteration. A positive integer.
-    history_limit : int | None
-        Maximum retained iteration records after stride thinning. None keeps
-        every selected record; a positive cap keeps the most recent records.
-    max_iterations : int
-        Maximum number of algorithm iterations. A nonnegative integer.
-    population_size : int
-        Number of candidate solutions maintained in the population. A positive integer.
-    population_tolerance : float
-        Convergence tolerance on the spread of objective values across the population.
-        Only the default criterion uses it; a supplied convergence_function does not. Objective
-        agreement within this tolerance proves neither a global minimum nor stationarity.
-        ``convergence_options={"tolerance": value}`` of the method replaces it.
-        A one-member population has a spread of zero in every generation, so its default
-        criterion is the best-objective change instead: convergence when two successive best
-        objectives differ by at most 1e-6. ``convergence_options={"tolerance": value}`` also
-        changes that tolerance.
-    evaluation : EvaluationOptions
-        Scalarization, and under ``constraint_selection="scalar-merit"`` the constraint
-        penalties, barriers, multipliers, and merit weights. Setting a merit term under
-        ``"feasible-first"`` raises ValueError, because that mode would not read it.
-    constraint_selection : {"feasible-first", "scalar-merit"}
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th iteration record, at least
+        1; 1 keeps all. ``stop_callback`` still receives every iteration.
+    history_limit : int | None, default=None
+        Keep only this many of the most recent records after stride thinning, at least 1. None
+        keeps all.
+    max_iterations : int, default=100
+        Largest number of generations, at least 0.
+    population_size : int, default=40
+        Number of members, at least 1.
+    population_tolerance : float, default=1e-5
+        Tolerance of the default convergence criterion on the spread of the merit values across
+        the population, finite and at least 0. A supplied ``convergence_function`` does not use
+        it, and ``convergence_options={"tolerance": value}`` of the method replaces it. A
+        one-member population uses the best-objective change instead, with tolerance ``1e-6``,
+        which ``convergence_options`` also replaces. Agreement within the tolerance proves
+        neither a global minimum nor stationarity.
+    evaluation : EvaluationOptions, default=EvaluationOptions()
+        Scalarization and, under ``"scalar-merit"``, the constraint penalties, barriers,
+        multipliers, and merit weights. A merit term under ``"feasible-first"`` raises
+        ValueError, because that mode would not read it.
+    constraint_selection : {"feasible-first", "scalar-merit"}, default="feasible-first"
         Comparison of two designs, matched under the choice-name rule of
-        :mod:`designoptpy.core.choices`; default ``"feasible-first"``. See above.
-    rng : Generator | int | None
-        Random generator of the initial sampling and the variation steps: a NumPy Generator,
-        a nonnegative integer seed, or None for fresh operating-system entropy.
-    stop_callback : StopCallback | None
-        Optional user callback invoked each iteration to request early termination.
-    reuse_evaluated_designs : bool
-        False (default) evaluates every design row that the method requests, also a row that the
-        run evaluated before. True keeps one store per run that maps the exact bits of each
-        evaluated design to its first observation (merit and constraint excess). Each
-        evaluation call then receives only the new distinct rows, in their first batch order,
-        and the other rows take the stored observation. The iteration records mark each reused
-        row and name the generation and the row of its original observation, and the result
-        reports ``reused_design_rows``. Exact repeats occur mostly on integer or mixed-integer
-        domains, where projection rounds coordinates. Contract: the reuse is valid only for
-        deterministic, row-independent objective and constraint callbacks and a row-independent
-        scalarization policy. The callbacks receive smaller batches in another composition, so
-        a callback whose value of one row depends on the other rows of its batch returns other
-        values. Tradeoff: the objective and constraint row counts drop, so a run under an
-        evaluation budget can continue further and return another result. The random stream
-        does not change. Memory grows with the number of distinct evaluated designs.
-    skip_infeasible_objectives : bool
-        False (default) evaluates the objective and then the constraints of every design. True
-        evaluates the constraints of each batch first and the objective only at the feasible
-        designs, the rows with zero excess. It requires ``constraint_selection="feasible-first"``,
-        which reads the objective of an infeasible design only to break an exact excess tie. A
-        skipped design has the objective value positive infinity, which here means unavailable,
-        not rejected; its positive ``population_constraint_excess`` marks it. Changed signals:
-        two infeasible designs with equal excess no longer compare objectives, so the accepted
-        designs and the result can differ. The best objective, ``initial_objective_value``, and
-        the population objectives are positive infinity while their design is infeasible.
-        ``counts.objective`` counts only the evaluated rows, and the callback order becomes
-        constraints first. A population without a feasible member continues and ranks by excess.
-        Supported convergence criteria: the default criterion, ``population_objective_range``,
-        and ``best_objective_change``; they read only evaluated rows, because they can pass only
-        when every member is feasible. The range of fewer than two evaluated rows is unavailable
-        (positive infinity), so ``population_objective_range`` is not met for a one-member
-        population. Another ``convergence_function`` and a custom genetic
-        ``fitness_function`` raise ValueError. Under a finite evaluation budget, a batch with an
-        infeasible design gives the accounting boundary no matched objective and constraint
-        rows, so the final check can query the constraints again, and a denied query gives
-        ``feasible=None``. Contract: a row-independent objective callback. In the mapped
-        workflows the objective and the constraints share one cached model response, so the
-        option adds model rows there; keep it off. The random stream does not change.
-    retain_evaluations : bool
-        Whether the records keep the objective decomposition (``ObjectiveEvaluation``) of the
-        evaluated designs; default False. True runs the penalty and barrier policies of
-        ``evaluation`` for every evaluated row, also with ``penalty_constant=0``, and keeps one
-        record per row: ``population_evaluations`` and ``evaluation`` of each iteration record,
+        :mod:`designoptpy.core.choices`. A problem without constraints gives the same run in
+        both modes.
+    rng : Generator | int | None, default=None
+        Random generator of the initial sampling and of the variation steps; see the module
+        docstring.
+    stop_callback : StopCallback | None, default=None
+        Called after each generation; a True return stops the run with STOPPED. None never
+        stops.
+    reuse_evaluated_designs : bool, default=False
+        False evaluates every requested row. True keeps one store per run that maps the
+        exact bits of each evaluated design to its first observation (merit and constraint excess).
+        Each evaluation call then receives only the new distinct rows, in first-batch order, and the
+        other rows take the stored observation. The iteration records mark each reused row with the
+        generation and row of its original observation, and the result reports
+        ``reused_design_rows``. Exact repeats occur mostly on integer or mixed-integer domains,
+        where projection rounds coordinates. Contract: the objective and constraint callbacks are
+        deterministic and treat rows independently, and so does the scalarization; a callback whose
+        value for one row depends on the other rows of its batch returns other values. Tradeoff:
+        fewer objective and constraint rows, so a run under a budget can continue further and return
+        another result; memory grows with the distinct evaluated designs. The random stream does not
+        change.
+    skip_infeasible_objectives : bool, default=False
+        False evaluates the objective of every design. True evaluates the
+        constraints of each batch first and the objective only at the rows
+        with zero excess. It requires ``"feasible-first"``. A skipped row has the objective
+        value positive infinity, which here means unavailable, not rejected; its positive
+        ``population_constraint_excess`` marks it. Changed signals: two infeasible designs with
+        equal excess do not compare objectives, so the accepted designs and the result can
+        differ; the best objective, ``initial_objective_value``, and the population objectives
+        are positive infinity while their design is infeasible; ``counts.objective`` counts only
+        the evaluated rows; and the callback order becomes constraints first. A population
+        without a feasible member continues and ranks by excess. Supported convergence criteria:
+        the default, ``population_objective_range``, and ``best_objective_change``; another
+        ``convergence_function`` and a custom genetic ``fitness_function`` raise ValueError.
+        Under a finite budget, a batch with an infeasible design gives the accounting boundary no
+        matched objective and constraint rows, so the final check can query the constraints
+        again, and a denied query gives ``feasible=None``. Contract: an objective callback that
+        treats rows independently. The mapped workflows share one cached model response between
+        the objective and the constraints, so the option adds model rows there; keep it off. The
+        random stream does not change.
+    retain_evaluations : bool, default=False
+        False keeps none. True keeps the merit decomposition
+        (``ObjectiveEvaluation``) of every evaluated row:
+        ``population_evaluations`` and ``evaluation`` of each iteration record,
         ``trial_evaluations`` of differential evolution, and ``initial_population_evaluations``
-        and ``final_evaluation`` of the result. Each entry is the record of the observation
-        behind the aligned value; a ``None`` entry marks an objective that
-        ``skip_infeasible_objectives`` skipped. It changes no callback row count, no random
-        draw, no design, and no status. Tradeoff: policy work and memory grow with the
-        evaluated rows, and a policy error (for example a penalty that returns NaN) now stops
-        the run also with ``penalty_constant=0``.
-    objective_threshold : float
+        and ``final_evaluation`` of the result. It runs the penalty and barrier policies of
+        ``evaluation`` for every row, also with ``penalty_constant=0``. It changes no row
+        count, random draw, design, or status. Tradeoff: policy work and memory grow with the
+        evaluated rows, and a policy error (for example a penalty that returns NaN) stops the
+        run also with ``penalty_constant=0``.
+    objective_threshold : float, default=-inf
         Objective target of differential evolution, particle swarm, and the genetic algorithm;
-        default ``-inf`` (disabled). A real number or ``+inf``; NaN raises ValueError. The run
-        stops with status OBJECTIVE_THRESHOLD when the best member (the incumbent of the run) is
-        feasible and its merit is finite and at most this value. Feasible means zero
-        tolerance-adjusted constraint excess, ``violation(None) == 0``, in both selection modes:
-        under ``"scalar-merit"`` the selection ignores the excess, but the test still requires a
-        feasible member. The merit is the evaluator scalar of ``evaluation``, so the threshold has
-        the units of that scalar. ``+inf`` accepts the first feasible best member with a finite
-        merit. The test runs after the initial population (unless the domain is fixed; then
-        ``n_iterations`` is 0) and after each completed generation, after ``stop_callback`` and
+        a real number or an infinity, not NaN. ``-inf`` disables it. The run stops with
+        OBJECTIVE_THRESHOLD when the incumbent is feasible (zero tolerance-adjusted constraint
+        excess, in both selection modes) and its merit is finite and at most this value, so the
+        threshold has the units of the merit. ``+inf`` accepts the first feasible incumbent with
+        a finite merit. The test runs after the initial population (unless every coordinate is
+        fixed; then ``n_iterations`` is 0) and after each generation, after ``stop_callback`` and
         before the convergence test. The final check of the accounting boundary decides
         ``feasible`` and ``success``; a failed check keeps the status. The mapped workflows
         recheck the threshold against the fresh final observation in noisy mode.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type, a value outside its domain, or a conflicting
+        combination named above.
     """
 
     history_limit: int | None = None
@@ -746,21 +630,7 @@ class PopulationOptions(ImmutableArrayRecord):
     objective_threshold: float = -np.inf
 
     def __post_init__(self) -> None:
-        """Validate population size, work limits, stopping controls, and the random generator.
-
-        The method requires discrete counts and a finite nonnegative convergence tolerance.
-        The random generator control owns its random state instead of changing NumPy's global
-        state.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`PopulationOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this PopulationOptions instance in place. It
-            returns no value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=1)

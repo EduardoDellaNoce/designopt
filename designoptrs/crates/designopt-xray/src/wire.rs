@@ -1,8 +1,4 @@
-//! Encode signed infinity explicitly instead of silently replacing numerical signals with JSON null.
-//!
-//! Each numerical value is written as a JSON number when it is finite, and as the string
-//! `+Infinity` or `-Infinity` when it is infinite. A reader accepts exactly these forms and returns
-//! `f64` values directly, with no intermediate record per value.
+//! The JSON form of X-Ray numbers: a JSON number when finite, the string `+Infinity` or `-Infinity` when infinite.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,7 +11,7 @@ use std::{fmt, sync::Arc};
 /// The message of a string that names no supported value, such as `NaN`.
 const INVALID_ENTRY: &str = "expected a finite number or signed infinity";
 /// The message of a value that is neither a number nor a string.
-/// Earlier readers used an untagged serde enum named `Number`; this is its message, so the text stays the same.
+/// It is the message of an untagged serde enum named `Number`, so the error text of session readers stays stable.
 const WRONG_TYPE: &str = "data did not match any variant of untagged enum Number";
 
 /// Write one real or signed infinite value: a JSON number when finite, otherwise an explicit string.
@@ -36,6 +32,7 @@ fn serialize_number<S: Serializer>(
 }
 
 /// One read value: a finite number or a signed infinity, or a string that names no supported value.
+/// A reader accepts exactly these forms and returns `f64` values directly, with no intermediate record per value.
 /// A list records an unsupported string and reports it after the whole list is read, so that the
 /// shape check of a matrix comes first.
 enum Entry {
@@ -53,8 +50,8 @@ impl<'de> Deserialize<'de> for Entry {
     /// Read one JSON number or string. Any other JSON type is an error at this value.
     ///
     /// The error is made here, after the reader returns, and not inside the reader. A JSON reader
-    /// then gives it the position where the enclosing record stops, as for the earlier untagged
-    /// enum. So the error text, with its line and column, stays the same.
+    /// then gives it the position where the enclosing record stops, as for an untagged enum. So the
+    /// error text, with its line and column, stays stable.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         match deserializer.deserialize_any(EntryVisitor)? {
             Read::Entry(entry) => Ok(entry),

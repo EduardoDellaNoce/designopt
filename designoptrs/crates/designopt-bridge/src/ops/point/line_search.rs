@@ -90,7 +90,7 @@ fn standalone(args: &Args, context: &mut CallContext, backtracking: bool) -> Bri
         super::constrained::reject_unused_tolerances(args)?;
     }
     // With constraints or a merit policy, the search minimizes the merit of an objective evaluator and
-    // keeps the decomposition record of the accepted design, as DesignOptPy does with an evaluator.
+    // keeps the decomposition record of the accepted design.
     let result = if constraint.is_some() || evaluation.is_some() {
         let policy = super::merit::evaluation_options(evaluation, &callbacks)?;
         let mut residual = constraint.map(|callback| HostConstraints {

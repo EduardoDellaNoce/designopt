@@ -1,4 +1,4 @@
-//! Classification membership arrays reduce along their sample axis while retaining every remaining test dimension.
+//! Classification metrics from Boolean membership arrays.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -8,7 +8,9 @@ use serde::Serialize;
 
 use crate::{DesignOptError, Result, classification_evaluation_metrics};
 
-/// Nine binary classification metrics with the membership arrays' sample axis removed.
+/// Nine binary classification metrics, one entry per test: the input shape without its sample axis.
+///
+/// A ratio without participating samples is NaN.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ClassificationEvaluationArrays {
     /// Correct positive and negative memberships divided by all memberships.
@@ -21,25 +23,27 @@ pub struct ClassificationEvaluationArrays {
     pub specificity: ArrayD<f64>,
     /// Twice true-positive memberships divided by twice true-positive plus both error memberships.
     pub f1_score: ArrayD<f64>,
-    /// Mean positive recall and negative specificity. NaN when either population is unavailable.
+    /// Mean of recall and specificity. NaN when either population is empty.
     pub balanced_accuracy: ArrayD<f64>,
     /// False-positive memberships divided by all expected-negative memberships.
     pub false_positive_rate: ArrayD<f64>,
     /// False-negative memberships divided by all expected-positive memberships.
     pub false_negative_rate: ArrayD<f64>,
-    /// Matthews correlation in [-1,1], or NaN when a marginal population is zero.
+    /// Matthews correlation in `[-1, 1]`, or NaN when a marginal population is zero.
     pub matthews_correlation: ArrayD<f64>,
 }
 
-/// Reduce four identically shaped Boolean membership arrays along sample axis zero and return nine classification metrics.
+/// Count four Boolean membership arrays along axis 0 (the sample axis) and return nine metrics per test.
 ///
-/// Arrays must have at least one axis. Return the remaining axis shape, including a scalar array for one-dimensional input.
-/// Empty sample axes are valid and give NaN wherever a ratio has no participating population.
-/// Empty remaining test dimensions remain empty. Inputs need not be mutually exclusive, following Python's membership interface.
-/// Each test entry independently uses the usual true-positive, true-negative, false-positive, and false-negative count formulas.
-/// Matthews correlation uses the factored form of [`ClassificationCounts::metrics`](crate::ClassificationCounts::metrics):
-/// each factor `sqrt(count) / sqrt(marginal sum)` lies in `[0, 1]`, so a product neither overflows nor drops a tiny count.
-/// Undefined class ratios remain NaN.
+/// The four arrays have one identical shape with at least one axis. Axis 0 holds the samples; the other axes
+/// index independent tests. The result has the shape of the other axes: a zero-dimensional array for
+/// one-dimensional input. An empty sample axis is valid. The memberships need not be mutually exclusive.
+/// Each test uses the count formulas of [`ClassificationCounts::metrics`](crate::ClassificationCounts::metrics),
+/// including its factored Matthews correlation.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for zero-dimensional arrays or arrays of different shapes.
 pub fn classification_membership_metrics(
     false_positive: ArrayViewD<'_, bool>,
     false_negative: ArrayViewD<'_, bool>,

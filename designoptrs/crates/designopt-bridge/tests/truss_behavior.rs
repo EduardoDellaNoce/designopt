@@ -44,7 +44,7 @@ fn bar_model(registry: &Registry, free: f64) -> Value {
     Value::Object(model.object)
 }
 
-/// Protect B-parity: C++ and Julia reach truss analysis through the generic bridge call.
+/// Truss analysis solves one bar through the generic bridge call that C++ and Julia use.
 #[test]
 fn analysis_solves_one_bar_through_the_generic_call() {
     let registry = Registry::standard();
@@ -72,9 +72,7 @@ fn analysis_solves_one_bar_through_the_generic_call() {
     ));
 }
 
-/// The `condition_method` keyword selects the condition method, and the result names it.
-/// Regression: a bridge that drops the keyword, a result without the method name, or an unknown
-/// method name accepted as the default.
+/// The `condition_method` keyword selects the method, the result names it, and unknown names fail.
 #[test]
 fn analysis_names_the_selected_condition_method() {
     let registry = Registry::standard();
@@ -102,7 +100,7 @@ fn analysis_names_the_selected_condition_method() {
     assert_eq!(error.kind, ErrorKind::InvalidInput);
 }
 
-/// Protect the separate signal: a physical rejection is an Evaluation error with its own detail.
+/// A physical rejection is an Evaluation error with its own detail.
 #[test]
 fn rejected_design_keeps_a_distinct_error_detail() {
     let registry = Registry::standard();
@@ -137,9 +135,6 @@ fn rejected_design_keeps_a_distinct_error_detail() {
 }
 
 /// Tube sections keep the input shape, and the local-buckling names add one column per element.
-///
-/// Regression: the bridge flattens the tube arrays or ignores `local_buckling`, so the movable-node
-/// columns of C, C++, and Julia callers disagree with the native names.
 #[test]
 fn tube_sections_and_local_buckling_names_follow_the_native_layout() {
     let registry = Registry::standard();

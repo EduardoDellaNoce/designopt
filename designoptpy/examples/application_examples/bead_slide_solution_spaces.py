@@ -30,9 +30,10 @@ intervals of the heights over the curve, and one region figure per component. It
 the comparison views of the three searches. With a run folder it saves the metric views of
 each search, the case figures, and closes them at once.
 
-The default study searches with 200 iterations in each phase and 100 samples per iteration, so
-it is a long run; the README of the examples gives its cost relative to the other examples.
-A fast first run with the small settings of :data:`FAST_FIRST_RUN` is short::
+The default study is a long run; the README of the examples gives its cost relative to the
+other examples. The three searches take most of the default run, and the figure export most of
+the rest. A fast first run with the small settings of :data:`FAST_FIRST_RUN` is short; most of
+it is the export of the figures in PNG and PDF::
 
     from examples.application_examples.bead_slide_solution_spaces import FAST_FIRST_RUN, run
 
@@ -84,9 +85,9 @@ Theory:
 Limits. The regions come from finite samples and certify nothing. The iteration counts are
 fixed, so each run does all consolidation iterations. The termination reason describes only the
 last batch: ``consolidation-complete`` when every design of the last batch was good,
-``iteration-limit`` otherwise. A region of purity ``p`` gives an all-good batch of 100
-independent designs with probability ``p**100``, so the termination reason of one run depends
-on the seed. A short run can give a corner-removal product below the box product; the theory
+``iteration-limit`` otherwise. A region of purity ``p`` gives an all-good batch of ``n``
+independent designs with probability ``p**n``, so the termination reason of one run depends on
+the seed. A short run can give a corner-removal product below the box product; the theory
 states that a component region *can* be larger, not that it is. A given ``travel_time_limit``
 below the numerical minimum time makes the start design bad; the searches then run as the
 library defines (the box search logs a warning that the initial design should meet the
@@ -175,13 +176,10 @@ _CASE_FOLDERS: Final[tuple[str, str, str]] = (
 
 
 class BeadSlideSettings(TypedDict, total=False):
-    """Name the study keywords of :func:`run`.
+    """Name the study keywords of :func:`run`, so ``**settings`` passes type-checked keywords.
 
-    Each key is a keyword of :func:`run`, with the same meaning and type. A typed dictionary
-    declares the value type of each key, so ``**settings`` passes type-checked keywords. The
-    study record :class:`BeadSlideStudy` stores every key after the defaults are applied. The
-    keywords ``rng``, ``results_folder``, ``show_figures``, and ``keep_figures`` are not keys;
-    the record holds the effect of the output keywords in ``run_folder`` and ``figures``.
+    Each key is a keyword of :func:`run`, with the same meaning and type. The keywords
+    ``rng``, ``results_folder``, ``show_figures``, and ``keep_figures`` are not keys.
     """
 
     horizontal_distance: float
@@ -301,10 +299,7 @@ def bead_slide_mapping(
 ) -> ContinuousMappingSetup:
     """Build the mapping from the interior heights of a bead-slide curve to its travel time.
 
-    The curve joins the start point ``(0, V)`` to the end point ``(H, 0)``. Its design
-    variables are the heights at ``N`` equally spaced interior positions
-    ``x_i = i*H/(N + 1)``, ``i = 1..N``. The mapping joins the fixed end points and the
-    heights of one design row into one PCHIP curve and returns its travel time.
+    The module docstring defines the curve and its design variables.
 
     Parameters
     ----------
@@ -313,7 +308,8 @@ def bead_slide_mapping(
     vertical_distance : float, default=2.0
         Positive finite drop ``V`` from the start to the end point, in metres.
     number_heights : int, default=15
-        Number ``N`` of free heights, an integer of at least one. One height sits at ``H/2``.
+        Number ``N`` of free heights, an integer of at least one. For an odd ``N``, one height
+        sits at ``H/2``.
     interpolation_points : int, default=5000
         Number ``P`` of quadratically spaced points of the time model, an integer of at least
         two.
@@ -337,22 +333,14 @@ def bead_slide_mapping(
 
     Notes
     -----
-    Nodes. The free nodes are ``linspace(H/(N + 1), H - H/(N + 1), N)``; the fixed points
-    ``(0, V)`` and ``(H, 0)`` complete the curve. Fixed points and free nodes never coincide.
+    The fixed points ``(0, V)`` and ``(H, 0)`` never coincide with a free node. The PCHIP
+    interpolant extrapolates, but the time model evaluates it only inside ``[0, H]``.
 
-    Interpolation. Piecewise cubic Hermite interpolation (PCHIP) joins the nodes with cubic
-    pieces whose end slopes preserve the shape of the data. It adds no extremum between two
-    nodes, so a curve with heights at most ``V`` never rises above its start. The interpolant
-    extrapolates, but the time model evaluates it only inside ``[0, H]``.
-
-    Time model. ``bead_slide_time`` evaluates the curve at ``x_k = H*(k/(P - 1))**2``, the
-    closest spacing near the release at rest. Energy conservation gives the speed
-    ``v = sqrt(2*g*max(V - h, 0))`` with ``g = 9.80`` m/s². On each straight segment the
-    tangential acceleration is constant, so the segment time is exactly
-    ``2*length/(v0 + v1)``. The sum approximates the time of the smooth curve by its polyline;
-    the straight line is exact for every ``P``. A segment flat at the start height gives
-    ``+inf``, a model rejection. A curve that rises above its start raises ``ValueError``
-    during a mapping call.
+    ``bead_slide_time`` of ``engineering_applications`` samples the curve on the grid
+    ``x_k = H*(k/(P - 1))**2``, closest near the release at rest, and sums the exact time of
+    each straight segment. The straight line is exact for every ``P``. A segment flat at the
+    start height gives ``+inf``, a model rejection. A curve that rises above its start raises
+    ``ValueError`` during a mapping call.
     """
 
     distances, count, points = _checked_geometry(
@@ -399,15 +387,10 @@ def run(
 ) -> BeadSlideStudy:
     """Compare box, planar-trimming, and corner-removal solution spaces of bead-curve heights.
 
-    The function minimizes the travel time over the heights, solves the cycloid reference, and
-    searches a box solution space and two component solution spaces around the numerical
-    minimum-time curve. It prints one line per result (see the module docstring). Then it
-    draws the summary figures and the comparison views, and, with ``case_figures``, the metric
-    views of each search. After the run folder closes, it shows the summary figures
-    (``show_figures``) and then keeps them open (``keep_figures``) or closes them. When no
-    file, no window, and no returned record uses a figure, the function draws none. The
-    defaults are the full study. ``run(**FAST_FIRST_RUN)`` runs the small settings of
-    :data:`FAST_FIRST_RUN`; any other keyword can still be changed.
+    The module docstring describes the seven steps and the output. When no file, no window,
+    and no returned record uses a figure, the function draws none. The defaults are the full
+    study. ``run(**FAST_FIRST_RUN)`` runs the small settings of :data:`FAST_FIRST_RUN`; any
+    other keyword can still be changed.
 
     Parameters
     ----------
@@ -459,8 +442,8 @@ def run(
         execution of this module shows every record.
     rng : numpy.random.Generator, int, or None, default=4
         Random generator, integer seed, or ``None`` for fresh entropy, converted once with
-        ``numpy.random.default_rng``. Each search receives a full copy of it, so every search
-        starts from the same random state and a supplied generator does not advance.
+        ``numpy.random.default_rng``. Each search receives a full copy of it (common random
+        numbers), so a supplied generator does not advance.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped ``bead_slide_solution_spaces`` run folder. A relative path
         is relative to the current folder. The run folder records the console output, the
@@ -501,26 +484,16 @@ def run(
 
     Notes
     -----
-    Minimum-time solve. ``optimize_quantities_of_interest`` minimizes the travel time, the
-    performance measure itself, over the heights inside the design space, from the straight
-    line, with its default local solver (sequential least squares programming, SLSQP, with
-    finite differences). A different solver stops at slightly different heights.
+    Minimum-time solve. ``optimize_quantities_of_interest`` minimizes the travel time with its
+    default local solver: sequential least squares programming (SLSQP) with finite
+    differences. A different solver stops at slightly different heights.
 
     Search settings. These are selected policies, not calibrated optima. Every search uses
-    ``number_samples`` samples per iteration, adaptive growth from ``growth_rate`` with the
-    target accepted fraction 0.7, the minimum purity reset 0.0, fixed iteration counts in both
-    phases, reduced trimming passes, and the trimming order score-ascending-then-descending.
-    The component searches add the padding limits, the advanced shape construction in both
-    phases, and the region type: planar trimming or corner removal for every component. Every
+    adaptive growth with the target accepted fraction 0.7, no minimum purity reset, fixed
+    iteration counts in both phases, reduced trimming passes, and the trimming order
+    score-ascending-then-descending. The component searches add the padding limits, the
+    advanced shape construction in both phases, and one region type for every component. Every
     other option keeps the library default.
-
-    Start design and random state. Every search starts from the numerical minimum-time curve.
-    Each search receives a full copy of one generator (``copy_generator``), so all three start
-    from the same random state (common random numbers).
-
-    Measures. The box measure of a component is the product of the box interval lengths of
-    its heights. A component region reports its own measure. The products over the components
-    and their ratios to the box product compare the methods.
 
     Output. While the run folder is open, it captures the console output of the whole process.
     The function therefore shows the figures only after the run folder closes. It draws with
@@ -944,38 +917,10 @@ def _draw_figures(
     The function draws ``minimum_time_curve``, ``box_solution_space_curve``, and one
     ``component_solution_space_{j}`` per component, then the comparison views of the three
     searches, and, with ``case_figures``, the metric views of each search. With a run folder
-    it saves the summary figures in PNG and PDF, the comparison views in
-    ``ResultsComparison``, and the case figures in their method folders, which it closes at
-    once.
-
-    Parameters
-    ----------
-    node_positions : FloatArray
-        Increasing positions of the ``N`` free heights, in metres.
-    horizontal_distance, vertical_distance : float
-        Positive distances ``H`` and ``V``, in metres.
-    interpolation_points : int
-        Number of angles of the drawn cycloid path, at least two.
-    minimum_time_design : FloatArray
-        Heights of the numerical minimum-time curve, shape ``(N,)``.
-    minimum_time : float
-        Travel time of the numerical minimum-time curve, in seconds.
-    cycloid : BrachistochroneSolution
-        Analytical reference.
-    travel_time_limit : float
-        Travel-time limit, in seconds.
-    groups : tuple of IntArray
-        Zero-based height indices of each component.
-    results : tuple
-        Box, planar-trimming, and corner-removal results, in this order.
-    box_measures : FloatArray
-        Box measure of each component.
-    component_measures : tuple of FloatArray or None
-        Planar-trimming and corner-removal component measures, each ``None`` when unavailable.
-    case_figures : bool
-        Draw the metric views of each search.
-    run_folder : pathlib.Path or None
-        Existing run folder, or ``None`` to save no file.
+    it saves the summary figures, the comparison views in ``ResultsComparison``, and the case
+    figures in their method folders, which it closes at once. ``results`` holds the box,
+    planar-trimming, and corner-removal results in this order. ``interpolation_points`` is the
+    number of angles of the drawn cycloid path.
 
     Returns
     -------
@@ -988,8 +933,7 @@ def _draw_figures(
     -----
     Matplotlib and the plotting views load only here, so a run without figures does not pay
     their import time. Pyplot interactive mode displays a figure when it is created, so the
-    function draws with interactive mode off and restores the previous mode on exit. A
-    drawing that fails closes the figures of this call before the error propagates.
+    function draws with interactive mode off and restores the previous mode on exit.
     """
 
     import matplotlib.pyplot as plt
@@ -1132,35 +1076,8 @@ def _plot_curve_figure(
 ) -> Figure:
     """Draw the numerical minimum-time curve and the cycloid, optionally with the box intervals.
 
-    The figure shows the numerical curve through its nodes (neutral, circle markers), the
-    analytical cycloid (neutral, dashed), and the end height ``h = 0`` (light grey). With
-    ``box``, one thick vertical bar per height shows its box interval.
-
-    Parameters
-    ----------
-    node_positions : FloatArray
-        Increasing positions of the ``N`` free heights, in metres.
-    horizontal_distance, vertical_distance : float
-        Positive distances ``H`` and ``V``, in metres.
-    interpolation_points : int
-        Number of angles of the drawn cycloid path, at least two.
-    minimum_time_design : FloatArray
-        Heights of the numerical minimum-time curve, shape ``(N,)``.
-    minimum_time : float
-        Travel time of the numerical curve, in seconds, for its legend label.
-    cycloid : BrachistochroneSolution
-        Analytical reference.
-    title : str
-        Axes title.
-    box : Box or None, default=None
-        Box solution space of the heights, or ``None`` for no intervals.
-    box_color : str or None, default=None
-        Color of the box intervals; required with ``box``.
-
-    Returns
-    -------
-    matplotlib.figure.Figure
-        New pyplot figure, golden ratio times 8.5 cm, with a figure legend above the axes.
+    With ``box``, one thick vertical bar per height shows its box interval in ``box_color``.
+    The function returns a new pyplot figure.
 
     Notes
     -----
@@ -1234,29 +1151,8 @@ def _plot_component_figure(
     One height gives three rows: the box interval (row 0), the planar region (row 1), and the
     corner region (row 2). Two heights give the box outline and the two regions as translucent
     areas. Three heights give a three-dimensional view with the box edges and the two regions as
-    translucent surfaces.
-
-    Parameters
-    ----------
-    index : int
-        Zero-based component index; the title uses ``index + 1``.
-    group : IntArray
-        Zero-based height indices of the component, one to three of them.
-    box : Box
-        Box solution space of all heights; the figure restricts it to ``group``.
-    regions : tuple of CandidateRegion
-        Planar-trimming and corner-removal regions of the component.
-    box_measure : float
-        Measure of the restricted box.
-    component_measures : tuple of FloatArray or None
-        Planar-trimming and corner-removal component measures, each ``None`` when unavailable.
-    colors : tuple of str
-        Colors of the box, planar trimming, and corner removal.
-
-    Returns
-    -------
-    matplotlib.figure.Figure
-        New pyplot figure, golden ratio times 8.5 cm, with one legend patch per method.
+    translucent surfaces. ``box`` holds all heights; the figure restricts it to ``group``. The
+    function returns a new pyplot figure.
 
     Notes
     -----
@@ -1352,22 +1248,7 @@ def _checked_geometry(
     number_heights: int,
     interpolation_points: int,
 ) -> tuple[tuple[float, float], int, int]:
-    """Check the curve geometry of :func:`bead_slide_mapping` and :func:`run`.
-
-    Parameters
-    ----------
-    horizontal_distance, vertical_distance : float
-        Candidate distances ``H`` and ``V``, in metres.
-    number_heights : int
-        Candidate number of free heights.
-    interpolation_points : int
-        Candidate number of time-grid points.
-
-    Returns
-    -------
-    tuple
-        The two distances as positive finite floats, the number of heights (at least one),
-        and the number of grid points (at least two), as built-in integers.
+    """Return the checked distances as floats and the two counts as built-in integers.
 
     Raises
     ------
@@ -1407,32 +1288,10 @@ def _checked_settings(
 ) -> BeadSlideSettings:
     """Check every keyword of :func:`run` except ``rng`` and ``results_folder``.
 
-    Parameters
-    ----------
-    horizontal_distance, vertical_distance, number_heights, interpolation_points,
-    travel_time_limit, iterations_per_phase, number_samples, growth_rate,
-    component_group_size, minimum_padding, maximum_padding, minimum_time_evaluation_budget,
-    reference_endpoint_tolerance, case_figures, logging_level, show_figures, keep_figures
-        Keywords of :func:`run`, with the domains that its documentation states.
-
-    Returns
-    -------
-    BeadSlideSettings
-        Every study keyword, with Python numbers. ``case_figures`` is not yet resolved
-        against the run folder. ``show_figures`` and ``keep_figures`` are checked but not
-        returned, because they set only the output.
-
-    Raises
-    ------
-    TypeError
-        If a value has the wrong kind.
-    ValueError
-        If a value is outside its domain.
-
-    Notes
-    -----
-    The search options check ``logging_level`` when :func:`run` builds them, also before the
-    run folder opens.
+    The function returns every study keyword with Python numbers; ``case_figures`` is not yet
+    resolved against the run folder. ``show_figures`` and ``keep_figures`` are checked but not
+    returned. ``logging_level`` is checked later by the search options, also before the run
+    folder opens. The domains and errors are those of :func:`run`.
     """
     (horizontal, vertical), count, points = _checked_geometry(
         horizontal_distance, vertical_distance, number_heights, interpolation_points
@@ -1493,24 +1352,12 @@ def _checked_settings(
 
 
 def _real(name: str, value: float) -> float:
-    """Return a real number as a built-in float.
-
-    Parameters
-    ----------
-    name : str
-        Keyword name for the error message.
-    value : float
-        Candidate value.
-
-    Returns
-    -------
-    float
-        The value as a built-in float; it can be infinite or NaN.
+    """Return a Python or NumPy real number as a float, which can be infinite or NaN.
 
     Raises
     ------
     TypeError
-        If the value is a Boolean or not a Python or NumPy real number.
+        If the value is a Boolean or not a real number.
     """
     if isinstance(value, (bool, np.bool_)) or not isinstance(
         value, (int, float, np.integer, np.floating)
@@ -1521,18 +1368,6 @@ def _real(name: str, value: float) -> float:
 
 def _positive_real(name: str, value: float) -> float:
     """Return a positive finite real number as a built-in float.
-
-    Parameters
-    ----------
-    name : str
-        Keyword name for the error message.
-    value : float
-        Candidate value.
-
-    Returns
-    -------
-    float
-        The value, positive and finite.
 
     Raises
     ------
@@ -1550,22 +1385,10 @@ def _positive_real(name: str, value: float) -> float:
 def _travel_time_column(
     designs: FunctionalDesignBatch, system_parameters: tuple[float, float, float]
 ) -> FloatArray:
-    """Return the travel time of each functional design as one performance column.
+    """Return the travel time in seconds of each functional design as an (n_samples, 1) column.
 
-    Parameters
-    ----------
-    designs : sequence of tuples of callables
-        One tuple per design, holding the one interpolation curve ``height = f(x)`` of the
-        design.
-    system_parameters : tuple of float
-        ``(H, V, P)`` of ``bead_slide_time``: the distances in metres and the number of grid
-        points.
-
-    Returns
-    -------
-    FloatArray
-        Travel times of shape ``(n_samples, 1)``, in seconds; ``+inf`` for a curve that is
-        flat at its start height.
+    Each design holds one curve ``height = f(x)``. ``system_parameters`` is ``(H, V, P)`` of
+    ``bead_slide_time``.
     """
     return bead_slide_time([design[0] for design in designs], system_parameters)[:, None]
 
@@ -1573,22 +1396,7 @@ def _travel_time_column(
 def _print_search(
     label: str, result: BoxOptimizationResult | ComponentOptimizationResult, seconds: float
 ) -> None:
-    """Print the termination reason, the product measure, and the time of one search.
-
-    Parameters
-    ----------
-    label : str
-        Method label.
-    result : BoxOptimizationResult or ComponentOptimizationResult
-        Search result.
-    seconds : float
-        Wall-clock time of the search, in seconds.
-
-    Returns
-    -------
-    None
-        No return value. An unavailable measure prints as ``unavailable``.
-    """
+    """Print the termination reason, the product measure, and the time of one search."""
     print(
         f"{label}: termination {result.termination_reason.value}; product measure "
         f"{_number_text(result.final_measure, '.6g')}; {seconds:.1f} s.",
@@ -1597,20 +1405,10 @@ def _print_search(
 
 
 def _measure_ratio(product: float | None, box_product: float) -> float | None:
-    """Return a component product divided by the box product, or ``None`` when unavailable.
+    """Return ``product / box_product``, or ``None`` when the ratio is unavailable.
 
-    Parameters
-    ----------
-    product : float or None
-        Product of the component measures, or ``None`` when unavailable.
-    box_product : float
-        Product of the box measures.
-
-    Returns
-    -------
-    float or None
-        ``product / box_product``. ``None`` when ``product`` is ``None`` or not finite, or the
-        box product is not positive and finite.
+    The ratio is unavailable when ``product`` is ``None`` or not finite, or when the box
+    product is not positive and finite.
     """
     if (
         product is None
@@ -1623,56 +1421,17 @@ def _measure_ratio(product: float | None, box_product: float) -> float | None:
 
 
 def _measure_text(measures: FloatArray | None, index: int, spec: str = ".6g") -> str:
-    """Format one component measure, or ``unavailable``.
-
-    Parameters
-    ----------
-    measures : FloatArray or None
-        Component measures, or ``None`` when unavailable.
-    index : int
-        Zero-based component index.
-    spec : str, default=".6g"
-        Format specification of the number.
-
-    Returns
-    -------
-    str
-        The formatted measure, or ``"unavailable"``.
-    """
+    """Format the measure of component ``index``, or ``unavailable`` for ``None`` measures."""
     return "unavailable" if measures is None else format(float(measures[index]), spec)
 
 
 def _number_text(value: float | None, spec: str = "g") -> str:
-    """Format a number, or ``unavailable`` for ``None``.
-
-    Parameters
-    ----------
-    value : float or None
-        Number to format.
-    spec : str, default="g"
-        Format specification.
-
-    Returns
-    -------
-    str
-        The formatted number, or ``"unavailable"``.
-    """
+    """Format a number, or ``unavailable`` for ``None``."""
     return "unavailable" if value is None else format(value, spec)
 
 
 def _inches(size_cm: tuple[float, float]) -> tuple[float, float]:
-    """Convert a figure size from centimetres to inches.
-
-    Parameters
-    ----------
-    size_cm : tuple of float
-        Positive width and height, in centimetres.
-
-    Returns
-    -------
-    tuple of float
-        Width and height, in inches.
-    """
+    """Convert a figure size from centimetres to inches."""
     return size_cm[0] / 2.54, size_cm[1] / 2.54
 
 

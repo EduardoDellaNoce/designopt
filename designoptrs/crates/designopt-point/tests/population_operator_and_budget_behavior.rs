@@ -1,7 +1,4 @@
 //! Protect population operator, projection, reuse, and budget decisions.
-//!
-//! Small explicit populations expose callback counts, projection, and ordinary stopping behavior.
-//! These cases do not establish global convergence or cross-language random-stream identity.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,4 +1,4 @@
-# Native surrogate behavior through the generic Julia wrapper.
+# Protect surrogate fit and prediction, strict input types, and callback exception identity.
 using Test
 using DesignOptRsWrapper
 

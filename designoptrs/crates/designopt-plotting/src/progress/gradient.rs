@@ -1,4 +1,4 @@
-//! Gradient and search-direction progress view of a gradient-based optimization.
+//! Gradient and search-direction progress view.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,9 +29,11 @@ pub struct GradientStep<'a> {
     pub starting_point: ArrayView1<'a, f64>,
     /// Retained design after the step.
     pub point: ArrayView1<'a, f64>,
-    /// Gradient at `starting_point`. A nonfinite entry omits the gradient arrow of this step.
+    /// Gradient at `starting_point`. A nonfinite entry omits the gradient arrow of this step and
+    /// counts it as skipped.
     pub gradient: ArrayView1<'a, f64>,
-    /// Search direction of the step. A nonfinite entry omits the search-direction arrow.
+    /// Search direction of the step. A nonfinite entry omits the search-direction arrow and counts
+    /// it as skipped.
     pub search_direction: ArrayView1<'a, f64>,
 }
 
@@ -47,7 +49,7 @@ pub struct GradientProgressData<'a> {
     pub lower: ArrayView1<'a, f64>,
     /// Upper bounds, one per variable; `+inf` allowed.
     pub upper: ArrayView1<'a, f64>,
-    /// Background contours of the objective over the first two variables (two-variable runs only).
+    /// Background contours of the objective. Two variables only.
     pub contour: Option<&'a ContourData>,
 }
 
@@ -61,21 +63,22 @@ impl GradientProgressData<'_> {
 /// Labels and arrow scaling of [`gradient_progress_svg`].
 #[derive(Clone, Debug)]
 pub struct GradientProgressOptions {
-    /// Method name of the title. Default "Conjugate gradient". It labels the figure and runs no
-    /// solver.
+    /// Method name in the title. Default: `"Conjugate gradient"`.
     pub optimization_method: String,
-    /// One name per variable, or `None` for "x1", "x2", "x3".
+    /// One name per variable. Default: `None`, which writes "x1", "x2", "x3".
     pub design_variable_names: Option<Vec<String>>,
-    /// Finite multiplier of both vectors, or `None` (default) to draw each vector as long as the
-    /// step.
+    /// Finite multiplier of both stored vectors. Default: `None`, which draws each vector as long
+    /// as the step (one tenth of the smallest finite bound span for a zero step), so both
+    /// directions stay visible. Display scaling changes the arrow lengths only.
     pub arrow_scale: Option<f64>,
-    /// Use the design limits (true, default) or the path range ± 0.05 for the axes.
+    /// Limit the whole-space panel to the design limits of
+    /// [`design_limits`](crate::design_limits) (`true`) or to the path range widened by 0.05 on
+    /// each side (`false`). Default: `true`.
     pub use_design_space_as_axis_limits: bool,
 }
 
 impl Default for GradientProgressOptions {
-    /// Return the DesignOptPy defaults: "Conjugate gradient", default names, automatic arrow
-    /// lengths, and design-space axes.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             optimization_method: "Conjugate gradient".into(),
@@ -87,7 +90,12 @@ impl Default for GradientProgressOptions {
 }
 
 impl GradientProgressOptions {
-    /// Validate the method label (bounded valid XML text), a finite `arrow_scale`, and the names.
+    /// Check the options.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when a text is too
+    /// long or holds characters that XML forbids, or when `arrow_scale` is not finite.
     pub fn validate(&self) -> Result<()> {
         label_check(&self.optimization_method)?;
         if self.arrow_scale.is_some_and(|scale| !scale.is_finite()) {
@@ -105,14 +113,13 @@ fn norm(values: impl Iterator<Item = f64>) -> f64 {
     values.map(|v| v * v).sum::<f64>().sqrt()
 }
 
-/// Return the drawing multipliers of the gradient and search-direction arrows of one step
-/// (DesignOptPy `_frame_arrow_scales`).
+/// Return the drawing multipliers of the gradient and search-direction arrows of one step.
 ///
 /// Inputs: the caller multiplier (`None` for automatic multipliers), the step displacement (end
 /// minus start), the two vectors, and the bound span of each variable (infinite spans allowed).
-/// Output: a given multiplier applies to both arrows. Otherwise each multiplier draws its vector as
-/// long as the step; for a zero or nonfinite step length, as long as one tenth of the smallest
-/// finite positive bound span (1 when no span is finite). A zero or nonfinite vector gets 1.
+/// A given multiplier applies to both arrows. Otherwise each multiplier draws its vector as long
+/// as the step; for a zero or nonfinite step length, as long as one tenth of the smallest finite
+/// positive bound span (1 when no span is finite). A zero or nonfinite vector gets 1.
 pub(crate) fn frame_arrow_scales(
     requested: Option<f64>,
     step: &[f64],
@@ -242,54 +249,56 @@ pub(crate) fn frame_geometry(
 
 /// Draw the gradient and search-direction progress of a two- or three-variable gradient run.
 ///
-/// Inputs: `data` holds the start design, at least one step, the bounds, and an optional contour
-/// background (two variables only). Every design coordinate is finite. `frame: None` draws the
-/// static view, which is the last frame; `frame: Some(k)` draws animation frame `k < steps.len()`.
-/// `options` sets the method label, the names, the arrow scale, and the axis rule. `plot.width` and
-/// `plot.height` are the size of each panel, `plot.max_points` bounds the records of the figure,
-/// and a nonempty `plot.title` replaces the generated title. `plot.x_label`, `plot.y_label`,
-/// `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and `plot.equal_aspect` are not used,
-/// because each panel names, limits, and scales itself.
+/// A gradient points to the local increase of the objective; the method builds a search direction
+/// that seeks a decrease. Curvature, conjugacy, and bound projection make the two differ, and a
+/// nonzero gradient can remain at a bound-constrained optimum when the bounds block descent.
 ///
-/// Output: one figure of two panels and the title "{optimization_method}, iteration {i}" of the
-/// shown step. Frame `k` shows step `k`:
-/// - The left panel is a local view of the step, with equal scaling: the open circle "step start",
-///   the dark circle "step end", the dashed step line (a legend entry only with a given
-///   `arrow_scale`), the gradient arrow (purple, named ∇f at its tip, "gradient (ascent)"), the
-///   search-direction arrow (blue, named d), and the open diamond "final design" on the last frame.
-///   Its legend title gives the iteration, the norms of both vectors and of the step, the arrow
-///   rule, and "grey: outside the bounds" when the window passes a bound and a contour is shown
-///   (every frame then reserves that line). The space outside the bounds is grey with a contour.
-/// - The right panel shows the whole design space: the contour, the accepted path through path
-///   rows `0..=k+1` (the start, then the end of each step), landmark accepted designs ("accepted
-///   design", or "1 of every {stride}" above 40 path rows), the open circle "start", the open
-///   diamond "final design" on the last frame, and the dashed outline of the local window (at
-///   least 3 % of the span wide).
-/// - Three variables: both panels are 3D scenes; the local scene draws its cubic window and the
-///   whole-space scene the box of its axis limits as dashed grey edges in every frame, so their
-///   scale does not change with the frame. Scene markers are filled: the step start is light
-///   grey, and a dark disk marks the final design.
+/// `frame: None` draws the static view, which equals the last frame; `frame: Some(k)` draws step
+/// `k`. `plot.width` and `plot.height` set the size of each panel, `plot.max_points` bounds the
+/// drawn records, and a nonempty `plot.title` replaces the generated title. Each panel names and
+/// limits its own axes, so the axis labels and limits, `color_label`, and `equal_aspect` of `plot`
+/// have no effect. The [crate docs](crate) state the rules that all progress views share.
 ///
-/// Arrows: a given `arrow_scale` multiplies both stored vectors. `None` draws each vector as long
-/// as the step (one tenth of the smallest finite bound span for a zero step), so both directions
-/// stay visible; the legend title states the norms. The local window covers the step and the drawn
-/// arrows, 40 % wider on each side, with one half-width for all coordinates.
+/// # Panels
 ///
-/// Counts: `plotted` counts the step start, the step end, and the drawn arrows of the left panel,
-/// and the revealed path designs of the right panel; the final-design diamonds add no count. A
-/// nonfinite gradient or search-direction entry omits that arrow and counts it in `skipped`; the
-/// window then uses the drawn arrows only. A zero vector draws no arrow and adds no count.
+/// The title is "{optimization_method}, iteration {i}" of the shown step, over two panels:
+/// - Local panel: the step with equal scaling. It shows the open "step start" circle, the dark
+///   "step end" circle, the dashed step line (a legend entry only with a given `arrow_scale`),
+///   the purple "gradient (ascent)" arrow named ∇f, the blue search-direction arrow named d, and
+///   the open "final design" diamond on the last frame. The legend title gives the iteration, the
+///   norms of both vectors and of the step, and the arrow rule. With a contour, the space outside
+///   the bounds is grey, and the legend title says so when the window passes a bound; every frame
+///   then reserves that line.
+/// - Whole-space panel: the contour, the accepted path through path rows `0..=k+1` (the start,
+///   then the end of each step), landmark designs ("accepted design", or "1 of every {stride}"
+///   above 40 path rows), the open "start" circle, the "final design" diamond on the last frame,
+///   and the dashed outline of the local window, at least 3 % of the span wide.
 ///
-/// Errors (`InvalidInput`): no step; vectors of a length other than the variable count; a
-/// variable count other than two or three; a nonfinite `arrow_scale`; bounds that do not match
-/// the variables or break `lower <= upper`; a nonfinite design coordinate; a contour with three
-/// variables; a names list of the wrong length; a frame outside the steps; more records than
-/// `plot.max_points`; and the errors of `plot.validate()`.
+/// The local window is 1.4 times as wide as the step and the drawn arrows (an omitted arrow takes
+/// no part), with one half-width for all coordinates. With three variables, both panels are 3D
+/// scenes with filled markers: the step start is light grey, and a dark disk marks the final
+/// design. The local scene draws its cubic window and the whole-space scene its axis box as dashed
+/// grey edges, so the scale does not change between frames.
 ///
-/// Theory: a gradient measures the local increase of the objective; the method builds a direction
-/// to seek decrease. Curvature, conjugacy, and bound projection make the two differ. Display
-/// scaling changes arrow lengths, not the stored vectors or the step. A nonzero raw gradient can
-/// remain at a bound-constrained optimum when the bounds block descent.
+/// # Counts
+///
+/// `plotted` counts the step start, the step end, and the drawn arrows of the local panel, and the
+/// revealed path designs of the whole-space panel; the final-design diamonds add no count. A zero
+/// vector draws no arrow and adds no count.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when:
+/// - there is no step, or a step vector does not have one entry per variable;
+/// - the variable count is not two or three, or a contour is given with three variables;
+/// - the contour has a nonfinite segment or level, more than 64 levels, or an omitted cell that is
+///   not a finite ordered rectangle;
+/// - the bounds do not match the variables or break `lower <= upper`;
+/// - a design coordinate is not finite;
+/// - `options` fail [`GradientProgressOptions::validate`], or the names list has the wrong length;
+/// - `frame` is not below the step count;
+/// - the drawn records exceed `plot.max_points`;
+/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
 pub fn gradient_progress_svg(
     data: &GradientProgressData<'_>,
     frame: Option<usize>,

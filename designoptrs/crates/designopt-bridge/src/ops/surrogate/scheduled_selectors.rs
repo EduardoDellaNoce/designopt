@@ -342,7 +342,7 @@ fn method(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<Value> {
         .to_value())
     })
 }
-/// Register the real immutable selector-plan constructor.
+/// Register the immutable selector-plan constructor.
 pub(super) fn register(registry: &mut Registry) {
     registry.register_class(const { Class { name: "ScheduledSelector", doc: "Native scheduled random, two-ray, or optimal sampler plan.", constructor: Some(Operation { name: "ScheduledSelector", family: "surrogate", doc: "Configure distinct native sampler controls without changing default pool, ray, or trial counts.", params: &[
         optional("method", ParamKind::Text, "random"), keyword("candidate_count", ParamKind::Optional(&ParamKind::UInt), "None"), keyword("ray_count", ParamKind::Optional(&ParamKind::UInt), "None"), keyword("options", ParamKind::Optional(&ParamKind::Record), "None"), keyword("sampler", ParamKind::Optional(&ParamKind::Callback), "None"), keyword("start_selector", ParamKind::Optional(&ParamKind::Callback), "None"), keyword("direction_sampler", ParamKind::Optional(&ParamKind::Callback), "None"), keyword("acquisition", ParamKind::Optional(&ParamKind::Callback), "None"), keyword("optimizer", ParamKind::Optional(&ParamKind::Callback), "None"),

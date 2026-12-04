@@ -1,8 +1,26 @@
 //! Minimize half the squared residual norm with native Gauss-Newton or adaptive damping.
 //!
-//! Residual callbacks evaluate one finite design vector. Jacobian rows contain residual derivatives.
-//! Success requires a small residual gradient `J^Tr`, including at the final accepted point.
-//! Singular-value decomposition solves linear residual models without forming normal equations.
+//! Both methods minimize `F(x) = 0.5 * |r(x)|^2` with the gradient `g = J^T r`, optionally inside
+//! point bounds. `r` is the residual vector and `J` its Jacobian (one row per residual). Each
+//! iteration linearizes `r(x + p) ~ r(x) + J p` on the free coordinates.
+//!
+//! - [`gauss_newton`] solves `J_free p = -r` in the least-squares sense, falls back to `-g` when
+//!   the step is not a descent direction, and runs an Armijo backtracking search.
+//! - [`levenberg_marquardt`] solves the damped model `[J_free; sqrt(mu) I] p = [-r; 0]`, shortens
+//!   the step to fit the bounds, and compares the actual reduction with the reduction that the
+//!   model predicts for that bounded step. It accepts a strict reduction with sufficient
+//!   agreement; poor agreement raises `mu`, and strong agreement lowers it. A rejected trial reuses
+//!   the residual, the Jacobian, and its rank.
+//!
+//! Forming `J^T J` squares the condition number, so the solvers use the singular-value
+//! decomposition (SVD) of `J` instead. A relative rank threshold drops singular values that
+//! rounding cannot resolve, which gives the minimum-norm step for dependent columns. The damping
+//! term penalizes step length, so the method moves between Gauss-Newton steps (small `mu`) and
+//! short gradient steps (large `mu`). Success requires a small projected residual gradient `J^T r`
+//! at the returned design; a small step alone reports stagnation.
+//!
+//! Limits: a stationary point can have nonzero residuals or be a saddle point, and no result
+//! certifies a global minimum.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -61,61 +79,71 @@ where
 #[derive(Clone, Debug)]
 pub struct LeastSquaresOptions {
     /// Maximum completed steps, including rejected trials. Zero evaluates only the initial residual.
+    /// Default: `100`.
     pub max_iterations: usize,
-    /// Hard residual-call cap, including numerical Jacobian probes. None means no call cap.
+    /// Hard residual-call cap, including numerical Jacobian probes. Default: `None` (no cap).
     pub max_evaluations: Option<usize>,
-    /// Nonnegative projected-gradient tolerance, scaled by max(1, initial projected norm).
+    /// Finite nonnegative projected-gradient tolerance, scaled by `max(1, initial projected norm)`.
+    /// Default: `1e-8`.
     pub gradient_tolerance: f64,
-    /// Nonnegative relative displacement threshold. A small nonstationary step reports stagnation.
+    /// Finite nonnegative relative displacement threshold. A small nonstationary step reports
+    /// stagnation. Default: `1e-12`.
     pub step_tolerance: f64,
     /// Positive finite step of the numerical Jacobian when no analytic Jacobian is supplied.
+    /// Default: [`DEFAULT_GRADIENT_STEP`](crate::DEFAULT_GRADIENT_STEP).
     ///
     /// The step is relative, `h_i = jacobian_step * max(|x_i|, typical_x_i)`, or absolute,
     /// `h_i = jacobian_step`, when `use_relative_step_size` is false.
     pub jacobian_step: f64,
-    /// Difference formula of the numerical Jacobian. `Central` is the default.
+    /// Difference formula of the numerical Jacobian. Default: [`FirstDerivativeStencil::Central`].
     ///
     /// `Forward` reuses the known residuals and evaluates one probe per free variable, so an
     /// accepted Levenberg-Marquardt step costs about n+1 residual rows instead of 2n+1.
-    /// Its truncation error is O(h). Set `jacobian_step` to `DEFAULT_FORWARD_GRADIENT_STEP` with it.
+    /// Its truncation error is O(h). Set `jacobian_step` to
+    /// [`DEFAULT_FORWARD_GRADIENT_STEP`](crate::DEFAULT_FORWARD_GRADIENT_STEP) with it.
     /// The less accurate Jacobian can change the path, the counts, and the status.
     pub jacobian_stencil: FirstDerivativeStencil,
-    /// General stencil offsets of the numerical Jacobian, or None (the default) for `jacobian_stencil`.
+    /// General stencil offsets of the numerical Jacobian. Default: `None` (use `jacobian_stencil`).
     ///
     /// At least two distinct finite integers; they require `FirstDerivativeStencil::Central`. The
     /// core plan fits them inside the bounds and replaces the base row with the known residuals.
     /// Tradeoff: more residual rows per Jacobian, and the default step suits the three-point stencil.
     pub jacobian_relative_points: Option<Array1<f64>>,
-    /// Positive scalar or per-variable typical magnitude of the relative steps. Default: 1.
+    /// Positive scalar or per-variable typical magnitude of the relative steps. Default: `1.0`.
     ///
     /// The step stays scalar. With finite bounds, `use_relative_step_size = true`, and
     /// `typical_x_i >= max(|lower_i|, |upper_i|)`, the physical step is the constant
     /// `jacobian_step * typical_x_i` at every design inside the bounds, one step per coordinate.
     pub typical_x: CoordinateControl,
-    /// Scale `jacobian_step` by `max(|x_i|, typical_x_i)` (true, the default), or use it as an absolute step.
+    /// Scale `jacobian_step` by `max(|x_i|, typical_x_i)` (true), or use it as an absolute step
+    /// (false). Default: `true`.
     ///
     /// With false, every coordinate uses the one scalar step. Tradeoff: an absolute step can round
     /// away at large coordinates; the representability check then returns a numerical error.
     pub use_relative_step_size: bool,
     /// Largest number of residual rows in one counted batch of a Jacobian sweep.
     ///
-    /// None (the default) reserves one complete sweep. `Some(k)` reserves and evaluates each
+    /// `None` (default) reserves one complete sweep. `Some(k)` reserves and evaluates each
     /// consecutive chunk of at most `k` rows separately. The residual callback still receives one
     /// design per call. `Some(0)` is invalid.
     pub evaluation_batch_size: Option<usize>,
-    /// Keep the finite-difference record of each numerical Jacobian in `jacobian_record`. Default: false.
+    /// Keep the finite-difference record of each numerical Jacobian in `jacobian_record`.
+    /// Default: `false`.
     ///
     /// Tradeoff: a record holds about `2 n` residual rows per Jacobian; counts, iterates, and
     /// statuses do not change.
     pub retain_derivative_records: bool,
     /// Relative singular-value threshold in `(0, 1)` for minimum-norm linear residual solves.
-    /// `None` uses `max(rows, columns) * EPSILON` of each solved matrix, the usual pseudoinverse rule and
-    /// the NumPy `lstsq` rule `rcond=None`. A singular value at or below the threshold times the
+    /// Default: `None`.
+    ///
+    /// `None` uses `max(rows, columns) * EPSILON` of each solved matrix, the usual pseudoinverse
+    /// rule (NumPy `lstsq` with `rcond=None`). A singular value at or below the threshold times the
     /// largest singular value counts as zero.
     pub rank_tolerance: Option<f64>,
     /// Retain selected attempted-step records. Progress observation does not require history.
+    /// Default: `true`.
     pub retain_history: bool,
-    /// Keep the residual Jacobian in each attempted-step record. Default: true.
+    /// Keep the residual Jacobian in each attempted-step record. Default: `true`.
     ///
     /// A record copies the `m x n` Jacobian of its starting design. With `m` residuals, `n`
     /// variables, and `k` records, the history then holds `k m n` values. With this switch off,
@@ -123,14 +151,14 @@ pub struct LeastSquaresOptions {
     /// The solver path, the counts, and the status do not change; only the records lose the matrix.
     pub retain_derivatives: bool,
     /// Positive spacing for retained records. The first and latest attempts are also selected.
+    /// Default: `1`.
     pub history_stride: usize,
-    /// Positive optional cap retaining the latest selected records.
+    /// Positive cap retaining the latest selected records. Default: `None` (no cap).
     pub history_limit: Option<usize>,
 }
 
 impl Default for LeastSquaresOptions {
-    /// Return 100 attempted steps, 1e-8 stationarity tolerance, and central numerical derivatives.
-    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -155,6 +183,10 @@ impl Default for LeastSquaresOptions {
 
 impl LeastSquaresOptions {
     /// Validate finite numerical controls, positive rank/derivative steps, and retention dimensions.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         for (name, value) in [
             ("gradient_tolerance", self.gradient_tolerance),
@@ -190,18 +222,20 @@ impl LeastSquaresOptions {
 /// Configure Gauss-Newton directions and Armijo backtracking.
 #[derive(Clone, Debug)]
 pub struct GaussNewtonOptions {
-    /// Common residual, derivative, budget, and diagnostic controls.
+    /// Common residual, derivative, budget, and diagnostic controls. Default: the
+    /// [`LeastSquaresOptions`] defaults.
     pub common: LeastSquaresOptions,
-    /// Maximum backtracking contractions after the initial full trial.
+    /// Maximum backtracking contractions after the initial full trial. Default: `30`.
     pub max_backtracks: usize,
     /// Required fraction of first-order predicted decrease, strictly between zero and one.
+    /// Default: `1e-4`.
     pub sufficient_decrease_fraction: f64,
-    /// Trial-step contraction, strictly between zero and one.
+    /// Trial-step contraction, strictly between zero and one. Default: `0.5`.
     pub step_contraction_factor: f64,
 }
 
 impl Default for GaussNewtonOptions {
-    /// Return common defaults and up to 30 half-step Armijo contractions.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             common: LeastSquaresOptions::default(),
@@ -214,6 +248,10 @@ impl Default for GaussNewtonOptions {
 
 impl GaussNewtonOptions {
     /// Validate common controls and open-unit-interval Armijo/backtracking fractions.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         self.common.validate()?;
         for (name, value) in [
@@ -236,22 +274,26 @@ impl GaussNewtonOptions {
 /// Damping penalizes step length. Large damping shortens uncertain linearized steps.
 #[derive(Clone, Debug)]
 pub struct LevenbergMarquardtOptions {
-    /// Common residual, derivative, budget, and diagnostic controls.
+    /// Common residual, derivative, budget, and diagnostic controls. Default: the
+    /// [`LeastSquaresOptions`] defaults.
     pub common: LeastSquaresOptions,
-    /// Positive initial coefficient of the squared-step penalty.
+    /// Finite initial coefficient of the squared-step penalty, at least `minimum_damping`.
+    /// Default: `1e-3`.
     pub initial_damping: f64,
-    /// Positive lower damping limit.
+    /// Positive finite lower damping limit. Default: `1e-15`.
     pub minimum_damping: f64,
-    /// Finite upper damping limit, at least the initial damping.
+    /// Finite upper damping limit, at least the initial damping. A rejected, nonstagnant trial at
+    /// this damping returns `NoFeasibleStep`. Default: `1e15`.
     pub maximum_damping: f64,
-    /// Multiplier greater than one after poor model agreement.
+    /// Finite multiplier greater than one after poor model agreement. Default: `4.0`.
     pub damping_increase: f64,
-    /// Multiplier strictly between zero and one after strong model agreement.
+    /// Multiplier strictly between zero and one after strong model agreement. Default: `0.5`.
     pub damping_decrease: f64,
-    /// Minimum actual/predicted reduction ratio for acceptance, in `[0,0.25)`.
-    /// This upper limit keeps every rejected ordinary trial in the damping-increase regime.
+    /// Minimum actual/predicted reduction ratio for acceptance, in `[0, 0.25)`. Default: `1e-4`.
+    ///
+    /// The upper limit keeps every rejected ordinary trial in the damping-increase regime.
     pub acceptance_threshold: f64,
-    /// Form each damped step from one decomposition of the Jacobian. False is the default.
+    /// Form each damped step from one decomposition of the Jacobian. Default: `false`.
     ///
     /// The default solves `[J; sqrt(damping) I]p = [-r; 0]` with a new singular-value
     /// decomposition for each trial. With this switch, one decomposition `J = U S V^T` serves
@@ -264,7 +306,7 @@ pub struct LevenbergMarquardtOptions {
 }
 
 impl Default for LevenbergMarquardtOptions {
-    /// Return common defaults, damping 1e-3, and fourfold/twofold damping adjustments.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             common: LeastSquaresOptions::default(),
@@ -281,6 +323,10 @@ impl Default for LevenbergMarquardtOptions {
 
 impl LevenbergMarquardtOptions {
     /// Validate common controls, ordered positive damping, and model-agreement fractions.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         self.common.validate()?;
         if [
@@ -389,7 +435,8 @@ pub struct LeastSquaresResult {
     pub initial_point: Array1<f64>,
     /// Initial residual objective, absent before initial evaluation.
     pub initial_objective_value: Option<f64>,
-    /// Explicit termination reason, independent of diagnostic retention.
+    /// Explicit termination reason, independent of diagnostic retention. A step that is not small
+    /// at the iteration limit returns `MaxIterations`, because no later pass checks its new Jacobian.
     pub status: OptimizationStatus,
     /// Solver termination before any later final qualification.
     pub solver_status: OptimizationStatus,
@@ -413,8 +460,7 @@ pub struct LeastSquaresResult {
     /// The value is `initial_damping` when no trial completed, else `next_damping` of the last completed
     /// trial. A progress-callback stop reports `next_damping` of the trial that it observed. A budget
     /// denial or a numerical stop inside a trial keeps the current damping, which is the `next_damping`
-    /// of the previous trial. `None` for every Gauss-Newton result, which has no damping. DesignOptPy
-    /// reports the same value as `LevenbergMarquardtResult.final_damping`.
+    /// of the previous trial. `None` for every Gauss-Newton result, which has no damping.
     pub final_damping: Option<f64>,
     /// Seconds for the complete call, including callbacks.
     pub elapsed_seconds: f64,
@@ -549,19 +595,36 @@ impl VectorFunction for ResidualProbeBatch<'_, '_> {
 
 /// Minimize `0.5 * ||r(x)||^2` with Gauss-Newton directions and Armijo backtracking.
 ///
-/// # Inputs and outputs
-/// Supply a mutable finite residual callback, one finite starting vector, and validated options.
-/// An optional analytic Jacobian avoids numerical residual probes.
-/// The optional progress callback observes each attempt and returns true to stop.
-/// Return the retained design, residuals, stationarity evidence, counts, time, and optional history.
-/// Invalid inputs or callback values return `Err`. Budget exhaustion returns an ordinary result.
+/// `initial_point` is a finite design inside `bounds` (`None`: unbounded). An analytic `jacobian`
+/// avoids numerical residual probes. `progress` observes each attempt and returns true to stop.
+/// The result holds the retained design, residuals, stationarity evidence, counts, time, and
+/// optional history. Budget exhaustion returns an ordinary result. Rank-deficient and
+/// underdetermined Jacobians use the minimum-norm direction of the retained rank. Armijo
+/// backtracking accepts its sufficient-decrease threshold, including equality. The
+/// [module docs](crate::least_squares) explain the method.
 ///
-/// # Theory and limits
-/// Linearize residuals as `r(x+p) ~ r(x)+Jp` and solve `min ||Jp+r||` by singular values.
-/// Rank-deficient and underdetermined Jacobians use the minimum-norm retained-rank direction.
-/// Armijo backtracking accepts its sufficient-decrease threshold, including equality.
-/// Success requires small `J^Tr`; a small step alone reports stagnation.
-/// Optional bounds restrict probes and solve only free-coordinate residual columns. No global minimum is certified.
+/// # Errors
+///
+/// `InvalidInput` when `options` fails its `validate` method or `initial_point` is empty, not
+/// finite, or outside `bounds`. `Evaluation` for a residual or Jacobian of the wrong shape or with
+/// a nonfinite entry. Errors of the callbacks pass through.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::least_squares::{GaussNewtonOptions, gauss_newton};
+/// use ndarray::{Array1, ArrayView1, array};
+///
+/// // Fit y = a * t to the data (1, 2) and (2, 4); the least-squares slope is 2.
+/// let mut residual = |x: ArrayView1<'_, f64>| -> designopt_core::Result<Array1<f64>> {
+///     Ok(array![x[0] * 1.0 - 2.0, x[0] * 2.0 - 4.0])
+/// };
+/// let options = GaussNewtonOptions::default();
+/// let result = gauss_newton(&mut residual, array![0.0].view(), None, &options, None, None)?;
+/// assert!(result.success);
+/// assert!((result.point[0] - 2.0).abs() < 1e-6);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn gauss_newton(
     residual: &mut dyn Residual,
     initial_point: ArrayView1<'_, f64>,
@@ -584,19 +647,11 @@ pub fn gauss_newton(
 
 /// Minimize `0.5 * ||r(x)||^2` with adaptive Levenberg-Marquardt damping.
 ///
-/// # Inputs and outputs
-/// Supply the same finite residual/Jacobian and optional-bound contract as `gauss_newton`.
-/// Return endpoint stationarity evidence, residual-call counts, and optional model-agreement history.
-/// Invalid inputs or callback values return `Err`; budgets and arithmetic stops remain explicit results.
-///
-/// # Theory and limits
-/// Solve the augmented least-squares model `[J; sqrt(damping) I]p = [-r; 0]` by singular values.
-/// Added identity rows penalize step length without forming the less stable matrix `J^TJ`.
-/// The rank of J comes from its singular values alone. A rejected trial keeps the Jacobian and
-/// reuses that rank. `closed_form_damped_steps` also reuses one decomposition of J for the steps.
-/// Compare actual and linear-model reduction, accept improvement, and adapt positive damping.
-/// Large damping approaches a short gradient step. Small damping approaches Gauss-Newton.
-/// Endpoint projected stationarity requires a permitted verification pass. A small step requests one final verification pass.
+/// Inputs, outputs, and errors follow [`gauss_newton`]. The history also records the model
+/// agreement and the damping of each trial. Budget and arithmetic stops return ordinary results.
+/// Endpoint stationarity needs a permitted verification pass (one Jacobian at the returned
+/// design); a small step requests one final verification pass. The
+/// [module docs](crate::least_squares) explain the method.
 pub fn levenberg_marquardt(
     residual: &mut dyn Residual,
     initial_point: ArrayView1<'_, f64>,

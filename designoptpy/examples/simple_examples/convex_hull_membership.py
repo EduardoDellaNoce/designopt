@@ -13,10 +13,12 @@ outside it. The three segment points span one direction only (their affine rank 
 
 A call of :func:`run`, and also direct execution, prints the hull area, one table row per
 query with the label and the score of each method, whether the methods agree, the rank error
-of the segment hull, and the segment labels of the linear-programming method. It records
-this console output in a new ``RESULTS/convex_hull_membership/<timestamp>`` folder below the
-current folder and saves one figure, ``convex_hull_membership.png``: the hull edges and the
-queries that the facet method classifies. Then it shows the figure and waits until its
+of the segment hull, and the segment labels of the linear-programming method. The facet scores
+are close to, but not exactly, ``[-0.5, -0.1, 0.5, 0.1]``: the automatic facet tolerance shifts
+each score by a few units in the last place (about ``-2.2e-15`` and ``-4.4e-15`` here). The run
+records this console output in a new ``RESULTS/convex_hull_membership/<timestamp>`` folder
+below the current folder and saves one figure, ``convex_hull_membership.png``: the hull edges
+and the queries that the facet method classifies. Then it shows the figure and waits until its
 window closes. ``results_folder=None``, or the script option ``--no-save``, writes no file.
 ``show_figures=False``, or ``--no-show``, shows no window. ``keep_figures=True`` keeps the
 figure open after the call for interactive inspection.
@@ -131,11 +133,9 @@ def run(
 ) -> HullMembershipComparison:
     """Classify fixed queries with both hull membership methods, print, save, and show them.
 
-    The function builds the rectangle hull with inward facet normals once and classifies the
-    four queries against every facet half-space, with the automatic tolerance and no facet
-    offset. It classifies the same queries with the LP method. Then it tries to build the hull
-    of the three segment points, records the rank error, and classifies the segment queries
-    with the LP method. It prints the results while it computes them.
+    The facet method uses the automatic tolerance and no facet offset. The function prints
+    the results while it computes them. A figure that fails to draw or save is closed before
+    the error propagates.
 
     Parameters
     ----------
@@ -151,7 +151,7 @@ def run(
         Keep the figure open as a pyplot figure after the call. With ``show_figures``, the
         window opens without waiting. Without ``show_figures``, nothing is displayed until
         the caller calls ``pyplot.show()``. With ``results_folder=None`` and both options
-        False, the call draws no figure.
+        false, the call draws no figure.
 
     Returns
     -------
@@ -163,13 +163,6 @@ def run(
     TypeError
         If ``show_figures`` or ``keep_figures`` is not a Boolean. This check runs before the
         run folder is created.
-
-    Notes
-    -----
-    The automatic facet tolerance shifts each facet score by a few units in the last place
-    (about ``-2.2e-15`` and ``-4.4e-15`` here), so the scores are close to, but not exactly,
-    ``[-0.5, -0.1, 0.5, 0.1]``. A figure that fails to draw or save is closed before the error
-    propagates.
     """
     for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
         if not isinstance(switch, bool):
@@ -288,14 +281,10 @@ def _draw_membership(axes: Axes, comparison: HullMembershipComparison) -> None:
     Parameters
     ----------
     axes : matplotlib.axes.Axes
-        Empty destination axes, created inside the figure style.
+        Empty destination axes, created inside the figure style. The function adds the
+        artists, labels, and title to ``axes`` and the legend to its figure.
     comparison : HullMembershipComparison
         Result whose points, edges, queries, and facet labels are drawn.
-
-    Returns
-    -------
-    None
-        The function adds the artists, labels, legend, and title to ``axes``.
 
     Notes
     -----
@@ -342,18 +331,7 @@ def _draw_membership(axes: Axes, comparison: HullMembershipComparison) -> None:
 
 
 def _label(inside: bool | np.bool_) -> str:
-    """Return the printed name of a membership label.
-
-    Parameters
-    ----------
-    inside : bool or numpy.bool_
-        Membership label.
-
-    Returns
-    -------
-    str
-        ``"inside"`` for true and ``"outside"`` for false.
-    """
+    """Return ``"inside"`` for a true membership label and ``"outside"`` for a false one."""
     return "inside" if inside else "outside"
 
 

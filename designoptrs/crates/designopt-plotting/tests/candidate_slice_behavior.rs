@@ -1,6 +1,5 @@
-//! Protect candidate plotting admission, label decisions, interpolation, and degenerate envelopes.
-//!
-//! These fixtures inspect detached geometry. They create no figures and require no graphical backend.
+//! Candidate slice admission, label decisions, interpolation, and degenerate envelopes.
+//! The tests inspect detached geometry and need no graphical backend.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -86,9 +85,7 @@ fn interval_crossings_and_membership_batches_preserve_raw_scores() {
     assert!((data.intervals[0][1] - 0.7).abs() < 1e-12);
 }
 
-/// Authoritative all-inside labels draw a complete square even when every interpolation score is NaN.
-/// The interior fill uses two triangles per grid row, not two per cell.
-/// This regression protects the filled area and the size bound of 2D slice geometry and its SVG.
+/// All-inside labels fill the whole square when every score is NaN, two triangles per grid row.
 #[test]
 fn unknown_scores_keep_the_entire_inside_envelope() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -182,11 +179,7 @@ fn closed_affine_surfaces_preserve_plane_position_and_fixed_intervals() {
     assert!(data.faces.is_empty());
 }
 
-/// Tiny affine scores with exact zero nodes follow the documented zero replacement instead of an unconditional affine-exact claim.
-/// The 2D fill and the 3D surface both give the accepted zero node at `x1 = 0.5` the interior score `-spacing(1)`.
-///
-/// Regression: the 2D candidate fill taking the exact-zero rule of the learning-progress maps, which ends the
-/// fill at the zero node instead of one step later.
+/// An accepted exact-zero node takes the score `-spacing(1)`, so the fill ends one step later.
 #[test]
 fn accepted_zero_replacement_keeps_the_one_step_accuracy_limit_explicit() {
     let mut query = |samples: ArrayView2<'_, f64>| {
@@ -238,10 +231,7 @@ fn accepted_zero_replacement_keeps_the_one_step_accuracy_limit_explicit() {
     assert!((maximum - expected).abs() < 1e-12, "{maximum}");
 }
 
-/// Coarse-to-fine classification is an option. For a convex region larger than a coarse cell,
-/// it gives the same geometry as the full grid in 2D and 3D with far fewer queries. An island
-/// smaller than a coarse cell changes no coarse label, so the option misses it while the default
-/// full grid finds it. This protects the default thoroughness and the stated tradeoff of the option.
+/// Coarse-to-fine classification saves queries but misses an island smaller than a coarse cell.
 #[test]
 fn coarse_to_fine_option_saves_queries_but_can_miss_a_small_island() {
     let disk = |samples: ArrayView2<'_, f64>| {

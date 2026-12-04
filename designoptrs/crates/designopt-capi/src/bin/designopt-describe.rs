@@ -1,4 +1,7 @@
-//! Print registry metadata as JSON. This program never runs an operation.
+//! Print the registry description of all operations and classes as one JSON document.
+//!
+//! The program never runs an operation. Run it from `designoptrs` with
+//! `cargo run -p designopt-capi --bin designopt-describe`.
 use std::io::{self, Write};
 use std::process::ExitCode;
 

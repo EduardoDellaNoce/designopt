@@ -4,6 +4,7 @@ use designopt_core::DesignBox;
 use designopt_point::PointBounds;
 use ndarray::array;
 
+/// Unbounded faces and fixed coordinates keep finite designs and refuse infinite ones.
 #[test]
 fn unbounded_faces_and_fixed_coordinates_preserve_finite_designs() {
     let bounds = PointBounds::new(array![f64::NEG_INFINITY, 2.0], array![3.0, 2.0]).unwrap();
@@ -29,6 +30,7 @@ fn unbounded_faces_and_fixed_coordinates_preserve_finite_designs() {
     );
 }
 
+/// A finite design box keeps its domain when it converts to point bounds.
 #[test]
 fn finite_boxes_keep_their_domain_when_converted_to_point_bounds() {
     let finite = DesignBox::new(array![-2.0, 1.0], array![4.0, 1.0]).unwrap();

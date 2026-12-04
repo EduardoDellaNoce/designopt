@@ -19,11 +19,11 @@ use crate::{
     TrussGeometry, TrussModel, TrussResult, prepare_truss_geometry,
 };
 
-/// Shared truss geometry, prescribed supports, and applied nodal loads.
+/// Geometry, supports, and loads that every design row of a parametric evaluation shares.
 ///
-/// Coordinates are finite or movable NaN placeholders. Loads are finite.
-/// Supports use finite prescribed displacements or NaN free-coordinate markers.
-/// Endpoint pairs use zero-based indices and must contain at least one element.
+/// Coordinates are finite, or NaN at a movable coordinate that a design row fills
+/// ([`movable_node_positions`]). Loads are finite. A finite support entry prescribes that
+/// displacement; NaN leaves the coordinate free. Connectivity holds zero-based endpoint pairs.
 #[derive(Debug, Clone)]
 pub struct TrussApplicationDefinition {
     node_positions: Array2<f64>,
@@ -33,8 +33,13 @@ pub struct TrussApplicationDefinition {
 }
 
 impl TrussApplicationDefinition {
-    /// Validate shared data, including NaN movable-coordinate placeholders, and return owned arrays.
-    /// All nodal arrays must have matching nonempty shapes. Connectivity contains distinct in-range endpoints.
+    /// Validate the shared data and take ownership of its arrays.
+    ///
+    /// # Errors
+    ///
+    /// [`TrussError::InvalidInput`] for empty coordinates or an infinite coordinate; a connectivity
+    /// without elements, without two columns, or with an out-of-range or self-connected pair; forces or
+    /// supports of another shape; a nonfinite force; or an infinite support.
     pub fn new(
         node_positions: Array2<f64>,
         prescribed_displacements: Array2<f64>,
@@ -56,7 +61,7 @@ impl TrussApplicationDefinition {
         })
     }
 
-    /// Return coordinates; NaN entries identify coordinates supplied by movable-node design rows.
+    /// Return the coordinates; NaN marks a movable coordinate.
     pub fn node_positions(&self) -> &Array2<f64> {
         &self.node_positions
     }
@@ -66,7 +71,7 @@ impl TrussApplicationDefinition {
         &self.prescribed_displacements
     }
 
-    /// Return finite nodal loads in units consistent with coordinates and moduli.
+    /// Return the finite nodal loads.
     pub fn node_forces(&self) -> &Array2<f64> {
         &self.node_forces
     }
@@ -107,9 +112,8 @@ impl TrussApplicationDefinition {
     /// Inputs: `movable`, the indices of [`Self::movable_coordinates`] in their order, and
     /// `design`, one value per movable coordinate in that order. Output: a new node matrix in
     /// which entry `movable[k]` holds `design[k]`; every fixed coordinate is copied unchanged.
-    /// This is the one fill rule of the crate: [`movable_node_positions`] and both movable-node
-    /// evaluators call it, so a figure shows the geometry that a model evaluates. The evaluators
-    /// call it once per design row, so a batch never holds every filled geometry at once.
+    /// This is the one fill rule of the crate, so a figure shows the geometry that a model
+    /// evaluates. A call per design row means that a batch never holds every filled geometry.
     fn filled_node_positions(
         &self,
         movable: &[(usize, usize)],
@@ -123,29 +127,29 @@ impl TrussApplicationDefinition {
     }
 }
 
-/// Fill the movable node coordinates of a truss definition with the values of each design.
+/// Fill the movable coordinates of a truss definition with the values of each design row.
 ///
-/// The base geometry `definition.node_positions()` holds NaN at every movable coordinate, a node
-/// coordinate that a design chooses. Each design row supplies one finite value per NaN entry.
-/// The function returns one complete geometry per design. The movable-node evaluators use the
-/// same fill rule, so a figure of these geometries shows the geometry that a model evaluates.
+/// A movable coordinate is a node coordinate that a design chooses; the base geometry
+/// `definition.node_positions()` holds NaN there. The movable-node evaluators use the same fill
+/// rule, so a figure of these geometries shows the geometry that a model evaluates.
 ///
-/// Inputs: `designs`, shape `(n_samples, n_movable)`, finite, where `n_movable` is the number of
-/// NaN entries of `definition.node_positions()`; both counts can be zero. `definition`, the base
-/// geometry with NaN at the movable coordinates.
+/// Inputs: `designs`, finite, shape `(n_samples, n_movable)`, where `n_movable` is the number of
+/// NaN entries of the base geometry; both counts can be zero.
 ///
 /// Output: a new array of shape `(n_samples, n_nodes, n_dimensions)`. Entry `i` is the base
 /// geometry with its NaN entries replaced by `designs[i]` in row-major order: node rows first,
-/// then coordinate columns within a row. This is also the node-major order of the topology
-/// catalogues: all movable coordinates of one node come before those of the next node. A node can
-/// have movable and fixed coordinates at the same time. Fixed coordinates are copied unchanged.
+/// then coordinate columns within a row. All movable coordinates of one node therefore come before
+/// those of the next node. The topology catalogues, the design spaces, and the evaluator columns use
+/// this order. A node can have movable and fixed coordinates at the same time.
 ///
-/// Errors: `TrussError::InvalidInput` ("designs require {n_movable} columns of finite values")
-/// for another column count or a nonfinite design value; `TrussError::InvalidInput` when the
-/// output size is not addressable. DesignOptPy `movable_node_positions` of `designoptpy.truss`
-/// has the same inputs, output, and order.
+/// # Errors
 ///
-/// Example: for the base `[[0, NaN], [NaN, 2], [NaN, NaN]]`, the design row `[1, 3, 4, 5]` gives
+/// [`TrussError::InvalidInput`] for another column count, a nonfinite design value, or an output
+/// size that is not addressable.
+///
+/// # Examples
+///
+/// For the base `[[0, NaN], [NaN, 2], [NaN, NaN]]`, the design row `[1, 3, 4, 5]` gives
 /// `[[0, 1], [3, 2], [4, 5]]`. The first value fills the second coordinate of node 0, the second
 /// value the first coordinate of node 1, and the last two values node 2 in column order.
 ///
@@ -192,8 +196,7 @@ pub fn movable_node_positions(
 /// Fixed property values with scalar, element-vector, or sample-by-element layout.
 ///
 /// The layout states how the values repeat over the samples and elements of a batch.
-/// Each user states the value domain: a fixed density or yield strength must be positive and
-/// finite, and a fixed Poisson ratio must be finite with magnitude below one.
+/// The function that takes the values states their domain.
 #[derive(Debug, Clone)]
 pub enum SampleElementValues {
     /// Repeat one value over all samples and elements.
@@ -205,21 +208,21 @@ pub enum SampleElementValues {
 }
 
 impl From<f64> for SampleElementValues {
-    /// Store a scalar property for later domain validation and broadcasting.
+    /// Wrap a scalar as [`SampleElementValues::Scalar`].
     fn from(value: f64) -> Self {
         Self::Scalar(value)
     }
 }
 
 impl From<Array1<f64>> for SampleElementValues {
-    /// Store an element property vector for later validation and row broadcasting.
+    /// Wrap an element vector as [`SampleElementValues::PerElement`].
     fn from(value: Array1<f64>) -> Self {
         Self::PerElement(value)
     }
 }
 
 impl From<Array2<f64>> for SampleElementValues {
-    /// Store a sample-by-element property matrix for later validation.
+    /// Wrap a sample-by-element matrix as [`SampleElementValues::PerDesign`].
     fn from(value: Array2<f64>) -> Self {
         Self::PerDesign(value)
     }
@@ -300,17 +303,21 @@ impl SampleElementValues {
 /// Error message of a Poisson ratio outside the open interval (-1, 1).
 const POISSON_RATIO_MESSAGE: &str = "poisson_ratio must be finite with magnitude below one";
 
-/// A material relation of Young's modulus: one property value per sample and element.
+/// A material relation: one property value per sample and element, as a function of Young's modulus.
 ///
-/// `evaluate_truss_bar_properties_movable_nodes*` calls it once per nonempty batch, on the calling
-/// thread, before the row solves. It never calls it for an empty batch. The relation must be
-/// elementwise: each row must get the values that it would get alone. A relation that normalizes
-/// over the batch changes the result. A closure
-/// `|modulus: ArrayView2<'_, f64>| -> TrussAnalysisResult<Array2<f64>>` implements this trait.
+/// [`evaluate_truss_bar_properties_movable_nodes_with_options`] calls it once per nonempty batch, on
+/// the calling thread, before the row solves. The relation must be elementwise: each row must get the
+/// values that it would get alone. A relation that normalizes over the batch changes the result. A
+/// closure `|modulus: ArrayView2<'_, f64>| -> TrussAnalysisResult<Array2<f64>>` implements this trait.
 pub trait ModulusFunction {
-    /// Inputs: the `(samples, elements)` modulus matrix of all rows, also of rows that nonpositive
-    /// values or thick walls reject. The values are finite. Output: a real matrix of the same shape,
-    /// or a typed failure, which aborts the evaluation.
+    /// Return the property values for the `(samples, elements)` modulus matrix.
+    ///
+    /// The matrix holds every row, also rows that nonpositive values or thick walls reject. Its values
+    /// are finite. The output must have the same shape.
+    ///
+    /// # Errors
+    ///
+    /// Any [`TrussError`]; it aborts the evaluation.
     fn evaluate(&mut self, modulus: ArrayView2<'_, f64>) -> TrussAnalysisResult<Array2<f64>>;
 }
 
@@ -318,7 +325,7 @@ impl<F> ModulusFunction for F
 where
     F: for<'m> FnMut(ArrayView2<'m, f64>) -> TrussAnalysisResult<Array2<f64>>,
 {
-    /// Forward the modulus matrix to the mutable callback and return its result.
+    /// Call the closure with the modulus matrix.
     fn evaluate(&mut self, modulus: ArrayView2<'_, f64>) -> TrussAnalysisResult<Array2<f64>> {
         self(modulus)
     }
@@ -326,10 +333,9 @@ where
 
 /// A tube material property: fixed values or a function of Young's modulus.
 pub enum MaterialProperty<'a> {
-    /// Scalar, per-element, or per-design values (`SampleElementValues`). `TubeMaterial` states
-    /// the domain of each property.
+    /// Scalar, per-element, or per-design values. [`TubeMaterial`] states the domain of each property.
     Values(SampleElementValues),
-    /// A material relation, called once per nonempty batch on the calling thread.
+    /// A material relation ([`ModulusFunction`]).
     OfModulus(&'a mut dyn ModulusFunction),
 }
 
@@ -355,7 +361,7 @@ impl From<Array2<f64>> for MaterialProperty<'_> {
 }
 
 impl From<SampleElementValues> for MaterialProperty<'_> {
-    /// Store fixed values of any layout.
+    /// Wrap fixed values of any layout.
     fn from(value: SampleElementValues) -> Self {
         Self::Values(value)
     }
@@ -371,8 +377,8 @@ impl std::fmt::Debug for MaterialProperty<'_> {
     }
 }
 
-/// Density, yield strength, and optional Poisson ratio of the combined tube evaluator
-/// `evaluate_truss_bar_properties_movable_nodes*`.
+/// Density, yield strength, and optional Poisson ratio of
+/// [`evaluate_truss_bar_properties_movable_nodes_with_options`].
 #[derive(Debug)]
 pub struct TubeMaterial<'a> {
     /// Mass per volume. Fixed values must be positive and finite.
@@ -385,8 +391,9 @@ pub struct TubeMaterial<'a> {
 }
 
 impl<'a> TubeMaterial<'a> {
-    /// Store density and yield strength; no Poisson ratio, so no local buckling columns.
-    /// Evaluation validates fixed values against the batch shape.
+    /// Store density and yield strength without a Poisson ratio, so without local buckling columns.
+    ///
+    /// The evaluator validates fixed values against the batch shape.
     pub fn new(
         density: impl Into<MaterialProperty<'a>>,
         yield_strength: impl Into<MaterialProperty<'a>>,
@@ -399,40 +406,42 @@ impl<'a> TubeMaterial<'a> {
     }
 }
 
-/// A mutable material model returning one physical feasibility deficit per element.
-/// A nonpositive deficit satisfies the material condition. No thread-safety requirement is imposed.
+/// A material model that returns one physical feasibility deficit per element.
 ///
-/// The tube evaluators make one `estimate_batch` call per nonempty batch, after the structural solves.
-/// The default `estimate_batch` calls `estimate` once per design row, in row order.
-/// Override `estimate_batch` to evaluate all rows in one call, for example in a vectorized model.
-///
-/// Deficits must be finite under the default `NonfiniteMaterialPolicy::Raise`; a nonfinite deficit
-/// is then an input error. Under `NonfiniteMaterialPolicy::Reject`, NaN and positive infinity mark a
-/// violated material condition and negative infinity a satisfied one (see
-/// `TrussEvaluationOptions::nonfinite_material_policy`). The tube evaluators apply the policy to the
-/// whole batch result, so the estimator itself does not need to know it.
+/// A deficit at or below zero satisfies the material condition. The tube evaluators make one
+/// `estimate_batch` call per nonempty batch, on the calling thread, after the structural solves, so
+/// the model needs no thread safety. The default `estimate_batch` calls `estimate` once per design
+/// row, in row order. Override `estimate_batch` to evaluate all rows in one call, for example in a
+/// vectorized model. The evaluators apply [`TrussEvaluationOptions::nonfinite_material_policy`] to
+/// the batch result, so the model does not need to know it.
 pub trait MaterialFeasibilityEstimator {
-    /// Evaluate the modulus and density vectors of one design, of equal element length.
+    /// Return one deficit per element for the modulus and density vectors of one design.
     ///
-    /// The modulus values are finite design values. The density values are finite design or fixed
-    /// values, except in `evaluate_truss_bar_properties_movable_nodes*` with a density function:
-    /// there they can be nonfinite or nonpositive in rows that the evaluator rejects anyway.
-    /// Nonpositive values reject their design row but still reach this callback.
-    /// Return one deficit per element or a typed callback failure.
+    /// Both vectors have one entry per element. The modulus values are finite design values. The
+    /// density values are finite design or fixed values, except with a density function of
+    /// [`evaluate_truss_bar_properties_movable_nodes_with_options`]: there they can be nonfinite or
+    /// nonpositive in rows that the evaluator rejects anyway. Nonpositive values reject their design
+    /// row but still reach this method.
+    ///
+    /// # Errors
+    ///
+    /// Any [`TrussError`]; it aborts the evaluation.
     fn estimate(
         &mut self,
         modulus: ArrayView1<'_, f64>,
         density: ArrayView1<'_, f64>,
     ) -> TrussAnalysisResult<Array1<f64>>;
 
-    /// Evaluate sample-by-element modulus and density matrices of equal shape.
+    /// Return a sample-by-element matrix of deficits for modulus and density matrices of equal shape.
     ///
     /// Each row is one design, including rows that nonpositive values or thick walls reject.
-    /// The value domains are those of `estimate`.
-    /// Return a sample-by-element matrix of deficits or a typed callback failure.
-    /// The default calls `estimate` for each row in order and stops at the first failure.
-    /// It returns an input error for a row with a wrong length before it calls the next row.
-    /// It does not judge finiteness, because the policy belongs to the evaluator options.
+    /// The value domains are those of [`Self::estimate`]. The default calls `estimate` for each row
+    /// in order. It does not check finiteness, because the policy belongs to the evaluator options.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `estimate`, or, in the default, [`TrussError::InvalidInput`] for a row of
+    /// the wrong length; the rows after it are not evaluated.
     fn estimate_batch(
         &mut self,
         modulus: ArrayView2<'_, f64>,
@@ -459,7 +468,7 @@ where
         ArrayView1<'d, f64>,
     ) -> TrussAnalysisResult<Array1<f64>>,
 {
-    /// Forward validated material vectors to the mutable callback and return its result.
+    /// Call the closure with the modulus and density vectors.
     fn estimate(
         &mut self,
         modulus: ArrayView1<'_, f64>,
@@ -471,25 +480,23 @@ where
 
 /// How the tube evaluators treat a nonfinite value from a material callback.
 ///
-/// Behavior: a material estimator can return NaN or an infinity, and a density or yield-strength
-/// function of `evaluate_truss_bar_properties_movable_nodes*` can return NaN or an infinity.
-/// `Raise` returns an input error for such a value. `Reject` reads NaN and positive infinity as a
-/// violated material condition: the deficit becomes positive infinity, so the design is physically
-/// infeasible, and the other designs of the batch continue. Negative infinity stays a satisfied
-/// condition without margin. The policy never applies to design rows or to fixed material values;
-/// a nonfinite value there is always an input error.
+/// The policy covers the deficits of a [`MaterialFeasibilityEstimator`] and the density and
+/// yield-strength values of a [`ModulusFunction`]. It never applies to design rows or to fixed
+/// material values; a nonfinite value there is always an input error.
 ///
-/// Theory: a deficit must not be NaN, because NaN compares false with every limit, so neither a
-/// satisfied nor a violated condition can be read from it. A NaN from a callback usually means a
-/// broken model, so the default raises to find it. Use `Reject` when the callback marks an undefined
-/// material with NaN or positive infinity, for example a lookup outside its table.
+/// A deficit must not be NaN, because NaN compares false with every limit, so neither a satisfied
+/// nor a violated condition can be read from it. A NaN from a callback usually means a broken model,
+/// so the default raises to find it. Use `Reject` when the callback marks an undefined material with
+/// NaN or positive infinity, for example a lookup outside its table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NonfiniteMaterialPolicy {
-    /// Return an input error (default).
+    /// Return [`TrussError::InvalidInput`] for a nonfinite value. The default.
     #[default]
     Raise,
-    /// NaN and positive infinity mark the design physically infeasible; negative infinity stays satisfied.
+    /// Read NaN and positive infinity as a violated material condition: the deficit becomes positive
+    /// infinity, so only that design is physically infeasible, and the batch continues. Negative
+    /// infinity stays a satisfied condition.
     Reject,
 }
 
@@ -505,7 +512,12 @@ impl NonfiniteMaterialPolicy {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 2] = [Self::Raise, Self::Reject];
 
-    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
+    /// Read a stable name (see [`Self::name`]) under the choice-name rule of
+    /// [`designopt_core::choice_names`].
+    ///
+    /// # Errors
+    ///
+    /// [`TrussError::InvalidInput`] for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
         Self::ALL
             .into_iter()
@@ -519,31 +531,27 @@ impl NonfiniteMaterialPolicy {
 }
 designopt_core::assert_choice_names!(NonfiniteMaterialPolicy, name);
 
-/// Controls optional per-design responses, rejection explanations, and threads of a parametric evaluation.
+/// Options of the `_with_options` evaluators.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TrussEvaluationOptions {
-    /// Retain elapsed time, complete accepted responses, numerical evidence, and row rejection reasons.
+    /// Keep [`TrussEvaluationDiagnostics`]: elapsed time, accepted responses, and rejection reasons.
+    /// Default: `false`.
     pub keep_diagnostics: bool,
     /// Number of threads that solve the design rows. Default: `WorkerCount::ONE`, the serial loop.
     ///
-    /// Each row is its own structural solve and reads only shared read-only data, so every value,
-    /// rejection, and error is the same for any worker count. The batch returns the first error in
-    /// row order. Rows after a failed row can already be solved; their results are dropped.
+    /// Every value, rejection, and error is the same for any worker count. The batch returns the
+    /// first error in row order; rows after it can already be solved, and their results are dropped.
     /// Batches with fewer than 1024 element rows (design rows times elements) stay serial, because
-    /// thread starts cost more than they save there. The material estimator always runs on the
-    /// calling thread, after the row solves. Elapsed times are measurements and change with the
-    /// schedule.
+    /// thread starts cost more than they save there. Material callbacks always run on the calling
+    /// thread. Elapsed times change with the schedule.
     pub workers: WorkerCount,
-    /// Method of the condition numbers of every row solve, as `TrussAnalysisOptions::condition_method`.
-    /// Default `ConditionMethod::Exact`. The estimate saves solves per row. It is a lower bound, so a row
-    /// near the rank threshold can be accepted where the exact method rejects it.
+    /// Method of the condition numbers of every row solve. Default: [`ConditionMethod::Exact`].
+    /// Tradeoff: the estimate saves solves per row, but it is a lower bound, so a row near the rank
+    /// threshold can be accepted where the exact method rejects it.
     pub condition_method: ConditionMethod,
-    /// Treatment of a nonfinite material-callback value in the tube evaluators
-    /// (`evaluate_truss_bar_properties*`, `evaluate_truss_bar_properties_fixed_material*`, and
-    /// `evaluate_truss_bar_properties_movable_nodes*`). Default `NonfiniteMaterialPolicy::Raise`,
-    /// an input error. `Reject` turns NaN and positive infinity into a positive-infinite deficit, so
-    /// only that design is physically infeasible. `evaluate_movable_node_truss*` has no material
-    /// callback and ignores this field.
+    /// Treatment of a nonfinite material-callback value in the tube evaluators. Default:
+    /// [`NonfiniteMaterialPolicy::Raise`]. [`evaluate_movable_node_truss_with_options`] has no
+    /// material callback and ignores this field.
     pub nonfinite_material_policy: NonfiniteMaterialPolicy,
 }
 
@@ -596,10 +604,10 @@ impl RowResponse {
     }
 }
 
-/// Optional batch evidence. A rejected row has no mechanical response.
+/// Optional evidence of a batch evaluation.
 #[derive(Debug, Clone)]
 pub struct TrussEvaluationDiagnostics {
-    /// Elapsed batch time, including fixed geometry preparation.
+    /// Elapsed batch time in seconds, including the shared geometry preparation.
     pub elapsed_seconds: f64,
     /// One accepted response per design; rejected rows contain `None`.
     pub responses: Vec<Option<TrussResult>>,
@@ -607,33 +615,41 @@ pub struct TrussEvaluationDiagnostics {
     pub rejection_reasons: Vec<Option<String>>,
 }
 
-/// Sample-major engineering measures, physical deficits, and aligned column names.
+/// Performance measures and physical feasibility deficits of a batch, one design per row.
 ///
-/// Rejected rows contain positive infinity in every performance column and the structural-rejection column.
-/// Accepted structural-rejection entries are negative infinity, a neutral satisfied deficit.
-/// Numerical range failures return an error instead of masquerading as rejected designs.
+/// The last physical feasibility column is the structural-rejection column. A rejected row has no
+/// accepted structure ([`TrussError::DesignRejected`], or, in a tube evaluator, a tube or material
+/// value that is not positive or a wall thicker than its radius): it holds positive infinity in every performance column and in the structural-rejection column. An
+/// accepted row holds negative infinity there, a satisfied deficit without margin. A numerical range
+/// failure is an error of the whole call, never a rejected row.
 #[derive(Debug, Clone)]
 pub struct TrussMappingResult {
-    /// Engineering responses; column order is documented by each evaluator and `performance_names`.
+    /// Performance measures, shape `(samples, performance_names.len())`.
     pub performance: Array2<f64>,
-    /// Nonpositive satisfies. The final column always reports structural rejection.
+    /// Physical feasibility deficits; a value at or below zero is satisfied. Each evaluator states
+    /// its columns.
     pub physical_feasibility: Array2<f64>,
-    /// Names aligned with performance columns, including zero-based element indices.
+    /// Name of each performance column, with zero-based element indices.
     pub performance_names: Vec<String>,
-    /// Optional timing, complete responses, and rejection explanations.
+    /// Evidence with [`TrussEvaluationOptions::keep_diagnostics`]; otherwise `None`.
     pub diagnostics: Option<TrussEvaluationDiagnostics>,
 }
 
 impl TrussMappingResult {
-    /// Consume this engineering record and return shared response groups for core mapping adapters.
-    /// Metadata and optional diagnostic responses remain available only before this conversion.
+    /// Convert to a [`designopt_core::MappingResponse`]; the names and diagnostics are dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`designopt_core::DesignOptError::InvalidInput`] when the two arrays have different row counts
+    /// or hold NaN, which only a hand-built record can do.
     pub fn into_mapping_response(self) -> designopt_core::Result<designopt_core::MappingResponse> {
         designopt_core::MappingResponse::new(self.performance, self.physical_feasibility)
     }
 }
 
-/// Fixed positive element properties for movable-node designs.
-/// Optional density enables mass. Optional second moments of area enable Euler buckling ratios.
+/// Fixed element properties of [`evaluate_movable_node_truss`].
+///
+/// A density adds the mass column. Second moments of area add the Euler buckling ratio columns.
 #[derive(Debug, Clone)]
 pub struct MovableNodeProperties {
     /// Positive finite areas, scalar or one per element.
@@ -647,8 +663,9 @@ pub struct MovableNodeProperties {
 }
 
 impl MovableNodeProperties {
-    /// Store area and modulus inputs; evaluation validates positive finite values against the element count.
-    /// Mass and buckling columns are omitted until their optional properties are supplied.
+    /// Store area and modulus without density and second moments of area.
+    ///
+    /// The evaluator validates the values against the element count.
     pub fn new(
         cross_section_areas: impl Into<ElementValues>,
         young_moduli: impl Into<ElementValues>,
@@ -662,8 +679,10 @@ impl MovableNodeProperties {
     }
 }
 
-/// Return displacement, mass, stress, and buckling names for the definition's element count.
-/// `normalized_stress` selects dimensionless stress-to-yield names rather than physical stress names.
+/// Return the performance names of the tube evaluators for the element count of `definition`.
+///
+/// The names are `displacement_in_load_direction`, `mass`, then `stress[i]` per element (or
+/// `stress_to_yield_ratio[i]` with `normalized_stress`), then `buckling_ratio[i]` per element.
 pub fn truss_performance_names(
     definition: &TrussApplicationDefinition,
     normalized_stress: bool,
@@ -682,10 +701,7 @@ pub fn truss_performance_names(
     names
 }
 
-/// Return the names of `truss_performance_names` followed by one `local_buckling_ratio[i]` name per element.
-/// `normalized_stress` selects dimensionless stress-to-yield names rather than physical stress names.
-/// Element indices start at zero. `evaluate_truss_bar_properties_movable_nodes*` with a Poisson ratio
-/// returns exactly this layout with `normalized_stress = true`.
+/// Return the names of [`truss_performance_names`] followed by `local_buckling_ratio[i]` per element.
 pub fn truss_performance_names_with_local_buckling(
     definition: &TrussApplicationDefinition,
     normalized_stress: bool,
@@ -698,9 +714,14 @@ pub fn truss_performance_names_with_local_buckling(
     names
 }
 
-/// Return the planar two-bar teaching structure under a finite vertical nodal load.
-/// Fixed nodes at `(0,0)` and `(0,1)` connect to the free node at `(1,0.5)`.
-/// A negative load acts downward. Geometry and material inputs must use consistent units.
+/// Return the planar two-bar teaching structure under a vertical nodal load.
+///
+/// Fixed nodes at `(0, 0)` and `(0, 1)` connect to the free node at `(1, 0.5)`, which carries `load`.
+/// A negative load acts downward.
+///
+/// # Errors
+///
+/// [`TrussError::InvalidInput`] for a nonfinite load.
 pub fn two_bar_definition(load: f64) -> TrussAnalysisResult<TrussApplicationDefinition> {
     TrussApplicationDefinition::new(
         array![[0.0, 0.0], [0.0, 1.0], [1.0, 0.5]],
@@ -743,12 +764,7 @@ pub struct TubeSectionProperties<D: Dimension> {
 /// (unavailable) for every other entry. A wall equal to the radius (`t == r`) is a solid circular bar
 /// and is a valid section.
 ///
-/// Errors: `TrussError::InvalidInput` when the two shapes differ (the function does not broadcast).
-/// `TrussError::Numerical` when the area or the second moment of area of a valid section is not
-/// positive and finite. The function checks the area of every valid entry before any second moment,
-/// so an input with both failures reports the area.
-///
-/// Theory: the area is the outer circle minus the concentric inner circle of radius `r-t`:
+/// The area is the outer circle minus the concentric inner circle of radius `r-t`:
 /// `pi*(r*r-(r-t)*(r-t)) = pi*t*(2*r-t)`. The factored form avoids the cancellation of two nearly
 /// equal squared radii for a thin wall. The second moment of area is the integral of the squared
 /// distance from a bending axis through the section center (a diameter). For the tube it is
@@ -761,6 +777,13 @@ pub struct TubeSectionProperties<D: Dimension> {
 /// function never returns an infinite or zero property, because an infinite second moment of area
 /// would give a compressed bar zero buckling demand. For example, `r = 1e155` and `t = 1e-155` give
 /// the finite area `2*pi` but an infinite second moment of area, so the call returns an error.
+///
+/// # Errors
+///
+/// - [`TrussError::InvalidInput`] when the two shapes differ (the function does not broadcast).
+/// - [`TrussError::Numerical`] when the area or the second moment of area of a valid section is not
+///   positive and finite. The function checks the area of every valid entry before any second
+///   moment, so an input with both failures reports the area.
 pub fn tube_section_properties<D: Dimension>(
     radius: ArrayView<'_, f64, D>,
     thickness: ArrayView<'_, f64, D>,
@@ -820,18 +843,29 @@ pub fn tube_section_properties<D: Dimension>(
     })
 }
 
-/// Evaluate finite `radius, thickness, modulus, density, yield_strength` blocks per element.
+/// Evaluate tube bars whose rows hold `radius, thickness, modulus, density, yield_strength` per element.
 ///
-/// `designs` has shape `(samples, 5*elements)`. Geometry must be fixed and finite.
-/// Return load-direction displacement, mass, absolute stress/yield ratios, and compression/Euler-load ratios.
-/// Physical columns hold geometry deficits, optional material deficits, and structural rejection.
-/// Geometry is `thickness-radius`, or positive infinity for a nonpositive primitive property.
-/// Such properties or walls thicker than their radii reject only their design row.
-/// NaN, infinity, and invalid fixed geometry fail the whole call.
-/// Every valid section needs positive finite area and inertia, even when another value rejects its row.
-/// A positive material deficit retains structural predictions; it does not gate the solve.
-/// A nonfinite material deficit is an input error (`NonfiniteMaterialPolicy::Raise`). The
-/// `_with_options` variant can select `NonfiniteMaterialPolicy::Reject` instead.
+/// `designs` has shape `(samples, 5*elements)` with finite values; the definition has no movable
+/// coordinate. A nonpositive design value or a wall thicker than its radius rejects only its row.
+/// The default [`TrussEvaluationOptions`] apply.
+///
+/// Output: `performance` has the columns of [`truss_performance_names`] with `normalized_stress`:
+/// the load-direction displacement, the mass `sum(density*A*L)`, `|stress|/yield_strength` per
+/// element, and the Euler ratio `max(-N, 0)/(pi^2*E*I/L^2)` per element. `physical_feasibility`
+/// holds one geometry deficit per element (`thickness - radius`, or positive infinity for a
+/// nonpositive value), then one material deficit per element when an estimator is given, then the
+/// structural-rejection column. A positive material deficit does not stop the structural solve.
+///
+/// # Errors
+///
+/// - [`TrussError::InvalidInput`] for another design width, a nonfinite design value, a definition
+///   with a movable coordinate, an estimator result of another shape, or a nonfinite deficit.
+/// - [`TrussError::Numerical`] when a valid section has an area or second moment of area outside the
+///   positive range (also in a row that another value rejects), or for a row solve, an Euler load, or
+///   a performance value outside the finite range.
+/// - [`TrussError::DesignRejected`] when the shared geometry has an unresolved bar length or a
+///   mechanism.
+/// - Any error of the estimator.
 pub fn evaluate_truss_bar_properties(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -845,11 +879,10 @@ pub fn evaluate_truss_bar_properties(
     )
 }
 
-/// Evaluate five-property tube blocks and optionally retain per-design responses and rejection reasons.
-/// See `evaluate_truss_bar_properties` for finite domains, column layout, and physical rejection behavior.
-/// `options.workers` solves the design rows on several threads; the result does not depend on it.
-/// `options.nonfinite_material_policy` decides whether a nonfinite material deficit is an input
-/// error (default) or a violated material condition of that design only.
+/// Evaluate five-property tube rows with [`TrussEvaluationOptions`].
+///
+/// The inputs, outputs, and errors are those of [`evaluate_truss_bar_properties`]. Under
+/// [`NonfiniteMaterialPolicy::Reject`], a nonfinite deficit is not an error.
 pub fn evaluate_truss_bar_properties_with_options(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -877,12 +910,17 @@ pub fn evaluate_truss_bar_properties_with_options(
     )
 }
 
-/// Evaluate finite `radius, thickness, modulus` blocks with positive fixed density and yield strength.
+/// Evaluate tube bars whose rows hold `radius, thickness, modulus` per element, with fixed materials.
 ///
-/// Designs have shape `(samples, 3*elements)`. Fixed properties accept scalar, element, or sample-element layouts.
-/// Return the same measures and physical deficits as `evaluate_truss_bar_properties`.
-/// Validate supplied fixed properties even for an empty design batch.
-/// Nonpositive design values reject their rows. Nonpositive fixed parameters fail the whole call.
+/// `designs` has shape `(samples, 3*elements)` with finite values. Density and yield strength are
+/// positive and finite, in any [`SampleElementValues`] layout; they are validated even for an empty
+/// batch. A nonpositive design value rejects only its row. The outputs are those of
+/// [`evaluate_truss_bar_properties`].
+///
+/// # Errors
+///
+/// The errors of [`evaluate_truss_bar_properties`], and [`TrussError::InvalidInput`] for a density or
+/// yield strength that is not positive and finite or has another shape.
 pub fn evaluate_truss_bar_properties_fixed_material(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -900,11 +938,10 @@ pub fn evaluate_truss_bar_properties_fixed_material(
     )
 }
 
-/// Evaluate three-property tube blocks with optional batch evidence.
-/// All inputs and outputs follow `evaluate_truss_bar_properties_fixed_material`; `options` controls retained diagnostics.
-/// `options.workers` solves the design rows on several threads; the result does not depend on it.
-/// `options.nonfinite_material_policy` decides whether a nonfinite material deficit is an input
-/// error (default) or a violated material condition of that design only.
+/// Evaluate three-property tube rows with fixed materials and [`TrussEvaluationOptions`].
+///
+/// The inputs, outputs, and errors are those of [`evaluate_truss_bar_properties_fixed_material`].
+/// Under [`NonfiniteMaterialPolicy::Reject`], a nonfinite deficit is not an error.
 pub fn evaluate_truss_bar_properties_fixed_material_with_options(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -945,8 +982,13 @@ pub fn evaluate_truss_bar_properties_fixed_material_with_options(
 /// node in a plane, a row is `[r0, t0, E0, r1, t1, E1, x, y]`. Density, yield strength, and the
 /// optional Poisson ratio are fixed values or functions of the modulus (material relations,
 /// [`ModulusFunction`]). With a Poisson ratio, the performance gains one local buckling ratio per
-/// element. This function uses the default options; see the `_with_options` variant for the inputs,
-/// outputs, errors, steps, and theory.
+/// element. [`evaluate_truss_bar_properties_movable_nodes_with_options`] documents the inputs,
+/// outputs, steps, and theory.
+///
+/// # Errors
+///
+/// The errors of [`evaluate_truss_bar_properties_movable_nodes_with_options`] with the default
+/// options.
 pub fn evaluate_truss_bar_properties_movable_nodes(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -968,7 +1010,7 @@ pub fn evaluate_truss_bar_properties_movable_nodes(
 ///
 /// - `designs`: shape `(samples, 3*elements + movable_coordinates)`, finite values. Columns `3e`,
 ///   `3e+1`, and `3e+2` hold the radius, thickness, and modulus of element `e`. The last columns fill
-///   the NaN coordinates of the definition in the order of `evaluate_movable_node_truss` (node rows
+///   the NaN coordinates of the definition in the order of [`movable_node_positions`] (node rows
 ///   first, then coordinate columns). The count of movable coordinates can be zero. A nonpositive
 ///   radius, thickness, or modulus is a physically impossible design: only its row is rejected.
 /// - `definition`: base geometry, connectivity, loads, and supports, with NaN at the movable coordinates.
@@ -978,7 +1020,7 @@ pub fn evaluate_truss_bar_properties_movable_nodes(
 ///   model parameter, so an invalid fixed value is an error, also for an empty batch. A function is called
 ///   once per nonempty batch with the `(samples, elements)` modulus matrix of all rows, in the order
 ///   density, yield strength, Poisson ratio. A function error aborts the call.
-/// - `material_feasibility_estimator`: as in `evaluate_truss_bar_properties`. It receives the modulus
+/// - `material_feasibility_estimator`: as in [`evaluate_truss_bar_properties`]. It receives the modulus
 ///   matrix and the resolved density matrix. With a density function, that matrix can hold nonfinite or
 ///   nonpositive values: under `Reject` in any row, and under `Raise` in rows that their design values
 ///   reject. Such rows are rejected whatever the estimator returns.
@@ -986,35 +1028,22 @@ pub fn evaluate_truss_bar_properties_movable_nodes(
 ///   elapsed time, which includes the material function calls. `workers` splits the row solves; the
 ///   result does not depend on it. Material functions run before the row solves and the estimator after
 ///   them, both on the calling thread. `condition_method` applies to every row solve.
-///   `nonfinite_material_policy` governs the estimator scores and the density and yield-strength
-///   function values (see below).
+///   [`nonfinite_material_policy`](TrussEvaluationOptions::nonfinite_material_policy) governs the
+///   estimator scores and the density and yield-strength function values.
 ///
 /// Output: `performance` has shape `(samples, 2 + 2*elements)` without a Poisson ratio and
 /// `(samples, 2 + 3*elements)` with one: the load-direction displacement, the total mass,
 /// `|stress|/yield_strength` per element, the Euler buckling ratio per element, and, with a Poisson
 /// ratio, the local buckling ratio per element. `performance_names` are
-/// `truss_performance_names(definition, true)` or, with a Poisson ratio,
-/// `truss_performance_names_with_local_buckling(definition, true)`. `physical_feasibility` holds one
+/// [`truss_performance_names`]`(definition, true)` or, with a Poisson ratio,
+/// [`truss_performance_names_with_local_buckling`]`(definition, true)`. `physical_feasibility` holds one
 /// geometry deficit per element, then one material deficit per element when an estimator is given,
-/// then the structural-rejection column. The geometry deficit is `thickness - radius`, or positive
-/// infinity where the radius, thickness, modulus, density, or yield strength of that element is not
-/// positive and finite. A rejected design has positive infinity in every performance column and in
-/// the structural-rejection column; an evaluated design has negative infinity there. An empty batch
-/// returns arrays with zero rows and the widths above, and calls no material function and no estimator.
+/// then the structural-rejection column ([`TrussMappingResult`]). The geometry deficit is
+/// `thickness - radius`, or positive infinity where the radius, thickness, modulus, density, or yield
+/// strength of that element is not positive and finite. An empty batch returns arrays with zero rows
+/// and the widths above, and calls no material function and no estimator.
 /// With `keep_diagnostics`, a row that only a material-function value rejects has the reason
 /// "a material function value is not positive and finite".
-///
-/// Errors: `TrussError::InvalidInput` for an invalid design width, a NaN or infinite design value, a
-/// fixed material value outside its domain, or a function result of another shape. Under `Raise`, also
-/// for a nonfinite density or yield-strength function value in a row that its design values do not
-/// reject (positive finite radius, thickness, and modulus, and no wall thicker than its radius). Also
-/// for a Poisson ratio of an evaluated row that is not finite with magnitude below one, under both
-/// policies, and for the invalid estimator results of `evaluate_truss_bar_properties`.
-/// `TrussError::Numerical` for a section area, second moment of area, local buckling critical stress,
-/// or Euler buckling load outside the positive floating-point range, or a performance value of an
-/// evaluated design that is not finite. Without movable coordinates, `TrussError::DesignRejected` when
-/// the shared geometry has a zero-length element or its supports leave a mechanism. With movable
-/// coordinates, such a geometry rejects only its own row.
 ///
 /// Steps:
 ///
@@ -1023,7 +1052,7 @@ pub fn evaluate_truss_bar_properties_movable_nodes(
 /// 3. Resolve density, yield strength, and Poisson ratio, in this order: use the fixed values, or call
 ///    each function once. Under `Raise`, a nonfinite density or yield strength is an error unless the
 ///    design values of its row already reject the row.
-/// 4. Store the geometry deficits of `tube_section_properties`, with positive infinity for every
+/// 4. Store the geometry deficits of [`tube_section_properties`], with positive infinity for every
 ///    element whose radius, thickness, modulus, density, or yield strength is not positive and finite.
 /// 5. Check the section area and then the second moment of area of every valid section, also in a row
 ///    that another value rejects.
@@ -1032,16 +1061,16 @@ pub fn evaluate_truss_bar_properties_movable_nodes(
 /// 7. With a Poisson ratio, check the Poisson ratios of every kept row, then compute their local
 ///    critical stresses, before any solve.
 /// 8. Solve the equilibrium of each kept row. With movable coordinates, each row fills its coordinates
-///    and prepares its own geometry, as in `evaluate_movable_node_truss`; a collapsed node, a mechanism,
-///    or a failed equilibrium check rejects only that row. Without movable coordinates, all rows share
-///    one prepared geometry, as in `evaluate_truss_bar_properties_fixed_material`.
+///    and prepares its own geometry, as in [`evaluate_movable_node_truss`]; a collapsed node, a
+///    mechanism, or a failed equilibrium check rejects only that row. Without movable coordinates, all
+///    rows share one prepared geometry, as in [`evaluate_truss_bar_properties_fixed_material`].
 /// 9. Compute the measures of each evaluated row with its own bar lengths `L`: the mass
 ///    `sum(density*A*L)`, the stress ratios, the Euler ratios `max(-N, 0)/(pi^2*E*I/L^2)`, and the local
 ///    buckling ratios. Every measure must be finite.
 /// 10. Score the materials with the estimator, if one is given, under the nonfinite material policy.
 ///
 /// Without movable coordinates, with fixed density and yield strength, and without a Poisson ratio,
-/// the result equals that of `evaluate_truss_bar_properties_fixed_material_with_options`: values,
+/// the result equals that of [`evaluate_truss_bar_properties_fixed_material_with_options`]: values,
 /// rejections, reasons, responses, and errors.
 ///
 /// Local buckling: a thin cylindrical shell under axial compression can buckle locally, as short
@@ -1054,19 +1083,37 @@ pub fn evaluate_truss_bar_properties_movable_nodes(
 /// is slightly conservative. Real tubes buckle at a fraction of the classical stress because of
 /// imperfections (knock-down factors, often 0.2 to 0.6). The ratio does not include such a factor, so
 /// for imperfect tubes it is optimistic. The formula assumes a thin wall (`t` much smaller than `r`);
-/// for a thick wall or a solid bar it is an extrapolation, and the Euler ratio governs. `1 - nu*nu`
-/// must be positive, so the Poisson ratio must lie in (-1, 1); isotropic materials have values in
-/// (-1, 0.5]. The critical stress has the units of the modulus.
+/// for a thick wall or a solid bar it is an extrapolation, and either computed ratio can govern.
+/// `1 - nu*nu` must be positive, so the Poisson ratio must lie in (-1, 1); isotropic materials have
+/// values in (-1, 0.5]. The critical stress has the units of the modulus.
 ///
 /// Material values: an undefined material value, such as a modulus outside the table of a material
 /// relation, gives no physical tube, like a nonpositive design value. Its row is therefore rejected,
 /// so a design space with such a bound cannot abort its batch. The default policy still raises when
 /// the design values of the row are valid, because a nonfinite value there more often means a broken
 /// relation. A fixed material value is a model parameter, not a design value, so an invalid fixed
-/// value is an error for the whole call. A material function must be elementwise: each row must get
-/// the values that it would get alone. A relation that normalizes over the batch changes the result.
+/// value is an error for the whole call. A material function must be elementwise
+/// ([`ModulusFunction`]).
 ///
 /// Supported domain: ordinary engineering magnitudes in double precision, as for the other tube evaluators.
+///
+/// # Errors
+///
+/// - [`TrussError::InvalidInput`] for an invalid design width, a NaN or infinite design value, a
+///   fixed material value outside its domain, or a function result of another shape. Under `Raise`,
+///   also for a nonfinite density or yield-strength function value in a row that its design values do
+///   not reject (positive finite radius, thickness, and modulus, and no wall thicker than its radius).
+///   Also for a Poisson ratio of a kept row (step 6) that is not finite with magnitude below one,
+///   under both policies, and for the invalid estimator results of [`evaluate_truss_bar_properties`].
+/// - [`TrussError::Numerical`] for a section area, second moment of area, local buckling critical
+///   stress, or Euler buckling load outside the positive floating-point range, or for a row solve or
+///   a performance value of an evaluated design outside the finite range.
+/// - [`TrussError::DesignRejected`], without movable coordinates, when the shared geometry has an
+///   unresolved bar length or its supports leave a mechanism. With movable coordinates, such a
+///   geometry rejects only its own row.
+/// - Any error of a material function or of the estimator.
+///
+/// # Examples
 ///
 /// ```
 /// use designopt_truss::{
@@ -1320,12 +1367,26 @@ fn modulus_function_values(
     Ok(values)
 }
 
-/// Replace movable NaN coordinates in node-row order and solve each finite design row independently.
+/// Evaluate trusses whose design rows choose the movable node coordinates.
 ///
-/// Designs have one column per NaN coordinate; each row fills the coordinates with the rule of
-/// [`movable_node_positions`], which returns the evaluated geometries. Fixed properties are positive finite scalar or element vectors.
-/// Return load-direction displacement, optional mass, absolute stresses, and optional Euler buckling ratios.
-/// A collapsed or nonrigid geometry rejects only its row with positive-infinity performance and physical rejection.
+/// `designs` has one finite column per NaN coordinate of the definition; each row fills the
+/// coordinates with the rule of [`movable_node_positions`]. The properties are positive and finite,
+/// scalar or one per element. The default [`TrussEvaluationOptions`] apply.
+///
+/// Output: `performance` holds the load-direction displacement, the mass `sum(density*A*L)` with a
+/// density, `|stress|` per element, and the Euler ratio `max(-N, 0)/(pi^2*E*I/L^2)` per element with
+/// second moments of area; `performance_names` are those of [`truss_performance_names`]`(definition,
+/// false)` without the absent columns. The Euler load
+/// assumes straight elastic bars with pinned ends; it does not model post-buckling behavior.
+/// `physical_feasibility` has only the structural-rejection column ([`TrussMappingResult`]). A
+/// collapsed node, a mechanism, or a failed equilibrium check rejects only its row.
+///
+/// # Errors
+///
+/// - [`TrussError::InvalidInput`] for another design width, a nonfinite design value, or a property
+///   that is not positive and finite or has the wrong length.
+/// - [`TrussError::Numerical`] for a row solve, an Euler load, or a performance value outside the
+///   finite range.
 pub fn evaluate_movable_node_truss(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -1339,10 +1400,9 @@ pub fn evaluate_movable_node_truss(
     )
 }
 
-/// Evaluate movable-node designs and optionally retain responses, evidence, timing, and rejection reasons.
-/// Input domains and column layout follow `evaluate_movable_node_truss`.
-/// `options.workers` solves the design rows on several threads; the result does not depend on it.
-/// Euler loads assume straight elastic bars with pinned ends; they do not model post-buckling behavior.
+/// Evaluate movable-node designs with [`TrussEvaluationOptions`].
+///
+/// The inputs, outputs, and errors are those of [`evaluate_movable_node_truss`].
 pub fn evaluate_movable_node_truss_with_options(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -1587,7 +1647,8 @@ fn tube_sections(
 /// overflow or underflow). Values in rows that are not kept are not checked.
 ///
 /// Theory: `1 - nu*nu` must be positive for the square root, so the Poisson ratio must lie in the
-/// open interval (-1, 1). `evaluate_truss_bar_properties_movable_nodes` explains the formula and its limits.
+/// open interval (-1, 1). `evaluate_truss_bar_properties_movable_nodes_with_options` explains the
+/// formula and its limits.
 fn local_buckling_critical_stress(
     properties: &TubeProperties,
     poisson_ratio: &Array2<f64>,

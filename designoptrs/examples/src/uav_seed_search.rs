@@ -1,7 +1,20 @@
 //! Qualify unmanned aerial vehicle (UAV) starts and repair failures with a local phase I problem.
 //!
-//! A repaired design becomes a seed only after a fresh raw-deficit and bound check.
+//! A seed is a starting design that satisfies every requirement of one product. [`uav_seed_search`]
+//! checks each stored start first: finite coordinates, inclusive bounds, and every original deficit at
+//! most zero. Only a failed start is repaired, and the repaired design receives the same check.
 //! Solver success and a negative solver objective never replace that independent check.
+//!
+//! Theory. The repair is a phase I problem: it scales the design to `[0,1]` and minimizes a free slack
+//! `s` subject to `g_i(x) - s <= 0` for every deficit `g_i`. A design with `s <= 0` meets every
+//! requirement, so the smallest `s` measures how far the design is from feasibility (epigraph form).
+//! Native sequential quadratic programming (SQP) with Armijo backtracking solves it.
+//! Below hover thrust the modeled speed is zero, so its deficit has no gradient. [`bridged_deficits`]
+//! adds `1 - thrust/weight` to that positive deficit, which gives the repair a direction toward hover
+//! and keeps every sign.
+//!
+//! Limits. The repair is local, and the start budget bounds the work. A search that finds no seed
+//! does not prove that the product has no valid design.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,9 +22,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::applications::{
-    QuadrotorCatalogues, QuadrotorConfig, QuadrotorModel, QuadrotorOptions,
-};
+use crate::applications::{QuadrotorCatalogues, QuadrotorConfig, QuadrotorModel, QuadrotorOptions};
 use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignEvaluation, DesignOptError,
     PreparedDeficitConversion, Result,
@@ -50,7 +61,11 @@ pub struct UavProblem {
 }
 
 impl UavProblem {
-    /// Set positive finite battery voltage in volts and return this problem. The default is 24 V.
+    /// Set the positive finite battery voltage, in volts, and return this problem. Default: 24 V.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a voltage that is not positive and finite.
     pub fn with_battery_voltage(mut self, battery_voltage: f64) -> Result<Self> {
         self.battery_voltage = QuadrotorConfig::new(0.0)?
             .with_battery_voltage(battery_voltage)?
@@ -64,9 +79,11 @@ impl UavProblem {
     }
 }
 
-/// Return the five product definitions of the UAV examples at 24 V. They equal the DesignOptPy table.
-/// The definition includes no catalogue data and performs no model evaluations or searches.
-/// Source units are rpm/V, amperes, grams, inches, and milliampere-hours in quadrotor column order.
+/// Return the five product definitions of the UAV examples at 24 V.
+///
+/// The definition holds no catalogue data and evaluates no model. Design coordinates are in the
+/// source units of the quadrotor column order: rpm/V, amperes, grams, inches, and
+/// milliampere-hours.
 ///
 /// | Product | Payload (g) | Thrust/weight | Hover (min) | Speed (m/s) | Package size (inch) | Units |
 /// | --- | --- | --- | --- | --- | --- | --- |
@@ -76,9 +93,8 @@ impl UavProblem {
 /// | Surveyor | 300 | >= 2 | >= 50 | >= 25 | | 20000 |
 /// | Spot-sprayer | 3000 | >= 1.5 | >= 15 | >= 10 | | 15000 |
 ///
-/// Every product also needs a nonnegative propeller clearance. The racer stays the fastest product,
-/// and the surveyor stays the longest-flying product. The family costs use the economies-of-scale
-/// exponent -0.01 and the complexity cost 3.5e6 per distinct component design.
+/// Every product also needs a nonnegative propeller clearance. The family costs use the
+/// economies-of-scale exponent -0.01 and the complexity cost 3.5e6 per distinct component design.
 pub fn uav_problem() -> Result<UavProblem> {
     let inf = f64::INFINITY;
     Ok(UavProblem {
@@ -140,8 +156,8 @@ pub struct UavSeedEvaluation {
     pub thrust_to_weight: Array1<f64>,
 }
 
-/// Evaluate one finite design per row and return original deficits plus raw thrust evidence.
-/// Mutable callbacks need no thread-safety bound. Failed evaluations return typed errors.
+/// Evaluator of the seed search: original deficits plus the raw thrust-to-weight ratio, one row
+/// per finite design. A closure `FnMut(ArrayView2<f64>) -> Result<UavSeedEvaluation>` implements it.
 pub trait UavSeedEvaluator {
     /// Return row-aligned deficits and thrust-to-weight values for the supplied designs.
     fn evaluate(&mut self, designs: ArrayView2<'_, f64>) -> Result<UavSeedEvaluation>;
@@ -157,21 +173,26 @@ where
     }
 }
 
-/// Model and requirement adapter for one product using explicit caller-owned component catalogues.
-/// The two deficit conversions are checked and expanded once, when the evaluator is built.
-/// The quadrotor model reuses the catalogue score of a repeated component block. Searches repeat
-/// blocks often, for example a fixed A-space part or a probe that changes one coordinate.
-/// The deficits equal those of `quadrotor_uav_model`; only the hull classification work drops.
+/// Seed evaluator of one product: the quadrotor model with the product requirements.
+///
+/// The model reuses the catalogue score of a repeated component block, so the deficits equal
+/// those of `quadrotor_uav_model` with less hull classification work. Searches repeat blocks
+/// often, for example a fixed A-space part or a probe that changes one coordinate.
 pub struct UavVariantEvaluator<'a> {
     model: QuadrotorModel<'a>,
     performance_conversion: PreparedDeficitConversion,
     physical_conversion: PreparedDeficitConversion,
 }
 
-/// Build one zero-based product evaluator without evaluating its stored start.
-/// Validate product index and requirement dimensions. Caller-supplied catalogues establish component feasibility.
-/// The model uses the product payload and shared voltage. Physical catalogue scores have upper limit zero.
-/// Return an input error for an invalid requirement row, because the deficit conversions are prepared here.
+/// Build the seed evaluator of the zero-based product `variant` without evaluating anything.
+///
+/// The model uses the product payload and the shared battery voltage. The catalogues decide
+/// physical feasibility: a catalogue hull score is feasible at or below zero.
+///
+/// # Errors
+///
+/// `InvalidInput` for `variant >= 5`, a payload array without five entries, requirement arrays
+/// that are not five by five, a negative or nonfinite payload, or an invalid requirement row.
 pub fn uav_variant_evaluator<'a>(
     problem: &UavProblem,
     variant: usize,
@@ -218,11 +239,17 @@ impl UavSeedEvaluator for UavVariantEvaluator<'_> {
     }
 }
 
-/// Return finite repair residuals, performance first and physical feasibility second.
-/// At thrust/weight below one, raise only an already-positive speed deficit by `1-thrust/weight`.
-/// Speed is performance column two. Require at least three performance columns and aligned finite thrust values.
-/// Replace negative/positive infinity by minus/plus one after applying the bridge. Original deficits stay unchanged.
-/// The bridge gives a decreasing direction across the zero-speed plateau without changing qualification signs.
+/// Return the finite repair residuals of each row: performance deficits, then physical
+/// feasibility deficits.
+///
+/// At thrust/weight below one, a positive speed deficit (performance column two) grows by
+/// `1 - thrust/weight` (the bridge of the module documentation). Then `-inf` becomes `-1` and
+/// `+inf` becomes `+1`. No sign changes, and `evaluation` stays unchanged.
+///
+/// # Errors
+///
+/// `InvalidInput` for fewer than three performance columns or thrust values that are not finite
+/// and row-aligned; `Evaluation` for a NaN residual.
 pub fn bridged_deficits(evaluation: &UavSeedEvaluation) -> Result<Array2<f64>> {
     let raw = &evaluation.evaluation;
     if raw.performance_deficit().ncols() < 3
@@ -271,7 +298,7 @@ pub fn bridged_deficits(evaluation: &UavSeedEvaluation) -> Result<Array2<f64>> {
     Ok(residuals)
 }
 
-/// Outcome of one phase I repair. The search must qualify the returned design independently.
+/// Outcome of one phase I repair. The search qualifies the returned design independently.
 #[derive(Debug, Clone)]
 pub struct SeedRepair {
     /// Candidate in physical design coordinates.
@@ -287,30 +314,31 @@ pub struct SeedRepair {
 /// Native sequential quadratic programming (SQP) controls for the scaled phase I repair.
 #[derive(Debug, Clone)]
 pub struct SeedRepairOptions {
-    /// Native solver settings. Default: 60 outer iterations and damped BFGS curvature.
-    /// The repair ignores `line_search_options`, because `line_search` selects its steps.
+    /// Native solver settings. Default: [`SequentialOptions::default`] with 60 outer iterations
+    /// and damped BFGS curvature. The repair ignores `line_search_options`, because
+    /// `line_search` selects its steps.
     pub solver: SequentialOptions,
     /// Armijo backtracking controls for the merit search along each SQP direction.
-    /// Default: native backtracking with sufficient-decrease fraction 1e-4.
+    /// Default: [`BacktrackingOptions::default`] with sufficient-decrease fraction 1e-4.
     pub line_search: BacktrackingOptions,
-    /// Reuse the deficits of any earlier design of this repair with bit-equal scaled coordinates. Default false.
+    /// Reuse the deficits of any earlier design of this repair with bit-equal scaled coordinates.
+    /// Default: `false`.
     ///
-    /// Enable it only for a deterministic evaluator, whose equal inputs give equal outputs.
-    /// Then the repair path and the repaired design stay the same, and `model_evaluations`
-    /// counts only the actual model rows. Each SQP iteration repeats many designs: the Armijo
-    /// line search estimates the merit slope with a finite-difference gradient whose probes away
-    /// from the bounds equal the probes of the constraint Jacobian sweep, and the first slack probe
-    /// of each sweep equals the current iterate. On the five stored UAV starts, reuse lowers the repair from about 60
-    /// to about 35 model rows per iteration. Storage: one deficit row per actual model row of the repair.
+    /// Enable it only for a deterministic evaluator, whose equal inputs give equal outputs. Then
+    /// the repair path and the repaired design stay the same, and `model_evaluations` counts only
+    /// the actual model rows. Each SQP iteration repeats many designs: the probes of the
+    /// finite-difference merit slope equal the probes of the constraint Jacobian away from the
+    /// bounds, and the first slack probe equals the current iterate. On the five stored UAV starts,
+    /// reuse lowers the repair from about 60 to about 35 model rows per iteration. Storage: one
+    /// deficit row per actual model row of the repair.
     pub reuse_repeated_designs: bool,
-    /// Nonnegative solver constraint tolerance. Final seed qualification always uses zero tolerance.
+    /// Nonnegative solver constraint tolerance. Default: `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6).
+    /// Seed qualification always uses zero tolerance.
     pub constraint_tolerance: f64,
 }
 
 impl Default for SeedRepairOptions {
-    /// Return 60 SQP iterations, damped BFGS curvature from the identity matrix, Armijo backtracking
-    /// with sufficient-decrease fraction 1e-4, no reuse of repeated designs, a
-    /// `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6) solver tolerance, and retained native diagnostics.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         let mut solver = SequentialOptions::default();
         solver.common.max_iterations = 60;
@@ -327,22 +355,29 @@ impl Default for SeedRepairOptions {
     }
 }
 
-/// Repair one finite start by minimizing epigraph slack s subject to every bridged deficit being at most s.
-/// Clip the start to the finite positive-width design box, scale x to `[0,1]`, and leave s genuinely unbounded.
-/// Return physical coordinates, solver slack, complete native result, and actual repair model-row count.
-/// Cache consecutive identical x values. Objective and slack changes need no repeated physical model call.
-/// With `reuse_repeated_designs`, every earlier x value of the repair is also reused.
+/// Repair one finite start with the phase I problem of the module documentation.
 ///
-/// The repair uses damped BFGS curvature and Armijo backtracking on the exact-penalty merit.
-/// SciPy SLSQP, the repair solver of DesignOptPy, uses the same two kinds of step.
-/// The shared SQP defaults use finite-difference Hessians and golden-section merit minimization.
-/// On the stored UAV starts those defaults take about 400 model rows per iteration and qualify fewer products.
-/// This repair takes about 60 model rows per iteration, or about 35 with `reuse_repeated_designs`.
-/// The choice belongs to this repair only.
-/// The sufficient-decrease fraction 1e-4 is the value of the native limited-memory BFGS line search.
-/// A larger fraction rejected the steps of the Spot-sprayer start, whose merit decreases slowly along the step.
-/// This local method differs from SciPy SLSQP in detail, so equal iteration limits do not imply equal
-/// evaluation counts or quality. The caller must independently check raw deficits and bounds regardless of solver status.
+/// The start is clipped to the design box and scaled to `[0,1]`; the slack `s` is unbounded.
+/// Consecutive requests for the same design reuse the last model row, so a change of `s` alone
+/// needs no model call. With `reuse_repeated_designs`, every earlier design of the repair is
+/// reused. The result holds physical coordinates, the solver slack, the native result, and the
+/// actual model-row count. Check the raw deficits and bounds of the result independently, whatever
+/// the solver status.
+///
+/// # Errors
+///
+/// `InvalidInput` for a design box without positive finite widths, invalid solver options, or a
+/// start that is not finite or has another length than the box; `Evaluation` when the evaluator
+/// returns another row count or a NaN residual; the errors of the evaluator and of the solver.
+///
+/// # Notes
+///
+/// The repair uses damped BFGS curvature and Armijo backtracking on the exact-penalty merit. The
+/// SQP defaults (finite-difference Hessians and golden-section merit minimization) take about 400
+/// model rows per iteration on the stored UAV starts and qualify fewer products. This repair takes
+/// about 60 model rows per iteration, or about 35 with `reuse_repeated_designs`. The
+/// sufficient-decrease fraction 1e-4 is the value of the native limited-memory BFGS line search;
+/// a larger fraction rejects the steps of the Spot-sprayer start, whose merit decreases slowly.
 pub fn repair_seed(
     evaluator: &mut dyn UavSeedEvaluator,
     start: ArrayView1<'_, f64>,
@@ -462,7 +497,8 @@ pub fn repair_seed(
     })
 }
 
-/// Repair callback for one failed start. Its result never bypasses independent seed qualification.
+/// Repair of one failed start that replaces [`repair_seed`]. The search still qualifies its
+/// result independently.
 pub trait UavSeedRepair {
     /// Return a candidate, optional solver evidence, and actual model-row count for a supplied start and bounds.
     fn repair(
@@ -473,7 +509,7 @@ pub trait UavSeedRepair {
     ) -> Result<SeedRepair>;
 }
 
-/// Optional start sampler. It can hold mutable state and must return one design per row.
+/// Start sampler of a seed search. It can hold mutable state and returns one design per row.
 pub trait UavStartSampler {
     /// Return proposed start rows for the declared box and maximum attempt count.
     fn sample(&mut self, bounds: &DesignBox, count: usize) -> Result<Array2<f64>>;
@@ -483,7 +519,7 @@ pub trait UavStartSampler {
 pub enum UavSeedStarts<'a> {
     /// Borrow explicit candidates, including nonfinite rows that a custom repair may handle.
     Samples(ArrayView2<'a, f64>),
-    /// Request maximum_attempts rows once. Each returned start still undergoes independent qualification.
+    /// Request `maximum_attempts` rows once. Each returned start is qualified independently.
     Sampler(&'a mut dyn UavStartSampler),
 }
 
@@ -494,12 +530,17 @@ pub struct UavSeedSearchOptions {
     pub maximum_attempts: usize,
     /// Positive number of independently qualified seed rows to collect.
     pub number_seeds: usize,
-    /// Controls used when the repair callback is omitted.
+    /// Controls of [`repair_seed`], used when the repair callback is omitted.
+    /// Default: [`SeedRepairOptions::default`].
     pub repair: SeedRepairOptions,
 }
 
 impl UavSeedSearchOptions {
-    /// Validate a positive seed target and store the start budget. Default repair uses 60 native BFGS SQP iterations.
+    /// Return the options with a start budget, a seed target, and the default repair.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for `number_seeds == 0`.
     pub fn new(maximum_attempts: usize, number_seeds: usize) -> Result<Self> {
         if number_seeds == 0 {
             return Err(DesignOptError::InvalidInput(
@@ -519,9 +560,9 @@ impl UavSeedSearchOptions {
 pub struct UavSeedSearchResult {
     /// Independently qualified rows. An unsuccessful search returns shape `(0,dimension)`.
     pub seeds: Array2<f64>,
-    /// Number of starts checked, never greater than maximum_attempts.
+    /// Number of starts checked, never greater than `maximum_attempts`.
     pub attempts: usize,
-    /// Qualified row count, equal to seeds.nrows().
+    /// Qualified row count, equal to `seeds.nrows()`.
     pub accepted: usize,
     /// Requested seed count minus accepted count.
     pub remaining: usize,
@@ -529,11 +570,14 @@ pub struct UavSeedSearchResult {
     pub complete: bool,
     /// Original deficits per start. None means preliminary bounds/shape/finiteness checks rejected it.
     pub initial_residuals: Vec<Option<Array1<f64>>>,
-    /// Original deficits of the accepted start or repaired candidate, one entry per attempt.
+    /// Original deficits of the final candidate of each attempt: the start when it qualified, else
+    /// the repaired design. None means preliminary checks rejected that candidate.
     pub residuals: Vec<Option<Array1<f64>>>,
     /// Repair evidence per attempt. None identifies a start that qualified without repair.
     pub repairs: Vec<Option<SeedRepair>>,
-    /// First evaluated in-bound candidate with the smallest positive violation. It can remain unqualified.
+    /// First evaluated in-bound candidate with the smallest violation (largest deficit, clipped at
+    /// zero). It can be unqualified. A design with a NaN or `+inf` (model-rejection) deficit never
+    /// becomes the best candidate.
     pub best_candidate: Option<Array1<f64>>,
     /// Actual model rows in independent qualification, separate from reported repair counts.
     pub qualification_evaluations: usize,
@@ -541,12 +585,19 @@ pub struct UavSeedSearchResult {
     pub elapsed_seconds: f64,
 }
 
-/// Find seeds by checking each start, repairing only failures, and checking every repair independently.
-/// Bounds require positive finite widths. Starts must have one column per bound.
-/// A candidate qualifies only when finite, inside inclusive bounds, and every original deficit is nonpositive.
-/// Positive infinity rejects it. Negative infinity satisfies an inactive requirement. Malformed model outputs raise errors.
-/// Return truthful attempt/acceptance counts, residuals, repair records, best candidate, and elapsed time.
-/// Neither solver success nor failure decides qualification. Exhausting the finite start budget proves no global conclusion.
+/// Find seeds: check each start, repair only failures, and check every repair independently.
+///
+/// A candidate qualifies only when it is finite, inside the inclusive bounds, and every original
+/// deficit is at most zero. A `+inf` deficit rejects it; a `-inf` deficit satisfies an inactive
+/// requirement. The solver status never decides qualification. The search stops after
+/// `number_seeds` qualified seeds, after `maximum_attempts` starts, or at the last start. A search
+/// that ends incomplete proves no infeasibility. `repair` replaces [`repair_seed`] when given.
+///
+/// # Errors
+///
+/// `InvalidInput` for bounds without positive finite widths, `number_seeds == 0`, or starts
+/// without one column per bound; `Evaluation` when the evaluator returns another row count; the
+/// errors of the sampler, the evaluator, and the repair.
 pub fn uav_seed_search(
     evaluator: &mut dyn UavSeedEvaluator,
     bounds: &DesignBox,

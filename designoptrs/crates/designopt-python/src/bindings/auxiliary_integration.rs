@@ -1,4 +1,4 @@
-//! Expose checked native ordinary-differential-equation outputs and separate output-work counts.
+//! Runge-Kutta integration of ordinary differential equations (ODEs) with auxiliary outputs.
 
 use super::numerics::{integration_options, integration_result_to_python};
 use super::{RealArray1, RealArray2, callback_failure, native_error};
@@ -10,10 +10,10 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::cell::RefCell;
 
-/// A finite derivative vector and optional finite auxiliary-output vector.
+/// One ODE model evaluation: a finite derivative vector and an optional finite auxiliary-output vector.
 ///
-/// The integrator checks derivative width and consistent output presence and width.
-/// Array properties return owned copies. Outputs do not change the state equations.
+/// The integrator checks the derivative width and that every evaluation has outputs of the same width,
+/// or none. Outputs do not change the state equations.
 #[pyclass(name = "OdeEvaluation", frozen, module = "designoptrs")]
 struct PyOdeEvaluation {
     inner: OdeEvaluation,
@@ -21,7 +21,9 @@ struct PyOdeEvaluation {
 
 #[pymethods]
 impl PyOdeEvaluation {
-    /// Copy finite derivative and optional output vectors into a checked model record.
+    /// Copy a finite derivative vector and an optional finite output vector.
+    ///
+    /// Nonfinite values raise `ValueError`.
     #[new]
     #[pyo3(signature = (derivative, output=None))]
     fn new(derivative: RealArray1, output: Option<RealArray1>) -> PyResult<Self> {
@@ -31,13 +33,13 @@ impl PyOdeEvaluation {
         })
     }
 
-    /// Return an owned copy of the finite state-derivative vector.
+    /// Return a copy of the state-derivative vector.
     #[getter]
     fn derivative<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.derivative().to_owned().into_pyarray(py)
     }
 
-    /// Return copied auxiliary values, or None when the model supplied none.
+    /// Return a copy of the auxiliary outputs, or None when the model supplied none.
     #[getter]
     fn output<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<f64>>> {
         self.inner
@@ -46,15 +48,17 @@ impl PyOdeEvaluation {
     }
 }
 
-/// Integrate a finite model that returns OdeEvaluation and optionally sample auxiliary outputs.
+/// Integrate an ODE model that returns `OdeEvaluation`, and sample its auxiliary outputs at `times`.
 ///
-/// Times strictly increase. Inputs contain one finite row per requested time.
-/// Native derivative stages use interval-start inputs. Auxiliary calls use each stored
-/// state and that time's input. Auto detects outputs on multi-time requests; required
-/// also evaluates a single initial time; disabled makes no additional output calls.
-/// The first stage of each interval evaluates the stored start point, so its output is reused;
-/// usually only the last time row needs an additional call.
-/// Return complete reached intervals with separate derivative and additional output counts.
+/// `ode(state, input, time)` returns an `OdeEvaluation`. `times` strictly increase. `external_input` is None
+/// or holds one finite row per time; the derivative stages of an interval use the row of the interval start.
+/// `options` are the integration options of `integrate_ode_runge_kutta`. `output_policy` selects the output
+/// calls at each stored state: "auto" (default) samples outputs when more than one time is requested and
+/// `ode` returns an output at the first time, "required" also samples a single initial time, and "disabled"
+/// makes no output call. The first stage of each interval already evaluates the stored start point, so its
+/// output is reused; usually only the last time needs an extra call. Returns the dict of
+/// `integrate_ode_runge_kutta`, with `outputs` and separate derivative and output call counts.
+/// Raises the original exception of `ode`, or `ValueError` for invalid inputs or an unknown policy.
 #[pyfunction(name = "integrate_ode_runge_kutta_with_outputs", signature = (ode, times, initial_state, *, external_input=None, options=None, output_policy="auto"))]
 fn py_integrate_outputs<'py>(
     py: Python<'py>,
@@ -107,7 +111,7 @@ fn py_integrate_outputs<'py>(
     integration_result_to_python(py, result.map_err(native_error)?)
 }
 
-/// Register the complete checked auxiliary-output model and integration interface.
+/// Register the auxiliary-output ODE bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOdeEvaluation>()?;
     module.add_function(wrap_pyfunction!(py_integrate_outputs, module)?)?;

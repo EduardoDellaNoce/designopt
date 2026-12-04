@@ -12,8 +12,6 @@ fn evaluation() -> Result<DesignEvaluation> {
 }
 
 /// A clone of an evaluation shares its metadata, and typed access returns the value only for its own type.
-///
-/// Regression: a clone copies the metadata, or a wrong type reads the value.
 #[test]
 fn metadata_is_shared_not_copied() -> Result<()> {
     let metadata = EvaluationMetadata::new(7_usize);
@@ -28,9 +26,7 @@ fn metadata_is_shared_not_copied() -> Result<()> {
     Ok(())
 }
 
-/// Equality compares the deficits and the metadata identity: equal values created separately are unequal.
-///
-/// Regression: equality ignores metadata, or it needs a comparison of opaque values.
+/// Equality compares the deficits and the metadata identity, so equal values created separately are unequal.
 #[test]
 fn equality_compares_metadata_identity() -> Result<()> {
     let shared = EvaluationMetadata::new(3_u8);
@@ -45,8 +41,6 @@ fn equality_compares_metadata_identity() -> Result<()> {
 }
 
 /// Serialization writes the deficits only, also when the evaluation holds metadata.
-///
-/// Regression: a serialized record holds an opaque value or fails because the value is not serializable.
 #[test]
 fn serialization_omits_metadata() -> Result<()> {
     let with = evaluation()?.with_metadata(Some(EvaluationMetadata::new(String::from("cost"))));

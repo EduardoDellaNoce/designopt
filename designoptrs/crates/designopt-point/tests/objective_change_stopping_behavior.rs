@@ -61,16 +61,7 @@ fn incumbent(objective_value: f64) -> FeasiblePopulationCandidate {
     }
 }
 
-/// The criterion returns the DesignOptPy decision for every reference case, in both argument orders.
-///
-/// The cases come from `tests/data/reference-vectors/G074-objective-change-criterion.json`. They cover
-/// the absolute rule near one million, nonfinite values, two zeros, equality at the allowance, opposite
-/// values at `+-f64::MAX`, and relative decisions at the scales `1e-12`, `1`, and `1e12`. The booleans
-/// compare exactly. The file parses with exact float round-trips, so `f64::MAX` stays finite. A negative,
-/// NaN, or infinite tolerance is an input error.
-///
-/// Regression: a wrong scaled comparison, a false stop through `inf <= inf`, an asymmetric decision, or a
-/// default that silently becomes relative.
+/// The objective-change criterion returns the DesignOptPy decision for every reference case, in both argument orders.
 #[test]
 fn objective_change_criterion_matches_reference_decisions() {
     let cases = reference_cases("G074-objective-change-criterion.json");
@@ -102,14 +93,6 @@ fn objective_change_criterion_matches_reference_decisions() {
 }
 
 /// A relative tolerance of two stops steepest descent and SLP after their first step.
-///
-/// `|c - p| <= 2 max(|c|, |p|)` always holds, so the first completed step requests a stop. Steepest
-/// descent on `(x0 - 1)^2 + 10 (x1 + 2)^2` from `[0, 0]` in `[-5, 5]^2` then ends `Stalled` after one
-/// iteration; the default options take more iterations. SLP on `(x - 2)^2` subject to `x - 10 <= 0` from
-/// `0` in `[-5, 5]` stops after one iteration without success; the default options take more iterations.
-/// Iteration counts compare exactly.
-///
-/// Regression: the option is not wired into the local or the constrained stop rule.
 #[test]
 fn relative_objective_tolerance_two_stops_after_the_first_step() -> Result<()> {
     let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
@@ -127,6 +110,7 @@ fn relative_objective_tolerance_two_stops_after_the_first_step() -> Result<()> {
             GradientCallbacks::default(),
         )
     };
+    // `|c - p| <= 2 max(|c|, |p|)` always holds, so the first completed step requests a stop.
     let relative = run(2.0)?;
     assert_eq!(relative.n_iterations, 1, "{relative:?}");
     assert_eq!(relative.status, OptimizationStatus::Stalled);
@@ -167,15 +151,7 @@ fn relative_objective_tolerance_two_stops_after_the_first_step() -> Result<()> {
     Ok(())
 }
 
-/// The population predicate returns the DesignOptPy decision for every reference case.
-///
-/// The cases come from `tests/data/reference-vectors/G339-best-objective-change.json`. Each case builds
-/// a state with one-member incumbents whose merit equals the objective; a `null` previous best gives
-/// `optimum_previous: None`. The booleans compare exactly. A negative, NaN, or infinite
-/// `relative_tolerance` is an input error, also without a previous incumbent.
-///
-/// Regression: the relative term is ignored, an invalid tolerance passes silently, or the zero default
-/// stops being the absolute rule.
+/// The population best-objective-change predicate returns the DesignOptPy decision for every reference case.
 #[test]
 fn best_objective_change_matches_reference_decisions() {
     let cases = reference_cases("G339-best-objective-change.json");

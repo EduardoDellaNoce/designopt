@@ -143,15 +143,6 @@ fn failed_elastic_model_keeps_the_last_accepted_step_and_remaining_budget() -> R
 }
 
 /// Default SLP converges when an elastic column keeps a rounding-level negative reduced cost.
-///
-/// The problem is `min x0 + x1` subject to `x0^2 + x1^2 <= 2` and `x0 = x1` on `[-3, 3]^2`, from `(0.5, 0.5)`,
-/// with the analytic Jacobian `[[2 x0, 2 x1]]`, `[[1, -1]]` and a numerical objective gradient. That gradient is
-/// slightly above the penalty weight one, so the basis dual of the first elastic LP leaves an equality elastic
-/// variable a rounding-level negative reduced cost. The finite elastic bounds let the simplex bound that gain, and
-/// the run converges to the minimizer `(-1, -1)` (absolute `1e-6`) without a failed subproblem.
-///
-/// Regression: SLP stops with `NumericalError` before its first iteration, because an elastic variable without an
-/// upper bound prevents a verified simplex dual bound.
 #[test]
 fn slp_solves_an_elastic_lp_whose_slope_rounds_above_the_penalty_weight() -> Result<()> {
     let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0])?;
@@ -161,6 +152,8 @@ fn slp_solves_an_elastic_lp_whose_slope_rounds_above_the_penalty_weight() -> Res
     };
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 1, 1e-6)?)?;
+    // The numerical objective gradient is slightly above the penalty weight one, so the first
+    // elastic LP has a rounding-level negative reduced cost, which the finite elastic bounds limit.
     let mut jacobian = |x: ArrayView1<'_, f64>| {
         Ok(ConstraintJacobians {
             inequality: array![[2.0 * x[0], 2.0 * x[1]]],
@@ -189,13 +182,6 @@ fn slp_solves_an_elastic_lp_whose_slope_rounds_above_the_penalty_weight() -> Res
 }
 
 /// Default SLP converges when an elastic bound times the penalty weight would overflow.
-///
-/// The problem is `min -x` subject to `1e300 x = 0` on `[-1, 1]` from `x = 0`, with the penalty weight `1e10` and
-/// analytic derivatives. The equality elastic variables would have the bound `2e300` in the move box, and the
-/// simplex scales a bounded column by its bound, so the scaled elastic cost `1e10 * 2e300` overflows. These variables
-/// stay unbounded above, and the run converges at the feasible design `x = 0` without a failed subproblem.
-///
-/// Regression: the bounded elastic column overflows the simplex objective scaling, and the solve returns `Err`.
 #[test]
 fn slp_solves_an_elastic_lp_whose_bounded_elastic_cost_would_overflow() -> Result<()> {
     let bounds = PointBounds::new(array![-1.0], array![1.0])?;
@@ -212,6 +198,7 @@ fn slp_solves_an_elastic_lp_whose_bounded_elastic_cost_would_overflow() -> Resul
         })
     };
     let options = SequentialOptions {
+        // A bounded elastic column would have the scaled cost `1e10 * 2e300`, so these columns stay unbounded above.
         initial_penalty_weight: 1e10,
         ..Default::default()
     };

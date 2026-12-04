@@ -1,4 +1,4 @@
-//! Independent fitting/reporting weights and exact correlated observation blocks.
+//! Validation weights: independent fitting and reporting weights, and exact correlated observation blocks.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +18,7 @@ fn close(actual: f64, expected: f64) {
     );
 }
 
-/// Two contiguous held-out groups keep the independent-weight arithmetic easy to inspect.
+/// Return options with two contiguous held-out groups, which keep the weight arithmetic easy to inspect.
 fn groups() -> CrossValidationOptions {
     CrossValidationOptions {
         partition: Some(vec![0, 0, 1, 1]),
@@ -27,7 +27,7 @@ fn groups() -> CrossValidationOptions {
     }
 }
 
-/// Two-group options with independent fitting and diagnostic weights.
+/// Return two-group options with independent fitting and diagnostic weights.
 fn weighted(
     training: Option<ValidationTrainingWeights>,
     diagnostic: Option<Array1<f64>>,
@@ -186,7 +186,7 @@ fn recorded(records: &Rc<RefCell<Vec<MatrixFitRecord>>>, fail: bool) -> Recorded
     }
 }
 
-/// Correlations multiply residuals directly, and both filtering/folding select observation pairs.
+/// Quadratic weights multiply residual pairs directly, and filtering and folding select both observation axes.
 #[test]
 fn quadratic_weights_keep_native_meaning_and_both_observation_axes() {
     let x = Array2::zeros((4, 1));
@@ -427,7 +427,7 @@ fn a_fold_without_diagnostic_weight_has_no_metrics() {
     assert!(result.fold_metrics[1].is_none());
 }
 
-/// A custom selection loss owns its weighting. Output or diagnostic weights beside it return an error.
+/// A custom selection loss owns its weighting, so output or diagnostic weights beside it are an error.
 #[test]
 fn custom_selection_loss_rejects_weights_it_would_ignore() {
     let x = array![[0.0], [1.0], [2.0], [3.0]];

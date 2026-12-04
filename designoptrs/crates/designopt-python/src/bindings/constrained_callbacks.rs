@@ -1,4 +1,4 @@
-//! Adapt constrained policy callbacks through owned diagnostics and counted request generators.
+//! Python hooks of the constrained methods, driven by copied records and counted request generators.
 
 use super::constrained::PyConstraintResiduals;
 use super::programming::{PyLinearProgram, PyQuadraticProgram};
@@ -18,11 +18,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 use std::cell::RefCell;
 
-/// Own a validated convex reciprocal approximation in physical coordinates.
+/// A convex reciprocal approximation of the method of moving asymptotes (MMA), in physical coordinates.
 ///
-/// Row zero contains the objective. Remaining rows contain nonpositive inequality
-/// residuals. The model uses p/(upper_pole-x)+q/(x-lower_pole)+constant on free
-/// coordinates. The caller removes fixed coordinates. Equality rows are affine.
+/// Row zero is the objective; the other rows are inequality residuals that hold when nonpositive. Each row
+/// is p / (upper_asymptote - x) + q / (x - lower_asymptote) + constant on free coordinates; remove fixed
+/// coordinates first. Equality rows are affine.
 #[pyclass(name = "MmaSubproblem", frozen, module = "designoptrs")]
 struct PyMmaSubproblem {
     inner: MmaSubproblem,
@@ -30,7 +30,9 @@ struct PyMmaSubproblem {
 
 #[pymethods]
 impl PyMmaSubproblem {
-    /// Copy finite reciprocal coefficients, positive-width move bounds, and optional affine equalities.
+    /// Copy finite coefficients, a move box of positive width, and optional affine equalities.
+    ///
+    /// Raises `ValueError` for invalid data.
     #[new]
     #[pyo3(signature = (initial_point, positive_coefficients, negative_coefficients, constants, lower_asymptote, upper_asymptote, bounds, *, equality_initial_values=None, equality_gradients=None))]
     #[allow(
@@ -66,37 +68,37 @@ impl PyMmaSubproblem {
         inner.validate().map_err(native_error)?;
         Ok(Self { inner })
     }
-    /// Return an owned copy of the native initial_point coefficient data.
+    /// Return a copy of the expansion point.
     #[getter]
     fn initial_point<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray1<f64>> {
         self.inner.initial_point.to_owned().into_pyarray(py)
     }
-    /// Return an owned copy of the native positive_coefficients coefficient data.
+    /// Return a copy of the coefficients p of the upper asymptote terms, one row per response.
     #[getter]
     fn positive_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
         self.inner.positive_coefficients.to_owned().into_pyarray(py)
     }
-    /// Return an owned copy of the native negative_coefficients coefficient data.
+    /// Return a copy of the coefficients q of the lower asymptote terms, one row per response.
     #[getter]
     fn negative_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
         self.inner.negative_coefficients.to_owned().into_pyarray(py)
     }
-    /// Return an owned copy of the native constants coefficient data.
+    /// Return a copy of the constant of each response.
     #[getter]
     fn constants<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray1<f64>> {
         self.inner.constants.to_owned().into_pyarray(py)
     }
-    /// Return an owned copy of the native lower_asymptote coefficient data.
+    /// Return a copy of the lower asymptotes.
     #[getter]
     fn lower_asymptote<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray1<f64>> {
         self.inner.lower_asymptote.to_owned().into_pyarray(py)
     }
-    /// Return an owned copy of the native upper_asymptote coefficient data.
+    /// Return a copy of the upper asymptotes.
     #[getter]
     fn upper_asymptote<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray1<f64>> {
         self.inner.upper_asymptote.to_owned().into_pyarray(py)
     }
-    /// Return an owned copy of the native equality_initial_values coefficient data.
+    /// Return a copy of the equality values at the expansion point.
     #[getter]
     fn equality_initial_values<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray1<f64>> {
         self.inner
@@ -104,12 +106,12 @@ impl PyMmaSubproblem {
             .to_owned()
             .into_pyarray(py)
     }
-    /// Return an owned copy of the native equality_gradients coefficient data.
+    /// Return a copy of the equality gradients, one row per equality.
     #[getter]
     fn equality_gradients<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
         self.inner.equality_gradients.to_owned().into_pyarray(py)
     }
-    /// Return an independent copy of the finite approximation move box.
+    /// Return a copy of the move box.
     #[getter]
     fn bounds(&self) -> PyDesignBox {
         PyDesignBox {
@@ -118,12 +120,10 @@ impl PyMmaSubproblem {
     }
 }
 
-/// Keep Python hooks alive for one synchronous native solve without storing native borrows in Python.
+/// Run one native solve with the Python hooks of the `callbacks` dictionary installed.
 ///
-/// Derivative providers may return arrays directly or use counted request
-/// generators. Custom solvers return complete native result dictionaries.
-/// Every scalar control uses the strict shared boundary. Native code independently
-/// checks selected candidates and retains its own callback counts.
+/// Derivative providers return arrays directly or use counted request generators. Custom solvers return
+/// complete result dictionaries. The native code checks the selected candidates and keeps its own counts.
 pub(super) fn with_callbacks<T>(
     py: Python<'_>,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -464,7 +464,7 @@ pub(super) fn with_callbacks<T>(
     run(&mut callbacks)
 }
 
-/// Reject method-specific hooks that the selected native method cannot use before model work.
+/// Raise `ValueError`, before any model call, for an unknown hook or a hook that the method does not use.
 pub(super) fn validate_method_callbacks(
     method: &str,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -489,12 +489,11 @@ pub(super) fn validate_method_callbacks(
     Ok(())
 }
 
-/// Invoke a derivative provider with an owned point and service its actual counted scalar requests.
+/// Call a derivative provider with a copy of the point and serve its counted scalar requests.
 ///
-/// A provider returns an owned derivative array directly, or a generator yielding
-/// finite box-feasible point copies and returning its derivative array. Rust sends
-/// actual scalar values. No borrowed native scalar escapes into Python. The caller
-/// parses the array and the native algorithm validates its shape and finite values.
+/// The provider returns its derivative array directly, or is a generator that yields finite points inside the
+/// box, receives their counted scalar values, and returns the array. The native algorithm checks the shape
+/// and the finite values.
 pub(super) fn derivative_request<'py>(
     py: Python<'py>,
     callback: &Bound<'py, PyAny>,
@@ -515,12 +514,10 @@ pub(super) fn derivative_request<'py>(
     scalar_requests(py, request, objective, bounds, errors)
 }
 
-/// Drive a request generator with owned finite box probes of the actual counted native scalar.
+/// Drive a request generator: the counted native scalar evaluates each yielded point, and the value goes back.
 ///
-/// A direct return is accepted when no send method exists. Generator yields are
-/// copied design vectors. Rust sends each actual scalar back and returns the
-/// StopIteration value. Native budget failures close suspended generators and
-/// remain native termination. Original Python errors retain their identity.
+/// A value without a `send` method is a direct return. The `StopIteration` value is the result. A native
+/// budget stop closes the generator and stays a native termination. Python errors keep their identity.
 fn scalar_requests<'py>(
     py: Python<'py>,
     request: Bound<'py, PyAny>,
@@ -584,7 +581,7 @@ fn scalar_requests<'py>(
     }
 }
 
-/// Drive an owned-point request generator through the actual counted physical residual callback.
+/// Drive a request generator whose points are evaluated by the counted residual callback.
 fn residual_requests<'py>(
     py: Python<'py>,
     request: Bound<'py, PyAny>,
@@ -649,7 +646,7 @@ fn residual_requests<'py>(
     }
 }
 
-/// Construct copied native simplex controls for a custom affine model solver.
+/// Copy the simplex options for a custom linear model solver.
 fn simplex_options_to_python<'py>(
     py: Python<'py>,
     options: &SimplexOptions,
@@ -664,7 +661,7 @@ fn simplex_options_to_python<'py>(
     Ok(item)
 }
 
-/// Construct copied native active-set controls for a custom quadratic model solver.
+/// Copy the active-set options for a custom quadratic model solver.
 fn active_options_to_python<'py>(
     py: Python<'py>,
     options: &ActiveSetOptions,
@@ -690,17 +687,17 @@ fn active_options_to_python<'py>(
     Ok(item)
 }
 
-/// Require one supplied diagnostic field; unavailable fields must explicitly contain None.
+/// Return one required field of a reply; an unavailable value must be None, not a missing key.
 fn required<'py>(dictionary: &Bound<'py, PyDict>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     dictionary
         .get_item(name)?
         .ok_or_else(|| PyValueError::new_err(format!("native callback result requires {name}")))
 }
 
-/// Read an evidence key that older callback replies can omit: a missing key or None gives None.
+/// Read an optional reply key: a missing key or None gives None.
 ///
-/// The optional evidence of newer native records (a simplex `tableau`, `infeasibility_candidates`) uses
-/// this reader, so a custom solver reply keeps the evidence that it supplies and stays valid without it.
+/// The optional records `tableau` and `infeasibility_candidates` use this reader, so a custom solver reply
+/// is valid without them.
 fn omissible<'py>(
     dictionary: &Bound<'py, PyDict>,
     name: &str,
@@ -708,7 +705,7 @@ fn omissible<'py>(
     Ok(dictionary.get_item(name)?.filter(|value| !value.is_none()))
 }
 
-/// Preserve None as unavailable or parse one fully supplied native evidence value.
+/// Parse a value, or keep None as unavailable.
 fn optional<T>(
     value: &Bound<'_, PyAny>,
     parse: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>,
@@ -720,7 +717,7 @@ fn optional<T>(
     }
 }
 
-/// Parse every supplied sequence item without deriving counts from retained history.
+/// Parse each item of a sequence.
 fn sequence<T>(
     value: &Bound<'_, PyAny>,
     mut parse: impl FnMut(&Bound<'_, PyAny>) -> PyResult<T>,
@@ -731,8 +728,7 @@ fn sequence<T>(
         .collect()
 }
 
-/// Canonical names of `optimization status`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The optimization status names, matched under the rule of `designopt_core::choice_names`.
 const OPTIMIZATION_STATUS_NAMES: &[&str] = &[
     "converged",
     "optimal",
@@ -756,7 +752,7 @@ const OPTIMIZATION_STATUS_NAMES: &[&str] = &[
     "max_acquisition_rows",
 ];
 
-/// Preserve the exact declared native termination category supplied by a custom solver.
+/// Parse the status name that a custom solver reports.
 fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<OptimizationStatus> {
     match designopt_core::choice!(
         value.extract::<String>()?.as_str(),
@@ -794,7 +790,7 @@ fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<Optimiz
     }
 }
 
-/// Parse complete KktEvidence evidence with strict scalar controls and owned numerical arrays.
+/// Parse a `KktEvidence` dictionary of a custom solver.
 fn kkt_evidence_from_python(value: &Bound<'_, PyAny>) -> PyResult<KktEvidence> {
     let dictionary = value.cast::<PyDict>()?;
     Ok(KktEvidence {
@@ -819,7 +815,7 @@ fn kkt_evidence_from_python(value: &Bound<'_, PyAny>) -> PyResult<KktEvidence> {
     })
 }
 
-/// Parse complete ProgramIteration evidence with strict scalar controls and owned numerical arrays.
+/// Parse a `ProgramIteration` dictionary of a custom solver.
 fn program_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramIteration> {
     let dictionary = value.cast::<PyDict>()?;
     Ok(ProgramIteration {
@@ -867,7 +863,7 @@ fn infeasibility_candidate_from_python(
     })
 }
 
-/// Parse complete InfeasibilityCertificate evidence with strict scalar controls and owned numerical arrays.
+/// Parse an `InfeasibilityCertificate` dictionary of a custom solver.
 fn infeasibility_certificate_from_python(
     value: &Bound<'_, PyAny>,
 ) -> PyResult<InfeasibilityCertificate> {
@@ -883,7 +879,7 @@ fn infeasibility_certificate_from_python(
     })
 }
 
-/// Parse complete ProgramResult evidence with strict scalar controls and owned numerical arrays.
+/// Parse a `ProgramResult` dictionary of a custom solver.
 fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResult> {
     let dictionary = value.cast::<PyDict>()?;
     Ok(ProgramResult {
@@ -958,7 +954,7 @@ fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResul
     })
 }
 
-/// Parse complete CustomInnerResult evidence with strict scalar controls and owned numerical arrays.
+/// Parse a `CustomInnerResult` dictionary of a custom inner optimizer.
 fn custom_inner_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<CustomInnerResult> {
     let dictionary = value.cast::<PyDict>()?;
     Ok(CustomInnerResult {
@@ -969,7 +965,7 @@ fn custom_inner_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<CustomI
     })
 }
 
-/// Own the artificial-variable model so Python callables cannot outlive native borrows.
+/// The artificial-variable subproblem of MMA, as a custom `mma_solver` receives it.
 #[pyclass(name = "MmaSubproblemContext", frozen, module = "designoptrs")]
 struct PyMmaCallbackContext {
     inner: MmaSubproblemContext,
@@ -986,7 +982,7 @@ fn variable_rows(value: &Bound<'_, PyAny>) -> PyResult<Array2<f64>> {
 
 #[pymethods]
 impl PyMmaCallbackContext {
-    /// Return the complete subproblem objective for each supplied [x,y] row.
+    /// Return the subproblem objective for each [x, y] row.
     fn objective<'py>(
         &self,
         py: Python<'py>,
@@ -999,7 +995,7 @@ impl PyMmaCallbackContext {
         }
         Ok(values.into_pyarray(py))
     }
-    /// Return approximation(x)-y for each supplied variable row.
+    /// Return `approximation(x) - y` for each supplied variable row.
     fn constraints<'py>(
         &self,
         py: Python<'py>,
@@ -1025,7 +1021,7 @@ impl PyMmaCallbackContext {
     }
 }
 
-/// Invoke the target four-argument solver with owned callbacks and strict tri-state success.
+/// Call a custom four-argument MMA subproblem solver and read its result.
 fn invoke_mma_solver(
     py: Python<'_>,
     solver: &Bound<'_, PyAny>,
@@ -1058,7 +1054,9 @@ fn invoke_mma_solver(
     })
 }
 
-/// Copy all available final perturbed-KKT evidence without filling unavailable custom fields.
+/// Copy an MMA subproblem result with its perturbed Karush-Kuhn-Tucker (KKT) evidence.
+///
+/// Unavailable fields stay None.
 pub(super) fn mma_result_to_python<'py>(
     py: Python<'py>,
     result: &MmaSubproblemResult,
@@ -1085,7 +1083,8 @@ pub(super) fn mma_result_to_python<'py>(
     Ok(data)
 }
 
-/// Read positive artificial costs and the final subproblem tolerance/per-level iteration limit.
+/// Read the MMA subproblem options: positive artificial costs, the final tolerance, and the iteration limit
+/// per level.
 fn mma_options_from_python(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<MmaSubproblemOptions> {
@@ -1115,7 +1114,11 @@ fn mma_options_from_python(
     Ok(options)
 }
 
-/// Solve a finite free-coordinate reciprocal model and return artificial-variable/KKT evidence.
+/// Solve an `MmaSubproblem` and return the solution with its artificial variables and KKT evidence.
+///
+/// `options` keys: `artificial_linear_cost` (default 1000.0) and `artificial_quadratic_cost` (default 1.0),
+/// both positive; `tolerance` (default 1e-7), the final barrier bound; and `max_iterations` (default 200)
+/// per barrier level. `solver` is an optional custom four-argument solver.
 #[pyfunction(name="mma_subproblem",signature=(problem,*,options=None,solver=None))]
 fn py_mma_subproblem<'py>(
     py: Python<'py>,
@@ -1148,7 +1151,7 @@ fn py_mma_subproblem<'py>(
     mma_result_to_python(py, &result.map_err(native_error)?)
 }
 
-/// Register complete finite coefficient inputs and owned callback contexts.
+/// Register the MMA subproblem bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyMmaSubproblem>()?;
     module.add_class::<PyMmaCallbackContext>()?;

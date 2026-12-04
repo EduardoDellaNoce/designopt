@@ -1,8 +1,4 @@
-//! Solver derivative options (general stencils, absolute steps, row caps) and the finite-difference
-//! records of the iteration records keep the reference behavior of DesignOptPy.
-//!
-//! Three tests read reference vectors of `tests/data/reference-vectors` that DesignOptPy wrote,
-//! and compare with the tolerance that each vector states.
+//! Solver derivative options and their finite-difference records keep the reference behavior of DesignOptPy.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -50,8 +46,6 @@ fn assert_close(actual: impl IntoIterator<Item = f64>, expected: &[f64], rtol: f
 }
 
 /// Compare a gradient record with the `gradient_record` of a reference vector.
-///
-/// Values use the rtol of the vector, points use rtol 1e-15, and counts are exact.
 fn assert_record_matches(record: &StencilDerivativeResult, vector: &Value) {
     let expected = &vector["expected"]["gradient_record"];
     let rtol = vector["tolerances"]["values"]["rtol"].as_f64().unwrap();
@@ -101,13 +95,6 @@ fn quartic(x: ArrayView1<'_, f64>) -> Result<f64> {
 }
 
 /// General gradient offsets drive quasi-Newton to the minimum and replace the nominal stencil.
-///
-/// (a) Quasi-Newton on the quadratic bowl from (0, 0) in [-10, 10]^2 with the five-point offsets
-/// and the absolute step 1e-3 converges within 1e-4 of (1, -2), the bound of its stop rule.
-/// (b) One steepest-descent iteration on the quartic with the absolute step 0.1 records the gradient
-/// (-4, 4) within 1e-9; the three-point stencil gives -4.04 for the first entry. (c) The first
-/// record of the reference vector, with x0 at its lower bound 0, matches DesignOptPy.
-/// Regression: general offsets are ignored or break the solver.
 #[test]
 fn general_gradient_stencil_drives_quasi_newton_to_the_minimum() {
     let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0]).unwrap();
@@ -163,12 +150,7 @@ fn general_gradient_stencil_drives_quasi_newton_to_the_minimum() {
     assert_record_matches(result.history[0].gradient_record.as_ref().unwrap(), &vector);
 }
 
-/// Absolute steps keep the requested step at large coordinates; relative steps scale it.
-///
-/// One steepest-descent iteration with records on f(x) = 1e-3 (x0 - 990)^2 + (x1 - 1)^2 from
-/// (1000, 0.5) in [900, 1100] x [-10, 10] with `gradient_step = 1e-4` records the steps
-/// (1e-4, 1e-4) with absolute steps and (0.1, 1e-4) with relative steps. The absolute record also
-/// matches the reference vector. Regression: the step mode is ignored.
+/// Absolute steps keep the requested step at large coordinates, and relative steps scale it.
 #[test]
 fn absolute_steps_keep_the_step_at_large_coordinates() {
     let vector = reference("G075-absolute-step-gradient-record.json");
@@ -200,11 +182,6 @@ fn absolute_steps_keep_the_step_at_large_coordinates() {
 }
 
 /// A row cap per batch cuts each gradient sweep into row-batch calls of at most that many rows.
-///
-/// One steepest-descent iteration on f(x) = x0^2 + x1^2 + x2^2 from (1, 2, 3) with a row-batch
-/// objective: the first gradient sweep (6 rows, after the one-row start evaluation) arrives as
-/// calls of 4 and 2 rows with `Some(4)`, one call of 6 rows with `None`, and six one-row calls with
-/// `Some(1)`. Regression: the cap is ignored or the default path changes.
 #[test]
 fn evaluation_batch_size_caps_rows_per_row_batch_call() {
     let bounds = PointBounds::new(array![-10.0, -10.0, -10.0], array![10.0, 10.0, 10.0]).unwrap();
@@ -238,11 +215,6 @@ fn evaluation_batch_size_caps_rows_per_row_batch_call() {
 }
 
 /// Contradictory or malformed derivative options return `InvalidInput` before any model call.
-///
-/// Cases: gradient offsets with the forward stencil, two Hessian offsets, repeated offsets,
-/// Hessian offsets with the two-probe formula, a zero row cap in least squares, and constraint
-/// Jacobian offsets with the one-sided scheme. A solver with invalid options calls nothing.
-/// Regression: contradictory derivative settings run silently.
 #[test]
 fn derivative_option_conflicts_are_rejected_before_model_work() {
     let invalid = |result: Result<()>| matches!(result, Err(DesignOptError::InvalidInput(_)));
@@ -306,12 +278,6 @@ fn derivative_option_conflicts_are_rejected_before_model_work() {
 }
 
 /// Each iteration record keeps the probes of its own gradient, only with the record switch.
-///
-/// Steepest descent on the quadratic bowl from (0, 0) in [-10, 10]^2 for three iterations: each
-/// record has 4 evaluated rows, record values equal to the iteration gradient, probes that differ
-/// from the starting design in exactly one coordinate, and empty call metadata. The first record
-/// matches the reference vector. A five-point run also keeps empty call metadata. Without the
-/// switch every record is None. Regression: records are missing, wrong, or kept without the switch.
 #[test]
 fn derivative_records_hold_the_probes_of_each_iteration() {
     let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0]).unwrap();
@@ -377,12 +343,6 @@ fn derivative_records_hold_the_probes_of_each_iteration() {
 }
 
 /// Modified Newton that reads its gradient from the Hessian sweep keeps one shared record.
-///
-/// One iteration on the quadratic bowl from (0, 0) in [-10, 10]^2 with equal gradient and Hessian
-/// steps 1e-4: `gradient_record` equals `hessian_record`, whose Hessian equals the iteration
-/// Hessian and whose first derivatives equal the iteration gradient. The same holds with equal
-/// five-point offsets, which evaluate the complete core Hessian plan.
-/// Regression: the reused gradient loses its evidence or duplicates it.
 #[test]
 fn newton_reuse_shares_one_record() {
     let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0]).unwrap();
@@ -436,12 +396,6 @@ fn newton_reuse_shares_one_record() {
 }
 
 /// Least-squares and constrained records keep the outputs of their sweeps.
-///
-/// Gauss-Newton on r(x) = (x0 - 1, 2 x1 + 1, x0 + x1) from (0, 0) for one iteration: the record
-/// Jacobian equals the iteration Jacobian, from 4 residual rows. SLP on min x0 + x1 with the callback
-/// constraints x0^2 + x1^2 - 2 <= 0 and x0 - x1 = 0 in [-3, 3]^2 from (0.5, 0.5), move limit 0.25,
-/// one iteration: the constraint record holds 4 rows of 2 stacked residuals, and its Jacobian lies
-/// within 1e-8 of the analytic [[1, 1], [1, -1]]. Regression: records are missing or mis-stacked.
 #[test]
 fn least_squares_and_constrained_records_keep_their_outputs() {
     let mut residual =
@@ -520,12 +474,6 @@ fn least_squares_and_constrained_records_keep_their_outputs() {
 }
 
 /// A rejected probe on the general constraint stencil makes the Jacobian unavailable, without an error.
-///
-/// SLP under the rejection policy with `jacobian_relative_points = [-1, 0, 1]`: the inequality
-/// residual is positive infinity at every probe with x0 above the start. A general stencil needs all
-/// its nodes, so the run returns `Ok` with the unavailable-derivative status `NumericalError`.
-/// Regression: a rejected probe on the general path raises an evaluation error or silently uses a
-/// one-sided difference.
 #[test]
 fn general_constraint_stencil_reports_rejected_probes_as_unavailable() {
     let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0]).unwrap();
@@ -571,14 +519,6 @@ fn general_constraint_stencil_reports_rejected_probes_as_unavailable() {
 }
 
 /// An inactive inequality whose probes become finite makes the general Jacobian unavailable.
-///
-/// SLP under the rejection policy on min x0 + x1 in [-3, 3]^2 from (0.5, 0.5), one iteration, and
-/// a progress callback that stops the run. The inequality residual is negative infinity at the
-/// start and x0 + 2 x1 - 3 at every other design, so every probe value is finite. The row is no
-/// longer inactive at the probes, and its derivative from an infinite base is unavailable. Both the
-/// nominal stencil and the offsets `[-1, 0, 1]` return `Ok` with `NumericalError` and no iteration.
-/// Regression: the general path replaced the finite probe values with zeros and returned a zero
-/// Jacobian row from an iteration that stopped normally.
 #[test]
 fn inactive_inequality_with_finite_probes_is_unavailable_on_the_general_stencil() {
     let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0]).unwrap();
@@ -622,14 +562,6 @@ fn inactive_inequality_with_finite_probes_is_unavailable_on_the_general_stencil(
 }
 
 /// Record retention keeps the result of a constrained sweep whose probes are far shorter than the step.
-///
-/// SLP on min x in [0, 1] from 0.1 with the inequality residual -1, `gradient_step = 1e308`, one
-/// iteration, and a progress callback that stops the run. Both probes clip to the bounds, so the
-/// applied offsets are about 1e-309 in units of the requested step, and the gradient is 1. Runs
-/// with and without `retain_derivative_records` return the same status, point, and iteration count.
-/// The retained gradient record reports its stencil as ill-conditioned. Regression: the record
-/// formed derivative weights in units of the requested step, and their overflow aborted the run
-/// with a `Numerical` error only when records were kept.
 #[test]
 fn record_retention_keeps_the_result_of_a_far_clipped_constrained_sweep() {
     let bounds = PointBounds::new(array![0.0], array![1.0]).unwrap();
@@ -644,6 +576,7 @@ fn record_retention_keeps_the_result_of_a_far_clipped_constrained_sweep() {
     for retain in [false, true] {
         let options = SequentialOptions {
             common: ConstrainedOptions {
+                // Both probes clip to the bounds, so the applied offsets are about `1e-309` in units of the step.
                 gradient_step: 1e308,
                 max_iterations: 1,
                 retain_derivative_records: retain,

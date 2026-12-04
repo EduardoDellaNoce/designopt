@@ -1,17 +1,37 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Record objective and constraint calls in separate logger instances.
+"""Record the calls of objective and constraint callbacks.
 
-The loggers keep exact call layouts, flattened sample rows, and total call and row counts. The
-constraint logger keeps the callback layout of its source, so each user callback runs as often with
-logging as without it. Retained-call limits discard old records without reducing counters or sharing
-state across nested solver calls.
+A logger wraps a callback and keeps each call: its design rows and its returned values. Each
+logger instance has its own history, so nested or sequential solver calls do not share records.
+A history limit keeps only the newest calls, but the call and row counters keep every call.
+
+The constraint logger keeps the callback layout of its source: a ``combined`` callback stays
+combined, and separate ``inequality`` and ``equality`` callbacks stay separate. Some solvers, for
+example the SciPy adapters, request one residual group at a time. A logger that acted as one
+combined callback would run both separate callbacks for each request, and the solver would count
+logger rows instead of user-callback rows. With the same layout, a logged solver calls each user
+callback exactly as often as an unlogged one, so logging changes neither the design nor the
+counts.
 
 Counting rule: a logger counts a call and its rows before it invokes the callback. A call that
-raises still counts, because the model may have done work, and the accounting boundary of a solver
-counts it too. A call that raises ``EvaluationBudgetExceededError`` does not count: the budget
-denied it before any model work. History keeps successful calls only.
+raises still counts, because the model may have done work, and the accounting boundary of a
+solver counts it too. A call that raises ``EvaluationBudgetExceededError`` does not count,
+because the budget denied it before any model work. The history keeps successful calls only.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designoptpy.point import ObjectiveLogger
+>>> logger = ObjectiveLogger(lambda points: points[:, 0] ** 2, history_limit=1)
+>>> _ = logger(np.array([[1.0], [2.0]]))
+>>> _ = logger(np.array([[3.0]]))
+>>> log = logger.history
+>>> log.number_of_calls, log.number_of_evaluations, log.truncated
+(2, 3, True)
+>>> log.samples.tolist(), log.objectives.tolist()
+([[3.0]], [[9.0]])
 """
 
 from __future__ import annotations
@@ -37,25 +57,22 @@ type ConstraintCallValues = tuple[FloatArray | None, FloatArray | None]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ObjectiveLog(ImmutableArrayRecord):
-    """Exact and flattened objective-call history.
-
-    The log keeps input and output arrays grouped by exact callback call.
-    Flattened properties concatenate rows while counts include calls removed by retention limits.
+    """Read-only history of objective calls, one entry per call.
 
     Attributes
     ----------
     inputs : tuple[FloatArray, ...]
-        Independently retained input arrays in callback call order.
+        Retained input arrays in call order, each in the layout of its call.
     values : tuple[FloatArray, ...]
-        Responses corresponding to the recorded samples.
+        Returned values of each retained call.
     number_of_evaluations : int or None
-        Total objective rows of the attempted calls that the budget permitted, including calls
-        that raised and calls dropped from retained history; ``None`` when unrecorded.
+        Objective rows of every call that the budget permitted, including calls that raised and
+        calls that the history limit dropped; None when unrecorded.
     truncated : bool
-        Whether any successful call was dropped from retained history.
+        Whether the history limit dropped a successful call.
     number_of_calls : int or None
-        Number of attempted objective calls that the budget permitted, with the same rule as
-        ``number_of_evaluations``; ``None`` when unrecorded.
+        Number of calls that the budget permitted, with the rule of ``number_of_evaluations``;
+        None when unrecorded.
     """
 
     inputs: tuple[FloatArray, ...]
@@ -66,28 +83,19 @@ class ObjectiveLog(ImmutableArrayRecord):
 
     @property
     def samples(self) -> FloatArray:
-        """All logged inputs concatenated with samples in rows.
+        """Retained inputs stacked in call order, shape (n_logged_samples, n_variables).
 
-        No explicit inputs. It reads ``inputs`` from this ObjectiveLog instance.
-
-        Returns
-        -------
-        ndarray of shape (n_logged_samples, n_dimensions)
-            Inputs from all logged calls, concatenated in call order.
+        An empty history gives shape (0, 0).
         """
 
         return _stack_history(self.inputs)
 
     @property
     def objectives(self) -> FloatArray:
-        """All logged objective outputs concatenated with samples in rows.
+        """Retained objective values stacked in call order, shape (n_logged_samples, n_objectives).
 
-        No explicit inputs. It reads ``inputs``, ``values`` from this ObjectiveLog instance.
-
-        Returns
-        -------
-        ndarray of shape (n_logged_samples, n_objectives)
-            Objective rows normalized and concatenated in call order.
+        Each scalar or vector output becomes rows that align with :attr:`samples`. An empty history
+        gives shape (0, 0).
         """
 
         normalized: list[FloatArray] = []
@@ -108,43 +116,33 @@ class ObjectiveLog(ImmutableArrayRecord):
 
 
 class ObjectiveLogger:
-    """Log objective calls after real input/output validation.
+    """Wrap an objective callback and record each successful call.
 
-    The logger records successful real-valued objective calls without changing their input or
-    output layout. It counts every attempted call and its rows before the callback runs, so a
-    call that raises still counts. A call that raises ``EvaluationBudgetExceededError`` does not
-    count, because the budget denied it before any model work.
-    Separate logger instances keep nested solver histories independent.
-
-    Inputs obey :func:`as_points`; the callback keeps its original vector or
-    input layout with one sample per row. Output layout and finiteness are validated by the
-    consuming evaluator, while this boundary rejects complex and nonnumeric
-    values before any conversion. Scalar outputs remain scalar.
+    The logger keeps the input and output layout of each call and applies the counting rule of the
+    module docstring. Pass the logger as the objective of a problem to log the calls of a solver.
     """
 
     def __init__(self, objective: ObjectiveFunction, *, history_limit: int | None = None) -> None:
-        """Wrap an objective with an optional retained-call cap.
+        """Wrap an objective with an optional limit on the retained calls.
 
-        The constructor stores the objective callback and an optional nonnegative latest-call
-        cap. None retains all calls, and zero retains none, while counts continue after old
-        records are discarded.
-
-        ``history_limit`` keeps the most recent calls; ``None`` retains all.
-        Actual evaluated-row counts remain available after records are dropped.
+        The constructor does not invoke the objective.
 
         Parameters
         ----------
         objective : ObjectiveFunction
-            Callback accepting a real design vector or sample-major design matrix and returning real
-            objective values.
+            Callback that takes a real design vector or a design matrix with one sample per row and
+            returns real objective values.
         history_limit : int | None
-            Optional nonnegative retained-call cap. None retains all calls; zero retains none.
+            Nonnegative maximum of retained calls; the newest calls stay. None, the default, retains
+            every call, and zero retains none.
 
-        Returns
-        -------
-        None
-            The constructor initializes an empty logger with zero evaluated rows. It does not
-            invoke the objective.
+        Raises
+        ------
+        TypeError
+            ``objective`` is not callable, or ``history_limit`` is a boolean or is neither an
+            integer nor None.
+        ValueError
+            ``history_limit`` is negative.
         """
         if not callable(objective):
             raise TypeError("objective must be callable.")
@@ -161,30 +159,26 @@ class ObjectiveLogger:
         self._values: deque[FloatArray] = deque(maxlen=history_limit)
 
     def __call__(self, points: FloatArray) -> FloatArray | float:
-        """Evaluate and retain one exact call without changing its layout.
+        """Evaluate the objective and record the call.
 
-        The logger validates the input, counts the call and its rows, invokes the callback with
-        the original input layout, and validates real output. On success it copies both arrays
-        into history and discards the oldest retained call when the cap is exceeded. A call that
-        raises keeps its counts and adds no history; a call that raises
-        ``EvaluationBudgetExceededError`` removes its counts again, because the budget denied it.
+        The callback receives ``points`` in its original layout. The history stores independent
+        copies of the input and the output.
 
         Parameters
         ----------
         points : FloatArray
-            Finite design vector (n_variables,) or matrix (n_samples, n_variables). The logger
-            forwards the original layout to the callback.
+            Finite design vector, shape (n_variables,), or matrix, shape (n_samples, n_variables).
 
         Returns
         -------
         FloatArray | float
-            Real callback values in their original layout, converted to float64. A scalar remains
-            scalar. The logger retains independent copies for history.
+            Callback values converted to float64, in their original layout; a scalar stays a scalar.
 
         Raises
         ------
         Exception
-            Any error of the callback or of the output validation, unchanged.
+            Any error of the callback, unchanged. Complex or nonnumeric output raises before any
+            conversion. The consuming evaluator checks the output shape and finiteness.
         """
 
         # as_points validates the input once and counts its samples; a vector is one sample.
@@ -204,24 +198,9 @@ class ObjectiveLogger:
 
     @property
     def history(self) -> ObjectiveLog:
-        """Return read-only copies of the exact and flattened history.
+        """Return a read-only snapshot of the retained calls and the counters.
 
-        The property returns a read-only record of retained exact calls and the total evaluated
-        row count. Copied array storage prevents later logger changes from altering an earlier
-        returned log.
-
-        A tuple keeps its entry references fixed.
-        Independent array copies also protect numeric values from later changes to the logger.
-        These retained arrays and fixed tuple entries form an immutable snapshot.
-
-        No explicit inputs. It reads ``_inputs``, ``_number_of_calls``,
-        ``_number_of_evaluations``, ``_truncated``, ``_values`` from this ObjectiveLogger instance.
-
-        Returns
-        -------
-        ObjectiveLog
-            Tuples whose entries cannot be reassigned preserving exact input/output call boundaries;
-            flattened ``samples`` and ``objectives`` remain available as properties.
+        Later calls of the logger do not change a returned snapshot.
         """
 
         return ObjectiveLog(
@@ -233,18 +212,9 @@ class ObjectiveLogger:
         )
 
     def reset(self) -> None:
-        """Clear all retained calls while keeping the wrapped objective.
+        """Clear the retained calls, the counters, and the truncation flag.
 
-        The method removes retained input and output arrays and resets counts and truncation
-        state. It keeps the callback and retention setting so the same logger can start a new
-        history.
-
-        No explicit inputs. It reads ``_inputs``, ``_values`` from this ObjectiveLogger instance.
-
-        Returns
-        -------
-        None
-            The method clears retained calls and resets counts and truncation state in place.
+        The objective and the history limit stay, so the logger can start a new history.
         """
 
         self._inputs.clear()
@@ -256,37 +226,33 @@ class ObjectiveLogger:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ConstraintLog(ImmutableArrayRecord):
-    """Exact history of the calls to the nonlinear constraint callbacks.
+    """Read-only history of the calls to the nonlinear constraint callbacks.
 
-    The log keeps one entry for each call of a user constraint callback, in call order. Each entry
-    holds the design rows of the call and the residual groups that the call returned. A ``combined``
-    callback returns both groups in one call. A separate ``inequality`` or ``equality`` callback
-    returns only its own group, so its entry holds None for the other group. Thus each entry is one
-    user-callback call, and the logged rows have the unit of ``counts.constraints``: the rows that
-    the user callbacks received.
+    The log keeps one entry per call of a user constraint callback, in call order. A ``combined``
+    callback returns both residual groups in one call. A separate ``inequality`` or ``equality``
+    callback returns only its own group, so its entry holds None for the other group. The logged
+    rows thus have the unit of ``counts.constraints``: the rows that the user callbacks received.
 
-    The group properties stack the entries of one residual group. Each residual row then stays
-    aligned with the design row that produced it: :attr:`inequality` with
-    :attr:`inequality_samples`, and :attr:`equality` with :attr:`equality_samples`. With
-    separate callbacks, a design that a solver checks against both groups appears once in each
-    group and twice in :attr:`samples`.
+    The group properties stack the entries of one residual group, aligned row by row with the design
+    rows that produced them. With separate callbacks, a design that a solver checks against both
+    groups appears once in each group and twice in :attr:`samples`.
 
     Attributes
     ----------
     inputs : tuple[FloatArray, ...]
-        Independently retained design rows of each call, in callback call order.
+        Retained design rows of each call, in call order.
     values : tuple[tuple[FloatArray | None, FloatArray | None], ...]
-        ``(inequality, equality)`` residual matrices of each call, with one row per design row
-        of the call. None marks a group that the call did not evaluate.
+        ``(inequality, equality)`` residual matrices of each call, one row per design row of the
+        call. None marks a group that the call did not evaluate.
     number_of_evaluations : int or None
-        Total design rows of the attempted constraint-callback calls that the budget permitted,
-        including calls that raised and calls dropped from retained history; ``None`` when
-        unrecorded. Each separate callback counts its own rows.
+        Design rows of every call that the budget permitted, including calls that raised and calls
+        that the history limit dropped; None when unrecorded. Each separate callback counts its own
+        rows.
     truncated : bool
-        Whether any successful call was dropped from retained history.
+        Whether the history limit dropped a successful call.
     number_of_calls : int or None
-        Number of attempted user-callback calls that the budget permitted, with the same rule
-        as ``number_of_evaluations``; ``None`` when unrecorded.
+        Number of user-callback calls that the budget permitted, with the rule of
+        ``number_of_evaluations``; None when unrecorded.
     """
 
     inputs: tuple[FloatArray, ...]
@@ -297,29 +263,16 @@ class ConstraintLog(ImmutableArrayRecord):
 
     @property
     def samples(self) -> FloatArray:
-        """All logged design rows of every call, concatenated in call order.
+        """Design rows of every retained call, in call order, shape (n_logged_samples, n_variables).
 
-        No explicit inputs. It reads ``inputs`` from this ConstraintLog instance.
-
-        Returns
-        -------
-        ndarray of shape (n_logged_samples, n_dimensions)
-            Design rows of every retained call, whichever residual group the call returned.
+        An empty history gives shape (0, 0).
         """
 
         return _stack_history(self.inputs)
 
     @property
     def inequality_samples(self) -> FloatArray:
-        """Design rows of the calls that returned the inequality group, in call order.
-
-        No explicit inputs. It reads ``inputs``, ``values`` from this ConstraintLog instance.
-
-        Returns
-        -------
-        ndarray of shape (n_inequality_samples, n_dimensions)
-            Design rows aligned row by row with :attr:`inequality`.
-        """
+        """Design rows of the calls that returned inequalities, aligned with :attr:`inequality`."""
 
         return _group_history(self.inputs, self.values, "inequality")[0]
 
@@ -327,28 +280,15 @@ class ConstraintLog(ImmutableArrayRecord):
     def inequality(self) -> FloatArray:
         """Inequality residuals of the calls that returned this group, in call order.
 
-        No explicit inputs. It reads ``inputs``, ``values`` from this ConstraintLog instance.
-
-        Returns
-        -------
-        ndarray of shape (n_inequality_samples, n_inequalities)
-            Residuals aligned row by row with :attr:`inequality_samples`. Nonpositive values
-            satisfy an inequality before any tolerance allowance.
+        Shape (n_inequality_samples, n_inequalities). A nonpositive value satisfies its inequality
+        before any tolerance allowance. A history without this group gives shape (0, 0).
         """
 
         return _group_history(self.inputs, self.values, "inequality")[1]
 
     @property
     def equality_samples(self) -> FloatArray:
-        """Design rows of the calls that returned the equality group, in call order.
-
-        No explicit inputs. It reads ``inputs``, ``values`` from this ConstraintLog instance.
-
-        Returns
-        -------
-        ndarray of shape (n_equality_samples, n_dimensions)
-            Design rows aligned row by row with :attr:`equality`.
-        """
+        """Design rows of the calls that returned equalities, aligned with :attr:`equality`."""
 
         return _group_history(self.inputs, self.values, "equality")[0]
 
@@ -356,76 +296,50 @@ class ConstraintLog(ImmutableArrayRecord):
     def equality(self) -> FloatArray:
         """Equality residuals of the calls that returned this group, in call order.
 
-        No explicit inputs. It reads ``inputs``, ``values`` from this ConstraintLog instance.
-
-        Returns
-        -------
-        ndarray of shape (n_equality_samples, n_equalities)
-            Residuals aligned row by row with :attr:`equality_samples`. Zero values satisfy an
-            equality before any tolerance allowance.
+        Shape (n_equality_samples, n_equalities). A zero value satisfies its equality before any
+        tolerance allowance. A history without this group gives shape (0, 0).
         """
 
         return _group_history(self.inputs, self.values, "equality")[1]
 
 
 class ConstraintLogger:
-    """Callable, instance-local logger of the nonlinear constraint callbacks.
+    """Wrap each nonlinear constraint callback with a recorder, with the same callback layout.
 
-    The logger replaces each user constraint callback with a recorder and keeps the callback layout
-    of the source. A ``combined`` callback stays one combined callback, and separate ``inequality``
-    and ``equality`` callbacks stay separate. :attr:`logged_constraints` holds these recorders. Each
-    recorder runs its user callback once per call and retains the design rows and the returned
-    residuals of that call.
-
-    The layout matters because some solvers request one residual group at a time, for example
-    the SciPy adapters. A separate callback then runs only for its own group. A logger that
-    acted as one combined callback would run both separate callbacks for each request, and the
-    solver would count logger rows instead of user-callback rows. Keeping the layout makes a
-    logged solver call each user callback exactly as often as an unlogged one, so logging
-    changes neither the design nor the counts.
-
-    Separate state provides independent histories for nested or sequential solver calls.
-    Each recorder counts the call and its rows before the user callback runs, with the counting
-    rule of :class:`ObjectiveLogger`.
+    The module docstring explains why the layout stays and states the counting rule. Each recorder
+    runs its user callback once per call and retains the design rows and the returned residuals.
 
     Attributes
     ----------
     constraints : NonlinearConstraints
         User constraint callbacks and their tolerance.
     logged_constraints : NonlinearConstraints
-        The same callback layout and tolerance, with each user callback replaced by its
-        recorder. Pass this record to a solver to log its calls.
+        The same callback layout and tolerance, with each user callback replaced by its recorder.
+        Pass this source to a solver to log its calls.
     history_limit : int | None
-        Nonnegative cap on the retained calls; None retains every call.
+        Nonnegative maximum of retained calls; None retains every call.
     """
 
     def __init__(
         self, constraints: NonlinearConstraints, *, history_limit: int | None = None
     ) -> None:
-        """Wrap each constraint callback with a recorder, with optional newest-call retention.
+        """Wrap each constraint callback with a recorder and an optional limit on retained calls.
 
-        The constructor stores the nonlinear constraint provider and optional nonnegative
-        latest-call cap. Zero retains no call. Counters measure every attempted call that the
-        budget permitted, also after older records are removed.
+        The constructor invokes no callback.
 
         Parameters
         ----------
         constraints : NonlinearConstraints
             User constraint callbacks to log.
         history_limit : int | None
-            Nonnegative cap on the retained calls; None, the default, retains every call.
-
-        Returns
-        -------
-        None
-            The constructor initializes wrapped constraint callbacks, empty history, and zero
-            evaluated-row counts. It does not invoke any callback.
+            Nonnegative maximum of retained calls; the newest calls stay. None, the default, retains
+            every call, and zero retains none.
 
         Raises
         ------
         TypeError
-            ``constraints`` is not ``NonlinearConstraints``, or ``history_limit`` is a Boolean
-            or is neither an integer nor None.
+            ``constraints`` is not ``NonlinearConstraints``, or ``history_limit`` is a boolean or is
+            neither an integer nor None.
         ValueError
             ``history_limit`` is negative.
         """
@@ -452,8 +366,7 @@ class ConstraintLogger:
     def __call__(self, points: FloatArray) -> tuple[FloatArray, FloatArray]:
         """Evaluate both residual groups through the recorders and return them.
 
-        The method runs each user callback once: a combined callback records one call, and
-        separate callbacks record one call each. An absent group is a zero-column matrix.
+        A combined callback records one call, and separate callbacks record one call each.
 
         Parameters
         ----------
@@ -463,27 +376,16 @@ class ConstraintLogger:
         Returns
         -------
         tuple[FloatArray, FloatArray]
-            Copies of the inequality residuals, shape (n_samples, n_inequalities), and the
-            equality residuals, shape (n_samples, n_equalities). Changes to these copies do not
-            alter the retained values.
+            Copies of the inequality residuals, shape (n_samples, n_inequalities), and the equality
+            residuals, shape (n_samples, n_equalities). An absent group has zero columns. Changes to
+            the copies do not alter the history.
         """
 
         values = self.logged_constraints.evaluate(points)
         return values.inequality.copy(), values.equality.copy()
 
     def _log_combined(self, points: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Run the combined user callback once and retain both residual groups.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_samples, n_variables).
-
-        Returns
-        -------
-        tuple[FloatArray, FloatArray]
-            Copies of the validated inequality and equality residual matrices.
-        """
+        """Run the combined user callback once, record both groups, and return copies of them."""
 
         rows = as_points(points).shape[0]
         values = _counted_call(self, rows, lambda: self.constraints.evaluate(points))
@@ -491,18 +393,7 @@ class ConstraintLogger:
         return values.inequality.copy(), values.equality.copy()
 
     def _log_inequality(self, points: FloatArray) -> FloatArray:
-        """Run only the separate user inequality callback and retain its residuals.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_samples, n_variables).
-
-        Returns
-        -------
-        ndarray of shape (n_samples, n_inequalities)
-            Validated inequality residuals.
-        """
+        """Run only the separate user inequality callback, record its residuals, and return them."""
 
         rows = as_points(points).shape[0]
         residuals = _counted_call(
@@ -512,18 +403,7 @@ class ConstraintLogger:
         return residuals
 
     def _log_equality(self, points: FloatArray) -> FloatArray:
-        """Run only the separate user equality callback and retain its residuals.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_samples, n_variables).
-
-        Returns
-        -------
-        ndarray of shape (n_samples, n_equalities)
-            Validated equality residuals.
-        """
+        """Run only the separate user equality callback, record its residuals, and return them."""
 
         rows = as_points(points).shape[0]
         residuals = _counted_call(
@@ -533,25 +413,11 @@ class ConstraintLogger:
         return residuals
 
     def _record(self, points: FloatArray, values: ConstraintCallValues) -> None:
-        """Retain one successful callback call.
+        """Retain one successful call; the oldest retained call leaves when the history is full.
 
-        A recorder calls this method only after the callback output passed validation, so a
-        failed call leaves the history unchanged. The recorder has already counted the call and
-        its rows. The method discards the oldest retained call when the retention cap is
-        exceeded; the counters keep every call.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows of the call.
-        values : ConstraintCallValues
-            ``(inequality, equality)`` residuals of the call, with None for a group that the call
-            did not evaluate. The caller passes arrays that no other code changes.
-
-        Returns
-        -------
-        None
-            The method appends retained call evidence and discards oldest records when required.
+        A recorder calls this method only after the callback output passed validation, so a failed
+        call leaves the history unchanged. ``values`` holds ``(inequality, equality)``, with None
+        for a group that the call did not evaluate, as arrays that no other code changes.
         """
 
         samples = as_points(points)
@@ -563,24 +429,9 @@ class ConstraintLogger:
 
     @property
     def history(self) -> ConstraintLog:
-        """Return read-only exact and flattened constraint history.
+        """Return a read-only snapshot of the retained calls and the counters.
 
-        The property returns the retained exact calls, total evaluated row count, and truncation
-        flag as a read-only log. The independent record preserves evidence after the logger changes.
-
-        A tuple keeps its entry references fixed.
-        Independent residual copies protect numeric evidence from later changes to the logger.
-        These retained arrays and fixed tuple entries form an immutable snapshot.
-
-        No explicit inputs. It reads ``_inputs``, ``_number_of_calls``,
-        ``_number_of_evaluations``, ``_truncated``, ``_values`` from this ConstraintLogger
-        instance.
-
-        Returns
-        -------
-        ConstraintLog
-            Tuples whose entries cannot be reassigned preserving exact input/residual call
-            boundaries, one entry per user-callback call.
+        Later calls of the logger do not change a returned snapshot.
         """
 
         return ConstraintLog(
@@ -592,18 +443,9 @@ class ConstraintLogger:
         )
 
     def reset(self) -> None:
-        """Clear all retained calls while keeping the wrapped constraints.
+        """Clear the retained calls, the counters, and the truncation flag.
 
-        The method removes retained calls and resets counts and truncation state while keeping
-        the constraint provider. The cleared state starts a new independent history with the same
-        configuration.
-
-        No explicit inputs. It reads ``_inputs``, ``_values`` from this ConstraintLogger instance.
-
-        Returns
-        -------
-        None
-            The method clears retained calls and resets counts and truncation state in place.
+        The constraint source and the history limit stay, so the logger can start a new history.
         """
 
         self._inputs.clear()
@@ -616,18 +458,16 @@ class ConstraintLogger:
 def _counted_call[T](
     logger: ObjectiveLogger | ConstraintLogger, rows: int, call: Callable[[], T]
 ) -> T:
-    """Count one callback call and its rows, then run it; undo the count for a budget denial.
+    """Count one call and its rows, run it, and undo the count after a budget denial.
 
-    The function adds one call and ``rows`` rows to the counters of ``logger`` before it runs
-    ``call``. An exception of ``call`` propagates unchanged. ``EvaluationBudgetExceededError``
-    removes the count again, because the accounting boundary raised it inside the wrapped
-    callback before any model work. Every other exception keeps the count, as the accounting
-    boundary counts a permitted call that fails.
+    The accounting boundary raises ``EvaluationBudgetExceededError`` inside the wrapped callback
+    before any model work, so that error removes the count. Every other exception keeps the count,
+    as the boundary counts a permitted call that fails.
 
     Parameters
     ----------
     logger : ObjectiveLogger | ConstraintLogger
-        Logger whose ``_number_of_calls`` and ``_number_of_evaluations`` counters change.
+        Logger whose call and row counters change.
     rows : int
         Nonnegative number of design rows of the call.
     call : Callable[[], T]
@@ -657,26 +497,23 @@ def _counted_call[T](
 
 
 def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
-    """Stack logged arrays with one sample per row while preserving an empty history.
-
-    The function converts retained arrays to rows and concatenates them in call order.
-    It returns a (0,0) matrix for an empty history because no sample count or output-column count is
-    available.
+    """Stack retained arrays in call order, with each scalar or vector as one row.
 
     Parameters
     ----------
     values : tuple[FloatArray, ...]
-        Retained arrays in call order. A scalar or vector becomes one row.
+        Retained arrays in call order.
 
     Returns
     -------
     FloatArray
-        Stacked rows, shape (total_rows, n_columns), or shape (0, 0) for an empty history.
+        Stacked rows, shape (total_rows, n_columns). An empty history gives shape (0, 0), because
+        it has no column count.
 
     Raises
     ------
     ValueError
-        The retained arrays have different column counts.
+        The arrays have different column counts.
     """
     if not values:
         return np.empty((0, 0), dtype=np.float64)
@@ -692,10 +529,6 @@ def _group_history(
 ) -> tuple[FloatArray, FloatArray]:
     """Stack the design rows and residuals of the calls that returned one residual group.
 
-    The function skips the calls whose entry for this group is None, because they did not
-    evaluate it. It keeps call order, so row ``k`` of the residuals belongs to row ``k`` of the
-    design rows.
-
     Parameters
     ----------
     inputs : tuple[FloatArray, ...]
@@ -703,14 +536,14 @@ def _group_history(
     values : tuple[ConstraintCallValues, ...]
         ``(inequality, equality)`` residuals of each retained call.
     group : {"inequality", "equality"}
-        Residual group to stack.
+        Residual group to stack. Calls whose entry for the group is None are skipped.
 
     Returns
     -------
     tuple[FloatArray, FloatArray]
-        Stacked design rows, shape (n_group_samples, n_dimensions), and stacked residuals,
-        shape (n_group_samples, n_group_constraints). Each is a (0, 0) matrix when no retained
-        call returned the group.
+        Design rows, shape (n_group_samples, n_variables), and residuals, shape
+        (n_group_samples, n_group_constraints), aligned row by row. Each has shape (0, 0) when no
+        retained call returned the group.
     """
     position = 0 if group == "inequality" else 1
     samples: list[FloatArray] = []
@@ -726,25 +559,27 @@ def _group_history(
 def _merge_logs[Log: (ObjectiveLog, ConstraintLog)](
     left: Log | None, right: Log | None, *, history_limit: int | None = None
 ) -> Log | None:
-    """Merge the call logs of two sequential phases under one final retained-call cap.
-
-    The function concatenates the available phase logs in phase order, sums known row and call
-    counts, and keeps the newest ``history_limit`` calls. If any available count is None, the
-    combined count is None, because a missing count must not become a numeric estimate. It keeps
-    truncation evidence from either phase or from the final cap. Objective logs and constraint logs
-    follow the same rule, so one function merges both kinds.
+    """Merge the logs of two sequential phases under one history limit.
 
     Parameters
     ----------
     left, right : ObjectiveLog | ConstraintLog | None
         Logs of the first and second phase, of the same kind, or None for a phase without a log.
     history_limit : int | None
-        Nonnegative cap on the retained calls; None keeps every call.
+        Nonnegative maximum of retained calls; None keeps every call.
 
     Returns
     -------
     ObjectiveLog | ConstraintLog | None
-        Merged log of the same kind, or None when neither phase has a log.
+        Log of the same kind with the calls in phase order, of which the newest ``history_limit``
+        stay. Each counter is the sum of the phase counters, or None when a phase counter is None.
+        ``truncated`` is True when either phase or the merged limit dropped a call. None when
+        neither phase has a log.
+
+    Raises
+    ------
+    TypeError, ValueError
+        ``history_limit`` is not a nonnegative integer or None.
     """
     if history_limit is not None:
         history_limit = validate_integer(history_limit, "history_limit", minimum=0)
@@ -765,18 +600,7 @@ def _merge_logs[Log: (ObjectiveLog, ConstraintLog)](
 
 
 def _sum_known_counts(counts: list[int | None]) -> int | None:
-    """Return the sum of phase counts, or None when any count is unavailable.
-
-    Parameters
-    ----------
-    counts : list[int | None]
-        Nonnegative counts of the phases, or None for an unrecorded count.
-
-    Returns
-    -------
-    int | None
-        The sum, or None when any entry is None.
-    """
+    """Return the sum of phase counts, or None when any count is None."""
     if any(count is None for count in counts):
         return None
     return sum(count for count in counts if count is not None)

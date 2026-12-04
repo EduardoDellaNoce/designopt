@@ -1,10 +1,5 @@
-//! Protects the witness rows of the planar witness redundancy rule (`witness_source`) and the reference
-//! results of `prune_planar_cuts_by_witness`.
-//!
-//! The vectors `G023-witness-pruning.json` and `G025-witness-source.json` come from DesignOptPy. Kept cut
-//! indices, kept anchors, and probe labels compare exactly. Witness coordinates and sampling boxes compare with
-//! absolute tolerance `1e-12`: the sampling boxes after a linear-program bound differ from the exact box by about
-//! `2.2e-15` in both libraries, by different rules.
+//! The witness rows of the planar witness redundancy rule (`witness_source`) and the results of
+//! `prune_planar_cuts_by_witness` match DesignOptPy.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,11 +11,10 @@ use serde_json::Value;
 use std::path::Path;
 
 /// Absolute tolerance of witness coordinates and sampling-box bounds.
+// After a linear-program bound, both libraries miss the exact sampling box by about `2.2e-15`, by different rules.
 const TOLERANCE: f64 = 1e-12;
 
-/// Read one reference vector of this crate.
-///
-/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+/// Read and parse one JSON file of `tests/data/reference-vectors`.
 fn reference_vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -101,8 +95,7 @@ fn assert_box_close(actual: &DesignBox, expected: &Value, context: &str) {
     }
 }
 
-/// Check every function-level case of one fixture: `prune_planar_cuts_by_witness` on the older cuts and the new
-/// cut with the witness rows of each source. Kept indices compare exactly, witnesses within `TOLERANCE`.
+/// Check the `prune_planar_cuts_by_witness` cases of one fixture: kept indices exactly, witnesses within `TOLERANCE`.
 fn check_function_level(fixture: &Value) {
     let bounds = design_box(&fixture["bounds"]);
     let cuts = fixture_cuts(fixture);
@@ -155,8 +148,7 @@ fn check_witnesses(witnesses: &[Option<Array1<f64>>], expected: &Value, context:
     }
 }
 
-/// Build the region of a fixture with `rule` and `source`: envelope equal to the domain, the older cuts, the
-/// stored evidence rows, and a detailed pass at every cut-adding update.
+/// Build the fixture region with `rule`, `source`, the older cuts, the stored rows, and a detailed pass per update.
 fn fixture_region(
     fixture: &Value,
     rule: PlanarRedundancyRule,
@@ -187,8 +179,7 @@ fn fixture_region(
         .unwrap()
 }
 
-/// Run one region-level case of a fixture with the source `source`, and compare the sampling box before the
-/// update, the kept cuts, the probe labels, and the sampling box after the update with the vector.
+/// Run one region-level case with `source` and compare its sampling boxes, kept cuts, and probe labels.
 fn check_region_case(fixture: &Value, case: &Value, source: PlanarWitnessSource) {
     let rule = PlanarRedundancyRule::parse(case["redundancy_rule"].as_str().unwrap()).unwrap();
     let context = format!(
@@ -253,22 +244,17 @@ fn witness_fixture(name: &str) -> Value {
 }
 
 /// The `Anchors` rows lose both older cuts of fixture A, which the `Evidence` rows and the exact rule keep.
-///
-/// Fixture A of `G025-witness-source.json`: domain and envelope `[0, 1]^2`, older cuts `x >= 0.2` and `y >= 0.2`,
-/// stored rows `(0.3, 0.9)` and `(0.9, 0.3)`, and the new cut `x + y >= 0.9`. Both older cuts bound the region.
-/// The stored rows project onto them inside the other cuts, so `Evidence` keeps all three cuts. The anchors
-/// project to points that another cut excludes, so `Anchors` keeps only the new cut, and the region then accepts
-/// the probe `(0.05, 0.95)`. The exact rule reads no projected row, so it keeps all three cuts with both sources.
-/// The function-level cases check the witnesses of each source.
-///
-/// Regression: the source option must change only the witness rows of the witness rule.
 #[test]
 fn witness_source_anchors_removes_bounding_cuts_that_evidence_witnesses_keep() {
+    // Older cuts `x >= 0.2` and `y >= 0.2`, stored rows `(0.3, 0.9)` and `(0.9, 0.3)`, new cut `x + y >= 0.9`.
+    // The stored rows project onto the older planes inside the other cuts, so `Evidence` keeps all cuts.
+    // The anchors project to points that another cut excludes, so `Anchors` keeps only the new cut.
     let fixture = witness_fixture("A");
     check_function_level(&fixture);
     for case in fixture["region_level"].as_array().unwrap() {
         let source = PlanarWitnessSource::parse(case["witness_source"].as_str().unwrap()).unwrap();
         check_region_case(&fixture, case, source);
+        // The exact rule reads no projected row, so both sources give its result.
         if case["redundancy_rule"] == "exact" {
             check_region_case(&fixture, case, PlanarWitnessSource::Anchors);
         }
@@ -276,17 +262,11 @@ fn witness_source_anchors_removes_bounding_cuts_that_evidence_witnesses_keep() {
 }
 
 /// A witness-rule removal discards the stored coordinate-bound optima, so the next sampling box is solved again.
-///
-/// Fixture B of `G025-witness-source.json`: older cuts `x >= 0.2` and `y - x >= 0.5`, which is not axis-aligned,
-/// so the box `[0.2, 0.5] x [0.7, 1]` before the update comes from linear programs whose optima the region stores.
-/// The new cut `2x + y >= 1` does not cut the old region, so every stored optimum satisfies it. With `Anchors`
-/// both older cuts leave, and the box of the new cut alone is `[0, 1]^2`; reused optima would give the old box.
-/// With `Evidence` all three cuts and the old box stay. The exact rule keeps the older cuts and removes the new
-/// cut, which they imply by about `0.045`. The test also checks the default source, its names, and its parse error.
-///
-/// Regression: a witness-rule removal must not reuse stale bound optima.
 #[test]
 fn witness_rule_removal_discards_stale_sampling_box_optima() {
+    // The oblique older cut `y - x >= 0.5` gives the box `[0.2, 0.5] x [0.7, 1]` from stored linear-program optima.
+    // The new cut `2x + y >= 1` keeps every stored optimum. With `Anchors` both older cuts leave,
+    // so the new box is `[0, 1]^2`, while reused optima would give the old box.
     let fixture = witness_fixture("B");
     check_function_level(&fixture);
     for case in fixture["region_level"].as_array().unwrap() {
@@ -308,13 +288,7 @@ fn witness_rule_removal_discards_stale_sampling_box_optima() {
     ));
 }
 
-/// `prune_planar_cuts_by_witness` returns the DesignOptPy results of `G023-witness-pruning.json`.
-///
-/// Domain `[0, 1]^2`, older cut `x >= 1/4` and current cut `y >= 1/4`. One row `(0.1, 0.1)` gives no witness, so
-/// the older cut leaves and the current cut stays; with both cuts new, both stay; the row `(0.1, 0.5)` projects
-/// onto the older plane at the witness `(0.25, 0.5)`. The exact detailed rule keeps both cuts.
-///
-/// Regression: the witness rule and its witnesses must match DesignOptPy, and the exact default must not change.
+/// `prune_planar_cuts_by_witness` and the exact rule return the DesignOptPy results of `G023-witness-pruning.json`.
 #[test]
 fn witness_pruning_matches_the_reference_vector() {
     let vector = reference_vector("G023-witness-pruning.json");

@@ -9,17 +9,7 @@ use ndarray::{Array1, Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// The acquisition search keeps one record per start whose design, objective, rows, and iterations agree with
-/// the combined result; an unrefined start keeps the record of a start without a search.
-///
-/// Fixture: the acquisition `1 - (x - 0.7)^2` on `[0, 1]` and the starts `[[0.1], [0.9]]`. With the default
-/// options, both records end with `"step_tolerance"`, each record design and objective equal the batch row and
-/// the negative batch score (exact), the record rows sum to `predictor_rows`, the record iterations sum to
-/// `optimizer_iterations`, and `converged` is the conjunction of the record flags. With `refined_starts:
-/// Some(1)`, the unrefined record has `"not_refined"`, `converged == None`, `iterations == Some(0)`, and
-/// `reported_query_rows == Some(1)`.
-///
-/// Regression: per-start evidence is lost, misaligned with the design rows, or does not sum to the combined counts.
+/// The acquisition search keeps one record per start, aligned with the design rows and summing to the combined counts.
 #[test]
 fn optimize_acquisition_reports_one_trial_per_start() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -62,6 +52,7 @@ fn optimize_acquisition_reports_one_trial_per_start() {
             .all(|trial| trial.converged == Some(true))
     );
 
+    // An unrefined start keeps a record of one scored row and no search.
     let partial = optimize_acquisition(
         acquisition,
         &bounds,
@@ -127,12 +118,6 @@ impl SurrogateModel for OppositeScaleModel {
 }
 
 /// The Bayesian uncertainty strategy keeps the start records of every output in its merged round evidence.
-///
-/// Fixture: one round of `train_bayesian_uncertainty` with the two-output model above, a zero response of two
-/// columns, two initial rows, and `starts_per_output = 3`: the round record holds `3 * 2 = 6` start records, in
-/// output-major order (the order of the merged design rows, exact).
-///
-/// Regression: the merge keeps the records of the first output only, or drops them.
 #[test]
 fn bayesian_uncertainty_strategy_keeps_trials_of_every_output() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -156,6 +141,7 @@ fn bayesian_uncertainty_strategy_keeps_trials_of_every_output() {
     let history = result.history.unwrap();
     assert_eq!(history.len(), 1);
     let evidence = history[0].selection.optimizer_result.as_ref().unwrap();
+    // Three starts for each of two outputs, in the output-major order of the merged design rows.
     assert_eq!(evidence.trials.len(), 6);
     for (row, trial) in evidence.trials.iter().enumerate() {
         assert_eq!(trial.design, evidence.designs.row(row));

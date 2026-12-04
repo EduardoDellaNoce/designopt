@@ -24,8 +24,7 @@ fn reference_vector(name: &str) -> Value {
         .expect("reference vector is JSON")
 }
 
-/// Decode one tagged observation: a number, `None` for the unavailable tag, or NaN and the infinities
-/// for the nonfinite tags.
+/// Decode one tagged observation: a number, `None` for the unavailable tag, or a nonfinite value.
 fn observation(value: &Value) -> Option<f64> {
     if let Some(number) = value.as_f64() {
         return Some(number);
@@ -59,8 +58,7 @@ fn pairs(value: &Value) -> Vec<(Option<f64>, Option<f64>)> {
         .collect()
 }
 
-/// Compare one optional field with its tagged expected value: unavailable exactly, floats within the
-/// tolerances of this file.
+/// Compare one optional field with its tagged expected value within the tolerances of this file.
 fn assert_field(name: &str, actual: Option<f64>, expected: &Value) {
     match (actual, observation(expected)) {
         (None, None) => {}
@@ -91,17 +89,7 @@ fn assert_statistics(actual: &DescriptiveStatistics, expected: &Value) {
     assert_field("maximum", actual.maximum, &expected["maximum"]);
 }
 
-/// The statistics and their error messages equal the DesignOptPy values of the G205 vector.
-///
-/// Fixture: `G205-replicate-statistics.json`, written from `designoptpy.sso.descriptive_statistics` and
-/// `paired_difference_statistics`: four observation lists (hand-checkable moments, an unavailable
-/// observation, no observation, and a small spread at a large offset), one list of pairs with an
-/// incomplete pair, and two error cases (a NaN observation and an infinite pair member). Tolerance: floats
-/// relative `1e-12` plus absolute `1e-15`; counts, unavailable fields, and messages exactly. The message
-/// is the `String` payload of `DesignOptError::InvalidInput`, not the `Display` text with its
-/// `invalid input: ` prefix.
-///
-/// Regression: the two implementations disagree on the shared statistics contract that tutorial 10 uses.
+/// The replicate statistics and their error messages equal the DesignOptPy values of the G205 vector.
 #[test]
 fn descriptive_statistics_match_the_python_reference_vectors() {
     let vector = reference_vector("G205-replicate-statistics.json");
@@ -121,6 +109,7 @@ fn descriptive_statistics_match_the_python_reference_vectors() {
         };
         match result {
             Err(DesignOptError::InvalidInput(message)) => {
+                // Compare the `String` payload, not the `Display` text with its `invalid input: ` prefix.
                 assert_eq!(message, case["message"].as_str().unwrap());
             }
             other => panic!("expected an input error, not {other:?}"),

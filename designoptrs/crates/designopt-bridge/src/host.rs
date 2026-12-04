@@ -1,9 +1,39 @@
-//! Synchronous host callbacks with one failure latch per outer native call.
+//! Synchronous host callbacks, their scopes, and the failure latch of one outer call.
 //!
-//! A scope becomes active only inside CallbackCell::call. It expires before
-//! that method returns. Services own their native probe and accounting rules.
-//! `OwnerThreadCell` keeps host state on its creating thread behind a handle
-//! that native values, such as a frozen dynamic region, can carry across threads.
+//! A host callback ([`HostCallback`]) runs inside [`CallbackCell::call`] with a [`CallScope`].
+//! The scope is active only during that one invocation. While it is active, the callback can
+//! request native probes, for example a counted objective evaluation, through
+//! [`CallScope::request`]. Each family supplies the probes and their counting rules
+//! ([`ScopeServices`]). A [`FailureLatch`] keeps the first host failure of the outer call, so a
+//! later failure cannot hide it.
+//!
+//! # Host callback protocol
+//!
+//! - Every callback receives a positional list and a temporary native scope. Rust host implementations own the
+//!   argument value. C interface callback argument handles are borrowed for one invocation. Scope services take raw
+//!   arguments without the operation envelope, and they expire when the callback returns.
+//! - Objects and callbacks stay on their creating thread. A frozen dynamic region is the exception: native code can
+//!   move it to a worker thread, but a query there fails with an `Evaluation` error and runs no host code. A region
+//!   dropped on another thread releases its host state on the owner thread at the next region construction there.
+//! - A probe that the native ledger denies returns None, and the callback must then return None at once. The adapter
+//!   restores the native denial before it parses a derivative or a selected point.
+//! - With `vectorized = true`, a point objective receives one matrix with one design per row and returns one value
+//!   per row. The solver then sends each complete independent batch in one call (a population generation, a
+//!   derivative stencil, or a complete poll). The counted rows stay the same; `objective_batches` and
+//!   `constraint_batches` count the calls.
+//! - Plain-value callbacks: a distance function maps `[first, second]` to the distance matrix; a variant scorer
+//!   (`variant_good`, `variant_bad`) maps `[deficits, weights]` to one score per row; a truss modulus function maps
+//!   the modulus matrix to a matrix of the same shape; a `training_weight_function` maps
+//!   `[measures, lower_limits, upper_limits]` to one weight per fit row.
+//! - The custom method of moving asymptotes (MMA) solver receives the objective, the initial variables, the bounds,
+//!   and the constraints as four separate arguments.
+//! - A product-family callback receives each supplied options record as one more positional argument, not as
+//!   keyword arguments.
+//! - Callback surrogates need explicit fit, predict, and snapshot providers. The snapshot provider must detach
+//!   mutable captures, because fitted models are retained.
+//! - A dynamic region takes a working copy of its provider for each query; by default the copy calls the host
+//!   snapshot callback. `stateless = true` promises that no provider callback keeps mutable state, so copies share
+//!   the callbacks without a host call. A wrong promise lets one query change the result of another.
 
 use crate::error::merge_details;
 use crate::{BridgeError, BridgeResult, ErrorKind, PlainValue, Value};
@@ -18,16 +48,19 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 
-/// The host's failure message. Language wrappers retain their original exception separately.
-/// Optional plain evidence participates in PartialEq. Eq is unavailable because evidence can contain NaN.
+/// The failure of one host callback. A language wrapper keeps the original exception separately.
+///
+/// `PartialEq` compares the evidence too. `Eq` is not implemented, because evidence can hold NaN.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostFailure {
+    /// The host message.
     pub message: String,
+    /// Plain evidence with the contract of [`BridgeError::details`], or `None`.
     pub details: Option<Box<PlainValue>>,
 }
 
 impl HostFailure {
-    /// Construct a host failure from the message supplied by the host trampoline.
+    /// Create a failure with the host message and no evidence.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -35,46 +68,52 @@ impl HostFailure {
         }
     }
 
-    /// Attach checked plain evidence using the shared schema and first-field precedence.
-    /// Return an explicit validation error for malformed input. Keep unavailable fields as None.
+    /// Attach plain evidence with the rules of [`BridgeError::with_details`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`BridgeError::with_details`].
     pub fn with_details(mut self, details: PlainValue) -> BridgeResult<Self> {
         self.details = merge_details(self.details.as_deref(), Some(&details))?;
         Ok(self)
     }
 
-    /// Return the same host message with publication-safe plain evidence.
-    /// Replace malformed public-field evidence with checked rejection text; preserve valid values and None.
+    /// Return the failure with publishable evidence (see [`crate::sanitize_error_details`]).
     pub fn into_checked(mut self) -> Self {
         self.details = crate::sanitize_error_details(self.details);
         self
     }
 }
 
-/// A synchronous host callable. No Send or Sync bound is imposed.
+/// A synchronous host callable. It needs no `Send` or `Sync` bound.
 pub trait HostCallback {
-    /// Call with owned positional arguments in a Value::List and the active probe scope.
-    /// The host owns the arguments for this call. A foreign adapter can store them without a copy.
-    /// Return a typed value or the host failure. None is an explicit Value::None.
+    /// Call the host with a [`Value::List`] of positional arguments and the active scope.
+    ///
+    /// The adapter owns `args`, so a foreign adapter can store them without a copy. Return the
+    /// host result, or the host failure. A host result of None is [`Value::None`].
     fn call(&self, args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure>;
 }
 
-/// Shared callback ownership. This Arc does not make a host callable Send or Sync.
+/// A shared handle to a host callback. It works only on the owner thread of the callback.
+/// The `Arc` gives shared ownership only, not thread safety.
 pub type CallbackRef = Arc<CallbackCell>;
 
-/// An opaque host callable and its creating thread.
+/// An opaque host callable and its owner thread.
 pub struct CallbackCell {
     host: Box<dyn HostCallback>,
     owner_thread: ThreadId,
 }
 
-/// The first host failure shared by every callback in one outer operation.
+/// The first host failure of one outer call, shared by every callback of that call.
+///
+/// Clones share one slot. The slot keeps the first failure; later failures do not replace it.
 #[derive(Clone, Debug, Default)]
 pub struct FailureLatch {
     first: Rc<RefCell<Option<HostFailure>>>,
 }
 
 impl FailureLatch {
-    /// Create an empty latch for one outer operation.
+    /// Create an empty latch for one outer call.
     pub fn new() -> Self {
         Self::default()
     }
@@ -84,8 +123,8 @@ impl FailureLatch {
         self.first.borrow().clone()
     }
 
-    /// Keep the first failure and return it. Sanitize public-field evidence before storing it.
-    /// Later messages never replace the first message or its checked evidence.
+    /// Store `failure` if the latch is empty, and return the stored first failure.
+    /// The evidence is made publishable before it is stored.
     pub fn capture(&self, failure: HostFailure) -> HostFailure {
         self.first
             .borrow_mut()
@@ -93,9 +132,12 @@ impl FailureLatch {
             .clone()
     }
 
-    /// Add checked evidence to an already captured host failure without changing its message.
-    /// Append new top-level fields. Existing fields win duplicates; the schema must match exactly.
-    /// Reject an empty latch or invalid evidence without changing the captured failure.
+    /// Add evidence to the captured failure, with the rules of [`BridgeError::with_details`].
+    /// The message stays unchanged.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty latch or for invalid evidence. The captured failure then stays unchanged.
     pub fn annotate_details(&self, details: PlainValue) -> BridgeResult<()> {
         let mut first = self.first.borrow_mut();
         let failure = first.as_mut().ok_or_else(|| {
@@ -106,7 +148,11 @@ impl FailureLatch {
         Ok(())
     }
 
-    /// Return CallbackFailed when a host failure was captured, otherwise return success.
+    /// Check that no host failure was captured.
+    ///
+    /// # Errors
+    ///
+    /// `CallbackFailed` with the message and evidence of the captured failure.
     pub fn check(&self) -> BridgeResult<()> {
         match self.first() {
             Some(failure) => Err(BridgeError {
@@ -120,14 +166,18 @@ impl FailureLatch {
     }
 }
 
-/// Native probes available during one callback. Families provide the implementation.
+/// The native probes that a callback can request during one invocation. Each family implements them.
 pub trait ScopeServices {
-    /// Execute a named native probe using its raw typed argument value.
-    /// Own probe counts in the native adapter; do not call a host objective a second time.
+    /// Run the probe `service` with its raw argument value.
+    ///
+    /// The implementation counts its own probes in the native adapter. It must not call the host
+    /// objective a second time.
     fn request(&mut self, service: &str, args: &Value) -> BridgeResult<Value>;
 }
 
-/// A single-use callback scope. Safe Rust lifetimes prevent retention of native service borrows.
+/// The scope of one host invocation. It serves exactly one [`CallbackCell::call`].
+///
+/// The lifetime `'a` ties the scope to the borrowed native services, so a callback cannot keep them.
 pub struct CallScope<'a> {
     latch: FailureLatch,
     services: Option<&'a mut dyn ScopeServices>,
@@ -138,7 +188,7 @@ pub struct CallScope<'a> {
 }
 
 impl<'a> CallScope<'a> {
-    /// Create an inactive scope with the outer latch and optional family-owned probe adapter.
+    /// Create an inactive scope with the latch of the outer call and optional probe services.
     pub fn new(latch: FailureLatch, services: Option<&'a mut dyn ScopeServices>) -> Self {
         Self {
             latch,
@@ -150,9 +200,20 @@ impl<'a> CallScope<'a> {
         }
     }
 
-    /// Request one probe while active. Pass raw Value arguments directly to the native adapter.
-    /// Count attempted dispatches, including adapter failures; unknown services remain adapter errors.
-    /// Sanitize service error evidence before publication. An earlier host failure keeps its identity.
+    /// Request the probe `service` with `args`. The scope must be active.
+    ///
+    /// Every attempted dispatch counts in [`CallScope::request_counts`], also when the probe fails.
+    ///
+    /// # Errors
+    ///
+    /// - `AbiMisuse` when the scope is not active.
+    /// - `CallbackFailed` when the latch holds a host failure, before or after the probe.
+    /// - The errors of [`Value::validate`] for `args` and for the probe result.
+    /// - `Unsupported` when the scope has no services.
+    /// - `InvalidInput` when the count of the service overflows.
+    /// - The error of the probe, with publishable evidence. An unknown service name is an error
+    ///   of the probe. When the latch holds a host failure, the error is `CallbackFailed` with
+    ///   that failure and the probe evidence merged after it.
     pub fn request(&mut self, service: &str, args: &Value) -> BridgeResult<Value> {
         self.require_active()?;
         self.latch.check()?;
@@ -194,24 +255,28 @@ impl<'a> CallScope<'a> {
         Ok(value)
     }
 
-    /// Set the host error message while active. Return AbiMisuse after callback return.
+    /// Set the message that replaces the message of a host failure of this invocation.
+    ///
+    /// # Errors
+    ///
+    /// `AbiMisuse` when the scope is not active.
     pub fn set_message(&mut self, message: impl Into<String>) -> BridgeResult<()> {
         self.require_active()?;
         self.message = Some(message.into());
         Ok(())
     }
 
-    /// Borrow the host message, including after the scope expires.
+    /// Borrow the message of [`CallScope::set_message`]. It stays readable after the scope expires.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
     }
 
-    /// Borrow per-service attempted dispatch counts for diagnostics after callback return.
+    /// Borrow the attempted dispatch count of each service, in first-request order.
     pub fn request_counts(&self) -> &[(String, u64)] {
         &self.requests
     }
 
-    /// Return whether this scope is currently inside its one host invocation.
+    /// Return whether the scope is inside its one host invocation.
     pub fn is_active(&self) -> bool {
         self.active
     }
@@ -230,7 +295,7 @@ impl<'a> CallScope<'a> {
 }
 
 impl CallbackCell {
-    /// Own a host callable on the current thread. Return its shared callback reference.
+    /// Store `host`. The current thread becomes the owner thread.
     #[allow(
         clippy::arc_with_non_send_sync,
         reason = "The bridge contract requires Arc ownership; every host callback remains owner-thread-affine."
@@ -242,12 +307,16 @@ impl CallbackCell {
         })
     }
 
-    /// Return the callback's creating thread for foreign-handle metadata.
+    /// Return the owner thread: the thread that created the callback.
     pub fn owner_thread(&self) -> ThreadId {
         self.owner_thread
     }
 
-    /// Reject use from another thread before accessing the host callable.
+    /// Check that the current thread is the owner thread. The host callable is not touched.
+    ///
+    /// # Errors
+    ///
+    /// `WrongThread` on any other thread.
     pub fn check_thread(&self) -> BridgeResult<()> {
         if self.owner_thread != thread::current().id() {
             return Err(BridgeError::new(
@@ -258,10 +327,20 @@ impl CallbackCell {
         Ok(())
     }
 
-    /// Invoke once with an owned positional list and a fresh scope; expire the scope on every return.
-    /// The list moves to the host, so no adapter needs to copy it. Callers build a new list per call.
-    /// Keep the first host failure. Later invocations never call the failed host again.
-    /// A Rust panic resumes after scope expiry. The outer registry catches it after object locks unwind.
+    /// Invoke the host once with the positional list `args` and the unused scope `scope`.
+    ///
+    /// `args` moves to the host, so no adapter copies it. The scope is active only during the host
+    /// call. A host failure is stored in the latch, and a message from [`CallScope::set_message`]
+    /// replaces its message. After a failure, no later invocation in the call reaches a host.
+    /// A Rust panic in the host resumes after the scope expires; the registry catches it.
+    ///
+    /// # Errors
+    ///
+    /// - `WrongThread` outside the owner thread.
+    /// - `CallbackFailed` when the latch already holds a failure; the host is not called.
+    /// - `AbiMisuse` when `scope` was already used.
+    /// - The errors of [`Value::validate`] for `args` and the result, and `Type` when `args` is not a list.
+    /// - `CallbackFailed` for a host failure, with the first failure of the call.
     pub fn call(&self, args: Value, scope: &mut CallScope<'_>) -> BridgeResult<Value> {
         self.check_thread()?;
         if let Some(first) = scope.latch.first() {
@@ -308,7 +387,7 @@ impl CallbackCell {
 }
 
 impl fmt::Debug for CallbackCell {
-    /// Describe callback ownership without calling the host.
+    /// Show the owner thread. The host is not called.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("CallbackCell")
@@ -319,7 +398,7 @@ impl fmt::Debug for CallbackCell {
 
 /// Host state that stays on its creating thread, behind a handle that can cross threads.
 ///
-/// Behavior: `new` stores a value in a table of the current thread, the owner thread, and returns
+/// `new` stores a value in a table of the current thread, the owner thread, and returns
 /// a handle. `get` returns the value on the owner thread. On any other thread it returns a
 /// `WrongThread` error and reads no host state. Dropping the handle on the owner thread drops the
 /// value there. A handle that drops on another thread cannot reach the table. It queues its key,
@@ -327,7 +406,7 @@ impl fmt::Debug for CallbackCell {
 /// owner thread ends are leaked without their destructors, as the C interface does with its
 /// handles, because host destructors cannot run safely during thread teardown.
 ///
-/// Theory: Rust lets a value cross threads (`Send`) or be shared by threads (`Sync`) only when every
+/// Rust lets a value cross threads (`Send`) or be shared by threads (`Sync`) only when every
 /// field allows it. Host callbacks and objects allow neither. The handle holds only a key and the
 /// owner thread identity, so it is `Send + Sync` without `unsafe` code, while the host value never
 /// leaves the thread-local table of its owner. This construction is called a thread-affine handle.

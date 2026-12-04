@@ -208,13 +208,7 @@ fn assert_matrix_matches(actual: &Array2<f64>, expected: &Value, context: &str) 
     }
 }
 
-/// The import reports the data rows with a NaN or infinite design or measure value, the complete rows, and the
-/// nonfinite rows of each column, for every case of `tests/data/reference-vectors/G148-workbook-row-diagnostics.json`
-/// (DesignOptPy values). Indices and finite values compare exactly; NaN and infinity compare by kind.
-/// The vector has no sheet names, and sheet names must differ, so the test names the sheets `Sheet1`, `Sheet2`, and so on.
-///
-/// Regression: the import must report the rows that complete-case fitting will drop, with zero-based data-row indices
-/// that skip the header row.
+/// The import reports the nonfinite and complete data rows of DesignOptPy, with zero-based indices after the header.
 #[test]
 fn workbook_import_reports_invalid_and_complete_data_rows() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -231,6 +225,7 @@ fn workbook_import_reports_invalid_and_complete_data_rows() {
             .iter()
             .enumerate()
             .map(|(index, sheet)| Sheet {
+                // The vector has no sheet names, and sheet names must differ.
                 name: format!("Sheet{}", index + 1),
                 rows: sheet
                     .as_array()

@@ -22,14 +22,7 @@ fn interval(lower: f64, upper: f64) -> Region {
     )
 }
 
-/// The joint sampler keeps only designs inside every component region, charges one membership test per component
-/// and proposed design, and draws uniform designs in the product.
-///
-/// Two one-coordinate components with regions `[0, 0.5]` in domains `[0, 1]`, proposals in the domains, 400 designs,
-/// seed 7. Each column mean of a uniform `[0, 0.5]` sample is `0.25` with standard error about `0.007`, so the test
-/// allows `0.03`.
-///
-/// Regression: a joint sampler must keep only product members and charge `k` tests per proposal.
+/// The joint sampler keeps only product members, charges one membership test per component and proposal, and draws uniformly.
 #[test]
 fn joint_sampler_returns_product_members_and_counts_one_test_per_component() {
     let regions = [interval(0.0, 0.5), interval(0.0, 0.5)];
@@ -68,18 +61,16 @@ fn joint_sampler_returns_product_members_and_counts_one_test_per_component() {
     assert_eq!(history.last().unwrap().batches, result.batches);
     for column in result.samples.columns() {
         let mean = column.mean().unwrap();
+        // Each column mean of a uniform `[0, 0.5]` sample of 400 designs is 0.25 with standard error about 0.007.
         assert!((mean - 0.25).abs() < 0.03, "column mean {mean}");
     }
 }
 
 /// The joint sampler reports a batch limit and a certain proposal limit as statuses, never as partial samples.
-///
-/// One batch of 10 designs cannot fill 100 designs, so the batch cap stops the request. A cap of 150 tests cannot
-/// fill 100 designs of two components (200 tests at least), so the request stops before any work.
-///
-/// Regression: limits are status signals, not partial samples.
 #[test]
 fn joint_sampler_reports_limits_without_partial_rows() {
+    // One batch of 10 designs cannot fill 100 designs. A cap of 150 tests cannot fill 100 designs of two
+    // components, which need at least 200 tests, so that request stops before any work.
     let regions = [interval(0.0, 0.5), interval(0.0, 0.5)];
     let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2).unwrap();
     let mut rng = ChaCha8Rng::seed_from_u64(7);
@@ -115,8 +106,7 @@ fn joint_sampler_reports_limits_without_partial_rows() {
     ));
 }
 
-/// A query-only dynamic interval `[0, 0.5]` in the domain `[0, 1]`. `permitted` sets its `rejection_sampling`
-/// capability; it declares no other capability.
+/// A query-only dynamic interval `[0, 0.5]` in `[0, 1]` whose only capability, `rejection_sampling`, follows `permitted`.
 #[derive(Clone)]
 struct QueryInterval {
     permitted: bool,
@@ -152,10 +142,7 @@ impl DynamicRegionProvider for QueryInterval {
     }
 }
 
-/// The joint sampler refuses a dynamic region whose provider does not permit uniform proposal rejection, as the
-/// per-component sampler does, and samples the same region once the provider permits it.
-///
-/// Regression: the joint sampler must not draw rejection samples from a region that forbids them.
+/// The joint sampler refuses a dynamic region that forbids rejection sampling, and samples it once permitted.
 #[test]
 fn joint_sampler_requires_the_rejection_sampling_capability() {
     let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2).unwrap();
@@ -177,13 +164,9 @@ fn joint_sampler_requires_the_rejection_sampling_capability() {
 }
 
 /// The per-component cap stops a component that the total cap alone would let fill.
-///
-/// Component 0 accepts every proposal in its domain; component 1 accepts 1 percent of its domain. With a cap of 60
-/// membership tests per component, component 1 cannot accept 50 rows; without the cap, the request completes.
-///
-/// Regression: the local cap must stop a component before the total cap.
 #[test]
 fn individual_sampler_honors_the_per_component_cap() {
+    // Component 1 accepts 1 percent of its domain, so 60 membership tests cannot accept 50 rows.
     let regions = [interval(0.0, 1.0), interval(0.0, 0.01)];
     let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2).unwrap();
     let options = RegionSamplingOptions::default();
@@ -221,13 +204,10 @@ fn individual_sampler_honors_the_per_component_cap() {
 }
 
 /// The base sampler receives the chosen proposal box, and output outside that box is refused.
-///
-/// The region `[0.25, 0.75]` lies in the domain `[0, 1]`. The base sampler returns `lower + 0.3 * width` of the box
-/// it receives, so every row is 0.3 for the domain and 0.4 for the sampling box; both lie in the region.
-///
-/// Regression: the base sampler and the box choice must reach the proposals, and bad output must be refused.
 #[test]
 fn individual_sampler_uses_the_design_space_and_a_custom_base_sampler() {
+    // The base sampler returns `lower + 0.3 * width` of its box: 0.3 for the domain and 0.4 for the sampling box,
+    // both inside the region `[0.25, 0.75]`.
     let regions = [interval(0.25, 0.75)];
     let layout = ComponentLayout::new(vec![vec![0]], 1).unwrap();
     let options = RegionSamplingOptions::default();
@@ -279,13 +259,7 @@ fn individual_sampler_uses_the_design_space_and_a_custom_base_sampler() {
     ));
 }
 
-/// A partial layout leaves its uncovered columns NaN in the independent sampler and is refused elsewhere.
-///
-/// Components cover columns 0 and 2 of three. With `require_complete_component_partition = false`, column 1 is NaN
-/// in the samples and in the padding.
-/// With the default flag, and in component SSO, the layout is an input error.
-///
-/// Regression: partial layouts must stay confined to this sampler.
+/// A partial layout leaves uncovered columns NaN in the independent sampler and is an input error elsewhere.
 #[test]
 fn individual_sampler_leaves_uncovered_columns_nan_for_a_partial_layout() {
     let regions = [interval(0.0, 0.5), interval(0.5, 1.0)];
@@ -361,9 +335,7 @@ fn individual_sampler_leaves_uncovered_columns_nan_for_a_partial_layout() {
     ));
 }
 
-/// Read one reference vector of this crate.
-///
-/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+/// Read one reference vector of `tests/data/reference-vectors`.
 fn reference_vector(name: &str) -> serde_json::Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -371,17 +343,11 @@ fn reference_vector(name: &str) -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// The refill cap of the joint sampler bounds the designs of each batch and does not change the returned designs.
-///
-/// The vector `G030-refill-batches.json` comes from DesignOptPy `sample_all_feasible`: two one-coordinate
-/// components whose regions equal their domains `[0, 1]`, so every proposal is accepted, and 20 designs. The cap 7
-/// (`RegionSamplingOptions::maximum_refill_batch_size`) gives the batches 7, 7, and 6; no cap gives one batch. Each design costs
-/// one membership test per component, so both cases charge 40 tests. Counts compare exactly. Each batch continues
-/// one proposal stream, so the capped and the uncapped samples of one seed are equal bit for bit.
-///
-/// Regression: the cap must bound each refill and must not change the returned designs.
+/// The joint sampler refill cap bounds each batch and does not change the returned designs.
 #[test]
 fn joint_sampler_refill_cap_splits_batches() {
+    // Every proposal is accepted, so the cap 7 gives the batches 7, 7, and 6, and both cases charge 40 tests.
+    // Each batch continues one proposal stream, so the capped and uncapped samples are equal bit for bit.
     let vector = reference_vector("G030-refill-batches.json");
     let components = usize::try_from(vector["components"].as_u64().unwrap()).unwrap();
     let count = usize::try_from(vector["count"].as_u64().unwrap()).unwrap();

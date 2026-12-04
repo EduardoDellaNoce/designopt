@@ -1,5 +1,14 @@
-//! Approximate acceptable design regions using explicit sampled evidence.
-//! Finite samples do not certify feasibility at unsampled designs.
+//! Solution space optimization: approximate regions of good and physically feasible designs from samples.
+//!
+//! A solution space is a region of the design domain in which every design should be valid. This crate
+//! estimates such regions from evaluated samples. Finite samples do not certify validity at unsampled
+//! designs; [`purity`] estimates the fraction of valid designs in a result.
+//!
+//! - [`optimize_box`] grows and trims one axis-aligned box.
+//! - [`components`] builds a product of lower-dimensional component regions.
+//! - [`family`] groups product variants and optimizes the component designs that they share.
+//! - [`evaluation`] holds evaluator adapters: compensation in the B-space, multiple fidelities, and prediction.
+//! - [`batch`] runs repeated cases with common random numbers and compares their results.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

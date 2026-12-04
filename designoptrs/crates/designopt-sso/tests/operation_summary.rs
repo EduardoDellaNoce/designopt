@@ -53,8 +53,7 @@ fn two_components() -> Result<ComponentLayout> {
     ComponentLayout::new(vec![vec![0], vec![1]], 2)
 }
 
-/// The summary of the cap-refusal case: three exploration batches of 10 rows, and a total cap of 35 that refuses
-/// the first consolidation batch. No cap was reached exactly, and no other fact holds.
+/// The summary of the cap-refusal case, where the total cap 35 refuses the first 10-row consolidation batch.
 const CAP_REFUSAL_SUMMARY: SsoOperationSummary = SsoOperationSummary {
     total_evaluations: 30,
     exploration_evaluations: 30,
@@ -73,13 +72,11 @@ const CAP_REFUSAL_SUMMARY: SsoOperationSummary = SsoOperationSummary {
     trimming_search_incomplete: false,
 };
 
-/// A box run reports a total cap that refused a batch, and the exhausted exploration limit.
-///
-/// Every row is good, `number_samples = 10`, the phase limits are 3 and 2, and the total cap is 35. The three
-/// exploration batches use 30 rows; the first consolidation batch of 10 rows does not fit the remaining 5.
-/// Regression: a cap refusal is invisible when the cap is not reached exactly.
+/// A box run reports a total cap that refused a batch without being reached exactly, and the exhausted exploration limit.
 #[test]
 fn operation_summary_reports_cap_refusal_and_exhausted_iterations() -> Result<()> {
+    // The three exploration batches use 30 rows; the first consolidation batch of 10 rows does not fit the
+    // remaining 5 of the total cap 35.
     let (space, center) = unit_boxes()?;
     let options = BoxSsoOptions {
         number_samples: 10,
@@ -93,10 +90,7 @@ fn operation_summary_reports_cap_refusal_and_exhausted_iterations() -> Result<()
     Ok(())
 }
 
-/// A box run whose last batch rolled back reports it invalid, and a zero limit counts as exhausted.
-///
-/// Every row is bad, so both exploration batches roll back, and the consolidation limit is zero.
-/// Regression: a rolled-back last batch or a zero phase limit is not reported.
+/// A box run whose last batch rolled back reports it invalid, and a zero phase limit counts as exhausted.
 #[test]
 fn operation_summary_marks_a_rolled_back_last_batch_invalid() -> Result<()> {
     let (space, center) = unit_boxes()?;
@@ -120,12 +114,9 @@ fn operation_summary_marks_a_rolled_back_last_batch_invalid() -> Result<()> {
 }
 
 /// A component run reports the cap refusal of the box case with the same counts.
-///
-/// The fixture, schedule, and caps are those of the box case, with two one-variable planar components from the
-/// center box. Components admit whole batches by the same rule, so the same 30 rows run.
-/// Regression: component runs omit the operation summary or count other batches.
 #[test]
 fn component_operation_summary_reports_cap_refusal() -> Result<()> {
+    // Components admit whole batches by the same rule as boxes, so the same 30 rows run.
     let (space, center) = unit_boxes()?;
     let options = ComponentSsoOptions {
         number_samples: 10,
@@ -149,14 +140,11 @@ fn component_operation_summary_reports_cap_refusal() -> Result<()> {
 }
 
 /// A run that converges in exploration and then in consolidation reports both facts, in box and component runs.
-///
-/// Every row is good and the growth rate is zero, so no region changes and no row is trimmed. Exploration converges
-/// at its first geometry comparison: after one batch for a box, and after two for components from a numeric seed,
-/// whose first accepted batch defines the regions to compare. The first consolidation batch is pure, so the purity
-/// test stops consolidation. Leanness is off, so no region shrinks.
-/// Regression: the consolidation stop clears the exploration convergence fact.
 #[test]
 fn operation_summary_keeps_the_convergence_of_both_phases() -> Result<()> {
+    // Every row is good and the growth rate is zero, so exploration converges at its first geometry comparison:
+    // after one batch for a box, and after two for components, whose first batch defines the regions. The first
+    // consolidation batch is pure, so the purity test stops consolidation.
     let (space, center) = unit_boxes()?;
     let box_options = BoxSsoOptions {
         number_samples: 10,
@@ -214,13 +202,10 @@ fn operation_summary_keeps_the_convergence_of_both_phases() -> Result<()> {
 }
 
 /// A batch that the phase cap and the total cap both refuse reports both caps, in box and component runs.
-///
-/// Every row is good, `number_samples = 10`, exploration has fixed iterations and no consolidation phase follows, and
-/// both the exploration cap and the total cap are 15. The first batch uses 10 rows; the second batch of 10 rows fits
-/// neither cap. No later batch tests the total cap, so only this refusal can report it.
-/// Regression: the component loop stops at the phase-cap refusal and omits `EvaluationLimit`.
 #[test]
 fn both_refusing_caps_report_the_total_cap_in_box_and_component_runs() -> Result<()> {
+    // Both caps are 15, so the second 10-row batch fits neither. No later batch tests the total cap, so only
+    // this refusal can report it.
     let (space, center) = unit_boxes()?;
     let box_options = BoxSsoOptions {
         number_samples: 10,
@@ -275,16 +260,11 @@ fn both_refusing_caps_report_the_total_cap_in_box_and_component_runs() -> Result
     Ok(())
 }
 
-/// A progress-callback stop in the iteration that met the exploration criterion keeps the convergence fact, in box
-/// and component runs, and the status stays `Stopped`.
-///
-/// The fixture is that of `operation_summary_keeps_the_convergence_of_both_phases` without a consolidation phase.
-/// Exploration converges after one batch for a box and after two for components. The callback requests a stop in the
-/// iteration whose record states convergence (box: every iteration, because the first one converges).
-/// Regression: the box run stops before it records convergence, so `converged_exploration` is false and
-/// `termination_reasons` lack `ExplorationConverged`.
+/// A progress stop in the iteration that met the exploration criterion keeps the convergence fact and the `Stopped` status.
 #[test]
 fn progress_stop_keeps_the_convergence_of_its_iteration() -> Result<()> {
+    // Exploration converges after one batch for a box and after two for components, so the callback stops in
+    // the iteration whose record states convergence.
     let (space, center) = unit_boxes()?;
     let box_options = BoxSsoOptions {
         number_samples: 10,
@@ -359,8 +339,7 @@ fn progress_stop_keeps_the_convergence_of_its_iteration() -> Result<()> {
     Ok(())
 }
 
-/// A closed interval `[lower, upper]` inside the local domain `[0, 1]` whose every trimming proposal has unavailable
-/// arithmetic, so every trimming search is incomplete only because of unavailable geometry.
+/// An interval `[lower, upper]` in `[0, 1]` whose every trimming proposal has unavailable arithmetic.
 #[derive(Clone)]
 struct UnavailableProposals {
     lower: f64,
@@ -512,16 +491,10 @@ impl DynamicRegionProvider for UnavailableProposals {
 }
 
 /// Only a pass cap that refused a requested pass marks the trimming search incomplete in the summary.
-///
-/// Two one-variable components hold the interval `[0.4, 0.6]`, and every proposal has unavailable arithmetic, so
-/// every search is incomplete and keeps its regions. Rows with `x1 > 0.55` are bad, so the batch has rows to trim.
-/// Single passes over the two default removal orders request two passes. A cap of 2 refuses no pass: the search is
-/// incomplete only because of unavailable geometry, although it completed exactly `maximum_passes` passes. A cap of 1
-/// refuses the second pass.
-/// Regression: a search that used exactly the allowed passes, or that met only unavailable geometry, is reported as
-/// stopped at the cap.
 #[test]
 fn operation_summary_separates_unavailable_geometry_from_the_pass_cap() -> Result<()> {
+    // Single passes over the two default removal orders request two passes. A cap of 2 refuses none, so the
+    // search is incomplete only from unavailable geometry; a cap of 1 refuses the second pass.
     let (space, _) = unit_boxes()?;
     let regions = (0..2)
         .map(|_| {

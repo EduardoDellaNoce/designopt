@@ -1,4 +1,4 @@
-//! Positive-label growth uses unit-box radial moves and separately checked nearest-positive relabeling.
+//! Radial growth and shrinkage of a positive-label region.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,46 +14,54 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 use std::{cmp::Ordering, time::Instant};
 
-/// Unique radial samples and the geometry used to relabel them against original positive points.
+/// Result of [`grow_positive_label_region`]: the moved samples, their new labels, and the geometry used.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionGrowthResult {
-    /// Physical original, outward, and inward points after unique unit-coordinate lexicographic sorting.
+    /// Original, outward, and inward points in physical coordinates, without duplicates, sorted
+    /// lexicographically by their unit coordinates.
     pub samples: Array2<f64>,
-    /// True when nearest original-positive distance in normalized coordinates is at most the growth rate.
+    /// True when the distance to the nearest original positive point, in unit coordinates, is at most the
+    /// growth rate.
     pub labels: Array1<bool>,
-    /// Positive-sample centroid in unit-box coordinates, rounded to nearest f64 with ties to even.
+    /// Centroid of the positive samples in unit coordinates, correctly rounded (ties to even).
     pub positive_centroid: Array1<f64>,
-    /// Actual outward step for each original row; box boundaries can shorten it.
+    /// L1 length of the outward move of each original row. The box boundary can shorten it.
     pub outward_steps: Array1<f64>,
-    /// Actual inward step for each original row; box boundaries can shorten it.
+    /// L1 length of the inward move of each original row. The box boundary can shorten it.
     pub inward_steps: Array1<f64>,
-    /// Nearest original-positive labeling distances for every returned row.
+    /// Distance from each row of `samples` to the nearest original positive point, which sets its label.
     pub nearest_positive_distances: Array1<f64>,
-    /// Operation-fixed effective distance parameters in normalized coordinates.
+    /// The distance metric of the labeling, prepared once, in unit coordinates.
     pub effective_metric: DistanceMetric,
-    /// Number of completed checked labeling distances.
+    /// Number of distances that the labeling computed.
     pub distance_evaluations: usize,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Grow and shrink in-box samples radially about the positive-sample centroid, then relabel the unique results.
+/// Move each sample away from and toward the positive centroid, then label the moved points by distance.
 ///
-/// Finite points must match the box and lie inside it. Boolean labels have one entry per row and include a positive sample.
-/// `growth_rate` is finite and nonnegative. It bounds each unit-coordinate move's Manhattan, or L1, length.
-/// Normalize centroid offsets by the sum of absolute coordinates; centroid points retain zero direction.
-/// Sum the binary unit coordinates exactly. Test each offset through `n * point - positive_sum`, where `n` counts positives.
-/// This common count cancels during normalization. Exact centroid points stay stationary, including nonconstant populations.
-/// Round only the returned centroid and normalized directions. No numerical tolerance discards small real directions.
-/// Return a numerical error if a nonzero direction component is unrepresentable.
-/// This prevents unavailable geometry from becoming false zero directions.
-/// Bound both ray moves by the unit box, concatenate originals and moved rows, then sort and remove identical unit rows.
-/// Fixed physical coordinates stay exact. Map the unique unit rows back to physical coordinates.
+/// The function works in unit coordinates of `design_space`. Each sample moves outward and inward along its
+/// direction from the centroid of the positive samples. The direction is normalized to L1 (Manhattan) length 1,
+/// and each move has L1 length `growth_rate`, shortened at the box boundary. A sample exactly at the centroid
+/// does not move. The originals and both moved copies form the new set, without duplicates. A new point is
+/// positive when its nearest original positive point lies within `growth_rate` under the metric of `distance`.
+/// This relabeling can make an original negative point positive. The result does not certify that the region
+/// is good or physically feasible.
 ///
-/// Separately prepare a fixed supplied or pooled metric from the unique unit rows and original unit-positive rows.
-/// Label each result by whether its nearest original-positive distance is at most the same growth rate.
-/// The labeling metric changes labels, not the L1-normalized radial directions. It need not preserve original negative labels.
-/// Return samples, labels, actual moves, fixed geometry, and actual distance work. This transformation does not certify a physically feasible region.
+/// The centroid offset of each sample, `n * point - positive_sum`, is computed exactly, so an exact centroid
+/// point gets the zero direction and a tiny real offset keeps its direction. No tolerance discards a direction.
+/// The metric changes only the labels, not the directions. A fixed coordinate stays exact.
+///
+/// Inputs: `samples`, finite rows inside `design_space`; `labels`, one per row with at least one true;
+/// `growth_rate`, finite and at least 0; `distance`, the metric of the labeling.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for a sample outside the box, a wrong width or label count, no positive
+///   label, an invalid growth rate, invalid distance options, or a row count that overflows.
+/// - [`DesignOptError::Numerical`] when a nonzero direction component is not representable. A false zero
+///   direction would hide the geometry.
 pub fn grow_positive_label_region(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,

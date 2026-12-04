@@ -117,18 +117,7 @@ def distance_objectives(points: FloatArray) -> FloatArray:
 
 
 def x1_at_least_quarter(points: FloatArray) -> FloatArray:
-    """Return the inequality residual ``0.25 - x1`` (feasible at or below zero).
-
-    Parameters
-    ----------
-    points : FloatArray
-        Finite design matrix of shape (n_samples, 2).
-
-    Returns
-    -------
-    FloatArray
-        Residuals, shape (n_samples, 1).
-    """
+    """Return the (n_samples, 1) residual ``0.25 - x1``; at most zero is feasible."""
     return 0.25 - points[:, [0]]
 
 
@@ -158,12 +147,15 @@ class FrontCheck(ImmutableArrayRecord):
 def check_front(pareto_designs: ArrayLike, pareto_objectives: ArrayLike) -> FrontCheck:
     """Compare an archive with the analytical constrained front of the demo.
 
+    The module docstring derives the front: ``x2 = 0`` and ``sqrt(f1) + sqrt(f2) = 1``.
+
     Parameters
     ----------
     pareto_designs : array_like of shape (k, 2)
         Finite archive designs, one per row; ``k = 0`` is allowed.
     pareto_objectives : array_like of shape (k, 2)
-        Finite, nonnegative archive objectives ``[f1, f2]`` aligned with the designs.
+        Finite, nonnegative archive objectives ``[f1, f2]`` aligned with the designs. They are
+        squared distances, so their square roots are real.
 
     Returns
     -------
@@ -176,13 +168,6 @@ def check_front(pareto_designs: ArrayLike, pareto_objectives: ArrayLike) -> Fron
     ValueError
         If the arrays are not ``(k, 2)`` matrices with the same ``k``, an entry is not finite,
         or an objective is negative.
-
-    Notes
-    -----
-    A design on the front has ``x2 = 0``, and its objectives satisfy
-    ``sqrt(f1) + sqrt(f2) = 1``, so both deviations measure the distance of the archive from
-    the analytical front. The objectives are squared distances, so their square roots are
-    real.
     """
     designs = np.asarray(pareto_designs, dtype=np.float64)
     objectives = np.asarray(pareto_objectives, dtype=np.float64)
@@ -255,20 +240,7 @@ class ParetoDemoResult(ImmutableArrayRecord):
 
 
 def _number(value: float | None, specification: str) -> str:
-    """Format an optional number, with ``unavailable`` for a missing value.
-
-    Parameters
-    ----------
-    value : float or None
-        Number to format.
-    specification : str
-        Format specification of the number.
-
-    Returns
-    -------
-    str
-        The formatted number, or ``"unavailable"`` for None.
-    """
+    """Format an optional number with ``specification``, or return ``"unavailable"`` for None."""
     return "unavailable" if value is None else format(value, specification)
 
 
@@ -281,10 +253,13 @@ def pareto_search_demo(
 ) -> ParetoDemoResult:
     """Run the Pareto search on the demo problem and check the archive against the front.
 
+    The function prints one archive line, and with a target one target line. It writes no file
+    and draws no figure.
+
     Parameters
     ----------
     max_iterations : int, default=100
-        Nonnegative generation limit.
+        Nonnegative generation limit. More generations fill the gaps of the archive.
     population_size : int, default=40
         Population size of at least two, the domain of the Pareto search. The solver default
         is 100; 40 keeps the demo short.
@@ -309,11 +284,6 @@ def pareto_search_demo(
         If a count is not an integer or ``hypervolume_target`` is not a real number.
     ValueError
         If a count is outside its domain or ``hypervolume_target`` is not positive and finite.
-
-    Notes
-    -----
-    The function prints one archive line, and with a target one target line. It writes no file
-    and draws no figure.
     """
     validate_integer(max_iterations, "max_iterations", minimum=0)
     validate_integer(population_size, "population_size", minimum=2)
@@ -390,13 +360,8 @@ def plot_front_check(demo: ParetoDemoResult) -> Figure:
         ``"archive"``), the analytical front ``f1 = t^2``, ``f2 = (1 - t)^2`` for
         ``0.25 <= t <= 1`` as a dark grey line above the archive (``"analytical-front"``), and
         the part ``0 <= t < 0.25`` that the constraint removes as a light grey dashed line
-        (``"removed-front"``).
-
-    Notes
-    -----
-    The front lines use 201 points; they evaluate no callback. The legend writes the
-    comparison and the square roots as math text, because the text font has no ``>=`` glyph.
-    A figure that fails to draw is closed before the error propagates.
+        (``"removed-front"``). A figure that fails to draw is closed before the error
+        propagates.
     """
     import matplotlib.pyplot as plt
 
@@ -481,8 +446,9 @@ def run(
     """Run the default Pareto search and the two target experiments, then draw two figures.
 
     The call runs :func:`pareto_search_demo` three times with the seed 1: with the defaults,
-    with the target 0.8, and with the target 0.82. It prints a sentence on the targets and the
-    elapsed time. It draws the archive view of the default search
+    with the target 0.8, and with the target 0.82. Each search creates its own generator from
+    the seed, so the results do not depend on the order. It prints a sentence on the targets and
+    the elapsed time. It draws the archive view of the default search
     (``plot_point_multiobjective_optimization_results``) and :func:`plot_front_check`.
 
     Parameters
@@ -490,30 +456,24 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/pareto_search_demo/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives
-        ``Console Output.txt``, a copy of the console output of the call, and the Portable
-        Network Graphics (PNG) files ``pareto_archive.png`` and ``front_check.png``. Its last
-        file is ``Results.json``, with the settings and the signals and front checks of the
-        three searches; the archive arrays stay in the returned record. None writes no file.
+        ``Console Output.txt``, a copy of the console output of the call, and the PNG files
+        ``pareto_archive.png`` and ``front_check.png``. Its last file is ``Results.json``, with
+        the settings and the signals and front checks of the three searches; the archive arrays
+        stay in the returned record. None writes no file.
     show_figures : bool, default=True
-        Show the figures after the run folder closes. Without ``keep_figures``, the call waits
-        until the user closes the windows, and then it closes the figures.
+        Show the figures after the run folder closes, because the open run folder copies the
+        console output of the whole process. Without ``keep_figures``, the call waits until the
+        user closes the windows, and then it closes the figures.
     keep_figures : bool, default=False
         Keep the figures open as pyplot figures after the call. With ``show_figures``, the
         windows open without waiting. Without ``show_figures``, nothing is displayed until the
         caller calls ``matplotlib.pyplot.show()``. With ``results_folder=None`` and both options
-        False, the call draws no figure.
+        False, the call draws no figure. An error while the views are drawn or saved closes them.
 
     Returns
     -------
     ParetoDemoResults
         The three searches and the elapsed time.
-
-    Notes
-    -----
-    Each search creates its own generator from the seed 1, so the three searches do not depend
-    on their order. The views are shown only after the run folder closes, because the run folder
-    copies the console output of the whole process while it is open. An error while the views
-    are drawn or saved closes them.
     """
     figures: list[Figure] = []
     with (

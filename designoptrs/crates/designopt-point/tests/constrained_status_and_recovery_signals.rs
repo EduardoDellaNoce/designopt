@@ -245,8 +245,7 @@ fn unlimited_refresh_with_a_feasible_changed_residual_keeps_convergence() -> Res
     Ok(())
 }
 
-/// Protects against a regression where a raw nonfinite value silently rejects a design by default.
-/// A failed model evaluation stays visible, and only an explicit policy treats infinity as a signal.
+/// A nonfinite model value is an evaluation error unless the caller selects the rejection policy.
 #[test]
 fn nonfinite_model_values_are_errors_unless_rejection_is_selected() -> Result<()> {
     let bounds = PointBounds::new(array![0.0], array![1.0])?;
@@ -290,8 +289,7 @@ fn nonfinite_model_values_are_errors_unless_rejection_is_selected() -> Result<()
     Ok(())
 }
 
-/// Protects against a regression where a barrier start gate blocks a direct inner solver.
-/// Differential evolution can reach the interior. A gradient inner solver still stops before a solve.
+/// The barrier start gate stops only a gradient inner solver, so differential evolution can reach the interior.
 #[test]
 fn barrier_start_gate_applies_only_to_a_gradient_inner_solver() -> Result<()> {
     let bounds = PointBounds::new(array![0.0], array![3.0])?;
@@ -329,7 +327,7 @@ fn barrier_start_gate_applies_only_to_a_gradient_inner_solver() -> Result<()> {
     Ok(())
 }
 
-/// Protects against a regression where the absence of residual rows tightens the stationarity test by 1000.
+/// A bound-only stationarity check uses the default constraint tolerance, not a test tightened by 1000.
 #[test]
 fn bound_only_stationarity_uses_the_default_constraint_tolerance() -> Result<()> {
     let bounds = PointBounds::new(array![0.0], array![2.0])?;
@@ -349,8 +347,7 @@ fn bound_only_stationarity_uses_the_default_constraint_tolerance() -> Result<()>
     Ok(())
 }
 
-/// Protects against a regression where disabled line-search history changes the SQP stop status.
-/// The merit rises in the search direction, so the search rejects its step at a last trial of zero.
+/// Disabled line-search history does not change the SQP stop status.
 #[test]
 fn line_search_history_retention_does_not_change_the_sqp_status() -> Result<()> {
     let bounds = PointBounds::new(array![-1.0], array![1.0])?;
@@ -358,6 +355,7 @@ fn line_search_history_retention_does_not_change_the_sqp_status() -> Result<()> 
         let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] * x[0] + x[0].abs());
         let mut residuals = |_: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![]);
         let mut constraints = NonlinearConstraints::bound_only(&mut residuals);
+        // The merit rises in the search direction, so the search rejects its step at a last trial of zero.
         let mut gradient = |_: ArrayView1<'_, f64>| Ok(array![1.0]);
         let mut options = SequentialOptions {
             use_bfgs: true,
@@ -385,8 +383,7 @@ fn line_search_history_retention_does_not_change_the_sqp_status() -> Result<()> 
     Ok(())
 }
 
-/// Protects against a regression where one step controls the objective, Jacobian, and Hessian probes.
-/// Each numerical derivative uses its own relative step.
+/// SQP uses a separate relative step for its objective, Jacobian, and Hessian probes.
 #[test]
 fn sqp_derivative_probes_use_separate_steps() -> Result<()> {
     let bounds = PointBounds::new(array![-1.0], array![1.0])?;

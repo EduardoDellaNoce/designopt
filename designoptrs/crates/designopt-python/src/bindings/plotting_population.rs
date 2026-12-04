@@ -1,11 +1,4 @@
-//! Bind the population stage views of differential evolution, the genetic algorithm, and
-//! particle swarm: the stage figure and the geometry that it draws.
-//!
-//! A stage view replays retained generations of a population run. The caller supplies a history
-//! mapping with the design bounds, the optional initial and final populations, and one record
-//! mapping per retained generation. Each record names its `stage` and holds NumPy arrays with the
-//! DesignOptPy field names. The binding copies every array and builds the borrowed native history;
-//! no view reruns an operator or evaluates a model.
+//! Population stage views of differential evolution, the genetic algorithm, and particle swarm.
 
 use super::plotting::{PySvgPlot, check_keys, plot_options, required};
 use super::plotting_point_results::default_or_names;
@@ -18,7 +11,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-/// Owned copy of one retained generation; `view` borrows it as a native stage record.
+/// Owned copy of one retained generation; `view` borrows it as a stage record.
 enum StageRecordArrays {
     /// Arrays of one differential-evolution generation.
     DifferentialEvolution {
@@ -52,7 +45,7 @@ enum StageRecordArrays {
 }
 
 impl StageRecordArrays {
-    /// Borrow the copied arrays as the native record of the same stage.
+    /// Borrow the copied arrays as the stage record of the same stage.
     fn view(&self) -> PopulationStageRecord<'_> {
         match self {
             Self::DifferentialEvolution {
@@ -110,7 +103,7 @@ impl StageRecordArrays {
     }
 }
 
-/// Owned copy of a stage history mapping; `view` borrows it as the native history.
+/// Owned copy of a stage history mapping; `view` borrows it as the stage history.
 struct StageHistoryArrays {
     lower: Array1<f64>,
     upper: Array1<f64>,
@@ -120,7 +113,7 @@ struct StageHistoryArrays {
 }
 
 impl StageHistoryArrays {
-    /// Borrow the copied arrays as the native `PopulationStageHistory`.
+    /// Borrow the copied arrays as the `PopulationStageHistory`.
     fn view(&self) -> PopulationStageHistory<'_> {
         PopulationStageHistory {
             lower: self.lower.view(),
@@ -132,8 +125,7 @@ impl StageHistoryArrays {
     }
 }
 
-/// Return the optional value of `key`: None when the key is absent or holds None, so an explicit
-/// None keeps the native absent value. The Bayesian and surrogate figure readers share it.
+/// Return the optional value of `key`; an absent key and an explicit None both give None.
 pub(super) fn optional<'py>(
     record: &Bound<'py, PyDict>,
     key: &str,
@@ -154,21 +146,10 @@ fn mask(record: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<bool>> {
         .to_vec())
 }
 
-/// Copy one stage record mapping.
+/// Copy one stage record mapping with the keys that `population_stage_data` lists.
 ///
-/// Input: a mapping with `stage` (`"differential_evolution"`, `"genetic_algorithm"`, or
-/// `"particle_swarm"`, the `PopulationStage::as_str` names), `iteration` (one-based), and
-/// `starting_population`, plus the fields of that stage:
-/// - differential evolution: `donor_indices` (three zero-based rows per target), `donor_vectors`,
-///   `trial_vectors`, `accepted` (Booleans);
-/// - genetic algorithm: `parent_indices` (two zero-based rows per couple; zero couples allowed),
-///   `offspring`, `mutated`, `crossover_is_offspring`, `mutation_is_mutated`, `survivor_is_new`;
-/// - particle swarm: `population`, `velocities`, `starting_personal_best_positions`, and
-///   `starting_global_best_position` (a vector, or None or absent before any finite observation).
-///
-/// Output: the owned arrays. Errors: `ValueError` for an unknown stage, a missing field, or a key
-/// of another stage; `TypeError` for an array kind that is not real or not Boolean. The native
-/// view checks shapes and indices.
+/// Raises `ValueError` for an unknown stage, a missing field, or a key of another stage, and `TypeError`
+/// for an array kind that is not real or not Boolean. The view checks shapes and indices.
 fn stage_record(record: &Bound<'_, PyDict>) -> PyResult<StageRecordArrays> {
     let name: String = checked_extract(&required(record, "stage")?)?;
     let stage = PopulationStage::from_name(&name).ok_or_else(|| {
@@ -256,9 +237,9 @@ fn stage_record(record: &Bound<'_, PyDict>) -> PyResult<StageRecordArrays> {
     })
 }
 
-/// Copy a stage history mapping: `lower`, `upper`, optional `initial_population` and
-/// `final_population` (None or absent when the run did not retain them), and `records` (a
-/// sequence of stage record mappings, one per animation frame). Unknown keys raise `ValueError`.
+/// Copy a stage history mapping with the keys that `population_stage_data` lists.
+///
+/// Unknown keys raise `ValueError`.
 fn stage_history(history: &Bound<'_, PyDict>) -> PyResult<StageHistoryArrays> {
     check_keys(
         history,
@@ -288,9 +269,9 @@ fn stage_history(history: &Bound<'_, PyDict>) -> PyResult<StageHistoryArrays> {
     })
 }
 
-/// Copy the optional objective grid mapping `{"x", "y", "values"}` of a two-variable problem:
-/// nodes of variable 0 (across) and variable 1 (up), and values indexed `[y, x]`. The native view
-/// checks that the nodes increase strictly and that every value is finite.
+/// Copy the optional objective grid mapping `{"x", "y", "values"}` of a two-variable problem.
+///
+/// The view checks that the nodes increase strictly and that every value is finite.
 fn objective_grid(contour: Option<&Bound<'_, PyDict>>) -> PyResult<Option<ObjectiveGrid>> {
     let Some(contour) = contour else {
         return Ok(None);
@@ -303,13 +284,10 @@ fn objective_grid(contour: Option<&Bound<'_, PyDict>>) -> PyResult<Option<Object
     }))
 }
 
-/// Parse the `style` mapping into `PopulationStageOptions`; omitted keys keep the native defaults.
+/// Parse the `style` mapping of `population_stage_data` into `PopulationStageOptions`.
 ///
-/// Keys: `variable_names` (None gives `x1`, `x2`, ...; an empty sequence raises the name-count
-/// error), `use_design_space_as_axis_limits`, `show_grid`, `include_legend`, `number_of_rows` and
-/// `number_of_columns` (particle swarm only; None derives them), and `selected_pairs` (zero-based
-/// `[across, up]` pairs or None). Unknown keys raise
-/// `ValueError("unknown population stage option: {name}")`; the native view checks the values.
+/// Omitted keys keep the defaults. Unknown keys raise `ValueError("unknown population stage option:
+/// {name}")`; the view checks the values.
 fn stage_options(style: Option<&Bound<'_, PyDict>>) -> PyResult<PopulationStageOptions> {
     let mut result = PopulationStageOptions::default();
     for (key, value) in style.into_iter().flatten() {
@@ -356,7 +334,7 @@ fn polylines_list<'py>(py: Python<'py>, lines: &[Vec<[f64; 2]>]) -> PyResult<Bou
     PyList::new(py, lines.iter().map(|line| points_array(py, line)))
 }
 
-/// Convert one native stage panel into a dictionary with one key per `StagePanel` field.
+/// Convert one stage panel into a dictionary with one key per `StagePanel` field.
 ///
 /// Point lists become float64 arrays of shape `(n, 2)`, arrows `(n, 2, 2)`, single points and
 /// axis limits tuples, and the ring roles their `RingRole::as_str` names. Unavailable values
@@ -438,7 +416,7 @@ fn panel_to_python<'py>(py: Python<'py>, panel: &StagePanel) -> PyResult<Bound<'
     Ok(result)
 }
 
-/// Convert the native `PopulationStageData` into a dictionary with one key per field.
+/// Convert the `PopulationStageData` into a dictionary with one key per field.
 fn stage_data_to_python<'py>(
     py: Python<'py>,
     data: &PopulationStageData,
@@ -461,17 +439,36 @@ fn stage_data_to_python<'py>(
     Ok(result)
 }
 
-/// Return the geometry of one population stage view: the numbers that `population_stage_svg`
-/// draws.
+/// Return the geometry of one population stage view: the numbers that `population_stage_svg` draws.
 ///
-/// Inputs: `history` (bounds of at least two variables, optional initial and final populations,
-/// and at least one record of one stage), `frame` (None for the static view of the last record,
-/// or a zero-based record index for one animation frame), an optional `contour` grid of a
-/// two-variable problem, and `style` (`PopulationStageOptions` keys). Output: a dictionary with
-/// `stage`, `iteration`, `population_size`, `pairs`, `grid` (`[rows, columns]`), `panels`,
-/// `title`, `footnote`, `zoomed_variables`, and `outside_markers`. Layer points keep nonfinite
-/// positions. Errors (`ValueError`): the native input errors, such as a mixed history, misaligned
-/// arrays, an index outside the population, and a frame outside the records.
+/// A stage view replays the retained generations of a population run; it reruns no operator and
+/// evaluates no model.
+///
+/// Inputs:
+/// - `history`: a mapping with `lower`, `upper` (at least two variables), the optional
+///   `initial_population` and `final_population` (None or absent when the run did not retain them), and
+///   `records`, one mapping per retained generation. Each record has `stage` ("differential_evolution",
+///   "genetic_algorithm", or "particle_swarm"), `iteration` (one-based), `starting_population`, and the
+///   arrays of its stage:
+///   - differential evolution: `donor_indices` (three zero-based rows per target), `donor_vectors`,
+///     `trial_vectors`, and `accepted` (Booleans);
+///   - genetic algorithm: `parent_indices` (two zero-based rows per couple; zero couples allowed),
+///     `offspring`, `mutated`, `crossover_is_offspring`, `mutation_is_mutated`, and `survivor_is_new`;
+///   - particle swarm: `population`, `velocities`, `starting_personal_best_positions`, and
+///     `starting_global_best_position` (a vector, or None or absent before any finite observation).
+/// - `frame`: None for the static view of the last record, or a zero-based record index for one
+///   animation frame.
+/// - `contour`: an optional `{"x", "y", "values"}` grid of a two-variable problem: the nodes of variable 0
+///   (across) and variable 1 (up), and the values indexed `[y, x]`.
+/// - `style`: `variable_names` (None gives `x1`, `x2`, ...; an empty sequence raises the name-count error),
+///   `use_design_space_as_axis_limits`, `show_grid`, `include_legend`, `number_of_rows` and
+///   `number_of_columns` (particle swarm only; None derives them), and `selected_pairs` (zero-based
+///   `[across, up]` pairs or None).
+///
+/// Output: a dictionary with `stage`, `iteration`, `population_size`, `pairs`, `grid`
+/// (`[rows, columns]`), `panels`, `title`, `footnote`, `zoomed_variables`, and `outside_markers`.
+/// Layer points keep nonfinite positions. Errors (`ValueError`): a mixed history, misaligned
+/// arrays, an index outside the population, a frame outside the records, and an unknown key.
 #[pyfunction(name = "population_stage_data", signature = (history, *, frame=None, contour=None, style=None))]
 fn py_population_stage_data<'py>(
     py: Python<'py>,
@@ -487,15 +484,17 @@ fn py_population_stage_data<'py>(
     stage_data_to_python(py, &data)
 }
 
-/// Draw one population stage view: four stage panels per coordinate pair for differential
-/// evolution and the genetic algorithm, or one swarm panel per pair for particle swarm.
+/// Draw one population stage view.
 ///
-/// Inputs: as `population_stage_data`, plus `options` (`PlotOptions`: size, title, item limit, and
+/// The view has four stage panels per coordinate pair for differential evolution and the genetic algorithm,
+/// or one swarm panel per pair for particle swarm.
+///
+/// Inputs: as `population_stage_data`, plus `options` (the plot options: size, title, item limit, and
 /// text sizes; the panels draw linear axes only). `frame=None` draws the static view of the last
 /// record with the zoom to the designs; `frame=k` draws animation frame `k` with bound limits, so
 /// every frame of one history has the same size for `write_frame_sequence` and `write_gif`.
 /// Output: `plotted` counts the finite design markers and `skipped` the markers with a nonfinite
-/// coordinate. Errors (`ValueError`): the native input and layout errors.
+/// coordinate. Errors (`ValueError`): the input and layout errors of `population_stage_data`.
 #[pyfunction(name = "population_stage_svg", signature = (history, *, frame=None, contour=None, style=None, options=None))]
 fn py_population_stage_svg(
     history: &Bound<'_, PyDict>,

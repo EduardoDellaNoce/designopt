@@ -1,4 +1,4 @@
-//! Bind checked native geometry, prepared distances, and functional reconstruction.
+//! Interpolation curves, functional variables, ellipsoids, distances, and box and index helpers.
 
 use super::{RealArray1, RealArray2, native_error};
 use designopt_core::{
@@ -9,7 +9,7 @@ use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-/// Validate the named native curve rule without silently changing interpolation policy.
+/// Parse an interpolation method name, "pchip" or "linear"; another name raises `ValueError`.
 pub(super) fn interpolation_method(method: &str) -> PyResult<InterpolationMethod> {
     match designopt_core::choice!(method, ["pchip", "linear"]) {
         Some("pchip") => Ok(InterpolationMethod::Pchip),
@@ -18,7 +18,7 @@ pub(super) fn interpolation_method(method: &str) -> PyResult<InterpolationMethod
     }
 }
 
-/// Own finite scalar support data and native linear or shape-preserving cubic interpolation.
+/// A one-dimensional interpolation curve: linear, or shape-preserving cubic ("pchip").
 #[pyclass(name = "InterpolationCurve", frozen, module = "designoptrs")]
 pub(super) struct PyInterpolationCurve {
     pub(super) inner: InterpolationCurve,
@@ -26,7 +26,10 @@ pub(super) struct PyInterpolationCurve {
 
 #[pymethods]
 impl PyInterpolationCurve {
-    /// Copy nonempty finite aligned support vectors with increasing locations and explicit extrapolation policy.
+    /// Create a curve from finite support locations, strictly increasing, and one finite value per location.
+    ///
+    /// `method` is "pchip" (default) or "linear". `extrapolate` (default True) allows queries outside the
+    /// support.
     #[new]
     #[pyo3(signature=(locations, values, *, method="pchip", extrapolate=true))]
     fn new(
@@ -45,18 +48,20 @@ impl PyInterpolationCurve {
             .map_err(native_error)?,
         })
     }
-    /// Return copied strictly increasing support locations.
+    /// Return a copy of the strictly increasing support locations.
     #[getter]
     fn locations<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.locations().to_owned().into_pyarray(py)
     }
-    /// Return copied finite support values in location order.
+    /// Return a copy of the support values, in location order.
     #[getter]
     fn values<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.values().to_owned().into_pyarray(py)
     }
-    /// Evaluate finite query coordinates; disabled extrapolation rejects queries outside multi-point support.
-    /// Single-point support defines a constant everywhere. Return one finite value per query.
+    /// Return one value per finite query location.
+    ///
+    /// Without extrapolation, a query outside the support raises an error. A curve with one support point is
+    /// constant everywhere.
     fn __call__<'py>(
         &self,
         py: Python<'py>,
@@ -70,7 +75,7 @@ impl PyInterpolationCurve {
     }
 }
 
-/// Own free support locations and prescribed fixed function values.
+/// A functional variable: a curve with free support locations and fixed points with prescribed values.
 #[pyclass(name = "FunctionalVariable", frozen, module = "designoptrs")]
 pub(super) struct PyFunctionalVariable {
     pub(super) inner: FunctionalVariable,
@@ -78,8 +83,10 @@ pub(super) struct PyFunctionalVariable {
 
 #[pymethods]
 impl PyFunctionalVariable {
-    /// Copy finite nodes; fixed locations replace coincident free nodes and reject contradictory fixed values.
-    /// At least one support point is required. Missing fixed arrays are empty.
+    /// Create a variable from finite free locations and optional fixed locations and values.
+    ///
+    /// A fixed location replaces a coincident free node. The variable needs at least one support point.
+    /// Two different values at one fixed location raise an error. An omitted fixed array is empty.
     #[new]
     #[pyo3(signature=(free_locations, *, fixed_locations=None, fixed_values=None))]
     fn new(
@@ -96,26 +103,27 @@ impl PyFunctionalVariable {
             .map_err(native_error)?,
         })
     }
-    /// Return copied remaining free node locations after fixed-node replacement.
+    /// Return a copy of the free locations that remain after the fixed points replace coincident nodes.
     #[getter]
     fn free_locations<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.free_locations().to_owned().into_pyarray(py)
     }
-    /// Return copied sorted unique fixed locations.
+    /// Return a copy of the sorted, unique fixed locations.
     #[getter]
     fn fixed_locations<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.fixed_locations().to_owned().into_pyarray(py)
     }
-    /// Return copied prescribed values aligned with fixed locations.
+    /// Return a copy of the fixed values, one per fixed location.
     #[getter]
     fn fixed_values<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.fixed_values().to_owned().into_pyarray(py)
     }
 }
 
-/// Build native functional-variable curves from finite nodal design rows.
-/// Coordinates concatenate each variable's remaining free values in variable order.
-/// Return one curve list per row. Fixed-only variables consume zero columns.
+/// Return one list of `InterpolationCurve` objects per finite design row.
+///
+/// A row concatenates the free nodal values of each variable, in variable order. A variable with only
+/// fixed points uses no column. `method` and `extrapolate` are as for `InterpolationCurve`.
 #[pyfunction(signature=(samples, variables, *, method="pchip", extrapolate=true))]
 fn build_functional_samples(
     samples: RealArray2,
@@ -145,7 +153,7 @@ fn build_functional_samples(
         .collect())
 }
 
-/// Own checked center, positive semi-axes, and an orthonormal local-to-global rotation.
+/// An ellipsoid with a center, positive semi-axes, and an orthonormal local-to-global rotation.
 #[pyclass(name = "Ellipsoid", frozen, module = "designoptrs")]
 struct PyEllipsoid {
     inner: Ellipsoid,
@@ -153,7 +161,7 @@ struct PyEllipsoid {
 
 #[pymethods]
 impl PyEllipsoid {
-    /// Copy finite dimension-matching geometry; absent rotation uses identity.
+    /// Create an ellipsoid from finite arrays of matching dimension; `rotation=None` is the identity.
     #[new]
     #[pyo3(signature=(center, semi_axes, rotation=None))]
     fn new(
@@ -173,27 +181,31 @@ impl PyEllipsoid {
             .map_err(native_error)?,
         })
     }
-    /// Return copied finite center coordinates.
+    /// Return a copy of the center.
     #[getter]
     fn center<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.center().to_owned().into_pyarray(py)
     }
-    /// Return copied positive semi-axis lengths.
+    /// Return a copy of the positive semi-axis lengths.
     #[getter]
     fn semi_axes<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.semi_axes().to_owned().into_pyarray(py)
     }
-    /// Return copied orthonormal rotation columns.
+    /// Return a copy of the rotation matrix; its columns are the orthonormal axis directions.
     #[getter]
     fn rotation<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.rotation().to_owned().into_pyarray(py)
     }
-    /// Return the native positive volume; unrepresentable results raise a numerical error.
+    /// Return the positive volume; a volume that a float cannot represent raises `RuntimeError`.
     #[getter]
     fn volume(&self) -> PyResult<f64> {
         self.inner.volume().map_err(native_error)
     }
-    /// Return finite sample membership and squared-radius-minus-one scores; tolerance changes labels only.
+    /// Return `(inside, scores)` for finite sample rows.
+    ///
+    /// The score is the squared normalized radius minus one, so it is at most zero inside. A row is inside when
+    /// its score is at most `tolerance` (finite and nonnegative, default 0.0); the tolerance does not change
+    /// the scores.
     #[pyo3(signature=(samples, tolerance=0.0))]
     #[allow(
         clippy::type_complexity,
@@ -211,7 +223,9 @@ impl PyEllipsoid {
             .map_err(native_error)?;
         Ok((labels.into_pyarray(py), scores.into_pyarray(py)))
     }
-    /// Return the native positive-definite inverse-square geometry matrix when numerically representable.
+    /// Return the positive-definite matrix `A` with `(x - c)^T A (x - c) <= 1` inside the ellipsoid.
+    ///
+    /// A matrix entry that a float cannot represent raises `RuntimeError`.
     fn quadratic_form<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
         Ok(self
             .inner
@@ -221,8 +235,7 @@ impl PyEllipsoid {
     }
 }
 
-/// Canonical names of `metric`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Canonical names of `metric`, matched under the rule of `designopt_core::choice_names`.
 const METRIC_NAMES: &[&str] = &[
     "euclidean",
     "sqeuclidean",
@@ -235,10 +248,12 @@ const METRIC_NAMES: &[&str] = &[
     "mahalanobis",
 ];
 
-/// Calculate native pairwise distances between finite sample-major point matrices.
-/// Coordinate widths must match. Supplied variance/inverse covariance remains fixed.
-/// Cosine zero vectors and correlation constant vectors are undefined and raise errors.
-/// Singular covariance is rejected; no estimated statistics or pseudoinverse is substituted.
+/// Return the matrix of distances between the rows of two finite point matrices of equal width.
+///
+/// `metric` (default "euclidean") uses `power` ("minkowski"), `variance` ("seuclidean"), or
+/// `inverse_covariance` ("mahalanobis") as given. A zero vector with "cosine" or a constant vector with
+/// "correlation" raises `RuntimeError`. An inverse covariance that is not symmetric positive definite and
+/// well conditioned raises `ValueError`; no pseudoinverse replaces it.
 /// `workers` is the number of threads that fill blocks of output rows (default 1, the serial fill).
 /// The distances do not depend on it. Zero raises ValueError.
 #[pyfunction(name="pairwise_distances", signature=(first, second, *, metric="euclidean", power=None, variance=None, inverse_covariance=None, workers=1))]
@@ -316,13 +331,12 @@ fn py_pairwise_distances<'py>(
 
 /// Return one native scalar-kernel volume per row of finite, ordered box bounds.
 ///
-/// Copy equal-shape `(box_count, dimension)` real matrices, including strided arrays.
-/// Require positive dimension; zero rows return an empty float64 vector.
-/// `factors` defaults to one and accepts a finite nonnegative scalar or one-dimensional array.
-/// One entry broadcasts. Otherwise, require one factor per row. Validate factors even for zero rows.
-/// Reject complex, string, object, and Boolean scalar inputs. Boolean arrays follow the numeric-array policy.
-/// Fixed sides and zero factors give zero. Final overflow gives infinity; final underflow rounds to subnormal or zero.
-/// Each row preserves the native scalar kernel's coordinate order and compensated binary arithmetic.
+/// `lower` and `upper` are real matrices of equal shape `(box_count, dimension)` with `dimension > 0`; zero
+/// rows give an empty float64 vector. `factors` (default 1.0) is a finite nonnegative scalar, or a
+/// one-dimensional array with one entry (broadcast) or one entry per row; it is checked even for zero rows.
+/// Complex, string, object, and Boolean scalar inputs raise `TypeError`. A fixed side or a zero
+/// factor gives zero. Overflow gives infinity, and underflow rounds to a subnormal value or zero. Each row
+/// uses the compensated arithmetic of the scalar volume, in coordinate order.
 #[pyfunction(
     name = "box_volumes",
     signature = (lower, upper, factors = super::RealArray(ndarray::arr0(1.0).into_dyn())),
@@ -344,13 +358,12 @@ fn py_box_volumes<'py>(
     .into_pyarray(py))
 }
 
-/// Register checked native geometry, interpolation records, functional reconstruction, and distances.
 /// Return the affine rank of a finite point set: the dimension of the smallest affine subspace that holds it.
 ///
-/// Input: a finite matrix with one point per row and at least one column. Output: an integer in `[0, columns]`,
-/// with zero for an empty or one-point set, or None when the singular values of the offsets are not representable.
-/// A singular value at or below the rounding tolerance does not count. Zero columns or a nonfinite entry raise
-/// ValueError.
+/// Input: a finite matrix with one point per row and at least one column. Output: an integer in `[0,
+/// columns]`, with zero for an empty or one-point set, or None when the singular values of the offsets are
+/// not representable. A singular value at or below the rounding tolerance does not count. Zero columns or a
+/// nonfinite entry raise ValueError.
 #[pyfunction(name = "compute_affine_rank")]
 fn py_compute_affine_rank(points: RealArray2) -> PyResult<Option<usize>> {
     designopt_core::compute_affine_rank(points.as_array()).map_err(native_error)
@@ -359,12 +372,12 @@ fn py_compute_affine_rank(points: RealArray2) -> PyResult<Option<usize>> {
 /// Translate zero-based positions between a full list and the subset that a Boolean mask selects.
 ///
 /// `is_in_subset` is a nonempty Boolean mask over the full list. `index_query` holds integer positions or a
-/// Boolean mask over the source list, one query per column (a one-dimensional query is one column). `direction`
-/// is `"subset-to-full"` or `"full-to-subset"`. Output: `positions`, float positions with NaN where a position is
-/// unavailable (a full position outside the subset, or padding of a shorter Boolean column), and `mask`, the
-/// destination mask. A one-dimensional query gives one-dimensional outputs. An empty position query keeps
-/// its column count: a `(0, p)` query gives `(0, p)` positions and an all-False mask with `p` columns, one row
-/// per destination position. Invalid inputs raise ValueError.
+/// Boolean mask over the source list, one query per column (a one-dimensional query is one column).
+/// `direction` is `"subset-to-full"` or `"full-to-subset"`. Output: `positions`, float positions with NaN
+/// where a position is unavailable (a full position outside the subset, or padding of a shorter Boolean
+/// column), and `mask`, the destination mask. A one-dimensional query gives one-dimensional outputs. An empty
+/// position query keeps its column count: a `(0, p)` query gives `(0, p)` positions and an all-False mask
+/// with `p` columns, one row per destination position. Invalid inputs raise ValueError.
 #[pyfunction(name = "convert_index_base")]
 fn py_convert_index_base<'py>(
     py: Python<'py>,
@@ -445,6 +458,7 @@ fn rows_to_matrix<T: Clone>(
         .map_err(|_| PyValueError::new_err("index_query must be a rectangular array"))
 }
 
+/// Register the geometry bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyInterpolationCurve>()?;
     module.add_class::<PyFunctionalVariable>()?;

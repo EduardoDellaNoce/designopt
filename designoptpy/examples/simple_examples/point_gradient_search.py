@@ -142,16 +142,14 @@ def run(
         Positive iteration limit of every search (``LocalOptions.max_iterations``).
     feasibility_tolerance : float, default=1e-6
         Finite, nonnegative tolerance of the independent check.
-    conjugacy_coefficient_function : ConjugacyCoefficientFunction
-        Callable ``beta(current_gradient, previous_gradient)`` of the conjugate gradient
-        method. Default ``fletcher_reeves_coefficient``.
+    conjugacy_coefficient_function : callable, default=fletcher_reeves_coefficient
+        A ``ConjugacyCoefficientFunction``, ``beta(current_gradient, previous_gradient)``, of
+        the conjugate gradient method.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/point_gradient_search/<timestamp>`` run folder. A
-        relative path starts at the current folder. The run folder receives
-        ``Console Output.txt``, a copy of the console output of the call, and the Portable
-        Network Graphics (PNG) files ``search_paths.png`` and ``objective_error.png``. Its last
-        file is ``Results.json``, with the keywords of the call, the analytical minimum, and
-        one record per checked run. None writes no file.
+        relative path starts at the current folder. The module docstring lists the files of
+        the run folder. ``Results.json`` holds the keywords of the call, the analytical
+        minimum, and one record per checked run. None writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the windows, and then it closes the figures.
@@ -159,7 +157,7 @@ def run(
         Keep the figures open as pyplot figures after the call. With ``show_figures``, the
         windows open without waiting. Without ``show_figures``, nothing is displayed until the
         caller calls ``matplotlib.pyplot.show()``. With ``results_folder=None`` and both options
-        False, the call draws no figure.
+        false, the call draws no figure.
 
     Returns
     -------
@@ -178,9 +176,9 @@ def run(
 
     Notes
     -----
-    The searches use no random numbers. The views are shown only after the run folder closes,
-    because the run folder copies the console output of the whole process while it is open.
-    An error while the views are drawn or saved closes them.
+    The searches use no random numbers. The figures are shown only after the run folder
+    closes, because the run folder copies the console output of the whole process while it is
+    open. An error while the figures are drawn or saved closes them.
     """
     start_design = np.asarray(initial_design, dtype=np.float64)
     if (

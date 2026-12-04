@@ -1,13 +1,13 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Identify buildable projects and their wheel and source archives.
+"""Identify the buildable distributions and check their wheel and source archives.
 
-Project metadata determines which projects the package checks build. Archive names identify
-each distribution and its version, so the package verdict can confirm a complete archive set.
-
-A distribution is an installable project with its own metadata and version.
-Its import packages can have different names from the distribution installed by pip.
+The package checks build every buildable workspace project (:mod:`tooling.workspace` defines
+the terms). A wheel is a built archive that pip installs directly. A source distribution
+(sdist) holds the sources from which pip builds a wheel. The file name of each archive holds
+the distribution name and version, so the names alone show whether a set of archives is
+complete.
 """
 
 from __future__ import annotations
@@ -24,12 +24,21 @@ from tooling.workspace import discover_workspace
 
 @dataclass(frozen=True)
 class Distribution:
-    """Store one release project, its Nox session target, and its behavioral test selection.
+    """Store one buildable distribution with its Nox session target and its test folders.
 
-    A distribution is an installable project with its own metadata and version.
-    A Nox session runs named commands in an isolated Python environment.
-    A dataclass generates initialization for these fields. Its frozen setting prevents
-    field reassignment; the stored sequences are immutable tuples.
+    Parameters
+    ----------
+    name : str
+        Canonical distribution name.
+    project : str
+        Project folder relative to the workspace root, with forward slashes.
+    target : str
+        Short name used by the Nox sessions: ``name`` without the ``designoptpy-`` prefix.
+    tests : tuple of str
+        Behavior test folders. Empty for the metadata-only umbrella, which has no runtime
+        suite.
+    import_roots : tuple of str, default=()
+        Import roots of the distribution.
     """
 
     name: str
@@ -40,23 +49,23 @@ class Distribution:
 
 
 def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
-    """Discover buildable projects and their independently owned behavioral suites.
+    """Return the buildable workspace projects as distributions, in discovery order.
 
     Parameters
     ----------
     workspace : pathlib.Path
-        Root containing the umbrella (the metadata-only project that selects component
-        dependencies) and component/application projects.
+        Workspace root.
 
     Returns
     -------
     tuple of Distribution
-        Buildable projects. Development-only workspace members are excluded.
+        One entry per buildable project. Development members are left out.
 
-    Notes
-    -----
-    Workspace metadata determines which projects declare a build system.
-    The metadata-only umbrella has no runtime test suite.
+    Raises
+    ------
+    ValueError
+        If the workspace metadata is invalid (see
+        :func:`tooling.workspace.discover_workspace`).
     """
     result = []
     for project in discover_workspace(workspace):
@@ -86,30 +95,26 @@ def artifact_identity(
     *,
     projects: Iterable[str] | None = None,
 ) -> tuple[str, str, Version]:
-    """Identify a wheel or source archive, with an optional selected-project restriction.
+    """Return the project name, archive kind, and version of a wheel or sdist file name.
 
     Parameters
     ----------
     filename : str
-        Archive basename using the wheel or source-distribution convention.
-    projects : iterable of str or None, optional
-        Allowed normalized project names. None parses any valid archive name.
+        Archive base name: a ``.whl`` wheel or a ``.tar.gz`` source distribution.
+    projects : iterable of str or None, default=None
+        Allowed canonical project names. None accepts any project.
 
     Returns
     -------
-    tuple
-        Normalized project name, archive kind (``wheel`` or ``sdist``), and version parsed under
-        Python Enhancement Proposal (PEP) 440.
+    tuple of (str, str, packaging.version.Version)
+        Canonical project name, ``"wheel"`` or ``"sdist"``, and the version (Python
+        Enhancement Proposal (PEP) 440).
 
     Raises
     ------
     ValueError
-        If the filename is malformed, unsupported, or belongs to another project.
-
-    Notes
-    -----
-    Wheel and source-distribution filename parsers enforce archive naming rules. The
-    supplied project selection restricts which normalized names are accepted.
+        If the file name has another suffix, breaks the naming rules of its archive kind, or
+        names a project outside ``projects``.
     """
     if filename.endswith(".whl"):
         name, version, _, _ = parse_wheel_filename(filename)
@@ -125,28 +130,24 @@ def artifact_identity(
 
 
 def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -> bool:
-    """Return whether each selected project has one matching pair of release archives.
+    """Return whether the archives are exactly one wheel and one sdist of each project.
 
-    Each pair contains one wheel and one source distribution with the same version.
-    A wheel is a built Python installation archive. A source distribution contains build sources.
-    Different projects can use independent versions.
-    The function returns false for duplicate archive kinds, foreign projects, or version
-    mismatches. It groups archives by normalized project name, so unrelated files cannot
-    complete a pair.
+    Projects can have different versions, but the wheel and the sdist of one project must
+    have the same version.
 
     Parameters
     ----------
-    filenames : Iterable[str]
-        Archive basenames to check. Unsupported names make the result False.
-    projects : Iterable[str]
-        Normalized distribution names required in the archive set.
+    filenames : iterable of str
+        Archive base names. A name that is not a wheel or sdist of a listed project makes the
+        result False.
+    projects : iterable of str
+        Canonical distribution names that the archives must cover.
 
     Returns
     -------
     bool
-        True only for one wheel and one source archive of equal version per selected
-        project.
-        An empty project set passes only when the archive set is also empty.
+        True only when each project has exactly one wheel and one sdist of equal version, and
+        no other file is present. An empty project set passes only with no file names.
     """
     required_projects = set(projects)
     try:

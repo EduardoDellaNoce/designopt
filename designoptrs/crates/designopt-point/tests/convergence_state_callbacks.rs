@@ -43,16 +43,6 @@ fn observe(states: &mut Vec<Observed>, state: &ConvergenceState<'_>) -> bool {
 }
 
 /// Custom convergence callbacks receive the designs and objectives that each iteration used.
-///
-/// Steepest descent minimizes `(x1 - 1)^2 + 4 (x2 + 0.5)^2` on `[-3, 3]^2` from `[2, 2]`. SLP minimizes
-/// `(x1 - 1)^2 + (x2 - 1)^2` with `x1 + x2 - 1 <= 0` on `[-2, 2]^2` from `[0, 0]`. The rule records each state and
-/// requests a stop when the displacement is at most `1e-6`. For each state, `point` and `objective_value` equal the
-/// retained record of the same iteration, `starting_point` and `starting_objective_value` equal the previous record (the
-/// initial design for iteration 1), `tolerance` equals `objective_tolerance`, and `constraints` is `None` for steepest
-/// descent and the record's residuals for SLP. Steepest descent ends at the first state with a stop request; SLP ends at
-/// the first such state with a feasible design, unless its own rules end the run earlier.
-///
-/// Regression: the rule cannot see the designs, or it sees designs that are not the ones the iteration used.
 #[test]
 fn convergence_callbacks_receive_consecutive_designs() -> Result<()> {
     // Steepest descent.

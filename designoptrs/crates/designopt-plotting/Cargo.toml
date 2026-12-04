@@ -36,6 +36,11 @@ rand_chacha.workspace = true
 # Exact float parsing, so the reference vectors read back bit for bit (as in designopt-regions).
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
+# Writes the README animation designoptrs/media/gradient_progress.gif.
+[[example]]
+name = "readme_media"
+required-features = ["gif-export"]
+
 [[test]]
 name = "gif_export"
 required-features = ["gif-export"]

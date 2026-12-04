@@ -1,11 +1,40 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Construct, expand, measure, and sample component regions for solution space optimization (SSO).
+"""Build, measure, and sample the regions of component solution space optimization (SSO).
 
-A component layout embeds local coordinates in complete designs. Region definitions supply boundary
-sample rows.
-Proposal boxes limit sampling while read-only design bounds limit expansion.
+Component SSO (see :mod:`designoptpy.sso`) represents the solution space as the Cartesian product
+of one candidate region per component. A component layout
+(:class:`~designoptpy.sso.regions.ComponentLayout`) maps the local coordinates of each component
+to columns of the complete design. The design bounds limit the expansion of a region, and the
+sampling box of a region limits its proposals.
+
+Shape samples
+-------------
+A region definition keeps labeled boundary rows of its component, the shape rows. Trimming can
+add them to the evaluated rows as acceptable rows, so that a new cut respects the boundary that
+the region already has. Trimming works on complete designs, so each shape row needs values for
+the other components: its complement coordinates. :class:`~designoptpy.sso.models.ShapeType`
+selects how they are filled. These constructed rows describe geometry only; they receive no
+model evaluation and certify no requirement.
+
+Measures and common random numbers
+----------------------------------
+The measure of the product region is the product of the component measures. A component without
+an exact measure uses a Monte Carlo estimate. Component ``i`` draws its estimate from the seed
+``seed + i`` of the measure options, and it restarts from that seed for every estimate.
+
+- One seed per estimate of a component is the technique of common random numbers. Growth and
+  trimming compare two estimates of one component, and
+  ``Var(X - Y) = Var(X) + Var(Y) - 2 Cov(X, Y)`` falls when the estimates are positively
+  correlated. The comparisons then see less sampling noise.
+- Distinct seeds of the components keep the product unbiased. For independent estimates,
+  ``E[XY] = E[X] E[Y]``. One shared seed makes the components transform the same uniform
+  numbers, and the covariance in ``E[XY] = E[X] E[Y] + Cov(X, Y)`` adds a bias. NumPy hashes an
+  integer seed into the generator state, so neighboring seeds give unrelated sequences.
+
+Limit: two runs whose seeds differ by less than the number of components share some component
+seeds, for example component 1 of seed 0 and component 0 of seed 1.
 """
 
 from __future__ import annotations
@@ -43,35 +72,28 @@ from .regions.geometry import validate_geometry_comparable
 class _SamplerCounts:
     """Accumulate the sampler work of one component optimization or one shape-sampling call.
 
+    The counts describe observed work; they do not limit it. Iteration records report the
+    change of these totals during each iteration.
+
     Attributes
     ----------
-    proposals, batches : int
+    proposals, batches : int, default=0
         Completed sampler proposals and batches in each sampler's reported units.
         Candidate samplers report component-region membership tests. Padding
         supplements report complete design rows. Simple shape completion reports
         generated local rows.
-
-    Notes
-    -----
-    Iteration records report the change of these totals during each iteration.
-    The counts describe observed work. They do not limit it.
     """
 
     proposals: int = 0
     batches: int = 0
 
     def charge(self, proposals: int, batches: int) -> None:
-        """Add completed sampler work after checking the reported counts.
+        """Add completed sampler work.
 
         Parameters
         ----------
         proposals, batches : int
-            Actual nonnegative proposal rows and completed batches.
-
-        Returns
-        -------
-        None
-            No return value.
+            Nonnegative proposal rows and completed batches.
 
         Raises
         ------
@@ -115,41 +137,10 @@ def _combined_sampling_box(
 
 
 def _component_measure_options(options: MeasureOptions, component: int) -> MeasureOptions:
-    """Return the measure options of one component: the run options with the seed ``seed + i``.
+    """Return a copy of the run measure options with the seed ``options.seed + component``.
 
-    Parameters
-    ----------
-    options : MeasureOptions
-        Measure options of the run, with a nonnegative seed for component 0.
-    component : int
-        Zero-based component index in layout order, nonnegative.
-
-    Returns
-    -------
-    MeasureOptions
-        A copy whose seed is ``options.seed + component``. Every other field passes through
-        unchanged, so a field added later keeps its value.
-
-    Notes
-    -----
-    Each component estimates its measure from its own seed, so the components use different
-    draws. Each component also restarts from its seed for every estimate, so all estimates of
-    one component in a run use the same draws. This is the technique of common random numbers:
-    the variance of the difference of two estimates, ``Var(X - Y) = Var(X) + Var(Y) - 2 Cov(X,
-    Y)``, falls when the estimates are positively correlated, so the growth and trimming
-    comparisons of one component see less sampling noise.
-
-    The product region is a Cartesian product, so its measure is the product of the component
-    measures. For independent component estimates ``X`` and ``Y``, ``E[XY] = E[X] E[Y]``, so
-    unbiased component estimates give an unbiased product. One shared seed makes every
-    component transform the same uniform numbers, so the estimates are correlated, and
-    ``E[XY] = E[X] E[Y] + Cov(X, Y)`` adds a bias. A distinct seed per component removes that
-    correlation. NumPy hashes the integer seed into the generator state, so neighboring seeds
-    give unrelated sequences.
-
-    Limit: two runs whose seeds differ by less than the number of components share some
-    component seeds, for example component 1 of seed 0 and component 0 of seed 1. The seeds
-    inside one run are distinct.
+    The module docstring explains the seeds (common random numbers). Every other field passes
+    through unchanged.
     """
     return replace(options, seed=options.seed + component)
 
@@ -157,19 +148,15 @@ def _component_measure_options(options: MeasureOptions, component: int) -> Measu
 def _numeric_region_measure(
     region: CandidateRegion, measure_options: MeasureOptions, component: int
 ) -> float:
-    """Return a numeric optimization measure for generated or unconstrained regions.
+    """Return the numeric measure of one component region for growth and trimming.
 
-    A region with ``estimate_measure`` (planar and corner regions) is measured with
-    ``estimate_measure`` and the measure options of its component (see
-    :func:`_component_measure_options`). Another region gives its ``measure`` property.
-
-    A region without a measure (``None``) uses the measure of its sampling box, so growth and
-    trimming can compare it with measured regions. Built-in regions initialized from a box
-    already report that exact box measure; the substitution serves custom regions and
-    uninitialized built-in regions. A fitted :class:`ConvexHullRegion` without a measure is
-    different: its physical volume is outside the floating-point range, and its membership
-    stays available. The sampling box of its evidence is not its measure, so the function
-    reports the measure as unavailable instead.
+    A region with ``estimate_measure`` (planar and corner regions) gives its Monte Carlo
+    estimate (see :func:`_region_measure_estimate`). Another region gives its ``measure``
+    property. A measure of ``None`` is replaced by the measure of the sampling box, so that
+    growth and trimming can compare the region with measured regions. This serves custom and
+    uninitialized regions. A fitted :class:`ConvexHullRegion` without a measure is the
+    exception: its physical volume is outside the floating-point range, and the sampling box of
+    its evidence is not its measure, so the measure is unavailable.
 
     Parameters
     ----------
@@ -227,9 +214,9 @@ def _region_measure_estimate(
     Returns
     -------
     MeasureEstimate or None
-        ``region.estimate_measure(...)`` with every field of the component options, including
-        ``evaluation_batch_size``, or ``None`` for a region without ``estimate_measure``, such
-        as a box or hull region, which computes its measure exactly.
+        ``region.estimate_measure(...)`` called with every field of the component options, or
+        ``None`` for a region without ``estimate_measure``, such as a box or hull region, which
+        computes its measure exactly.
 
     Raises
     ------
@@ -256,7 +243,7 @@ def _region_measure_estimate(
 def _component_measures(
     regions: Sequence[CandidateRegion], measure_options: MeasureOptions
 ) -> FloatArray:
-    """Return numeric component measures, using sampling-box measure when unavailable.
+    """Return the numeric measure of each component region (see :func:`_numeric_region_measure`).
 
     Parameters
     ----------
@@ -268,12 +255,12 @@ def _component_measures(
     Returns
     -------
     FloatArray, shape (n_components,)
-        Finite nonnegative measure of each region; see :func:`_numeric_region_measure`.
+        Finite nonnegative measure of each region.
 
     Raises
     ------
-    GeometryUnavailableError
-        A fitted hull has no measure (see :func:`_numeric_region_measure`).
+    GeometryUnavailableError, ValueError
+        As :func:`_numeric_region_measure`.
     """
     return np.asarray(
         [
@@ -285,20 +272,20 @@ def _component_measures(
 
 
 def _region_shape_points(region: CandidateRegion, sampling_box: Box) -> FloatArray:
-    """Return boundary-definition points within the current component box.
+    """Return the unique shape rows of a region definition inside a component box.
 
     Parameters
     ----------
     region : CandidateRegion
-        Component whose definition retains inside and excluded boundary evidence.
+        Component region whose definition keeps inside and outside boundary rows.
     sampling_box : Box
-        Current component-coordinate limits for assembled shape samples.
+        Current limits of the component coordinates.
 
     Returns
     -------
-    FloatArray
-        Unique eligible boundary rows; excluded evidence outside the box stays
-        in the region definition without becoming a new shape sample.
+    FloatArray, shape (n_rows, region.bounds.dimension)
+        Unique shape rows inside ``sampling_box``. Rows outside it stay in the definition but
+        give no shape row. Empty without a definition.
     """
     definition = region.definition
     if definition is not None:
@@ -313,16 +300,15 @@ def _region_shape_points(region: CandidateRegion, sampling_box: Box) -> FloatArr
 class ShapeSamplingControls:
     """Complement sampler and its controls that component SSO passes to a shape sampler.
 
-    Component solution space optimization (SSO) calls every shape sampler as
+    Component SSO calls every shape sampler as
     ``shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls=...)``.
-    The built-in and custom shape samplers receive the same object and must honor it.
-    :func:`sample_component_shapes` accepts these values only through ``controls``.
+    Built-in and custom shape samplers receive the same object and must honor it.
 
     Attributes
     ----------
     candidate_sampler : ComponentSamplingStrategy, default=sample_individual_feasible
-        Candidate sampler that completes rows with designs inside the current regions.
-        Component SSO passes its configured candidate sampler.
+        Candidate sampler that fills complement coordinates with designs inside the current
+        regions. Component SSO passes its configured candidate sampler.
     candidate_controls : SamplingControls, default=SamplingControls(maximum_padding=0)
         Controls passed unchanged to every ``candidate_sampler`` call. Component SSO passes
         its sampler proposal cap and no padding, because shape completion uses no padding rows.
@@ -340,19 +326,7 @@ class ShapeSamplingControls:
     )
 
     def __post_init__(self) -> None:
-        """Require each control to have its documented type.
-
-        No call-time inputs.
-
-        The method reads ``candidate_sampler`` and ``candidate_controls`` from this record.
-        The sampler must be callable. The controls must be a SamplingControls record.
-        Validation checks collaborator types without calling the sampler.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Check the control types without calling the sampler."""
         if not callable(self.candidate_sampler):
             raise TypeError("candidate_sampler must be callable")
         if not isinstance(self.candidate_controls, SamplingControls):
@@ -372,74 +346,64 @@ def sample_component_shapes(
     *,
     controls: ShapeSamplingControls = _DEFAULT_SHAPE_CONTROLS,
 ) -> SamplingResult:
-    """Assemble full-design points from component boundary definitions.
+    """Build complete-design shape rows from the boundary rows of the component regions.
 
-    Complement coordinates are the design variables outside the component whose boundary is being
-    sampled.
-    ADVANCED samples a full design inside the current component regions, then
-    inserts one component's boundary coordinates. SIMPLE combines several
-    components' boundary coordinates in shared rows and fills missing local
-    coordinates uniformly from the proposal box.
+    Shape rows are boundary rows of one component, completed with values of the other
+    components (the complement coordinates). They describe geometry only: they receive no
+    model evaluation and certify no requirement. ``shape_type`` selects the completion; see
+    :class:`~designoptpy.sso.models.ShapeType` for the two choices and their tradeoff.
 
     Parameters
     ----------
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     layout : ComponentLayout
-        Zero-based mapping from component to full-design coordinates.
+        Zero-based mapping from component to complete-design coordinates.
     sampling_box : Box
-        Axis-aligned lower and upper limits in design-variable order. Boundary
-        definition rows outside these limits are omitted from augmentation.
+        Limits of the complete design. Boundary rows outside these limits give no shape row.
     shape_type : ShapeType
-        SIMPLE uses the largest component row count within each inside/outside
-        shape group. ADVANCED uses the sum of per-component boundary row counts
-        and samples complements inside the current regions.
-        SIMPLE's uniformly completed coordinates need not lie inside their regions.
+        ``SIMPLE`` gives, per inside and outside group, the largest component row count.
+        ``ADVANCED`` gives the sum of the component row counts.
     rng : np.random.Generator
-        Random generator used for sampling. Sampling advances its state.
+        Random generator of the completion. It advances.
     controls : ShapeSamplingControls, default=ShapeSamplingControls()
-        ADVANCED calls ``controls.candidate_sampler`` with ``controls.candidate_controls``
-        for each component's complement rows. The uncapped built-in independent sampler
-        draws one pool with a distinct context row for every shape row.
+        ``ADVANCED`` fills the complement coordinates with ``controls.candidate_sampler`` and
+        ``controls.candidate_controls``.
 
     Returns
     -------
     SamplingResult
-        ``samples`` holds the full-design shape rows with shape
-        ``(n_shape_samples, layout.dimension)``. ``padding_samples`` is empty.
-        ``attempted_count`` and ``batches`` report the sampling work. ADVANCED reports
-        the complement sampler's proposals and batches in their reported units.
-        SIMPLE counts each uniformly generated local row as one proposal and each
+        ``samples`` holds the shape rows, with shape ``(n_shape_samples, layout.dimension)``.
+        ``padding_samples`` is empty. ``attempted_count`` and ``batches`` report the sampling
+        work: ``ADVANCED`` reports the proposals and batches of the complement sampler in its
+        units; ``SIMPLE`` counts each uniformly generated local row as one proposal and each
         filled component group as one batch.
 
     Raises
     ------
     SamplingLimitError
         If ``controls.candidate_controls.maximum_evaluations`` is smaller than
-        ``n_rows * n_components`` for one component's complement rows, or if the candidate
-        sampler raises it. Every candidate sampler receives this pre-check, because each
-        accepted complete design needs one membership test per component. The error's
-        ``attempted_count`` and ``batches`` include the work of the earlier components of
-        this call, so a caller can charge all completed work.
+        ``n_rows * n_components`` for the complement rows of one component, or if the
+        candidate sampler raises it. Each accepted complete design needs one membership test
+        per component, so the check runs before the sampler call. The ``attempted_count`` and
+        ``batches`` of the error include the work of the earlier components of this call, so
+        that a caller can charge all completed work.
     TypeError
         If ``controls`` is not ``ShapeSamplingControls``.
     ValueError
-        If complementary sampling returns invalid rows.
+        If the complement sampler returns invalid rows or rows outside ``sampling_box``.
 
     Notes
     -----
-    These rows describe geometry and receive no new model evaluations.
-    ADVANCED isolates one component's boundary evidence while keeping its
-    complements inside their regions. SIMPLE can use fewer full-design rows and less sampling
-    work by combining evidence. Their different completions can lead to different trimmed
-    regions. Neither policy certifies performance requirements for these constructed rows.
-
-    Pooling keeps the distribution of every row and their independent contexts. It changes
-    seeded draws and can change the trimmed region. Custom samplers and explicit proposal caps
-    retain separate calls: a larger call can change a correlated sampler's distribution or
-    exhaust a cap that permits each small call. Near the default rejection-batch limit, a seed
-    can complete in one form and stop in the other. Components whose coordinates no context
-    needs are not sampled by the pooled built-in path.
+    With the built-in :func:`sample_individual_feasible` and no proposal cap, ``ADVANCED``
+    draws all complement coordinates in one pooled call, with a distinct context row for every
+    shape row. Independent contexts keep the constructed designs uncorrelated; a smaller shared
+    pool could reduce the retained region. A component is sampled only when another component
+    has shape rows. A custom sampler or a proposal cap gets one call per component instead,
+    because a larger call can change the distribution of a correlated sampler or exceed a cap
+    that permits each small call. The two paths consume different random draws, so for one
+    seed they can give different trimmed regions. Near the rejection-batch limit of the
+    sampler, one path can complete where the other raises ``SamplingLimitError``.
     """
 
     if not isinstance(controls, ShapeSamplingControls):
@@ -595,36 +559,38 @@ def _initial_component_regions(
     layout: ComponentLayout,
     options: ComponentSsoOptions,
 ) -> tuple[tuple[CandidateRegion, ...], Box | tuple[CandidateRegion, ...]]:
-    """Return validated initial regions and the declared starting geometry.
+    """Return validated initial regions and the starting geometry kept for the result.
+
+    A numeric start initializes the region of each component with ``initialize_from_box`` of
+    its factory region (default :class:`PlanarRegion`), so that the region keeps its own
+    membership rule and trimming policy. Supplied regions keep their geometry after the
+    containment checks.
 
     Parameters
     ----------
     initial_design : Box, array-like, or sequence of CandidateRegion
-        Full-design point or bounds, or one supplied region per component.
-        A region sequence cannot also contain numeric coordinate entries.
+        Complete-design point or bounds, or one region per component. A region sequence
+        cannot also contain numeric entries.
     design_space : Box
-        Outer bounds in full-design variable order.
+        Outer bounds in complete-design variable order.
     layout : ComponentLayout
-        Mapping from component-local to full-design coordinates.
+        Mapping from component-local to complete-design coordinates.
     options : ComponentSsoOptions
-        Optional common or per-component region factories.
+        Source of the common or per-component region factories.
 
     Returns
     -------
-    regions, initial : tuple
-        Validated regions in component order and the initial box or region tuple retained for
-        the result.
+    regions : tuple of CandidateRegion
+        Validated regions in component order.
+    initial : Box or tuple of CandidateRegion
+        The initial box, or the supplied regions.
 
     Raises
     ------
     ValueError
         If bounds, dimensions, component counts, or capabilities disagree.
-
-    Notes
-    -----
-    Numeric starts initialize each factory's geometry through its own method.
-    This preserves the region's membership rule and configured trimming policy.
-    Supplied regions retain their existing geometry after containment checks.
+    TypeError
+        If a custom region lacks a geometry hook (see :func:`_require_trimming_capabilities`).
     """
 
     entries = (
@@ -679,17 +645,12 @@ def _initial_component_regions(
 
 
 def _require_trimming_capabilities(region: CandidateRegion) -> None:
-    """Require geometry, construction, update, and trimming methods needed by components.
+    """Require the geometry, construction, update, and trimming members of a component region.
 
     Parameters
     ----------
     region : CandidateRegion
         Candidate component region.
-
-    Returns
-    -------
-    None
-        No return value.
 
     Raises
     ------

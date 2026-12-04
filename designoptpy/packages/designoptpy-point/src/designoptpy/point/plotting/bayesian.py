@@ -3,19 +3,35 @@
 
 """Draw Bayesian surrogate predictions, uncertainty, acquisition curves, and run histories.
 
-The surrogate and progress views require one design variable and saved predictive models.
-Prediction standard deviations set the displayed uncertainty intervals.
-Progress figures use the previous model for acquisition and the updated model for prediction.
-The history view draws only the retained scalar records of a run: it accepts any number of
-design variables, needs no model, and calls no objective.
+A surrogate is a model fitted to the recorded observations. An acquisition is the score that
+selects the next evaluation. Expected improvement (EI) is the mean improvement over the
+incumbent under the predictive distribution of the model. Probability of improvement (PI) is
+the probability that a design improves on the incumbent. The incumbent is the best observation
+so far, feasible designs first.
 
-A surrogate is a model fitted to recorded observations.
-Acquisition is the score used to select the next evaluation.
+Uncertainty band. The band ``mean +/- 1.96 * standard_deviation`` is the central 95-percent
+interval of a Gaussian prediction. It shows the predictive spread of the model, not a
+calibrated probability. A band edge that overflows to an infinity raises ``ValueError``,
+because Matplotlib would silently leave that edge out.
 
-Under modeled feasibility, the stored score of an iteration is the acquisition weighted by the
-modeled probability of feasibility (PF), or PF alone before a feasible observation exists. Each
-record names its score in ``acquisition_kind``, and both progress views label the drawn score by
-that kind, so a feasibility-weighted score never reads as plain expected improvement.
+Chronology. The progress frame of an iteration predicts with the model updated by the
+evaluations of that iteration. Its acquisition comes from the model before them, because that
+model chose the new design. The frames read only retained evidence: the models need
+``BayesianOptions(retain_surrogates=True)``, and the chronology needs the retained iteration
+history, which the history stride and limit of the solver shorten.
+
+Modeled feasibility. Under modeled feasibility, the stored score of an iteration is the
+acquisition weighted by the modeled probability of feasibility (PF), or PF alone before a
+feasible observation exists. Each record names its score in ``acquisition_kind``. Both
+progress views label the drawn score by that kind, so a feasibility-weighted score never reads
+as plain expected improvement.
+
+Numerically zero acquisition. Far from the incumbent, expected improvement is rounding noise of
+the normal-distribution tail. Drawn to its own scale, this noise would look like structure, so
+a frame states that the score is numerically zero instead of drawing it.
+
+The objective evaluations of a view follow the plot-evaluation rule of
+:mod:`designoptpy.point.plotting.base`. The acquisition evaluations use the stored surrogates.
 """
 
 from __future__ import annotations
@@ -105,37 +121,33 @@ def plot_bayesian(
     ax: Axes | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult:
-    """Plot a one-dimensional Bayesian surrogate, uncertainty, and samples.
+    """Plot a one-variable Bayesian surrogate, its uncertainty band, and the evaluated designs.
 
-    The surrogate is a model fitted to stored observations.
-    Posterior predictions use those observations to update the predicted mean and uncertainty.
+    The function predicts on 400 equally spaced points across the bounds. It draws the surrogate
+    mean, the uncertainty band (see the module docstring), the evaluated designs, an open diamond
+    around the best evaluated design (lowest objective), and a rug: one short tick per evaluated
+    design just inside the bottom edge, so that designs in a cluster stay countable.
 
     Parameters
     ----------
     result : BayesianOptimizationResult
-        One-dimensional Bayesian result containing a predictive surrogate
-        and its evaluated points/objectives.
+        Result of a one-variable problem with a retained ``surrogate``.
     ax : Axes | None
-        Axes that receive the plot. ``None`` creates a new figure with one axes.
+        Axes that receive the plot; they keep the font of the caller. None creates a figure with
+        one axes in the package style.
     plot_options : PlotOptions | None
-        Grid, title, figure-size, save, and close controls.
+        Styling and export of the figure. A folder ``save_path`` receives
+        ``bayesian_surrogate.png``.
 
     Returns
     -------
     PlotResult
-        Figure with posterior mean, 95-percent response uncertainty band, and samples.
+        The figure and its one axes.
 
-    Notes
-    -----
-    The function predicts on 400 equally spaced points across the design bounds.
-    It draws the mean as a blue line and ``mean +/- 1.96 * standard_deviation`` as a light blue
-    band, with the evaluated designs as dark points on top. An open dark diamond marks the best
-    evaluated design (lowest objective), and short ticks just inside the bottom edge (a rug)
-    mark the position of every evaluated design, so designs that overlap in a cluster stay
-    countable.
-    The band approximates a central 95-percent interval for a Gaussian predictive response,
-    as in the progress frames. A supplied axes keeps the font of its caller; ``None`` creates a
-    figure in the package style.
+    Raises
+    ------
+    ValueError
+        The problem has more than one design variable, or the result retains no surrogate.
     """
 
     if result.problem.bounds.dimension != 1:
@@ -214,15 +226,12 @@ def plot_bayesian(
 
 
 def _saved_model(model: object) -> SurrogateModel:
-    """Return a retained prediction model, or explain how to retain one.
-
-    A frame needs a model with a callable ``predict`` (the :class:`SurrogateModel` contract).
-    Results keep these models only on request; None marks a model that was not kept.
+    """Return a retained surrogate, or raise an error that tells how to retain one.
 
     Parameters
     ----------
     model : object
-        Retained surrogate, or None.
+        Retained surrogate, or None when the result did not keep it.
 
     Returns
     -------
@@ -232,7 +241,7 @@ def _saved_model(model: object) -> SurrogateModel:
     Raises
     ------
     ValueError
-        The object has no callable ``predict``, for example None.
+        The object has no callable ``predict``.
     """
     if not callable(getattr(model, "predict", None)):
         raise ValueError(
@@ -249,14 +258,12 @@ class _AcquisitionText:
     Attributes
     ----------
     name : str
-        Lowercase name, for example ``"expected improvement"``. The y label, the notes, the
-        panel title, and the line label of a frame are built from it.
+        Lowercase name, for example ``"expected improvement"``. The texts of a frame use it.
     abbreviation : str | None
         Short name in the panel title, for example ``"EI"``; None for a supplied function.
     zero_test : tuple[float, str] | None
-        Scale and scale name of the numerically-zero test: values at most
-        ``NUMERICALLY_ZERO_EI * scale`` count as zero. None: no test, because the scale of a
-        supplied function is not known.
+        Scale and scale name of the test of :data:`NUMERICALLY_ZERO_EI`. None for a supplied
+        function, whose scale is unknown.
     """
 
     name: str
@@ -272,24 +279,23 @@ def _acquisition_text(
     Parameters
     ----------
     acquisition_function : AcquisitionFunction | None
-        Acquisition of the run. None means :func:`expected_improvement`, the solver default.
+        Acquisition of the run. None means :func:`expected_improvement`.
     objective_scale : float
-        Finite positive objective range of the zero test of expected improvement.
+        Finite positive scale of the zero test of expected improvement.
 
     Returns
     -------
     _AcquisitionText
-        ``expected improvement`` (``EI``, zero test against the objective range) for None or
-        :func:`expected_improvement`; ``probability of improvement`` (``PI``, zero test against
-        1) for :func:`probability_of_improvement`; ``acquisition`` without an abbreviation and
-        without a zero test for any other callable.
+        EI with the scale ``objective_scale`` for None or :func:`expected_improvement`, PI with
+        the scale 1 for :func:`probability_of_improvement`, and ``acquisition`` without an
+        abbreviation or a zero test for any other callable.
 
     Notes
     -----
-    The function compares the callable with ``is``, as the solver does when it decides which
-    acquisitions are built in. A wrapper around a built-in function is therefore a supplied
-    function. Expected improvement is in objective units, so rounding noise is small compared
-    with the objective range. Probability of improvement lies in ``[0, 1]``, so its scale is 1.
+    The function compares the callable with ``is``, as the solver does when it identifies a
+    built-in acquisition. A wrapper around a built-in function is therefore a supplied function.
+    Expected improvement is in objective units, so its scale is the objective range.
+    Probability of improvement lies in ``[0, 1]``, so its scale is 1.
     """
     if acquisition_function is None or acquisition_function is expected_improvement:
         return _AcquisitionText("expected improvement", "EI", (objective_scale, "objective range"))
@@ -350,7 +356,7 @@ class _ScoreTexts:
     line_label : str
         Legend label of the score curve.
     zero_name : str
-        Name of the score in the first line of the numerically-zero note.
+        Name of the score in the numerically-zero note.
     zero_test : tuple[float, str] | None
         Scale and scale name of the numerically-zero test, or None for no test.
     """
@@ -368,8 +374,7 @@ def _score_texts(acquisition: _AcquisitionText, kind: BayesianAcquisitionKind) -
     Parameters
     ----------
     acquisition : _AcquisitionText
-        Texts and zero test of the acquisition of the frame (expected improvement, probability
-        of improvement, or a supplied function).
+        Texts and zero test of the acquisition of the run.
     kind : {"acquisition", "feasibility_weighted", "feasibility"}
         ``acquisition_kind`` of the record.
 
@@ -377,9 +382,8 @@ def _score_texts(acquisition: _AcquisitionText, kind: BayesianAcquisitionKind) -
     -------
     _ScoreTexts
         For ``"acquisition"``, the texts of the acquisition. For ``"feasibility_weighted"``, the
-        acquisition times the probability of feasibility (PF), with the zero test of the
-        acquisition (``EI * PF <= EI``, so the objective scale still applies). For
-        ``"feasibility"``, PF alone, with the zero-test scale 1.
+        acquisition times PF, with the zero test of the acquisition: ``EI * PF <= EI``, so the
+        objective scale still applies. For ``"feasibility"``, PF alone, with the scale 1.
     """
     name, abbreviation = acquisition.name, acquisition.abbreviation
     selected = "dotted line: selected design"
@@ -426,7 +430,7 @@ def _frame_scores(
     Parameters
     ----------
     record : BayesianIteration
-        Retained record with its previous model, incumbent, and exploration.
+        Retained record with its previous models, incumbent, and exploration.
     grid : FloatArray
         One-variable design grid, shape (n_points, 1).
     acquisition : AcquisitionFunction
@@ -436,8 +440,8 @@ def _frame_scores(
     -------
     FloatArray
         Finite nonnegative scores, shape (n_points,): the acquisition for kind
-        ``"acquisition"``, the acquisition times ``previous_feasibility_model.probability``
-        for ``"feasibility_weighted"``, and the probability alone for ``"feasibility"``.
+        ``"acquisition"``, the acquisition times ``previous_feasibility_model.probability`` for
+        ``"feasibility_weighted"``, and the probability alone for ``"feasibility"``.
 
     Raises
     ------
@@ -488,57 +492,41 @@ def _bayesian_progress_frame(
     figure_options: Mapping[str, Any] | None,
     kind: BayesianAcquisitionKind = "acquisition",
 ) -> tuple[Figure, Axes, Axes]:
-    """Draw the objective, surrogate mean, and uncertainty band of one frame.
+    """Create one progress frame with its prediction panel and its acquisition panel.
 
-    The function calls the saved model's ``predict`` method on the supplied grid.
-    It draws the objective as a dark dashed line, the mean as a blue line, and a light blue
-    band ``mean +/- 1.96 * standard_deviation``, the central 95-percent interval of a Gaussian
-    prediction, as in :func:`plot_bayesian`.
-    It rejects a frame whose model does not retain prediction support.
-    It also rejects a frame with an infinite band edge, so no band disappears without an error.
-
-    Domain: the means and deviations are finite, so the band edges are finite when
-    ``|mean| + 1.96 * standard_deviation`` stays below the largest float64 (about 1.8e308).
-    Near that limit, 1.96 times a finite deviation overflows to an infinity. Matplotlib would
-    silently drop such an edge from the band. A finite band can still be too wide to draw:
-    the tick computation of Matplotlib overflows for a vertical axis span near the float64
-    limit. Matplotlib then raises its own ValueError when the figure is drawn.
+    The prediction panel shows the uncertainty band, the objective curve, and the surrogate mean.
+    The acquisition panel stays empty here; the initial frame writes a note in it instead.
 
     Parameters
     ----------
     grid : FloatArray
         One-variable design grid, shape (n_points, 1).
     objective_curve : tuple[FloatArray, str] | None
-        Objective curve as design and objective columns, shape (n_curve, 2), drawn in row
-        order, and its legend label. None draws no objective curve.
+        Design and objective columns, shape (n_curve, 2), drawn in row order, and the legend
+        label. None draws no objective curve.
     model : object
-        Retained Gaussian-process model with a ``predict`` method.
+        Retained surrogate with a ``predict`` method; the band uses its default uncertainty.
     title : str
         Figure title.
     acquisition : _AcquisitionText
-        Texts of the acquisition panel: its y label is the name with the last space replaced
-        by a line break.
+        Texts of the acquisition of the run.
     with_acquisition : bool
-        True leaves the lower panel, on the same design axis, for the acquisition curve; False
-        writes there that the initial designs have no acquisition.
+        True for an iteration frame. False for the initial frame, whose panel notes that the
+        initial designs have no acquisition.
     figure_options : Mapping[str, Any] | None
-        Matplotlib figure properties applied with ``Figure.set`` right after the figure is
-        created, or None.
-    kind : {"acquisition", "feasibility_weighted", "feasibility"}, default="acquisition"
-        Score kind of the iteration record; it selects the y label and the panel title (see
-        :func:`_score_texts`). The initial frame keeps the acquisition texts.
+        Properties for ``Figure.set``, applied right after the figure is created, or None.
+    kind : {"acquisition", "feasibility_weighted", "feasibility"}
+        Score kind of the record; it selects the y label and the panel title.
 
     Returns
     -------
     tuple[Figure, Axes, Axes]
-        New figure, its prediction axes, and its acquisition axes. The band uses the model's
-        default response uncertainty.
+        New figure, its prediction axes, and its acquisition axes.
 
     Raises
     ------
     ValueError
-        The result did not retain a model for this frame, or a band edge
-        ``mean +/- 1.96 * standard_deviation`` overflows to an infinity at a grid point.
+        The result retains no model for this frame, or a band edge overflows to an infinity.
     """
     prediction = _saved_model(model).predict(grid)
     # The overflow is reported by the ValueError below, so NumPy does not warn about it.
@@ -628,8 +616,8 @@ def _frame_panel_texts(
     acquisition : _AcquisitionText
         Texts of the acquisition of the run.
     kind : {"acquisition", "feasibility_weighted", "feasibility"}
-        Score kind of the iteration record.
-    with_acquisition : bool, keyword-only
+        Score kind of the record.
+    with_acquisition : bool
         False for the initial frame, whose title is ``"acquisition"``.
 
     Returns
@@ -652,15 +640,14 @@ def _supplied_objective_curve(objective_curve: ObjectiveCurve) -> FloatArray | N
     Returns
     -------
     FloatArray | None
-        None for ``"evaluate"`` and ``"omit"``. For a supplied curve, a new float64 array of
-        shape ``(n, 2)``, ``n >= 2``, with finite entries: column 0 holds designs and column 1
-        objective values, in the row order of the input.
+        None for ``"evaluate"`` and ``"omit"``. For a supplied curve, a new finite float64 array
+        of shape ``(n, 2)``, ``n >= 2``, in the row order of the input.
 
     Raises
     ------
     ValueError
-        Another text, or an array that is not real numeric, not two columns wide, shorter
-        than two rows, or not finite. Boolean, complex, text, and object data are rejected.
+        Another text, or an array that is not real numeric, not two columns wide, shorter than
+        two rows, or not finite. Boolean, complex, text, and object data are rejected.
     """
     message = (
         "objective_curve must be 'evaluate', 'omit', or a finite array with two columns and "
@@ -701,7 +688,7 @@ def _acquisition_scores(values: object, count: int) -> FloatArray:
     Returns
     -------
     FloatArray
-        The scores as a float64 vector of shape ``(count,)``, finite and nonnegative.
+        The scores as a finite nonnegative float64 vector of shape ``(count,)``.
 
     Raises
     ------
@@ -710,8 +697,8 @@ def _acquisition_scores(values: object, count: int) -> FloatArray:
 
     Notes
     -----
-    The solver requires the same of every acquisition: one finite nonnegative score per
-    design, so a larger score means a higher priority.
+    The solver requires the same of every acquisition: one finite nonnegative score per design,
+    where a larger score means a higher priority.
     """
     message = "acquisition_function must return one finite nonnegative value per grid point."
     try:
@@ -729,7 +716,9 @@ FRAME_LEFT = 0.18
 NUMERICALLY_ZERO_EI = 1e-12
 """Acquisition at most this fraction of its zero-test scale counts as zero.
 
-The scale is the objective range for expected improvement and 1 for probability of improvement.
+The scale of expected improvement is the range of the drawn objective curve or, without a curve,
+of the finite evaluated objectives; a zero range gives 1. The scale of probability of
+improvement is 1.
 """
 
 
@@ -749,138 +738,91 @@ def plot_bayesian_progress_1d(
     retain_figures: bool = True,
     frame_stride: int = 1,
 ) -> tuple[PlotResult, ...]:
-    """Plot saved one-variable Bayesian models before and after selected iterations.
+    """Plot one figure per retained iteration of a one-variable Bayesian run.
 
-    The function draws objective values, prediction means, and the 95-percent band
-    ``mean +/- 1.96 * standard_deviation``.
-    It shows previous and newly evaluated points separately. The record of an iteration that found
-    no new candidate has no newly evaluated point, so its frame omits that series.
-    Each iteration also shows the acquisition of the previous model, by default its expected
-    improvement.
-    The initial figure shows the initial data and its model.
-
-    A surrogate is a model fitted to observations.
-    Acquisition is the score used to choose the next evaluation.
-    Expected improvement averages possible improvement sizes under the previous prediction model.
+    The first figure shows the initial design of experiments and its model. Each selected
+    iteration then has a figure. Its upper panel shows the objective curve (dark dashed line), the
+    updated surrogate mean (blue line), its uncertainty band, the earlier designs (dark circles),
+    and the new design (yellow diamond). An iteration that found no new candidate has no new
+    design. Its lower panel, on the same design axis, shows the search score of the previous
+    models, with a dotted line at the new design. The module docstring explains the chronology,
+    the band, and the score under modeled feasibility.
 
     Parameters
     ----------
     result : BayesianOptimizationResult
-        One-dimensional Bayesian result whose trace retains per-iteration
-        surrogates and whose ``initial_surrogate`` is available.
+        Result of a one-variable problem with ``initial_surrogate``, the initial design, and
+        retained iteration records with their models.
     number_evaluation_points : int
-        Number of grid samples used to draw every curve, at least two.
+        Number of grid points of every curve, at least 2.
     max_evaluation_points : int
-        Largest accepted ``number_evaluation_points``, a positive integer, default 1000000.
-        A larger grid raises ``ValueError`` before the grid exists and before any objective
-        or model call, so a mistyped size cannot start a long computation.
+        Largest accepted ``number_evaluation_points``, at least 1. The check runs before the
+        grid exists and before any callback, so a mistyped size cannot start a long computation.
     objective_curve : ObjectiveCurve
-        Source of the objective curve, default ``"evaluate"``. ``"evaluate"`` calls the
-        problem objective once with all grid rows and draws the result as
-        ``objective (true)``. ``"omit"`` draws no objective curve and calls nothing. A finite
-        real array of shape ``(n, 2)``, ``n >= 2``, is drawn in row order as
-        ``objective (supplied)`` (column 0 designs, column 1 objective values), and nothing is
-        called.
+        ``"evaluate"`` calls the problem objective once on all grid rows and draws
+        ``objective (true)``. ``"omit"`` draws no curve. A finite real array of shape
+        ``(n, 2)``, ``n >= 2``, with designs in column 0 and objective values in column 1, is
+        drawn in row order as ``objective (supplied)``.
     acquisition_function : AcquisitionFunction | None
-        Acquisition of the run, default None (:func:`expected_improvement`, the solver
-        default). Each iteration frame calls it once as
-        ``acquisition_function(grid, previous_surrogate, previous_best_value, exploration)``.
-        It must return one finite nonnegative value per grid point. The choice also sets the
-        texts of the acquisition panel: :func:`expected_improvement` is ``expected
-        improvement (EI)``, :func:`probability_of_improvement` is ``probability of improvement
-        (PI)``, and any other callable is ``acquisition`` of a ``supplied function``.
+        Acquisition of the run; None means :func:`expected_improvement`. Each iteration frame
+        calls it once as ``acquisition_function(grid, previous_surrogate, previous_best_value,
+        exploration)``, and it returns one finite nonnegative value per grid point. The result
+        does not record the acquisition of the run, so the curve is truthful only when this is
+        that acquisition. The panel names :func:`expected_improvement` EI,
+        :func:`probability_of_improvement` PI, and any other callable a supplied function.
     figure_options : Mapping[str, Any] | None
-        Matplotlib figure properties, applied with ``Figure.set(**figure_options)`` to every
-        created figure right after its creation, for example ``{"facecolor": "#eeeeee"}``.
-        None, the default, changes nothing.
+        Properties for ``Figure.set`` of every created figure, applied right after its creation,
+        for example ``{"facecolor": "#eeeeee"}``. None changes nothing.
     save_folder : str | Path | None
-        Folder receiving ``InitialData`` and ``Iteration-<n>`` images. ``<n>`` is the iteration
-        number padded with zeros to the digits of the largest retained iteration number, so
-        the names sort in iteration order. An existing image with
-        the same name is replaced. Each image renders into a temporary file first, so a failed
-        image keeps its previous bytes; images written earlier in the call keep their new bytes.
+        Folder that receives ``InitialData.png`` and ``Iteration-<n>.png``. ``<n>`` is padded
+        with zeros to the digit count of the largest retained iteration number, so the names sort
+        in iteration order. An existing image is replaced. Each image renders into a temporary
+        file first, so a failed image keeps its previous bytes; the images written earlier in
+        the call keep their new bytes.
     close_figure_after_saving : bool
-        Whether to close each figure once it has been saved.
+        True closes each figure after it is saved.
     save_options : Mapping[str, Any] | None
-        Dictionary-like named options forwarded to :meth:`Figure.savefig`. Raster images
-        have 200 dots per inch unless ``"dpi"`` is given. Each image also gets the editable
-        figure file ``<name>.pickle.gz``; the entry ``"pickle_file"`` set to False leaves it
-        out and is not forwarded.
+        Options for ``Figure.savefig``. Raster images have 200 dots per inch unless ``"dpi"`` is
+        given. The entry ``"pickle_file"`` is not forwarded: False leaves out the editable figure
+        file ``<name>.pickle.gz``.
     include_legend : bool
-        Whether to add the legend entries of every frame.
+        True adds the legend of every frame.
     retain_figures : bool
-        Retain figures in the returned tuple. False saves and releases each figure.
-        Each retained figure holds its artists in memory until the caller closes it.
+        True returns the figures, which hold their artists in memory until the caller closes
+        them. False saves and closes each figure, and requires ``save_folder``.
     frame_stride : int
-        Positive stride; render every stride-th recorded iteration plus the final one.
+        Positive stride: every stride-th retained iteration is drawn, and the last one always.
 
     Returns
     -------
     tuple[PlotResult, ...]
-        Initial-data figure followed by selected iteration figures. Empty in
-        save-only mode (retain_figures=False). The acquisition uses its
-        own labeled y-axis. frame_stride selects fewer iterations before plotting.
+        The initial figure, then the selected iteration figures. Empty when ``retain_figures``
+        is False.
 
     Raises
     ------
     TypeError
         ``number_evaluation_points`` or ``max_evaluation_points`` is not an integer (a Boolean
-        is not), ``save_options`` or ``figure_options`` is not a mapping, or
+        is not one), ``save_options`` or ``figure_options`` is not a mapping, or
         ``acquisition_function`` is neither callable nor None.
     ValueError
-        ``frame_stride`` is not a positive integer, ``retain_figures`` is False without
-        ``save_folder``, the problem has more than one design variable,
-        ``number_evaluation_points`` is below two or above ``max_evaluation_points``,
-        ``max_evaluation_points`` is below one, ``objective_curve`` is invalid, the objective
-        or the acquisition returns other than one finite value per grid point (the
-        acquisition also no negative value), a band edge ``mean +/- 1.96 *
-        standard_deviation`` overflows to an infinity (``|mean| + 1.96 * standard_deviation``
-        above about 1.8e308), or the result lacks the initial design, a model, the feasibility
-        model of a modeled-feasibility frame, or the chronology evidence of a frame.
+        ``frame_stride`` is not a positive integer; ``retain_figures`` is False without
+        ``save_folder``; the problem has more than one design variable;
+        ``number_evaluation_points`` is below 2 or above ``max_evaluation_points``;
+        ``max_evaluation_points`` is below 1; ``objective_curve`` is invalid; the objective
+        returns other than one finite value per grid point, or the acquisition other than one
+        finite nonnegative value; a band edge overflows (``|mean| + 1.96 * standard_deviation``
+        above about ``1.8e308``); or the result lacks the initial design, a model, the
+        feasibility model of a modeled-feasibility frame, or the chronology evidence of a frame.
+        A finite band whose vertical span nears the float64 limit makes Matplotlib raise its own
+        ``ValueError`` when the figure is drawn.
 
     Notes
     -----
-    Each frame shows the objective curve (dark dashed line), the surrogate mean (blue line), its
-    95-percent band (light blue), earlier evaluated designs (dark circles), and the
-    newly evaluated design (yellow diamond). A lower panel on the same design axis shows the
-    acquisition of the previous model, with a dotted line at the new design; the
-    initial frame keeps that panel empty with a note, so every frame has the same layout.
-    The band is the central 95-percent interval of a Gaussian prediction; it shows the
-    predictive spread of the model, not a calibrated probability. A band with an infinite edge
-    raises ``ValueError`` instead of disappearing from the frame. A finite band whose vertical
-    span nears the float64 limit fails in Matplotlib's tick computation with its own
-    ``ValueError``.
-
-    With ``objective_curve="evaluate"``, the function evaluates the objective once on the
-    shared grid. The initial figure uses the
-    initial design of experiments and its saved model. Each selected iteration uses its updated
-    model for prediction. The acquisition uses the previous model, previous best value, and
-    that iteration's exploration setting, because the previous model chose the new design.
-    The acquisition curve is truthful only when ``acquisition_function`` is the acquisition of
-    the run; the result does not record which function the run used.
-
-    Under modeled feasibility, each record names its score in ``acquisition_kind``. A frame of
-    kind ``"feasibility_weighted"`` draws ``acquisition_function(grid, previous_surrogate,
-    previous_best_value, exploration) * previous_feasibility_model.probability(grid)``, labeled
-    ``EI`` times ``PF`` (the abbreviation of the acquisition, or ``acquisition`` for a supplied
-    function), with the zero test of the acquisition. A frame of kind ``"feasibility"`` draws
-    the probability of feasibility (PF) alone, with the zero-test scale 1, and its title states
-    that no feasible observation exists yet. The search optimized exactly this score with these
-    models, so the curve shows the search score, not the plain acquisition of the objective
-    model. A record of these kinds without ``previous_feasibility_model`` raises
-    ``ValueError`` before its figure exists. Records of kind ``"acquisition"`` keep every text.
-    A separate y-axis prevents acquisition values from being
-    interpreted as objective values. An acquisition whose largest value is at most
-    ``NUMERICALLY_ZERO_EI`` of its scale (expected improvement: the range of the drawn
-    objective curve, without a curve the range of the finite evaluated objectives, 1 when the
-    range is zero; probability of improvement: 1) is rounding noise; the panel then states
-    this instead of drawing the noise as a curve. A supplied acquisition has no such test.
-    Plot objective and acquisition evaluations are outside the solver counts.
-    Frame stride reduces rendered iteration figures and always
-    includes the final retained iteration. Enable BayesianOptions.retain_surrogates to retain the
-    prediction models required by these views. Keep iteration history when per-iteration views are
-    needed; its stride and cap limit the available chronology. Retaining figures here controls
-    rendered figures, independently of solver evidence retention.
+    A score whose largest value is at most :data:`NUMERICALLY_ZERO_EI` times its scale shows as a
+    note instead of a curve. A supplied acquisition has no such test, because its scale is
+    unknown. All frames share one left edge of the panels, so the design axis stays in place when
+    a reader flips through them.
     """
 
     if (
@@ -954,24 +896,7 @@ def plot_bayesian_progress_1d(
     plots: list[PlotResult] = []
 
     def finish(figure: Figure, axis: Axes, filename: str) -> None:
-        """Add the legend, then save, retain, or release one completed frame.
-
-        Parameters
-        ----------
-        figure : Figure
-            Completed frame figure to save, retain, or close under the enclosing plot options.
-        axis : Axes
-            Frame axes receiving an optional legend above them.
-        filename : str
-            Frame filename relative to the configured output folder; unused when no folder is
-            configured.
-
-        Returns
-        -------
-        None
-            The function optionally saves the frame through a temporary sibling file. It appends
-            retained figure handles or closes the figure according to the configured policy.
-        """
+        """Add the legend, fix the panel positions, then save, retain, or close one frame."""
         if include_legend:
             _legend_above(axis)
         _finish_owned_figure(figure)
@@ -1104,15 +1029,14 @@ def _with_gaps(iterations: FloatArray, values: FloatArray) -> tuple[FloatArray, 
     -------
     tuple[FloatArray, FloatArray]
         Line data with a ``(NaN, NaN)`` point between two neighbors whose iteration numbers
-        differ by other than one or of which one value is not finite. Every input point is
-        kept, in order.
+        differ by other than one or of which one value is not finite. Every input point is kept,
+        in order.
 
     Notes
     -----
     Matplotlib draws no line segment to or from a NaN point. A step line also draws its
-    horizontal part from a point to the x position of the next point, so the separator needs a
-    NaN x as well as a NaN y: then neither part is drawn. A point between two separators shows
-    as a marker without a line.
+    horizontal part to the x position of the next point, so the separator needs a NaN x as well
+    as a NaN y. A point between two separators shows as a marker without a line.
     """
     joined = (np.diff(iterations) == 1.0) & np.isfinite(values[:-1]) & np.isfinite(values[1:])
     x: list[float] = []
@@ -1135,55 +1059,39 @@ def plot_bayesian_history(
 ) -> PlotResult:
     """Plot the best objective and the largest acquisition value of each retained iteration.
 
-    The function reads the ``BayesianIteration`` records of ``result.history`` in order. It
-    accepts any number of design variables, needs no retained model, and calls no objective.
-    The upper panel draws the best objective after each iteration as a blue step line with
-    circle markers: the initial value at iteration 0, then ``record.objective_value`` at
-    ``record.iteration``. It uses a logarithmic axis when the positive values span more than
-    two decades. The lower panel draws the largest acquisition value of each iteration,
-    ``max(record.predicted_improvement)``, as a purple line with circle markers, from 0
-    upward. A line joins two neighboring points only when their iteration numbers differ by
-    one and both values are finite. A record without candidates has no largest value (NaN),
-    and nothing is drawn for it. Without records, the lower panel states that no acquisition
-    iteration is retained.
+    The function reads only ``initial_objective_value``, ``n_iterations``, and the scalar fields
+    of the retained ``BayesianIteration`` records. It accepts any number of design variables,
+    needs no model, and calls no callback. The upper panel draws the incumbent after each
+    iteration as a step line, from the initial value at iteration 0; a logarithmic axis is used
+    when its positive values span more than two decades. The lower panel draws
+    ``max(record.predicted_improvement)``, the largest score among the candidates of the
+    iteration, from 0 upward. A record without candidates draws nothing. Without records, the
+    lower panel states that no acquisition iteration is retained. Under modeled
+    feasibility, each score kind present has its own series: circles (``"acquisition"``),
+    diamonds (``"feasibility_weighted"``), and squares (``"feasibility"``).
 
     Parameters
     ----------
     result : BayesianOptimizationResult
-        Bayesian result of any dimension. Only ``initial_objective_value``,
-        ``n_iterations``, and the scalar fields of the retained records are read.
+        Bayesian result of any dimension.
     include_legend : bool
-        Whether to add one legend above the panels, default True.
+        True adds one legend above the panels.
     plot_options : PlotOptions | None
-        Grid, title, figure-size, save, and close controls. A folder ``save_path`` receives
+        Styling and export of the figure. A folder ``save_path`` receives
         ``bayesian_history.png``.
 
     Returns
     -------
     PlotResult
-        Figure titled ``Bayesian optimization history, <k> of <n> iterations retained`` and
-        its two axes, best objective first. Both share the iteration axis.
-
-    Under modeled feasibility, the records hold other scores, named by ``acquisition_kind``.
-    When every retained record has kind ``"acquisition"``, or no record exists, every text and
-    mark above stays. Otherwise the lower panel draws one purple series per kind present, in the
-    order ``"acquisition"`` (circles), ``"feasibility_weighted"`` (diamonds), and
-    ``"feasibility"`` (squares). The gap rule applies inside each series, and no line joins
-    points of different kinds, because the kinds have different meanings and scales. The y label
-    is ``largest`` / ``search score``, the panel title names each present score, and the legend
-    has one entry per present kind.
+        The figure, titled ``Bayesian optimization history, <k> of <n> iterations retained``,
+        and its two axes, best objective first. Both share the iteration axis.
 
     Notes
     -----
-    The best objective is the incumbent of the run after each iteration: the best observation,
-    feasible designs first. The largest acquisition value is the largest score of the round's
-    candidates under the run's acquisition, computed with the model before the round's
-    evaluations; scores are nonnegative by the solver contract. The stored score of a
-    modeled-feasibility iteration is the acquisition weighted by the modeled probability of
-    feasibility (PF), or PF alone before a feasible observation exists. The solver can retain a
-    sparse history (``history_stride`` and ``history_limit``). A gap in the iteration numbers then
-    breaks the lines, so the plot does not claim values between retained records. The title
-    states how many of the completed iterations the result retains.
+    A line joins two neighboring points only when their iteration numbers differ by one and both
+    values are finite. A sparse history (``history_stride`` and ``history_limit`` of the solver)
+    therefore does not claim values between retained records. No line joins two score kinds,
+    because they have different meanings and scales.
     """
     records = tuple(item for item in result.history if isinstance(item, BayesianIteration))
     iterations = np.asarray([0, *(record.iteration for record in records)], dtype=np.float64)

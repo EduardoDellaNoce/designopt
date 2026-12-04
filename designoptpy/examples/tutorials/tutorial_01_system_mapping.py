@@ -1,14 +1,28 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Tutorial 01: predict model outputs for multiple design rows, then judge them with limits.
+"""Tutorial 01: predict model outputs for many design rows, then judge them with limits.
 
-A bottom-up mapping converts design variables and shared parameters into performance measures.
+A bottom-up mapping converts design variables and shared parameters into performance
+measures. A vectorized mapping function takes many design rows in one call. With
+``parameter_mode="single"``, the mapping passes one shared parameter vector, here a target
+point, to the function, instead of one parameter row per design. NumPy expands that vector
+across the design rows; this expansion is broadcasting. The function returns one column per
+measure, so one measure gives a column of width one (a singleton dimension).
+
 An evaluator compares each measure ``y`` with its admissible interval ``[L, U]`` and returns a
-deficit: the signed, normalized violation of the more restrictive limit,
-``d(y) = max((L - y) / s, (y - U) / s)`` with a positive scale ``s``. A deficit is negative
-inside the interval, zero on a limit, and positive outside. A design meets its requirements
-only when every deficit is at most zero.
+deficit: the signed, normalized violation of the more restrictive limit. With a positive scale
+``s`` and unit weights, ``d(y) = max((L - y) / s, (y - U) / s)``. Each term is the signed
+violation of one limit: negative inside, positive outside. The maximum selects the more
+restrictive limit. A deficit is therefore negative inside the interval, zero on a limit, and
+positive outside. An absent lower limit is ``-inf`` and an absent upper limit is ``+inf``, so
+the term of an absent limit never selects. The scale normalizes units, so that deficits of
+measures with different units compare; it does not move the limits.
+
+A design meets its requirements only when every deficit is at most zero; this is its label.
+A score ranks designs, for example to order trimming candidates. Its magnitude is not a
+probability that a design is good. Solution Space Optimization (SSO) uses the labels to
+search regions of good designs (tutorial 02).
 
 Worked example for ``2 <= y <= 5`` with ``s = 3``:
 
@@ -20,8 +34,22 @@ Worked example for ``2 <= y <= 5`` with ``s = 3``:
 6       -4/3            +1/3            +1/3     violated
 ======  ==============  ==============  =======  ==========
 
-The run prints the mapped distances, this table, the labels and ranking scores of the three
-deficits, and one evaluator call for the distance requirement ``|x| <= 5``.
+The lesson works in three steps and prints each result:
+
+1. ``CallableMapping`` returns the distances of three designs from ``[1, 1, 1]`` in one call,
+   beside the hand-computed distances ``[sqrt(3), 0, 1]``.
+2. ``measure_to_deficit`` turns the measures of the worked example into deficits. The lesson
+   prints both limit terms of each measure beside the library deficit.
+   ``deficit_to_label_score`` then gives the labels and the scores.
+3. ``MappingEvaluator`` evaluates the distance ``r`` from the origin with the upper limit 5.
+   Without a given scale, it uses the limit magnitude 5, so the deficit is ``(r - 5) / 5``:
+   0 for ``[3, 4, 0]`` (on the limit) and 0.2 for ``[6, 0, 0]`` (outside). The problem has
+   no physical feasibility requirement, so the label depends on the performance deficit only.
+
+Run ``uv run python examples/tutorials/tutorial_01_system_mapping.py`` from ``designoptpy``.
+The run records ``Console Output.txt`` in a new ``RESULTS/tutorial_01_system_mapping/<timestamp>``
+folder below the current folder; ``--no-save`` writes no file. From Python,
+``run(results_folder=None)`` returns a :class:`SystemMappingLesson` record to inspect.
 """
 
 from __future__ import annotations
@@ -45,30 +73,20 @@ from designoptpy.sso import MappingEvaluator
 
 
 def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
-    """Return each design's Euclidean distance from the shared target point.
-
-    Subtract the target from every row and take the Euclidean vector norm.
-    The output retains one column to satisfy the mapping interface for one performance measure.
+    """Return the Euclidean distance of each design row from a shared target point.
 
     Parameters
     ----------
     designs : ndarray of shape (n_samples, n_variables)
-        Design matrix with one sample per row.
+        Design matrix with one design per row.
     target : ndarray of shape (n_variables,)
-        Reference coordinates broadcast across every design row.
+        Target coordinates, broadcast across every design row.
 
     Returns
     -------
     ndarray of shape (n_samples, 1)
-        One Euclidean distance (L2 norm) per design. The retained singleton column
-        satisfies the bottom-up mapping interface for one performance measure.
-
-    Notes
-    -----
-    NumPy treats the target vector as having a length-one row axis and expands it
-    across all design rows. This compatible-axis expansion is broadcasting.
-    Array subtraction and norms evaluate the batch together; this is vectorization.
-    keepdims retains a length-one response axis, called a singleton dimension.
+        One distance per design. The singleton column is the one performance measure that
+        the mapping interface expects.
     """
     return np.linalg.norm(designs - target, axis=1, keepdims=True)
 
@@ -112,24 +130,14 @@ class SystemMappingLesson(ImmutableArrayRecord):
 def run(*, results_folder: str | Path | None = "RESULTS") -> SystemMappingLesson:
     """Map three designs to distances, then turn measures into deficits, labels, and scores.
 
-    The lesson works in three steps and prints each result.
-
-    1. ``CallableMapping`` returns the distance of three designs from ``[1, 1, 1]`` in one
-       call, beside the hand-computed distances ``[sqrt(3), 0, 1]``.
-    2. ``measure_to_deficit`` turns the measures ``1``, ``3``, and ``6`` into deficits for the
-       interval ``2 <= y <= 5`` with the scale 3. The lesson prints both limit terms of each
-       measure beside the library deficit. ``deficit_to_label_score`` then gives the labels
-       and the ranking scores.
-    3. ``MappingEvaluator`` evaluates the distance from the origin with the upper limit 5 for
-       ``[3, 4, 0]`` (distance 5, on the limit) and ``[6, 0, 0]`` (distance 6, outside).
+    The module docstring describes the three steps and the theory.
 
     Parameters
     ----------
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/tutorial_01_system_mapping/<timestamp>``. A relative path starts
-        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        printed text. None writes no file. Source files are never copied.
+        Parent of a new run folder ``<results_folder>/tutorial_01_system_mapping/<timestamp>``,
+        which holds ``Console Output.txt``. A relative path starts at the current folder. None
+        writes no file.
 
     Returns
     -------
@@ -141,31 +149,6 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> SystemMappingLesson
     ------
     RuntimeError
         If the distance mapping returns no performance column.
-
-    Notes
-    -----
-    ``parameter_mode="single"`` passes one shared target vector to the vectorized mapping
-    function, rather than one parameter row per sample. A vectorized function accepts multiple
-    design rows in one call. The singleton column is a column of width one.
-
-    A deficit is the signed, normalized violation of a requirement. With the lower limit
-    ``L``, the upper limit ``U``, a positive scale ``s``, and unit weights, the deficit of a
-    measure ``y`` is ``d(y) = max((L - y) / s, (y - U) / s)``. Each term is the signed
-    violation of one limit: negative inside, positive outside. The maximum selects the more
-    restrictive limit. The deficit is therefore negative inside the interval, zero on a limit,
-    and positive outside. A design meets its requirements only when every deficit is at most
-    zero; this is its label. An absent lower limit is ``-inf`` and an absent upper limit is
-    ``+inf``, so the term of an absent limit never selects. The scale normalizes units, so that
-    deficits of measures with different units compare; it does not move the limits.
-
-    The score ranks designs, for example to order trimming candidates. Its magnitude is not a
-    probability that a design is good. Solution space optimization (SSO) uses the labels to
-    search regions of good designs.
-
-    ``MappingEvaluator`` turns measures into deficits with ``measure_to_deficit``. When no
-    scale is given, it takes the limit magnitude, here 5, so the deficit of a distance ``r``
-    is ``(r - 5) / 5``: 0 for ``[3, 4, 0]`` and 0.2 for ``[6, 0, 0]``. The distance problem has
-    no physical feasibility requirement, so the label depends on the performance deficit only.
     """
     with (
         nullcontext()

@@ -1,6 +1,4 @@
-//! Latin hypercubes expose stratification, quality ranking, coordinate descent, and modified Lloyd relaxation.
-
-#![doc = include_str!("../LATIN_HYPERCUBE.md")]
+//! Latin hypercube sampling with candidate ranking, coordinate descent, and Lloyd relaxation.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,8 +26,8 @@ pub enum LatinHypercubeStrength {
     /// One point in every equal-width coordinate interval.
     #[default]
     One,
-    /// Balance every pair of coarse coordinate symbols before optional optimization.
-    /// Requires `count = prime^2` and at most `prime + 1` free dimensions.
+    /// Also balance every pair of coarse coordinate symbols (an orthogonal-array construction).
+    /// Requires `count = p^2` for a prime `p` and at most `p + 1` free coordinates.
     Two,
 }
 
@@ -37,7 +35,7 @@ pub enum LatinHypercubeStrength {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LatinHypercubeCriterion {
-    /// Retain the first candidate, independently of later candidate quality.
+    /// Keep the first candidate and report quality zero.
     #[default]
     None,
     /// Maximize the minimum pairwise Euclidean distance in free unit coordinates.
@@ -52,32 +50,38 @@ pub enum LatinHypercubeCriterion {
 pub enum LatinOptimization {
     /// Keep the initially generated Latin design.
     None,
-    /// Randomly swap two values in a coordinate column and retain swaps that lower centered discrepancy.
-    /// Stop at the total swap cap or the consecutive rejected-swap cap.
+    /// Swap two values of one random column, and keep the swap when it lowers the centered discrepancy.
+    /// Swaps keep the Latin strata but can break strength-two pair balance.
     CoordinateDescent {
+        /// Total number of proposed swaps. Must be positive.
         maximum_swaps: usize,
+        /// Number of consecutive rejected swaps that stops the search. Must be positive.
         maximum_stall: usize,
     },
-    /// Relax toward finite Voronoi-vertex means with SciPy's modified Lloyd boundary and stopping rules.
-    /// This can lose Latin strata and orthogonal-array balance. Geometry work is explicitly bounded.
+    /// Apply [`relax_lloyd_unit`] to the free unit coordinates of each candidate.
+    /// This can lose Latin strata and strength-two pair balance. A nonempty design with exactly one free
+    /// coordinate is rejected.
     Lloyd(LloydOptions),
 }
 
-/// Native Latin design controls with Python-compatible default choices.
+/// Options for [`sample_latin_hypercube_with_options`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LatinHypercubeOptions {
-    /// Jitter within coordinate strata. False uses each stratum midpoint. Defaults to true.
+    /// Draw a uniform position inside each stratum. `false` uses each stratum midpoint. Default: `true`.
     pub scramble: bool,
-    /// Coordinate stratification strength. Defaults to one.
+    /// Coordinate stratification strength. Default: [`LatinHypercubeStrength::One`].
     pub strength: LatinHypercubeStrength,
-    /// Candidate ranking rule. Defaults to none.
+    /// Candidate ranking rule. Default: [`LatinHypercubeCriterion::None`].
     pub criterion: LatinHypercubeCriterion,
-    /// Number of independent candidates to generate and compare. Must be positive. Defaults to one.
+    /// Number of independent candidates to generate and rank. Must be positive. Default: `1`.
+    /// More candidates cost more work and can improve the ranked quality, without a guarantee of an optimum.
     pub iterations: usize,
-    /// Optional explicit optimization. None selects coordinate descent for maximin/correlation criteria and no optimization otherwise.
-    /// An explicit `Some(LatinOptimization::None)` disables this automatic choice.
+    /// Optimization of each candidate. Default: `None`.
+    /// `None` selects coordinate descent with `maximum_swaps = 10_000` and `maximum_stall = 100`
+    /// when a ranking criterion is set, and no optimization otherwise.
+    /// `Some(LatinOptimization::None)` disables optimization for every criterion.
     pub optimization: Option<LatinOptimization>,
-    /// Retain generated candidate matrices and their quality diagnostics.
+    /// Keep every candidate and its diagnostics in [`LatinHypercubeResult::history`]. Default: `false`.
     pub retain_history: bool,
 }
 
@@ -94,14 +98,14 @@ impl Default for LatinHypercubeOptions {
     }
 }
 
-/// Optional evidence for one independently generated Latin candidate.
+/// Diagnostics of one independently generated Latin candidate.
 #[derive(Debug, Clone, Serialize)]
 pub struct LatinCandidateDiagnostics {
     /// Zero-based candidate index.
     pub iteration: usize,
     /// Candidate quality. Larger values are better under the selected ranking rule.
     pub quality: f64,
-    /// Centered discrepancy after coordinate descent, when requested.
+    /// Squared centered discrepancy after coordinate descent. `None` when coordinate descent did not run.
     pub discrepancy: Option<f64>,
     /// Number of proposed coordinate swaps.
     pub proposed_swaps: usize,
@@ -109,17 +113,19 @@ pub struct LatinCandidateDiagnostics {
     pub accepted_swaps: usize,
     /// Candidate in physical box coordinates.
     pub samples: Array2<f64>,
-    /// Optional actual Lloyd result in free unit coordinates, including its per-candidate cap status.
+    /// Lloyd result of this candidate in free unit coordinates, including its termination.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lloyd: Option<LloydResult>,
 }
 
-/// Selected Latin design and optional quality-search evidence.
+/// Selected Latin design and the diagnostics of the candidate search.
 #[derive(Debug, Clone, Serialize)]
 pub struct LatinHypercubeResult {
-    /// Selected finite sample rows, with exact fixed coordinates.
+    /// Selected sample rows in physical coordinates. Fixed coordinates are exact.
     pub samples: Array2<f64>,
-    /// Selected quality. Larger is better. Zero represents a disabled or inapplicable quality comparison.
+    /// Quality of the selected candidate. Larger is better.
+    /// `Maximin` gives the smallest pair distance, and `Correlation` gives the negated largest absolute correlation.
+    /// No ranking criterion, fewer than two samples, or no free coordinate gives zero.
     pub quality: f64,
     /// Number of independently generated candidates.
     pub candidates: usize,
@@ -129,37 +135,67 @@ pub struct LatinHypercubeResult {
     pub accepted_swaps: usize,
     /// Total time in seconds.
     pub elapsed_seconds: f64,
-    /// Optional complete candidate evidence.
+    /// Every candidate, when [`LatinHypercubeOptions::retain_history`] is set.
     pub history: Option<Vec<LatinCandidateDiagnostics>>,
-    /// Lloyd evidence for the selected candidate, in free unit coordinates. None means no selected Lloyd candidate.
+    /// Lloyd result of the selected candidate, in free unit coordinates. `None` when no Lloyd candidate was selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lloyd: Option<LloydResult>,
-    /// Aggregate actual Lloyd work across every independent candidate, including partial discarded geometry.
-    /// Each candidate separately uses LloydOptions::maximum_geometry_work. None means Lloyd was not requested.
+    /// Lloyd work summed over every candidate, including geometry that was discarded.
+    /// The cap [`LloydOptions::maximum_geometry_work`] applies to each candidate separately.
+    /// `None` when Lloyd relaxation was not requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lloyd_work: Option<LloydWork>,
-    /// One truthful Lloyd completion/cap reason per generated candidate, even when full history is disabled.
+    /// One Lloyd termination per candidate, also without history. `None` when Lloyd relaxation was not requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lloyd_terminations: Option<Vec<LloydTermination>>,
-    /// Original box-coordinate indices corresponding to the columns of the retained unit Lloyd samples.
+    /// Box coordinate index of each column of the Lloyd unit samples. `None` when Lloyd relaxation was not requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lloyd_free_coordinates: Option<Vec<usize>>,
 }
 
-/// Draw finite Latin-hypercube box samples with explicit quality and optimization controls.
+/// Draw `count` Latin hypercube samples inside `bounds` with the random generator `rng`.
 ///
-/// Return `count` sample-major rows and search diagnostics. Fixed coordinates are excluded from Latin quality calculations.
-/// A zero count returns an empty design without random draws. Positive candidate counts and valid optimization budgets are required.
-/// Strength two requires a squared prime sample count and at most prime-plus-one free coordinates.
-/// Every coarse symbol pair then occurs once before optional optimization. All-fixed boxes need no orthogonal-array construction.
+/// Strength one puts one sample in each equal-width interval of each free coordinate, so every
+/// one-dimensional projection is evenly covered. Strength two (an orthogonal-array construction) also
+/// balances every pair of coarse coordinate symbols. Fixed coordinates stay exact and take no part in
+/// stratification or quality. Several independent candidates can be ranked by a [`LatinHypercubeCriterion`]
+/// after optimization; the first candidate with the largest quality is selected.
+/// Coordinate descent swaps two entries of one column when the centered discrepancy decreases.
+/// A swap keeps the strata and changes only the terms of the two swapped rows, so each proposal costs
+/// `O(n d)` instead of the full `O(n^2 d)` formula. Lloyd relaxation ([`relax_lloyd_unit`]) is post-processing:
+/// it evens out spacing but can remove the strata, the pair balance, and discrepancy quality.
+/// A zero `count` returns an empty design without random draws.
 ///
-/// Independent candidates cost more generation work and can improve the requested quality, without guaranteeing an optimum.
-/// Coordinate descent lowers centered discrepancy by column swaps. It preserves Latin strata but can change strength-two pair balance.
-/// The automatic quality-based optimization uses at most 10,000 swaps and 100 consecutive rejected swaps.
-/// Each proposed swap is tested by its exact discrepancy change, with linear sample-count cost per proposed swap.
-/// The explicit quadratic formula gives the start and final discrepancy values.
-/// Explicit Lloyd relaxation uses finite unbounded Voronoi vertices. It can lose marginal strata and pair balance.
-/// Its default iteration/tolerance rules match SciPy; capped or unresolved geometry is reported without false convergence.
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] when [`LatinHypercubeOptions::iterations`] or a coordinate-descent budget
+///   is zero, when the sample matrix exceeds addressable memory, when Lloyd relaxation has exactly one free
+///   coordinate and `count > 0`, when strength two has free coordinates but `count` is not `p^2` for a prime `p`
+///   with at most `p + 1` free coordinates, or when a swap or work counter overflows.
+/// - The errors of [`relax_lloyd_unit`], including invalid Lloyd options.
+/// - [`DesignOptError::Numerical`] when the centered discrepancy is not finite.
+///
+/// # Examples
+///
+/// ```rust
+/// use designopt_core::{
+///     DesignBox, LatinHypercubeOptions, LatinOptimization,
+///     sample_latin_hypercube_with_options,
+/// };
+/// use ndarray::array;
+/// use rand::{SeedableRng, rngs::StdRng};
+///
+/// let bounds = DesignBox::new(array![-2.0, 5.0], array![2.0, 9.0])?;
+/// let mut rng = StdRng::seed_from_u64(17);
+/// let options = LatinHypercubeOptions {
+///     optimization: Some(LatinOptimization::Lloyd(Default::default())),
+///     ..Default::default()
+/// };
+/// let result = sample_latin_hypercube_with_options(&bounds, 16, &mut rng, &options)?;
+/// assert_eq!(result.samples.dim(), (16, 2));
+/// assert!(result.lloyd.is_some());
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn sample_latin_hypercube_with_options(
     bounds: &DesignBox,
     count: usize,
@@ -313,7 +349,7 @@ pub fn sample_latin_hypercube_with_options(
     })
 }
 
-/// Construct randomized unit-coordinate strata, optionally from a prime-field orthogonal array.
+/// Construct random unit-coordinate strata, optionally from a prime-field orthogonal array.
 fn initial_latin(
     count: usize,
     dimension: usize,

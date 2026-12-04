@@ -4,6 +4,27 @@
 //! `metrics/<rule>/`, and `Results.json` in a new run folder below `RESULTS`, then opens the figure index.
 //! Add `--no-show` to keep the viewer closed, or `--no-save` to write no file. Add `--fast-first-run` for 100
 //! samples and 5 iterations per phase instead of 300 and 20. `--help` lists the options.
+//!
+//! Part 1 labels the rows good/feasible, good/infeasible, bad/feasible, and bad/infeasible under Omega0 to Omega3.
+//! Acceptable rows count toward purity and survive acceptance trimming; useful rows support the retained geometry.
+//! The rules return these labels, where `true` includes every row: Omega0 `(good, true)`; Omega1
+//! `(good & feasible, true)`; Omega2 `(good, feasible)`; Omega3 `(good | !feasible, feasible)`. Omega3 accepts
+//! physically infeasible rows, so their performance does not force trimming; they stay not useful. A rule changes
+//! labels, not responses, and does not establish physical feasibility.
+//!
+//! Part 2: a design is good when its distance from `[-1, -1, -1]` is at most 2 and physically feasible when its
+//! distance from `[1, 1, 1]` is at most 3; a valid design is both. The two requirement groups have separate measures
+//! and limits, and the limits give a raw value its meaning (a Boolean channel uses the limits 1 and 1; a signed
+//! constraint `g(x) <= 0` uses `-inf` and 0). Each rule searches a box from the valid design `[0, 0, 0]` in
+//! `[-4, 4]^3` with 300 samples, 20 + 20 fixed iterations, and end-only leanness, which removes geometry without
+//! useful sampled designs at the end of the search. Every search starts from the seed 6: the common random numbers
+//! technique, so the differences between the boxes come from the rule, not from different draws.
+//!
+//! No closed-form box exists for this problem, so the checks are the sampled purity (the fraction of acceptable
+//! validation designs) and the useful fraction (the fraction of useful validation designs) of 10000 new uniform
+//! designs in each box, drawn from one separate generator (seed 912) in rule order. Both are Monte Carlo estimates;
+//! a purity of one does not prove that every design of a box is acceptable. The table has no reference and no
+//! ratio.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -34,7 +55,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde_json::{Map, Value, json};
 
-/// Seed of every box search. Native seeds do not reproduce NumPy samples.
+/// Seed of every box search.
 const SEED: u64 = 6;
 /// Seed of the independent validation generator.
 const VALIDATION_SEED: u64 = 912;
@@ -69,8 +90,8 @@ fn distance(design: ArrayView1<'_, f64>, center: [f64; 3]) -> f64 {
 /// Return the performance and physical feasibility deficits of each finite three-column design row.
 ///
 /// Performance: the distance from `[-1, -1, -1]` at most 2, deficit `(distance - 2) / 2`. Physical feasibility: the
-/// distance from `[1, 1, 1]` at most 3, deficit `(distance - 3) / 3`. The division by the limit magnitude is the
-/// normalization of the DesignOptPy `MappingEvaluator`. A deficit of at most zero meets its requirement.
+/// distance from `[1, 1, 1]` at most 3, deficit `(distance - 3) / 3`. The division by the limit magnitude
+/// normalizes the deficit. A deficit of at most zero meets its requirement.
 fn two_spheres(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     let performance = Array2::from_shape_fn((samples.nrows(), 1), |(row, _)| {
         (distance(samples.row(row), PERFORMANCE_CENTER) - PERFORMANCE_RADIUS) / PERFORMANCE_RADIUS
@@ -128,33 +149,12 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
 }
 
 /// Label four controlled designs under every rule, then search a box under every rule in a two-sphere problem.
-///
-/// Part 1 labels the rows good/feasible, good/infeasible, bad/feasible, and bad/infeasible under Omega0 to Omega3.
-/// Acceptable rows count toward purity and survive acceptance trimming; useful rows support the retained geometry.
-/// The rules return these labels, where `true` includes every row: Omega0 `(good, true)`; Omega1
-/// `(good & feasible, true)`; Omega2 `(good, feasible)`; Omega3 `(good | !feasible, feasible)`. Omega3 accepts
-/// physically infeasible rows, so their performance does not force trimming; they stay not useful. A rule changes
-/// labels, not responses, and does not establish physical feasibility.
-///
-/// Part 2: a design is good when its distance from `[-1, -1, -1]` is at most 2 and physically feasible when its
-/// distance from `[1, 1, 1]` is at most 3; a valid design is both. The two requirement groups have separate measures
-/// and limits, and the limits give a raw value its meaning (a Boolean channel uses the limits 1 and 1; a signed
-/// constraint `g(x) <= 0` uses `-inf` and 0). Each rule searches a box from the valid design `[0, 0, 0]` in
-/// `[-4, 4]^3` with 300 samples, 20 + 20 fixed iterations, and end-only leanness, which removes geometry without
-/// useful sampled designs at the end of the search. Every search starts from the seed 6: the common random numbers
-/// technique, so the differences between the boxes come from the rule, not from different draws.
-///
-/// No closed-form box exists for this problem, so the checks are the sampled purity (the fraction of acceptable
-/// validation designs) and the useful fraction (the fraction of useful validation designs) of 10000 new uniform
-/// designs in each box, drawn from one separate generator (seed 912) in rule order. Both are Monte Carlo estimates;
-/// a purity of one does not prove that every design of a box is acceptable. The table has no reference and no
-/// ratio. Native seeds do not reproduce the NumPy samples of the DesignOptPy lesson, so the boxes differ.
 fn main() -> Result<()> {
     let started = Instant::now();
     let Some((mut run, fast_first_run)) = arguments()? else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so the SSO iteration records appear live here too.
+    // Show INFO records, so the SSO iteration records appear live in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
 

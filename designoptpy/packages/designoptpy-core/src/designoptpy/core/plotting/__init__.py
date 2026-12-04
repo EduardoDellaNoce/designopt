@@ -3,15 +3,21 @@
 
 """Create and format Matplotlib graphics used across DesignOptPy packages.
 
-The functions apply changes to the supplied figure or axes. Local formatting preserves
-application defaults. The caller controls when its figures are closed or removed.
+The functions change only the figure or axes that the caller supplies. Local formatting keeps
+the global Matplotlib defaults of the application. The caller decides when to close its figures.
 
 Importing this package loads no submodule. Each public name loads its defining submodule on
-first access, for example ``from designoptpy.core.plotting import color_palette_tol``. This
-is a lazy import. A program that needs only color conversion or level-set extraction
-therefore does not import the Matplotlib figure, axes, animation, and three-dimensional
-axes modules. A missing plotting dependency raises its ImportError at the first access of a
-name that needs it.
+first access, for example ``from designoptpy.core.plotting import color_palette_tol``. This is
+a lazy import. A program that needs only color conversion or level-set extraction therefore
+does not import the Matplotlib figure, axes, animation, and three-dimensional axes modules.
+A missing plotting dependency raises its ImportError at the first access of a name that needs
+it.
+
+The submodules are :mod:`~designoptpy.core.plotting.colors` (palettes and colormaps),
+:mod:`~designoptpy.core.plotting.style` (figure sizes and the shared color roles),
+:mod:`~designoptpy.core.plotting.figures` (axes formatting, saving, and loading),
+:mod:`~designoptpy.core.plotting.geometry` (shapes and shaded regions), and
+:mod:`~designoptpy.core.plotting.level_sets` (isosurface extraction).
 """
 
 from __future__ import annotations
@@ -243,8 +249,6 @@ if not TYPE_CHECKING:
 
 def __dir__() -> list[str]:
     """List the package attributes, including the public names not loaded yet.
-
-    No input arguments.
 
     Returns
     -------

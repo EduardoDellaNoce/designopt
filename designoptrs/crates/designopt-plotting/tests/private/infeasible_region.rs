@@ -6,11 +6,7 @@
 use super::infeasible_region;
 use ndarray::Array2;
 
-/// For a 3 by 3 grid of `c(x, y) = x - 0.5` on `[0, 1]^2`, the region polygons (data units) have a
-/// total shoelace area of 0.5 within `1e-12`, and every vertex has `x >= 0.5 - 1e-12`. The SVG
-/// holds screen coordinates only, so this test reads the private helper.
-///
-/// Regression: shading the feasible side, or a region that loses or doubles the clipped parts.
+/// The infeasible region of `c(x, y) = x - 0.5` covers exactly the unit-square half where `c > 0`.
 #[test]
 fn infeasible_region_covers_the_positive_inequality_area() {
     let nodes = [0.0, 0.5, 1.0];

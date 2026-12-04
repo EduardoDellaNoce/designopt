@@ -4,16 +4,37 @@
 """Build the X-Ray window: configuration tabs, the projection panel, and the command row.
 
 The window has three regions. Tabs on the left edit the design variables, the system parameters,
-and the quantities of interest (QoIs). They also show the values of a selected sample and hold
-the export settings. The right panel shows the Matplotlib canvas with the projections, below a
-notice that states whether the plot shows the current inputs. The lower row shows the outcome of
-the last operation, the progress of a running job, the commands, and the sample count. A splitter
-between the tabs and the projections lets the user give the projections more width.
+and the quantities of interest (QoIs). They also show the values of a selected sample (the
+Inspect tab) and hold the export settings. The right panel shows the Matplotlib canvas with the
+projections, below a notice that states whether the plot shows the current inputs. The lower row
+shows the outcome of the last operation, the progress of a running job, the commands, and the
+sample count. A splitter between the tabs and the projections lets the user give the
+projections more width.
 
 The window contains no model logic. A control reports an edit through a Qt signal, and the
 controller in ``gui.py`` decides what the edit means. A signal is a named notification that calls
 every connected function. The controller then writes the accepted values back through the methods
-of this class.
+of :class:`XRayWindow`. Text fields report through ``editingFinished``, which Qt emits on Enter
+and when the field loses the focus, so a partly typed number is never applied.
+
+Views. The projection grid shows one square tile per projection, arranged by a layout rule (see
+:func:`projection_grid`). The matrix view is a scatterplot matrix of every ordered pair of
+variables: row ``i`` holds variable ``i`` on the vertical axis, column ``j`` holds variable ``j``
+on the horizontal axis, and the diagonal tiles name the variables. The single-projection view
+shows one projection at the full panel width. Its canvas holds one tile, so the canvas memory and
+each full draw cover one projection, whatever the number of projections.
+
+Design rules of the window:
+
+- Stable layout. The notice and the hint keep the height of their longest possible text, and the
+  status frame keeps a fixed minimum height, so a state change does not move the projections.
+- Cues that do not depend on color alone. A changed field has a dashed border, a rejected entry
+  has a red border and an error symbol, and each violated requirement has its own marker shape.
+- One outcome signal. The status field reports every outcome; the window opens no outcome dialog
+  that waits for a click.
+- Keyboard access. The main commands have keyboard shortcuts, slider handles take the keyboard
+  focus, and a ring marks the focused control. A text field with the focus receives a letter key
+  first, so typing a number or a path never starts a command.
 """
 
 from __future__ import annotations
@@ -189,34 +210,27 @@ def layout_choices(
     Parameters
     ----------
     tiles : int
-        Positive number of projections of the normal view.
+        Number of projections of the normal view, at least 1.
     maximum_columns : int
-        Positive largest column count, from the domain setting
+        Largest column count, at least 1, from the domain setting
         ``maximum_number_of_plots_per_row``.
     matrix_columns : int or None, default=None
-        Projections per row of the matrix view: the number of design variables minus one,
-        the variables other than the vertical one of the row. None offers no matrix view, for
-        example with fewer than two variables.
+        Projections per row of the matrix view: the number of design variables minus one. None
+        offers no matrix view, for example with fewer than two variables.
 
     Returns
     -------
     tuple of (str, str or int, str)
         ``Auto (scrolls)`` (rule ``"auto"``), ``All at once`` (rule ``"all"``), one choice per
-        fixed column count from 1 to the smaller of ``maximum_columns`` and ``tiles``, such as
-        ``3 per row`` (rule ``3``), and then ``Matrix view`` (rule ``"matrix"``).
+        fixed column count from 1 to ``min(maximum_columns, tiles)``, such as ``3 per row``
+        (rule ``3``), and then ``Matrix view`` (rule ``"matrix"``).
 
     Notes
     -----
-    Auto keeps the projections readable and scrolls when needed; All at once shows every
-    projection without scrolling. A fixed count places exactly that many projections per row;
-    the grid scrolls when the rows do not fit. All these layouts use at most
-    ``maximum_columns`` columns, so a session with many projections does not get a long list
-    of narrow layouts. A count above ``tiles`` would only leave empty columns.
-
-    The matrix view is the one exception. It is a scatterplot matrix of every ordered pair of
-    variables: row ``i`` holds variable ``i`` on the vertical axis, column ``j`` holds variable
-    ``j`` on the horizontal axis, and the diagonal tiles name the variables. Each row therefore
-    holds ``matrix_columns`` projections and one name tile, whatever the configured maximum.
+    The column counts stop at ``maximum_columns``, so a session with many projections does not get
+    a long list of narrow layouts. A count above ``tiles`` would only leave empty columns. The
+    matrix view is the one exception: each row holds ``matrix_columns`` projections and one name
+    tile, whatever the configured maximum.
     """
     limit = f"at most {maximum_columns} per row, the configured maximum"
     choices: list[tuple[str, str | int, str]] = [
@@ -291,8 +305,9 @@ _REQUIREMENT_MARKERS = ("^", "s", "v", "D", "X", "P")
 # Marker shape of the one common bad class (marker_colors_criterion None).
 _COMMON_BAD_MARKER = "D"
 
-# Buttons share one flat style. Keyboard focus shows as the ring of FocusRing on every control,
-# so the style sheet draws no focus border. "outline: none" removes the faint Fusion focus box, so
+# Buttons share one flat style. Keyboard focus shows as the ring of FocusRing, the mark of
+# TabFocusMark on the tab bar, or the ring that RangeSlider draws around its handle, so the style
+# sheet draws no focus border. "outline: none" removes the faint Fusion focus box, so
 # each control has one focus mark.
 _WINDOW_STYLE = """
 QFrame#recordPanel { background: #fbfbfc; border: 1px solid #d9dce0; border-radius: 5px; }
@@ -339,14 +354,11 @@ _RETIRED_WINDOWS: set[XRayWindow] = set()
 
 
 class _FocusFrameFreeStyle(QProxyStyle):
-    """Draw every control as the base style does, but without its faint focus frame.
+    """Style that draws every control as the base style does, but without its faint focus frame.
 
-    Notes
-    -----
-    The window marks keyboard focus itself: a blue border on buttons and the ring of
-    :class:`FocusRing` on other controls. The Fusion style adds a pale focus box inside a focused
-    check box or tab, which would give such a control two focus marks. This style skips only that
-    primitive element (``PE_FrameFocusRect``).
+    The window marks the keyboard focus itself, with the ring of :class:`FocusRing`. The Fusion
+    style adds a pale focus box (``PE_FrameFocusRect``) inside a focused check box or tab, which
+    would give such a control two focus marks.
     """
 
     @override
@@ -357,24 +369,7 @@ class _FocusFrameFreeStyle(QProxyStyle):
         painter: QPainter,
         widget: QWidget | None = None,
     ) -> None:
-        """Draw one primitive element, except the focus frame.
-
-        Parameters
-        ----------
-        element : QStyle.PrimitiveElement
-            Element to draw.
-        option : QStyleOption
-            State and geometry of the element.
-        painter : QPainter
-            Painter of the widget.
-        widget : QWidget or None, default=None
-            Widget that draws the element.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Draw one primitive element, except the focus frame."""
         if element == QStyle.PrimitiveElement.PE_FrameFocusRect:
             return
         super().drawPrimitive(element, option, painter, widget)
@@ -383,21 +378,17 @@ class _FocusFrameFreeStyle(QProxyStyle):
 def qt_application() -> QApplication:
     """Return the running Qt application, or create one.
 
-    No explicit inputs.
+    An application that another program created keeps its style. A new application uses the
+    Fusion style, which looks the same on every operating system, without its faint focus frame
+    (see :class:`_FocusFrameFreeStyle`), and the light color scheme, which matches the white
+    projection canvas. On Linux without a display, Qt would fail to start, so the function selects
+    Qt's ``offscreen`` platform, which draws into memory. A hidden window then works in batch
+    rendering.
 
     Returns
     -------
     QApplication
         The application object that every Qt window needs.
-
-    Notes
-    -----
-    An application that another program created keeps its style. A new application uses the
-    Fusion style without its faint focus frame (see :class:`_FocusFrameFreeStyle`), which looks
-    the same on every operating system, and the light color scheme,
-    which matches the white projection canvas. On Linux without a display, Qt would fail to start.
-    The function then selects Qt's ``offscreen`` platform, which draws into memory. A hidden
-    window therefore works in batch rendering.
     """
     existing = QApplication.instance()
     if existing is not None:
@@ -415,6 +406,10 @@ def qt_application() -> QApplication:
 def exact_text(value: float) -> str:
     """Return the shortest text that converts back to exactly the same number.
 
+    Python's ``repr`` gives the shortest decimal text that round-trips to the same double. A field
+    therefore never rounds a bound, and it does not show the noise digits of a fixed 17-digit
+    format, such as 0.14999999999999999.
+
     Parameters
     ----------
     value : float
@@ -424,12 +419,6 @@ def exact_text(value: float) -> str:
     -------
     str
         Text such as ``0.15``, ``250000``, ``1e+16``, or ``-Inf``.
-
-    Notes
-    -----
-    Python's ``repr`` gives the shortest decimal text that round-trips to the same
-    double-precision number. A field therefore never rounds a bound, and it does not show the
-    noise digits of a fixed 17-digit format, such as 0.14999999999999999.
     """
     number = float(value)
     if number in (float("inf"), float("-inf")):
@@ -439,26 +428,17 @@ def exact_text(value: float) -> str:
 
 
 def with_unit(name: str | None, unit: str) -> str:
-    """Return ``name [unit]``, or only the name when the unit is empty.
-
-    Parameters
-    ----------
-    name : str or None
-        Display name. None gives an empty name part.
-    unit : str
-        Unit text.
-
-    Returns
-    -------
-    str
-        Label text.
-    """
+    """Return ``name [unit]``, or only the name when the unit is empty; None gives an empty name."""
     label = "" if name is None else name
     return f"{label} [{unit}]" if unit else label
 
 
 def rich_text(text: str) -> str:
     """Return Qt rich text with TeX-style subscripts and superscripts rendered.
+
+    A mark applies to a braced group or to one letter or digit that ends its word; the projection
+    axis labels use the same rule, so a name reads the same in the tabs and on the axes. A name such
+    as ``energy_balance`` or ``a_b_c`` has no single subscript meaning, so it stays literal.
 
     Parameters
     ----------
@@ -468,16 +448,13 @@ def rich_text(text: str) -> str:
     Returns
     -------
     str
-        Hypertext Markup Language (HTML) text, such as ``d<sub>...1c...</sub>``. Every other
+        HyperText Markup Language (HTML) text with ``<sub>`` and ``<sup>`` elements. Every other
         character is escaped, so a name such as ``a<b`` shows literally.
 
     Notes
     -----
-    The projection axis labels render the same marks with Matplotlib, so a name reads the same
-    in the tabs and on the axes. The rule is that of the axis labels: a mark applies to a braced
-    group or to one letter or digit that ends its word. A name such as ``energy_balance`` or
-    ``a_b_c`` has no single subscript meaning, so it stays literal. Qt draws a subscript much
-    smaller than the text, so the mark holds a larger font size, which Qt then reduces.
+    Qt draws a subscript much smaller than the text, so each mark holds a larger font size, which
+    Qt then reduces.
     """
     remainder = SCRIPT_MARK.sub("", text)
     if (
@@ -502,20 +479,7 @@ def rich_text(text: str) -> str:
 
 
 def rich_label(name: str | None, unit: str) -> str:
-    """Return ``name [unit]`` as Qt rich text.
-
-    Parameters
-    ----------
-    name : str or None
-        Display name. None gives an empty name part.
-    unit : str
-        Unit text. Empty text omits the bracketed unit.
-
-    Returns
-    -------
-    str
-        Rich text with rendered subscripts and superscripts.
-    """
+    """Return ``name [unit]`` as Qt rich text; an empty unit omits the brackets."""
     label = rich_text("" if name is None else name)
     if not unit:
         return label
@@ -529,6 +493,9 @@ _SUPERSCRIPTS = str.maketrans("0123456789+-=()in", "⁰¹²³⁴⁵⁶⁷⁸⁹�
 def unicode_text(text: str) -> str:
     """Return a name with TeX-style marks as Unicode subscripts and superscripts, where possible.
 
+    A list box shows plain text only, so it cannot render rich text. The rule for a mark is that of
+    :func:`rich_text`.
+
     Parameters
     ----------
     text : str
@@ -539,11 +506,6 @@ def unicode_text(text: str) -> str:
     str
         Text such as ``F₁`` or ``aₘₐₓ``. Unicode has no subscript for some letters, such as ``c``,
         so such a mark keeps its underscore without braces, as in ``d_1c``.
-
-    Notes
-    -----
-    A list box shows plain text only, so it cannot render rich text. The rule for a mark is that
-    of :func:`rich_text`.
     """
     remainder = SCRIPT_MARK.sub("", text)
     if (
@@ -573,6 +535,9 @@ def unicode_text(text: str) -> str:
 def requirement_marker(index: int, domain: XRayDomain) -> str:
     """Return the marker shape of the violated-requirement class of one QoI.
 
+    The plots and the Quantities tab use this function, so they show the same shape for one
+    requirement.
+
     Parameters
     ----------
     index : int
@@ -583,23 +548,18 @@ def requirement_marker(index: int, domain: XRayDomain) -> str:
     Returns
     -------
     str
-        Matplotlib marker code. A marker in ``plot_options_bad`` applies to every class. Without
-        it, each requirement has its own filled shape (an upward triangle, a square, a downward
-        triangle, a diamond, a cross, and a plus), so the plots and the Quantities tab show the
-        same shape for one requirement. One requirement uses the upward triangle ``^``. The one
-        common bad class of ``marker_colors_criterion=None`` uses the diamond ``D``.
+        Matplotlib marker code. A ``marker`` in ``plot_options_bad`` applies to every class.
+        Otherwise each requirement has its own filled shape, in requirement order: ``^``, ``s``,
+        ``v``, ``D``, ``X``, ``P``, then again from the start. A single requirement uses ``^``.
+        The one common bad class of ``marker_colors_criterion=None`` uses ``D``.
 
     Notes
     -----
-    Filled shapes keep their outline at the small marker sizes of a dense projection. The
-    strokes of a thin cross or plus would merge into a dot there, and the shape would no longer
-    separate the classes for a reader who cannot separate their colors. A triangle and a square
-    come first, because their corners stay visible at a few pixels, where a filled plus or
-    cross rasterizes to a disc. The first two shapes differ by more than their orientation, so
+    Filled shapes keep their outline at the small marker sizes of a dense projection, where the
+    strokes of a thin cross or plus merge into a dot. A triangle and a square come first, because
+    their corners stay visible at a few pixels, and they differ by more than their orientation, so
     two requirements with the same default color stay apart. The common bad class merges every
-    requirement, so it takes a shape that no single requirement of a small domain takes; a
-    reader who compares it with a figure of separate requirements then does not read it as
-    the first requirement.
+    requirement, so it takes a shape that no single requirement of a small domain takes.
     """
     if "marker" in domain.plot_options_bad:
         return str(domain.plot_options_bad["marker"])
@@ -611,18 +571,7 @@ def requirement_marker(index: int, domain: XRayDomain) -> str:
 
 
 def _marker_path(marker: str) -> Path | None:
-    """Return the outline of a Matplotlib marker code, or None for an unknown code.
-
-    Parameters
-    ----------
-    marker : str
-        Matplotlib marker code, such as ``x`` or ``o``.
-
-    Returns
-    -------
-    matplotlib.path.Path or None
-        Marker outline in marker units.
-    """
+    """Return the outline of a Matplotlib marker code, or None for an unknown code."""
     try:
         style = MarkerStyle(marker)
     except ValueError:
@@ -631,20 +580,7 @@ def _marker_path(marker: str) -> Path | None:
 
 
 def _tooltip(description: str | None, role: str) -> str:
-    """Join an optional record description and the role of a control.
-
-    Parameters
-    ----------
-    description : str or None
-        Description of the record. An empty value adds no line.
-    role : str
-        Explanation of what the control does.
-
-    Returns
-    -------
-    str
-        Tooltip text.
-    """
+    """Return a tooltip: the record description, if any, on a line before the control role."""
     return f"{description}\n{role}" if description else role
 
 
@@ -669,7 +605,7 @@ def _label(text: str, *, name: str = "", rich: bool = False, wrap: bool = False)
 
     Notes
     -----
-    An explicit text format matters. Qt otherwise guesses the format from the text, so an
+    The text format is always explicit, because Qt otherwise guesses it from the text, and an
     escaped name such as ``a &lt; b`` could show its escape code.
     """
     label = QLabel(text)
@@ -685,6 +621,9 @@ def _split_page(
 ) -> tuple[QWidget, QVBoxLayout, QVBoxLayout, QScrollArea]:
     """Create a tab page: a fixed header over a scrolling list of panels.
 
+    The header stays visible while the panels scroll, so the explanation and the column headings
+    remain in view. Call :func:`_finish_page` after the content is complete.
+
     Parameters
     ----------
     title : str
@@ -695,13 +634,8 @@ def _split_page(
     Returns
     -------
     tuple[QWidget, QVBoxLayout, QVBoxLayout, QScrollArea]
-        The page, the layout of its header, which already holds the title and the explanation,
-        the layout of the scrolling content, and the scroll area.
-
-    Notes
-    -----
-    The header stays visible while the panels scroll, so the explanation and the column headings
-    remain in view. Call :func:`_finish_page` after the content is complete.
+        The page, the header layout with the title and the explanation, the layout of the
+        scrolling content, and the scroll area.
     """
     page = QWidget()
     outer = QVBoxLayout(page)
@@ -735,23 +669,9 @@ def _split_page(
 def _finish_page(area: QScrollArea, content_layout: QVBoxLayout) -> None:
     """End the panel list of a page and keep the page wide enough for its fields.
 
-    Parameters
-    ----------
-    area : QScrollArea
-        Scroll area of the page.
-    content_layout : QVBoxLayout
-        Layout of the scrolling content.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A scroll area does not pass the minimum width of its content to the window. The area
-    therefore takes that width as its own minimum, plus the width of a vertical scroll bar. The
-    splitter then cannot make the page so narrow that a numeric field loses its leading digits.
+    A scroll area does not pass the minimum width of its content to the window. The area therefore
+    takes that width, plus a vertical scroll bar, as its own minimum, so the splitter cannot make
+    the page so narrow that a numeric field loses its leading digits.
     """
     content_layout.addStretch(1)
     content = cast(QWidget, area.widget())
@@ -761,7 +681,10 @@ def _finish_page(area: QScrollArea, content_layout: QVBoxLayout) -> None:
 
 
 def _column_header(area: QScrollArea, label_column: int, left: str, right: str) -> QWidget:
-    """Create the fixed Lower and Upper headings above the field columns of a page.
+    """Create the fixed headings above the two field columns of a page.
+
+    The row repeats the margins, the spacing, and the column widths of the panels, so each heading
+    stands over its field column while the panels scroll.
 
     Parameters
     ----------
@@ -776,12 +699,7 @@ def _column_header(area: QScrollArea, label_column: int, left: str, right: str) 
     Returns
     -------
     QWidget
-        Heading row with the column geometry of the panels.
-
-    Notes
-    -----
-    The headings stay visible while the panels scroll. The row repeats the margins, the spacing,
-    and the column widths of the panels, so each heading stands over its field column.
+        Heading row.
     """
     row = QWidget()
     grid = QGridLayout(row)
@@ -796,20 +714,7 @@ def _column_header(area: QScrollArea, label_column: int, left: str, right: str) 
     scroll_bar = area.verticalScrollBar()
 
     def follow_scroll_bar(_minimum: int, maximum: int) -> None:
-        """Add the scroll-bar width to the right margin while the scroll bar shows.
-
-        Parameters
-        ----------
-        _minimum : int
-            Unused lowest scroll position.
-        maximum : int
-            Highest scroll position. A positive value means that the scroll bar shows.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Add the scroll-bar width to the right margin while the scroll bar shows."""
         extra = scroll_bar.sizeHint().width() if maximum > 0 else 0
         grid.setContentsMargins(margin, 0, margin + extra, 0)
 
@@ -826,12 +731,16 @@ def _record_panel(
 ) -> tuple[QFrame, QGridLayout, int, QLabel | None]:
     """Create a framed panel with a bold title and an optional description.
 
+    The first grid column holds the row labels and has one fixed width in every panel, so the fields
+    of all panels align with each other and with the fixed column headings.
+
     Parameters
     ----------
     title : str
         Title text, such as the name and unit of a design variable.
     description : str or None, default=None
-        Description of the record. An empty value adds no line. Its TeX-style marks render.
+        Description of the record, with rendered TeX-style marks. None or an empty text adds no
+        line.
     rich : bool, default=True
         True shows the title as Qt rich text, so subscripts render.
     label_column : int, default=104
@@ -841,11 +750,6 @@ def _record_panel(
     -------
     tuple[QFrame, QGridLayout, int, QLabel or None]
         The panel, its grid layout, the first free grid row, and the description label.
-
-    Notes
-    -----
-    The first grid column holds row labels and has one fixed width in every panel, so the fields
-    of all panels align with each other and with the fixed column headings.
     """
     panel = QFrame()
     panel.setObjectName("recordPanel")
@@ -865,7 +769,13 @@ def _record_panel(
 
 
 class _ShortenedField(QLineEdit):
-    """Edit one text, and show a shortened form while the text is longer than the field.
+    """Text field that shows a shortened text while its text is longer than the field.
+
+    While the field has no focus and its text does not fit, it draws a shortened text with an
+    ellipsis (…), and its tooltip adds the full text. A number keeps its sign, its leading digits,
+    and always its exponent, such as ``e-05``: only mantissa digits give way to the ellipsis, so the
+    shown text never reads as another magnitude. A path keeps its end after a leading ellipsis. With
+    the focus, the field shows the whole text, so the user can move through all of it.
 
     Parameters
     ----------
@@ -874,67 +784,29 @@ class _ShortenedField(QLineEdit):
     keep_end : bool, default=False
         False keeps the start of the text, as a number needs. True keeps the end, as a folder
         path needs, because its last folder names it.
-
-    Notes
-    -----
-    While the field has no focus and its text does not fit, the field draws a shortened text
-    with an ellipsis (…), and its tooltip adds the full text. A number keeps its sign and its
-    leading digits, and it always keeps its exponent, such as ``e-05``: only digits of the
-    mantissa give way to the ellipsis, so the shown text never reads as another magnitude. A
-    path keeps its end after a leading ellipsis. With the focus, the field shows the whole text
-    as usual, so the user can move through all of it.
     """
 
     def __init__(self, text: str, *, keep_end: bool = False) -> None:
-        """Create the field.
-
-        The inputs are documented by the class, and the method returns None.
-        """
+        """Create the field."""
         super().__init__(text)
         self._keep_end = keep_end
 
     def _text_is_cut(self) -> bool:
-        """Return whether the text is wider than the text area of the field.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        bool
-            True when the field cannot show the whole text.
-        """
+        """Return whether the text is wider than the text area of the field."""
         return self.fontMetrics().horizontalAdvance(self.text()) > self._text_area().width()
 
     def _text_area(self) -> QRect:
-        """Return the rectangle in which the field draws its text.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        QRect
-            Text area without the frame, the padding, the text margins, and the two pixels
-            that a line edit keeps on each side of its text.
-        """
+        """Return the rectangle in which the field draws its text."""
         option = QStyleOptionFrame()
         self.initStyleOption(option)
         area = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
         return area.marginsRemoved(self.textMargins()).adjusted(2, 0, -2, 0)
 
     def _shortened(self, width: int) -> str:
-        """Return the longest shortened text that fits a width.
+        """Return the longest shortened text that fits a width in pixels.
 
-        Parameters
-        ----------
-        width : int
-            Available width in pixels.
-
-        Returns
-        -------
-        str
-            Text with one ellipsis: the start and the exponent of a number, or the end of a path,
-            cut at a folder separator when one fits.
-            A width too small for any digit gives the ellipsis and the exponent alone.
+        A path is cut at a folder separator when one fits, so whole folder names stay. A width too
+        small for any digit gives the ellipsis and the exponent alone.
         """
         metrics = self.fontMetrics()
         text = self.text()
@@ -961,18 +833,7 @@ class _ShortenedField(QLineEdit):
 
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
-        """Draw the field, then replace a text that does not fit by its shortened form.
-
-        Parameters
-        ----------
-        event : QPaintEvent
-            Paint event, which holds no needed value.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Draw the field, then cover a text that does not fit with its shortened form."""
         super().paintEvent(event)
         if self.hasFocus() or not self._text_is_cut():
             return
@@ -989,18 +850,7 @@ class _ShortenedField(QLineEdit):
 
     @override
     def event(self, event: QEvent) -> bool:
-        """Add the full text to the tooltip of a shortened text.
-
-        Parameters
-        ----------
-        event : QEvent
-            Qt event. A tooltip request of a shortened text shows the full text.
-
-        Returns
-        -------
-        bool
-            True when the method showed the tooltip, else the result of the base method.
-        """
+        """Show the full text in the tooltip of a shortened text; else defer to the base method."""
         if event.type() == QEvent.Type.ToolTip and self._text_is_cut():
             QToolTip.showText(
                 cast(QHelpEvent, event).globalPos(),
@@ -1012,7 +862,10 @@ class _ShortenedField(QLineEdit):
 
 
 def _number_field(text: str, *, tooltip: str, tone: str = "normal") -> QLineEdit:
-    """Create one right-aligned numeric text field that fits an exact double.
+    """Create one right-aligned number field whose minimum width fits an exact double.
+
+    Right alignment puts digits of equal place value under each other. A longer text shows its
+    start, so a field never shows trailing digits without their leading digits.
 
     Parameters
     ----------
@@ -1021,19 +874,13 @@ def _number_field(text: str, *, tooltip: str, tone: str = "normal") -> QLineEdit
     tooltip : str
         Explanation shown when the pointer rests on the field.
     tone : str, default="normal"
-        Base background tone: ``normal`` or ``secondary``. A secondary field holds a value that
-        the user edits less often, such as a design-space bound.
+        Base tone: ``normal``, or ``secondary`` for a value that the user edits less often, such as
+        a design-space bound.
 
     Returns
     -------
     QLineEdit
-        New text field.
-
-    Notes
-    -----
-    Right alignment puts the digits of equal place values under each other. The minimum width
-    fits the shortest exact text of most doubles. A longer text shows its start, so a field
-    never shows trailing digits without their leading digits.
+        New field.
     """
     field = _ShortenedField(text)
     field.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -1048,7 +895,11 @@ def _number_field(text: str, *, tooltip: str, tone: str = "normal") -> QLineEdit
 
 
 def _paint_field(field: QLineEdit, tone: str) -> None:
-    """Show one of the tones of ``_FIELD_STYLES`` on a field.
+    """Show one tone of ``_FIELD_STYLES`` on a field.
+
+    The normal and secondary tones change only the background through the palette, so the field
+    keeps the frame of the style. The changed and invalid tones also draw their own border, a cue
+    that does not depend on color.
 
     Parameters
     ----------
@@ -1056,17 +907,6 @@ def _paint_field(field: QLineEdit, tone: str) -> None:
         Field to paint.
     tone : str
         ``normal``, ``secondary``, ``changed``, or ``invalid``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The normal and secondary tones change only the background through the palette, so the field
-    keeps the frame of the style. The changed and invalid tones also draw their own border,
-    because a border style is a cue that does not depend on color.
     """
     palette = field.palette()
     color = _FIELD_BACKGROUNDS.get(tone)
@@ -1082,20 +922,7 @@ def _paint_field(field: QLineEdit, tone: str) -> None:
 def _value_label(text: str) -> QLabel:
     """Create a read-only, selectable, right-aligned number label of the Inspect page.
 
-    Parameters
-    ----------
-    text : str
-        Initial text.
-
-    Returns
-    -------
-    QLabel
-        New label. The user can select and copy its text.
-
-    Notes
-    -----
-    The exact values are long digit strings, so they use a text one point larger than the
-    window text. The Inspect cards have room for the wider column.
+    The exact values are long digit strings, so the text is one point larger than the window text.
     """
     label = _label(text)
     font = label.font()
@@ -1122,7 +949,7 @@ def _text_value(text: str, *, rich: bool = False) -> QLabel:
     Returns
     -------
     QLabel
-        New label. Text values read from the left, as a sentence does.
+        New label.
     """
     label = _label(text, rich=rich, wrap=True)
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -1131,22 +958,10 @@ def _text_value(text: str, *, rich: bool = False) -> QLabel:
 
 
 def _parameters_reach_model(domain: XRayDomain) -> bool:
-    """Return whether a constant parameter reaches the model of the domain.
+    """Return whether the domain has constant parameters that its model receives.
 
-    Parameters
-    ----------
-    domain : XRayDomain
-        Domain that holds the parameter records and the evaluator.
-
-    Returns
-    -------
-    bool
-        True when parameters exist and a plain function evaluator receives them.
-
-    Notes
-    -----
-    Stored rows have no model, and a model object with an ``evaluate`` or ``response`` method
-    receives no parameter vector.
+    Only a plain function evaluator receives the parameter vector. Stored rows have no model, and a
+    model object with an ``evaluate`` or ``response`` method receives no parameters.
     """
     return (
         bool(domain.parameters)
@@ -1159,6 +974,9 @@ def _parameters_reach_model(domain: XRayDomain) -> bool:
 def _tab_signature(domain: XRayDomain) -> tuple[object, ...]:
     """Return the domain properties that define the controls and labels of the tabs.
 
+    A change of the signature requires new tab pages. Numeric values are not part of it, because
+    the controls show them.
+
     Parameters
     ----------
     domain : XRayDomain
@@ -1167,10 +985,9 @@ def _tab_signature(domain: XRayDomain) -> tuple[object, ...]:
     Returns
     -------
     tuple
-        Names, units, and descriptions of the variables, the QoIs, and the shown parameters, each
-        group separately. It also holds the violation texts, the requirement markers, whether the
-        evaluator owns its limits, and the color of the draggable lines, which the sliders show.
-        Numeric values are not part of the signature, because the controls show them.
+        Names, units, and descriptions of the variables, the QoIs (with their violation texts),
+        and the parameters that reach the model; the requirement markers; whether the evaluator
+        owns its limits; and the color of the draggable lines, which the sliders show.
     """
     parameters = domain.parameters if _parameters_reach_model(domain) else ()
     quantities = domain.quantities_of_interest
@@ -1195,14 +1012,15 @@ def projection_grid(
     Parameters
     ----------
     tiles : int
-        Positive number of square tiles, one per projection.
+        Number of square tiles, one per projection, at least 1.
     maximum_columns : int
-        Positive largest number of columns, from the domain setting.
+        Largest number of columns of the ``auto`` and ``all`` rules, at least 1.
     width, height : float
-        Positive panel size in pixels.
+        Positive panel size in pixels. For a scrolling grid, the caller subtracts the scroll-bar
+        width and calls the function again.
     rule : str or int, default="auto"
-        ``auto`` keeps tiles readable, ``all`` shows every tile without scrolling, and a positive
-        number fixes the columns.
+        ``"auto"`` keeps the tiles readable and scrolls, ``"all"`` shows every tile without
+        scrolling, and a positive integer fixes the column count.
 
     Returns
     -------
@@ -1211,15 +1029,13 @@ def projection_grid(
 
     Notes
     -----
-    The ``auto`` and ``all`` rules first look for the grid that shows every tile without
-    scrolling. Among the column counts, they keep the one with the largest square tile that fits
-    both the width and the height. With ``auto``, a tile narrower than ``_MINIMUM_TILE_PIXELS``
-    would crowd its labels, so the grid then uses as many columns of at least that width as fit,
-    takes the full width, and scrolls vertically. When a tile smaller by at most
-    ``1 - _ROW_FIT_SHRINK`` lets one more complete row fit the panel, the grid uses that tile, so
-    the panel does not end in a cut row. A fixed column count takes the full width, but a tile
-    never gets taller than the panel, and the grid scrolls when needed. The caller
-    subtracts the scroll-bar width before it calls the method for a scrolling grid.
+    The ``auto`` and ``all`` rules first look for the column count whose square tile is the largest
+    that fits both the width and the height. With ``auto``, a tile narrower than
+    ``_MINIMUM_TILE_PIXELS`` would crowd its labels, so the grid then uses as many columns of at
+    least that width as fit, takes the full width, and scrolls. When a tile smaller by at most
+    ``1 - _ROW_FIT_SHRINK`` lets one more complete row fit, the grid uses that tile, so the panel
+    does not end in a cut row. A fixed column count takes the full width, but a tile is never
+    taller than the panel, so one tile always shows completely.
     """
     if isinstance(rule, int):
         columns = min(max(rule, 1), tiles)
@@ -1246,33 +1062,26 @@ def projection_grid(
 
 
 class _ProjectionArea(QScrollArea):
-    """Show the canvas with square projection tiles, and choose the grid from the panel size.
+    """Scroll area that shows the canvas as a grid of square projection tiles.
 
-    The method of :func:`projection_grid` decides the rows, the columns, and the tile size. This
-    class waits until the panel stops changing size before it resizes the canvas. A canvas
-    resize requires a complete redraw, so resizing the window stays fluid.
+    :func:`projection_grid` chooses the grid. The area waits until the panel stops changing size
+    before it resizes the canvas, because a canvas resize requires a complete redraw. In the
+    single-projection view, the grid has one tile and no scroll bar, and the mouse wheel emits
+    ``focus_step(-1 or 1)`` instead of scrolling, so the shown projection stays that of the
+    projection selector.
 
     Parameters
     ----------
     canvas : FigureCanvasQTAgg
         Canvas of the projection figure.
     tiles : int
-        Positive number of tiles, one per projection. :meth:`set_view` changes it.
+        Number of tiles, one per projection, at least 1. :meth:`set_view` changes it.
     maximum_columns : int
-        Positive largest number of columns of the automatic rules, from the domain setting.
-    report_grid : callable
-        Function that receives the rows, the columns, and whether the canvas changes size,
-        before the canvas changes size. The controller places the axes with them. A visible
-        canvas that changes size sends its own resize event, which places the axes again at the
-        new size, so the controller then needs no layout pass of its own.
-
-    Notes
-    -----
-    In the single-projection view, the area shows one projection and no scroll bar. The canvas
-    then has the size of one tile, and the grid has one row and one column; the controller
-    shows only the chosen projection on it. The mouse wheel steps to the previous or the next
-    projection and emits ``focus_step``, so the shown projection always matches the projection
-    selector.
+        Largest number of columns of the automatic rules, at least 1.
+    report_grid : Callable[[int, int, bool], None]
+        Function that receives the rows, the columns, and whether a visible canvas changes size,
+        before the canvas changes size. The controller places the axes with them. A visible canvas
+        that changes size then sends its own resize event, which places the axes again.
     """
 
     focus_step = Signal(int)
@@ -1284,10 +1093,7 @@ class _ProjectionArea(QScrollArea):
         maximum_columns: int,
         report_grid: Callable[[int, int, bool], None],
     ) -> None:
-        """Store the grid limits, show the canvas, and create the resize timer.
-
-        The inputs are documented by the class, and the method returns None.
-        """
+        """Store the grid limits, show the canvas, and create the resize timer."""
         super().__init__()
         self._canvas = canvas
         self._tiles, self._largest_columns = tiles, maximum_columns
@@ -1310,63 +1116,28 @@ class _ProjectionArea(QScrollArea):
         self._resize_timer.timeout.connect(self._fit_canvas)
 
     def set_rule(self, rule: str | int) -> None:
-        """Choose the grid rule and fit the canvas again.
-
-        Parameters
-        ----------
-        rule : str or int
-            Grid rule of :func:`projection_grid`.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Choose the grid rule of :func:`projection_grid` and fit the canvas again."""
         self._rule = rule
         if self._sized:
             self._fit_canvas()
 
     def set_view(self, tiles: int, rule: str | int) -> None:
-        """Change the number of tiles and the grid rule together, and fit the canvas once.
-
-        Parameters
-        ----------
-        tiles : int
-            Positive number of tiles of the new view.
-        rule : str or int
-            Grid rule of :func:`projection_grid`.
-
-        Returns
-        -------
-        None
-            No return value. The view starts at the top of the grid.
-        """
+        """Change the tile count and the grid rule, fit the canvas, and scroll to the top."""
         self._tiles, self._rule, self._focus = tiles, rule, None
         if self._sized:
             self._fit_canvas()
         self.verticalScrollBar().setValue(0)
 
     def set_focus(self, tile: int | None) -> None:
-        """Show one projection large, or return to the grid of the chosen rule.
+        """Show one projection in the single-projection view, or return to the grid.
+
+        The grid rule stays stored. A step to another projection changes which projection the
+        controller draws on the one tile; it does not scroll.
 
         Parameters
         ----------
         tile : int or None
             Zero-based projection index, or None for the grid.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The single-projection view sizes the canvas for one tile. The tile takes the full panel
-        width and is never taller than the panel, so the chosen projection shows completely and
-        is wider than tall. The canvas memory and each full draw therefore cover one projection,
-        whatever the number of projections. A step to another projection changes which
-        projection the controller shows and draws that projection; it does not scroll. The rule
-        of the grid stays stored.
         """
         self._focus = tile
         if self._sized:
@@ -1377,21 +1148,9 @@ class _ProjectionArea(QScrollArea):
     def set_busy(self, busy: bool) -> None:
         """Cover the plots with a pale layer while a job runs, or remove it.
 
-        Parameters
-        ----------
-        busy : bool
-            True shows the layer.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The plots stay visible but pale, so the user sees that they show the previous result
-        while the job computes a new one. The notice above the plots states this in words, so
-        no text covers the plots.
+        The plots stay visible, so the user sees that they show the previous result while the job
+        computes a new one. The notice above the plots states this in words, so no text covers the
+        plots.
         """
         if not busy:
             self._busy.hide()
@@ -1402,18 +1161,7 @@ class _ProjectionArea(QScrollArea):
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
-        """Step to a neighboring projection in the single-projection view, and scroll otherwise.
-
-        Parameters
-        ----------
-        event : QWheelEvent
-            Qt wheel event.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Step to a neighboring projection in the single-projection view, and scroll otherwise."""
         if self._focus is None:
             super().wheelEvent(event)
             return
@@ -1424,18 +1172,7 @@ class _ProjectionArea(QScrollArea):
 
     @override
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """Fit the canvas at once on the first layout, and later after a short delay.
-
-        Parameters
-        ----------
-        event : QResizeEvent
-            Qt resize event.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Fit the canvas at once on the first layout, and after a short delay later."""
         super().resizeEvent(event)
         self._busy.setGeometry(self.viewport().geometry())
         if self._sized:
@@ -1447,20 +1184,9 @@ class _ProjectionArea(QScrollArea):
     def _fit_canvas(self) -> None:
         """Choose the grid for the panel size, report it, and set the canvas size.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A scrollbar takes width from the canvas, and a narrower canvas needs a smaller height. A
-        layout that reacts to the scrollbar can therefore alternate between two sizes. This method
-        decides once from the full panel size, so it cannot alternate.
-
-        The single-projection view lays out one tile in one column; see :meth:`set_focus`.
+        A scroll bar takes width from the canvas, and a narrower canvas needs a smaller height, so a
+        layout that reacts to the scroll bar can alternate between two sizes. The method decides
+        once from the full panel size, so it cannot alternate.
         """
         width, height = self.width(), self.height()
         focused = self._focus is not None
@@ -1489,7 +1215,11 @@ class _ProjectionArea(QScrollArea):
 
 
 class XRayWindow(QMainWindow):
-    """Hold the controls of one X-Ray session and report the edits of the user.
+    """Controls of one X-Ray session; the window reports the edits of the user through signals.
+
+    Each signal carries the indices that identify the edited control, then the proposed value. The
+    bound index is 0 for a lower bound and 1 for an upper bound. The module docstring explains the
+    regions, the views, and the design rules.
 
     Parameters
     ----------
@@ -1498,7 +1228,7 @@ class XRayWindow(QMainWindow):
     canvas : FigureCanvasQTAgg
         Canvas of the projection figure.
     tiles : int
-        Positive number of grid tiles of the normal view, one per selected pair.
+        Number of grid tiles of the normal view, one per selected pair, at least 1.
     save_path : str
         Initial text of the save-folder field.
 
@@ -1513,11 +1243,11 @@ class XRayWindow(QMainWindow):
     sliders : list of RangeSlider
         Solution-box slider of each variable.
     parameter_fields : list of QLineEdit
-        Value field of each constant parameter.
+        Value field of each constant parameter that reaches the model.
     limit_fields : list of tuple of QLineEdit
         Lower and upper limit fields, one pair per QoI.
     active_checkboxes : list of QCheckBox
-        Apply-limits checkbox of each QoI.
+        Apply-limits check box of each QoI.
     color_swatches : list of ColorSwatch
         Violation color of each QoI.
     selected_fields : list of QLabel
@@ -1535,15 +1265,18 @@ class XRayWindow(QMainWindow):
     optimization_state_label : QLabel
         Whether an optimization result is stored and current.
     buttons : dict of str to QPushButton or QToolButton
-        Command buttons ``update``, ``optimize``, ``cancel``, ``save``, ``browse``,
-        ``discard_optimization``, ``revert``, ``clear_selection``, and the four ``step_*``
-        buttons of the Inspect page.
+        Command buttons ``update``, ``optimize``, ``cancel``, ``save``, and, with a model,
+        ``relabel`` and ``update_options``; Export buttons ``browse`` and
+        ``discard_optimization``; notice buttons ``revert`` and ``show_all``; view buttons
+        ``hide_tabs``, ``show_tabs``, ``previous_projection``, and ``next_projection``; and the
+        Inspect buttons ``clear_selection`` and ``step_left``, ``step_up``, ``step_down``, and
+        ``step_right``.
     status_field : QLabel
         Read-only outcome of the last operation.
     progress_bar : QProgressBar
-        Progress of a running job. It is hidden, but keeps its space, when no job runs.
+        Progress of a running job. Hidden when no job runs.
     freshness_label : QLabel
-        Persistent notice, above the projections, about input changes since the last plot update.
+        Notice above the projections about input changes since the last plot update.
     notice_frame : QFrame
         Colored frame of the notice. It holds the notice text and, at its right end, the Revert
         Box and Show All Projections buttons.
@@ -1552,27 +1285,20 @@ class XRayWindow(QMainWindow):
     legend_strip : LegendStrip
         Legend above the projections: the sample classes in one row group, and the box marks in
         the next.
-    plot_size_box, marker_size_box, show_box : QComboBox
-        Layout, marker size, and display choices (Samples or Class shares). The last layout,
-        Matrix view, shows every ordered pair of variables as a scatterplot matrix. A change
-        between it and another layout emits ``matrix_view_requested``; the controller then
-        calls :meth:`show_view`. A display change emits ``share_view_changed``.
+    plot_size_box, marker_size_box, show_box, go_to_box : QComboBox
+        Layout, marker size, display (Samples or Class shares), and View choices. A change
+        between Matrix view and another layout emits ``matrix_view_requested``; the controller
+        then calls :meth:`show_view`. A display change emits ``share_view_changed``. View shows
+        all projections or one of them.
     hints_box : QCheckBox
-        Show hints: shows or hides the explanations.
+        Show explanations: shows or hides the explanations of the whole window.
     samples_field : QLineEdit or None
-        Samples per projection field, or None with stored samples.
+        Samples-per-projection field, or None with stored samples.
     update_options : dict[str, QAction]
         Checkable actions of the Update Options menu, keyed by domain option name. Each toggle
         emits ``update_option_toggled``. Empty with stored samples, which call no model.
     data_points_label : QLabel or None
         Data points label with stored samples, or None otherwise.
-
-    Notes
-    -----
-    Each signal carries the indices that identify the edited control, then the proposed value.
-    The bound index is 0 for a lower bound and 1 for an upper bound. Text fields report through
-    ``editingFinished``, which Qt emits on Enter and when the field loses the focus. A partly typed
-    number is therefore never applied.
     """
 
     box_bound_edited = Signal(int, int, str)
@@ -1603,10 +1329,7 @@ class XRayWindow(QMainWindow):
         tiles: int,
         save_path: str,
     ) -> None:
-        """Build the tabs, the projection panel, and the command row.
-
-        The inputs are documented by the class, and the method returns None.
-        """
+        """Build the tabs, the projection panel, and the command row."""
         super().__init__()
         self.setWindowTitle("Solution Space Box X-Ray")
         font = self.font()
@@ -1697,22 +1420,13 @@ class XRayWindow(QMainWindow):
         cast(QApplication, QApplication.instance()).focusChanged.connect(self._follow_focus)
 
     def build_tabs(self) -> None:
-        """Create all tab pages from the current domain records, replacing earlier pages.
+        """Create all tab pages from the current domain records, in place of the earlier pages.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The Parameters tab appears only when constant parameters exist and a model receives them;
-        see ``_parameters_reach_model``. The Export page holds no record, so it stays. New
+        The Parameters tab appears only when parameters reach the model (see
+        :func:`_parameters_reach_model`). The Export page holds no record, so it stays. New
         selected-value fields start without a value, because the old values belong to the old
-        records. A retiring field reports nothing, because its index can name another record now.
-        The tab texts are short, so all tabs fit a narrow panel. Each tooltip holds the full name.
+        records. A retired field reports nothing, because its index can name another record now. The
+        tab texts are short, so all tabs fit a narrow panel; each tooltip holds the full name.
         """
         domain = self._domain
         current = self.tabs.currentIndex()
@@ -1748,7 +1462,15 @@ class XRayWindow(QMainWindow):
             self._apply_hints()
 
     def _design_page(self, domain: XRayDomain) -> QWidget:
-        """Create one panel per design variable with labeled bound fields and a range slider.
+        """Create one panel per design variable with bound fields and a range slider.
+
+        Each panel has a design-space row with secondary-tone fields and a solution-box row. The
+        solution-box label shows a dashed line in the color of the draggable box lines, so the row
+        and the plot lines read as one thing. The slider spans the design space, and its handles are
+        the solution-box bounds. Show descriptions and Show sliders hide those parts, so more
+        variables fit without scrolling; the descriptions stay in the field tooltips. The ↶ button
+        beside a changed row reverts that row to its values at the last plot update, and the context
+        menu of a changed field reverts that one bound.
 
         Parameters
         ----------
@@ -1759,19 +1481,6 @@ class XRayWindow(QMainWindow):
         -------
         QWidget
             Page with a fixed header and the scrolling variable panels.
-
-        Notes
-        -----
-        Each panel has two labeled rows. The design-space row holds the explored interval, with a
-        gray field background, because the user edits it less often. The solution-box row holds
-        the candidate interval. Its label shows a dashed line in the color of the draggable box
-        lines, so the row and the plot lines read as one thing. The slider spans the design space,
-        and its handles are the solution-box bounds. The Lower and Upper headings stay above the
-        field columns while the panels scroll. Show Descriptions and Show Sliders hide the
-        descriptions or the sliders with the note about their keys, so more variables fit without
-        scrolling. The descriptions stay in the field tooltips. The ↶ button beside a changed row
-        reverts the bounds of that row to their values at the last plot update. The context menu of
-        a changed field reverts that one bound.
         """
         if self._stored:
             explanation = (
@@ -1904,20 +1613,7 @@ class XRayWindow(QMainWindow):
             self.sliders.append(slider)
 
         def show_parts(parts: list[QWidget], shown: bool) -> None:
-            """Show or hide one kind of panel part.
-
-            Parameters
-            ----------
-            parts : list of QWidget
-                The descriptions, or the sliders with their note.
-            shown : bool
-                True shows them.
-
-            Returns
-            -------
-            None
-                No return value.
-            """
+            """Show or hide the descriptions, or the sliders with their note."""
             for item in parts:
                 item.setVisible(shown)
 
@@ -1927,7 +1623,7 @@ class XRayWindow(QMainWindow):
         return page
 
     def _parameter_page(self, domain: XRayDomain) -> QWidget:
-        """Create one row per constant parameter: name, numeric value, and description.
+        """Create one row per constant parameter: name, value field, and description.
 
         Parameters
         ----------
@@ -1972,7 +1668,13 @@ class XRayWindow(QMainWindow):
         return page
 
     def _quantity_page(self, domain: XRayDomain) -> QWidget:
-        """Create one panel per QoI: apply checkbox, two limits, and the violation color and shape.
+        """Create one panel per QoI: apply check box, two limits, and the violation color and shape.
+
+        An evaluator with an ``evaluate`` method computes its own deficits from its own limits, so
+        the limit fields are then disabled, and the page explanation says so. Activation and color
+        stay editable for every model. A color changes the display only, not which designs are good.
+        The violation row shows the color button, the marker shape of the class, and the violation
+        text, which is the legend entry of the class.
 
         Parameters
         ----------
@@ -1983,15 +1685,6 @@ class XRayWindow(QMainWindow):
         -------
         QWidget
             Page with a fixed header and the scrolling QoI panels.
-
-        Notes
-        -----
-        An evaluator with an ``evaluate`` method computes its own deficits from its own limits,
-        so the limit fields are then disabled, and the page explanation says so. Activation and
-        color stay editable for every model. A color changes the display only, and it does not
-        change which designs are good. The violation row shows the color button, which names its
-        action, the marker shape of the class, and the violation text, which is the legend entry
-        of the class.
         """
         owns_limits = hasattr(domain.evaluator, "evaluate")
         explanation = (
@@ -2078,18 +1771,7 @@ class XRayWindow(QMainWindow):
         return page
 
     def _show_shapes(self, domain: XRayDomain) -> None:
-        """Draw the marker shape of each violation class in its current color.
-
-        Parameters
-        ----------
-        domain : XRayDomain
-            Domain that holds the QoI colors and the plot options.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Draw the marker shape of each violation class in its current color."""
         for index, (label, quantity) in enumerate(
             zip(self._shape_labels, domain.quantities_of_interest, strict=False)
         ):
@@ -2102,7 +1784,15 @@ class XRayWindow(QMainWindow):
             label.setPixmap(marker_icon(path, to_hex(quantity.violation_color), filled))
 
     def _values_page(self, domain: XRayDomain) -> QWidget:
-        """Create the read-only values of a selected sample, its class, and its QoI states.
+        """Create the Inspect page: the values, the class, and the QoI states of a selected sample.
+
+        A click on a projection selects a sample only while this page is active. The arrow buttons
+        and Ctrl+arrow keys move the selection to the nearest sample in that direction, so a sample
+        can be selected without a mouse. The values are selectable labels, so the user can copy
+        them, and they do not look editable. Separate rows show the response and the physical
+        feasibility, so a model rejection is not read as a requirement violation, and a physically
+        infeasible sample is not read as a bad one. With stored data, the page says point instead of
+        sample.
 
         Parameters
         ----------
@@ -2113,18 +1803,6 @@ class XRayWindow(QMainWindow):
         -------
         QWidget
             Page with a fixed header and the scrolling value panels.
-
-        Notes
-        -----
-        Clicking a projection selects a sample only while this page is active. The arrow buttons
-        and Ctrl+arrow keys move the selection to the nearest sample in that direction, so a
-        sample can also be selected without a mouse. The values are selectable labels, so the
-        user can copy them, and they do not look editable. Text values read from the left;
-        numbers are right-aligned in one column width, so the numbers of both panels align.
-        Separate rows show model response and physical feasibility, so a model rejection is not
-        read as a requirement violation, and a physically infeasible sample is not read as a bad
-        one. The state column states, for each QoI, whether the sample meets its limits. With
-        stored data, the page says point instead of sample.
         """
         noun = self._noun
         page, _, layout, area = _split_page(
@@ -2235,7 +1913,12 @@ class XRayWindow(QMainWindow):
         return page
 
     def _build_export_page(self, save_path: str) -> QWidget:
-        """Create the save-folder field, the browse button, and the optimization-result controls.
+        """Create the save-folder controls and the optimization-result controls.
+
+        Discard Optimization Result removes the stored optimization result and its input record, so
+        a later save holds no optimization result; the box, the samples, and their evaluation stay.
+        It serves "optimize, then refine", when the edited box is no longer the optimized box. The
+        button is available only while a result is stored.
 
         Parameters
         ----------
@@ -2246,15 +1929,6 @@ class XRayWindow(QMainWindow):
         -------
         QWidget
             Page with a fixed header and the scrolling export panels.
-
-        Notes
-        -----
-        The field tooltip holds the complete folder, because a field can show only part of a long
-        path. A label under the field states what a save creates there. Discard Optimization
-        Result removes the optimization result and its input record, so a later save holds no
-        optimization result. It keeps the box, the
-        samples, and their evaluation. Use it after "optimize, then refine", when the edited box
-        is no longer the optimized box. The button is available only while a result is stored.
         """
         page, _, layout, area = _split_page(
             "Save and export",
@@ -2310,7 +1984,12 @@ class XRayWindow(QMainWindow):
         canvas: FigureCanvasQTAgg,
         tiles: int,
     ) -> QFrame:
-        """Create the projection panel: title, view choices, hint, notice, legend, and the canvas.
+        """Create the projection panel: header, hint, notice, legend, and the canvas.
+
+        The header holds the view choices, which change no model input: the layout, the marker size,
+        the display, and the View box with its arrow buttons. The notice stands directly above the
+        plots, because it states whether these plots show the current inputs. The legend strip stays
+        above the scrolling grid, so every mark stays explained while the grid scrolls.
 
         Parameters
         ----------
@@ -2319,24 +1998,12 @@ class XRayWindow(QMainWindow):
         canvas : FigureCanvasQTAgg
             Canvas of the projection figure.
         tiles : int
-            Positive number of grid tiles, one per projection.
+            Number of grid tiles, one per projection, at least 1.
 
         Returns
         -------
         QFrame
-            Panel content.
-
-        Notes
-        -----
-        The header holds the view choices, which change no model input: the layout, the marker
-        size, and Go To. Go To shows one projection large; the arrow buttons beside it step to
-        the previous or next projection, and Show All Projections returns to the grid. The layout
-        choice enlarges the plots without dropping a sample, and the marker size choice makes
-        dense or sparse plots easier to read. The hint has a fixed height of two lines, so a tab
-        change does not move the plots. The notice stands directly above the plots, because it
-        states whether these plots show the current inputs. Revert Box beside it returns the
-        bounds to those of the shown samples. The legend strip stays above the scrolling grid, so
-        every mark stays explained while the grid scrolls.
+            Panel.
         """
         panel = QFrame()
         panel.setObjectName("plotPanel")
@@ -2522,22 +2189,15 @@ class XRayWindow(QMainWindow):
     def _on_layout_chosen(self, index: int) -> None:
         """Apply a layout of the current view, or request the change to the other view.
 
+        A change between the matrix view and the normal view can need an evaluation, so the window
+        only emits ``matrix_view_requested``. The controller answers with :meth:`show_view`, also
+        when it refuses the change, and :meth:`show_view` then selects the layout of the shown view
+        again.
+
         Parameters
         ----------
         index : int
             Item index of the Layout box.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A grid layout of the normal view applies at once. A change between the matrix view and
-        the normal view can need an evaluation, so the window only emits
-        ``matrix_view_requested``. The controller answers with :meth:`show_view`, also when it
-        refuses the change; :meth:`show_view` then selects the layout of the shown view again.
         """
         rule = self.plot_size_box.itemData(index)
         if (rule == "matrix") != self._matrix_view:
@@ -2550,7 +2210,11 @@ class XRayWindow(QMainWindow):
             self._projection_area.set_rule(rule)
 
     def show_view(self, matrix: bool, pairs: Sequence[tuple[int, int]]) -> None:
-        """Show the grid of the normal or the matrix view, and list its projections.
+        """Show the grid of the normal or the matrix view, and list its projections in the View box.
+
+        The Layout box selects Matrix view, or the last layout of the normal view, without emitting
+        a new request. The grid returns from the single-projection view to all projections. The
+        matrix grid has one row and one column per variable, the diagonal included.
 
         Parameters
         ----------
@@ -2558,19 +2222,6 @@ class XRayWindow(QMainWindow):
             True for the matrix view, False for the normal view.
         pairs : Sequence[tuple[int, int]]
             Zero-based pairs that the plots show, in grid order.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The Layout box selects Matrix view, or the last layout of the normal view, without
-        emitting a new request. The View box lists the shown pairs, and the grid returns from a
-        single-projection view to all projections. The matrix grid is a scatterplot matrix with
-        one row and one column per variable, so it has the square of the variable count as its
-        tiles, the diagonal tiles included, and the variable count as its fixed column count.
         """
         self._matrix_view = matrix
         target = "matrix" if matrix else self._grid_rule
@@ -2596,24 +2247,16 @@ class XRayWindow(QMainWindow):
     def set_tabs_visible(self, visible: bool, *, chosen: bool = True) -> None:
         """Show or hide the tabs, so the projections can use the full window width.
 
+        The tabs keep their state while hidden. If the focus was on the tabs or on » Show Tabs, it
+        moves to the button that undoes the change.
+
         Parameters
         ----------
         visible : bool
             True shows the tabs.
         chosen : bool, default=True
-            True records a choice of the user, which the automatic rule then keeps; see
-            :meth:`_choose_tabs_for_width`. False marks an automatic change.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A small window needs most of its width for the projections. The tabs keep their state
-        while hidden, and the » Show Tabs button in the projection header shows them again. The T
-        key toggles the tabs; a text field with the focus receives the letter first.
+            True records a choice of the user, which :meth:`_choose_tabs_for_width` then keeps.
+            False marks an automatic change.
         """
         if chosen:
             self._tabs_chosen = True
@@ -2631,26 +2274,18 @@ class XRayWindow(QMainWindow):
             )
 
     def _follow_focus(self, _old: QWidget | None, new: QWidget | None) -> None:
-        """Draw the focus ring around a newly focused control of this window.
+        """Draw the focus ring around a control of this window that received the keyboard focus.
+
+        The ring shows only after a focus change by the keyboard, because a mouse user does not need
+        it. A slider draws its own ring around the focused handle, and the tab bar gets
+        :class:`TabFocusMark`. A control of another window hides the ring.
 
         Parameters
         ----------
         _old : QWidget or None
-            Unused control that lost the focus. Qt passes it with the focus change.
+            Control that lost the focus; unused.
         new : QWidget or None
             Control that received the focus, possibly in another window.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The ring shows only after the focus moved by the keyboard, because a mouse user does
-        not need it. The rule is the same for every control. A slider draws its own ring around
-        the focused handle, and the tab bar gets a mark around its current tab; see
-        :class:`TabFocusMark`. A control of another window hides the ring.
         """
         # Qt marks a window after a focus change by the keyboard. A mouse user then sees no ring.
         keyboard = self.testAttribute(Qt.WidgetAttribute.WA_KeyboardFocusChange)
@@ -2665,21 +2300,7 @@ class XRayWindow(QMainWindow):
         self._focus_ring.follow(new if shown else None)
 
     def _open_inspect(self) -> None:
-        """Show the Inspect tab, and the tab panel when it is hidden.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The I key opens Inspect, where a click on a projection selects a sample. A text field
-        with the focus receives the letter instead, and a running job, which locks the tabs,
-        ignores the key.
-        """
+        """Show the Inspect tab, and the tabs when hidden; do nothing while a job locks the tabs."""
         if not self.tabs.tabBar().isEnabled():
             return
         if self.tabs.isHidden():
@@ -2687,30 +2308,11 @@ class XRayWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.values_page)
 
     def _toggle_tabs(self) -> None:
-        """Show the tabs when they are hidden, and hide them when they are shown.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Show the tabs when they are hidden, and hide them when they are shown."""
         self.set_tabs_visible(self.tabs.isHidden())
 
     def _on_hints_toggled(self, shown: bool) -> None:
-        """Show or hide the explanations, and record a choice of the user.
-
-        Parameters
-        ----------
-        shown : bool
-            True shows the explanations.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Show or hide the explanations, and record a choice of the user."""
         if not self._automatic_hints:
             self._hints_chosen = True
         self._apply_hints()
@@ -2718,18 +2320,9 @@ class XRayWindow(QMainWindow):
     def _apply_hints(self) -> None:
         """Show or hide the projection hint and every page explanation.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The explanations teach what the window shows, so they are visible by default. Hiding them
-        gives the projections and the panels more height, which a small window needs. The line
-        above the projections then keeps a one-line summary of the main actions.
+        Hiding the explanations gives the projections and the panels more height, which a small
+        window needs. The line above the projections then keeps a one-line summary of the main
+        actions.
         """
         shown = self.hints_box.isChecked()
         self._show_hint()
@@ -2740,18 +2333,8 @@ class XRayWindow(QMainWindow):
     def _choose_hints_for_height(self) -> None:
         """Hide the explanations in a short window, until the user chooses otherwise.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
         Below ``_HINTS_MINIMUM_HEIGHT`` pixels, the explanations would take height from the
-        projections. Show Hints then shows them on request, and the choice of the user stays for
-        the life of the window.
+        projections. A choice of the user stays for the life of the window.
         """
         if self._hints_chosen:
             return
@@ -2766,20 +2349,10 @@ class XRayWindow(QMainWindow):
     def _choose_tabs_for_width(self) -> None:
         """Hide the tabs in a narrow window, until the user chooses otherwise.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The tabs keep the width that shows full-precision values. In a window whose projection
-        panel would then be narrower than ``_TABS_MINIMUM_PLOT_WIDTH`` pixels, the projections get
-        the full width, and » Show Tabs (T) shows the tabs on request. A wider window shows them
-        again. After the user shows or hides the tabs, the choice stays for the life of the
-        window, as for the explanations.
+        The tabs keep the width that shows full-precision values. When the projection panel beside
+        them would be narrower than ``_TABS_MINIMUM_PLOT_WIDTH`` pixels, the projections get the
+        full width; a wider window shows the tabs again. A choice of the user stays for the life of
+        the window.
         """
         if self._tabs_chosen:
             return
@@ -2790,23 +2363,15 @@ class XRayWindow(QMainWindow):
             self.set_tabs_visible(wanted, chosen=False)
 
     def _go_to_projection(self, index: int) -> None:
-        """Show one projection large, or return to the grid of all projections.
+        """Show one projection in the single-projection view, or return to the grid.
+
+        The single-projection view leaves the Layout choice unchanged but disables it, and it shows
+        Show All Projections.
 
         Parameters
         ----------
         index : int
-            Item index of Go To: 0 for all projections, ``k`` for projection ``k - 1``.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The single-projection view is a separate state: it leaves the Layout choice unchanged,
-        disables it, and shows Show All Projections. Each tile is never taller than the panel,
-        so the chosen projection shows completely.
+            Item index of the View box: 0 for all projections, ``k`` for projection ``k - 1``.
         """
         self.go_to_box.setCurrentIndex(index)
         self._projection_area.set_focus(None if index == 0 else index - 1)
@@ -2814,18 +2379,9 @@ class XRayWindow(QMainWindow):
         self._show_hint()
 
     def _step_projection(self, step: int) -> None:
-        """Show the previous or the next projection large.
+        """Show the previous (``step=-1``) or the next (``step=1``) projection.
 
-        Parameters
-        ----------
-        step : int
-            -1 for the previous projection, 1 for the next one. From the grid, the step starts
-            at the first or the last projection.
-
-        Returns
-        -------
-        None
-            No return value.
+        From the grid, the next step shows the first projection and the previous step the last one.
         """
         count = self.go_to_box.count() - 1
         if count < 1:
@@ -2837,15 +2393,7 @@ class XRayWindow(QMainWindow):
         self._go_to_projection(min(max(current + step, 1), count))
 
     def _show_projection_controls(self) -> None:
-        """Enable the view controls that fit the current view.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Enable the view controls that fit the current view and the job state."""
         focused = self.go_to_box.currentIndex() > 0
         count = self.go_to_box.count() - 1
         # The Layout box names the requested view while a job evaluates its projections; the box
@@ -2880,21 +2428,10 @@ class XRayWindow(QMainWindow):
         )
 
     def _fit_notice_buttons(self) -> None:
-        """Give the button slot of the notice the width of every button that the view can show.
+        """Give the button slot of the notice the width of the buttons that the view can show.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Revert Box can appear in every view, and Show All Projections only in the
-        single-projection view. The slot keeps the width of the buttons that can appear, so the
-        notice text keeps its width and its line count when a button shows or hides. The visible
-        buttons sit at the right end of the slot, so they align with the notice edge.
+        The notice text then keeps its width and its line count when a button shows or hides. The
+        visible buttons sit at the right end of the slot, at the notice edge.
         """
         revert = self.buttons["revert"]
         width = revert.sizeHint().width()
@@ -2905,6 +2442,13 @@ class XRayWindow(QMainWindow):
     def _build_command_row(self, domain: XRayDomain) -> QWidget:
         """Create the status field with its progress bar, the sample count, and the commands.
 
+        The left border and the icon of the status show the severity: red with an error icon, orange
+        with a warning icon, and gray otherwise. The progress bar sits inside the status frame, at
+        its right end, so the text uses the full width while no job runs. With stored data, a
+        read-only label states the number of stored points instead of the sample count. Update Plot
+        is the primary command, so it has the accent color. A button with a keyboard shortcut names
+        it.
+
         Parameters
         ----------
         domain : XRayDomain
@@ -2913,19 +2457,7 @@ class XRayWindow(QMainWindow):
         Returns
         -------
         QWidget
-            Row content.
-
-        Notes
-        -----
-        The status field is the only outcome signal, so the window opens no outcome dialog that
-        waits for a click. It holds two lines. Its left border and its icon show the severity: a
-        red border and an error icon for an error, an orange border and a warning icon for a
-        warning, and a gray border otherwise. The progress bar of a running job sits inside the
-        status frame, at its right end, so the text uses the full width while no job runs. The
-        sample count stands next to Update Plot, because the next plot update uses it. With
-        stored data, a read-only label states the number of stored points instead. Update Plot
-        is the primary command, so it has the accent color. Each button names its keyboard
-        shortcut. Buttons use title case and labels use sentence case.
+            Row.
         """
         row = QWidget()
         layout = QHBoxLayout(row)
@@ -3043,7 +2575,9 @@ class XRayWindow(QMainWindow):
         return row
 
     def _offer_revert(self, field: QLineEdit, variable: int, box: bool, bound: int) -> None:
-        """Add Revert to Plotted Value to the context menu of one bound field.
+        """Add Revert to Value at Last Plot Update to the context menu of one bound field.
+
+        The action is available only while the field is changed, as its changed tone shows.
 
         Parameters
         ----------
@@ -3055,33 +2589,11 @@ class XRayWindow(QMainWindow):
             True for a solution-box bound, False for a design-space bound.
         bound : int
             0 for the lower bound, 1 for the upper bound.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The action is available only while the field differs from the value of the shown
-        samples, which the amber mark of the field shows. The ↶ button beside a changed row
-        reverts both bounds of the row. Revert Box reverts every bound at once.
         """
         field.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
         def show_menu(position: QPoint) -> None:
-            """Show the standard edit menu with the revert action at its end.
-
-            Parameters
-            ----------
-            position : QPoint
-                Pointer position in field coordinates.
-
-            Returns
-            -------
-            None
-                No return value.
-            """
+            """Show the standard edit menu with the revert action at its end."""
             menu = field.createStandardContextMenu()
             menu.addSeparator()
             action = menu.addAction("Revert to Value at Last Plot Update")
@@ -3095,7 +2607,10 @@ class XRayWindow(QMainWindow):
         field.customContextMenuRequested.connect(show_menu)
 
     def _row_revert_button(self, variable: int, box: bool, part: str) -> QToolButton:
-        """Create the hidden ↶ button that reverts one row of bounds.
+        """Create the hidden ↶ button that reverts both bounds of one row in one edit.
+
+        Two separate edits could clip the first bound at the other bound, which has not been
+        reverted yet.
 
         Parameters
         ----------
@@ -3104,18 +2619,13 @@ class XRayWindow(QMainWindow):
         box : bool
             True for the solution-box row, False for the design-space row.
         part : str
-            Plain name of the row, such as ``solution-box``, for the tooltip.
+            Plain name of the row for the tooltip, such as ``solution-box``.
 
         Returns
         -------
         QToolButton
-            Button that keeps its space at the end of the row label while it is hidden, so the
-            label does not move when the button shows.
-
-        Notes
-        -----
-        The button reverts both bounds of the row in one edit. Two separate edits could clip
-        the first bound at the other bound, which has not been reverted yet.
+            Button that keeps its space while it is hidden, so the row label does not move when the
+            button shows.
         """
         button = QToolButton()
         button.setText("↶")
@@ -3135,40 +2645,16 @@ class XRayWindow(QMainWindow):
 
     @staticmethod
     def _report_text(field: QLineEdit, report: Callable[[str], None]) -> None:
-        """Report the text of a field when the user finishes an edit.
-
-        Parameters
-        ----------
-        field : QLineEdit
-            Field to observe.
-        report : callable
-            Function that receives the finished text.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Call ``report`` with the text of ``field`` when the user finishes an edit."""
 
         def finished() -> None:
-            """Pass the finished field text to the observer.
-
-            No explicit inputs. The function returns None.
-            """
+            """Pass the finished field text to the observer."""
             report(field.text())
 
         field.editingFinished.connect(finished)
 
     def _choose_save_folder(self) -> None:
-        """Let the user choose the save folder in the folder dialog of the operating system.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value. A canceled dialog changes nothing.
-        """
+        """Let the user choose the save folder; a canceled dialog changes nothing."""
         folder = QFileDialog.getExistingDirectory(
             self, "Choose the save folder", self.save_path_field.text()
         )
@@ -3178,17 +2664,12 @@ class XRayWindow(QMainWindow):
             self.show_save_folder(folder)
 
     def show_save_folder(self, path: str) -> None:
-        """Show the save folder in the field tooltip, and what a save creates under the field.
+        """Show the save folder in the field and its tooltip, and what a save creates there.
 
         Parameters
         ----------
         path : str
             Parent folder of saved results.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         self._save_folder_label.setText(
             "Each save creates a new folder named XRay-<date>-<time> in this folder."
@@ -3200,59 +2681,34 @@ class XRayWindow(QMainWindow):
         self.save_path_field.setToolTip(f"Set the parent folder of saved results.\n{path}")
 
     def set_class_word(self, word: str) -> None:
-        """Set the word for an accepted design in the explanation, and show it again.
+        """Set the word for an accepted design in the hint.
 
         Parameters
         ----------
         word : str
-            ``"valid"`` when the problem has physical feasibility requirements, else
-            ``"good"``, as the legend uses.
-
-        Returns
-        -------
-        None
-            No return value.
+            ``"valid"`` when the problem has physical feasibility requirements, else ``"good"``, as
+            the legend uses.
         """
         if word != self._class_word:
             self._class_word = word
             self._show_hint()
 
     def _show_hint(self) -> None:
-        """Explain the projections and what a click on them does on the current tab.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Every tab states that samples are evidence and not proof, because a finite set of
-        samples cannot show that every design inside the box is good. The other tabs also point
-        to Inspect, where a click selects a sample. The hint keeps the height of its longest tab
-        text, so a tab change does not move the projections.
-        """
+        """Show the hint above the projections for the current tab and view."""
         self.hint_label.setText(self._hint_text(self.values_tab_active()))
         self._reserve_text_heights()
 
     def _violation_rule(self) -> str:
         """Return the sentence that names which violated requirement a bad mark shows.
 
-        No explicit inputs.
+        A sample can violate several requirements, but its mark shows one of them, which the
+        ``marker_colors_criterion`` of the domain chooses.
 
         Returns
         -------
         str
-            A sentence with a leading space, or an empty string with at most one quantity of
-            interest or with one common bad class.
-
-        Notes
-        -----
-        A sample can violate several requirements, but its mark shows one of them. The
-        ``marker_colors_criterion`` of the domain chooses it: the worst violation, or one
-        violation at random.
+            A sentence with a leading space, or an empty string with at most one QoI or with one
+            common bad class.
         """
         noun = self._noun
         criterion = self._domain.marker_colors_criterion
@@ -3265,6 +2721,10 @@ class XRayWindow(QMainWindow):
     def _hint_text(self, inspect: bool) -> str:
         """Return the hint above the projections for one kind of tab in the current view.
 
+        Every full hint states that samples are evidence and not proof, because a finite set of
+        samples cannot show that every design inside the box is good. The Variables tab explains how
+        a projection samples the variables, so the hint explains how to read and use the plots.
+
         Parameters
         ----------
         inspect : bool
@@ -3273,12 +2733,7 @@ class XRayWindow(QMainWindow):
         Returns
         -------
         str
-            Hint text: the full guidance, or one short line while guidance is off.
-
-        Notes
-        -----
-        The Variables tab explains how a projection samples the variables. The hint therefore
-        explains how to read and use the plots.
+            The full hint, or one short line while the explanations are hidden.
         """
         noun = self._noun
         guidance = not hasattr(self, "hints_box") or self.hints_box.isChecked()
@@ -3351,60 +2806,32 @@ class XRayWindow(QMainWindow):
         ----------
         shortcuts : dict of str to callable
             Key text, such as ``"U"``, and the function that the key calls.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A text field that has the focus receives a letter key first. Typing a number or a path
-        therefore never starts a command.
         """
         for key, command in shortcuts.items():
             QShortcut(key, self).activated.connect(command)
 
     def focused_projection(self) -> int | None:
-        """Return the projection that the single-projection view shows, or None for the grid.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int or None
-            Zero-based projection index in grid order in the single-projection view, or None
-            while the window shows the grid of all projections.
-        """
+        """Return the zero-based index of the single shown projection, or None for the grid."""
         index = self.go_to_box.currentIndex()
         return index - 1 if index > 0 else None
 
     def values_tab_active(self) -> bool:
-        """Return whether the Inspect tab is the current tab.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        bool
-            True when a click on a projection selects a sample.
-        """
+        """Return whether the Inspect tab is the current tab, where a click selects a sample."""
         return self.tabs.currentWidget() is self.values_page
 
     def set_controls_enabled(self, enabled: bool) -> None:
         """Enable or disable every control that edits inputs or starts work.
 
+        During a job the focus waits on Cancel; after the job it returns to the control that had it,
+        so a key press never reaches an unrelated control. « Hide Tabs and » Show Tabs stay
+        available, because they change only the view.
+
         Parameters
         ----------
         enabled : bool
-            True enables the tabs, the sample count, and the commands, and it disables Cancel.
-            False applies the opposite state. Save stays disabled while it is not available, and
-            Discard stays disabled without an optimization result.
-
-        Returns
-        -------
-        None
-            No return value.
+            True enables the tabs, the sample count, and the commands, and disables Cancel. False
+            does the opposite. Save stays disabled while it is not available, and Discard
+            Optimization Result stays disabled without a stored result.
         """
         focus = QApplication.focusWidget()
         if not enabled and self._controls_enabled:
@@ -3448,34 +2875,25 @@ class XRayWindow(QMainWindow):
     def show_status(
         self, text: str, color: str | None, *, rich: bool = False, detail: str = ""
     ) -> None:
-        """Show the outcome of the last operation.
+        """Show the outcome of the last operation in the status field.
+
+        A status equal to the shown one, at the same field width, changes no widget, so a drag that
+        repeats one status at each pointer move costs nothing.
 
         Parameters
         ----------
         text : str
             Main status text. Line breaks start new lines.
         color : str or None
-            Severity color: ``ERROR_COLOR``, ``WARNING_COLOR``, or None for the normal text color
-            and a gray border. An error and a warning show the color on the border and an icon.
-            The first sentence of their main text is bold, in a darker shade of the color; the
-            following details use the normal text color.
+            Severity: ``ERROR_COLOR``, ``WARNING_COLOR``, or None for normal. An error and a warning
+            show the color on the border and an icon, and the first sentence of ``text`` is bold, in
+            a darker shade of the color.
         rich : bool, default=False
-            True when ``text`` and ``detail`` are Qt rich text, for example with rendered
-            subscripts. False escapes them, so a message from an exception shows literally.
+            True when ``text`` and ``detail`` are Qt rich text. False escapes them, so a message
+            from an exception shows literally.
         detail : str, default=""
-            Optional second part in the normal text color, on its own line. A warning about one
-            step can then come before a normal outcome of the next step.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A drag repeats the same status at each pointer move. A status equal to the shown one,
-        at the same field width, changes no widget: the text, the style sheet, the icon, and the
-        fitted height are already in place. A width change refits the height.
+            Optional second part in the normal text color, on its own line. A warning about one step
+            can then come before a normal outcome of the next step.
         """
         main = text if rich else html.escape(text)
         second = detail if rich else html.escape(detail)
@@ -3514,22 +2932,12 @@ class XRayWindow(QMainWindow):
         self._fit_status_height()
 
     def _fit_status_height(self) -> None:
-        """Give the status frame the height of its text, from three to four lines.
+        """Give the status frame the height of its text: three lines, or four for a longer text.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The status is the only outcome signal, so its text must never be cut off. Messages need
-        three lines or fewer, also an optimization outcome with the plot outcome after it in a
-        small window, so the frame keeps three lines and the plots do not move. A rare longer
-        message makes the frame taller, up to four lines; the tooltip of a longer text holds the
-        full text.
+        The status is the only outcome signal, so its text must not be cut off. Three lines fit
+        every usual message, also an optimization outcome followed by the plot outcome in a small
+        window, so the plots usually do not move. A text longer than four lines also shows in full
+        in the tooltip.
         """
         width = self.status_field.width()
         if width < 50:
@@ -3547,18 +2955,7 @@ class XRayWindow(QMainWindow):
 
     @override
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """Fit the status frame to its text after the window width changed.
-
-        Parameters
-        ----------
-        event : QResizeEvent
-            Qt resize event.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Fit the status, the explanations, the tabs, and the text heights to the new size."""
         super().resizeEvent(event)
         self._fit_status_height()
         self._choose_hints_for_height()
@@ -3569,22 +2966,17 @@ class XRayWindow(QMainWindow):
     def show_progress(
         self, completed: int | None, total: int | None, seconds: float | None = None
     ) -> None:
-        """Show the progress of a running job, or hide the progress bar.
+        """Show the progress of a running job, and the pale layer over the plots, or hide both.
 
         Parameters
         ----------
         completed : int or None
-            Completed work units. None hides the bar.
+            Completed work units. None hides the bar and the layer.
         total : int or None
-            Total work units. Zero or None with a completed count shows a busy bar, because the
-            job reports no fraction, as an optimization does.
+            Total work units. 0 or None shows a busy bar, for a job that reports no fraction, such
+            as an optimization.
         seconds : float or None, default=None
             Elapsed time of the job, shown in the bar text.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         if completed is None:
             self.progress_bar.hide()
@@ -3603,55 +2995,27 @@ class XRayWindow(QMainWindow):
     def set_notice_texts(self, texts: list[str]) -> None:
         """Register every text that the notice above the projections can show.
 
+        The notice keeps the height of its longest text, so the legend and the projections do not
+        move when the notice changes its state.
+
         Parameters
         ----------
         texts : list of str
             All notice texts of this window.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The notice keeps the height of its longest text, so the legend and the projections do
-        not move when the notice changes its state, for example at the first edit.
         """
         self._notice_texts = list(texts)
         self._reserve_text_heights()
 
     def _hint_texts(self) -> list[str]:
-        """Return the hint texts of every tab in the current view.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        list of str
-            The hint of the Inspect tab and the hint of the other tabs.
-        """
+        """Return the hints of the other tabs and of the Inspect tab, in the current view."""
         return [self._hint_text(inspect) for inspect in (False, True)]
 
     def _reserve_text_heights(self) -> None:
-        """Give the notice and the hint the height of their longest text at their width.
+        """Give the notice and the hint the height of their longest text at their current width.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A label with word wrap takes the height of its current text, so a longer text would push
-        the projections down. The method measures every text that the label can show, at the
-        current width, and keeps the largest height. It measures a label again only after its
-        width, its style sheet, or its texts changed, because each measurement lays out text. A
-        step in the single-projection view changes only the hint texts, so only the hint is
-        measured again. Each label has one hidden measuring label, which takes the font and the
-        style sheet once per measurement.
+        A label with word wrap takes the height of its current text, so a longer text would push the
+        projections down. A label is measured again only after its width, visibility, style sheet,
+        or texts changed, because each measurement lays out text.
         """
         targets = (
             (self.freshness_label, self._notice_texts or [self.freshness_label.text()]),
@@ -3672,29 +3036,23 @@ class XRayWindow(QMainWindow):
     def show_freshness(
         self, text: str, state: str, *, revert: bool = False, tooltip: str = ""
     ) -> None:
-        """Show the persistent notice about input changes above the projections.
+        """Show the notice above the projections about input changes.
+
+        The color style sheets are assigned only when ``state`` changes, so a drag that keeps the
+        state polishes no widget again.
 
         Parameters
         ----------
         text : str
             Notice text.
         state : str
-            ``current`` (green), ``changed`` (amber), ``running`` (blue), or ``neutral`` (gray).
+            ``"current"`` (green), ``"changed"`` (amber), ``"running"`` (blue), or ``"neutral"``
+            (gray).
         revert : bool, default=False
-            True shows Revert Box, because the design space or the solution box differs from
-            that of the shown samples.
+            True shows Revert Box, because the design space or the solution box differs from that of
+            the shown samples.
         tooltip : str, default=""
             Further explanation of the state.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The color style sheets depend only on ``state``, so they are assigned only when the
-        state changes. A drag that keeps the state then repolishes no widget.
         """
         self.freshness_label.setText(text)
         self.freshness_label.setToolTip(tooltip)
@@ -3720,11 +3078,6 @@ class XRayWindow(QMainWindow):
             True when the plot shows the current inputs and any optimization result is current.
         reason : str
             Explanation that the tooltip shows while Save is disabled.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         self._save_available = available
         save = self.buttons["save"]
@@ -3736,7 +3089,7 @@ class XRayWindow(QMainWindow):
         save.setToolTip(base if available else f"{base}\nUnavailable: {reason}")
 
     def show_optimization_state(self, text: str, available: bool) -> None:
-        """Show whether an optimization result is stored, and enable Discard for a result.
+        """Show whether an optimization result is stored, and enable Discard Optimization Result.
 
         Parameters
         ----------
@@ -3744,11 +3097,6 @@ class XRayWindow(QMainWindow):
             State text.
         available : bool
             True when a stored result can be discarded.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         self._discard_available = available
         self.optimization_state_label.setText(text)
@@ -3757,22 +3105,14 @@ class XRayWindow(QMainWindow):
     def show_changed_bounds(self, changed: list[tuple[bool, bool, bool, bool]]) -> None:
         """Mark the bound fields whose values differ from those of the shown samples.
 
+        A changed field gets the changed tone, so the user sees which bounds the plot does not
+        describe. A changed row also shows its ↶ button.
+
         Parameters
         ----------
         changed : list of tuple of bool
-            For each variable: whether the design-space lower bound, the design-space upper
-            bound, the solution-box lower bound, and the solution-box upper bound changed.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A changed field has an amber background, the color of the notice about changed inputs,
-        so the user sees which bounds the plot does not describe. A changed row also shows its ↶
-        button.
+            For each variable: whether the design-space lower bound, the design-space upper bound,
+            the solution-box lower bound, and the solution-box upper bound changed.
         """
         for index, flags in enumerate(changed):
             for is_box, row_changed in (
@@ -3795,18 +3135,7 @@ class XRayWindow(QMainWindow):
             self._paint_tone(field)
 
     def show_class_marker(self, marker: tuple[Path, str, bool] | None) -> None:
-        """Show the marker icon of the class of the selected sample on the Inspect tab.
-
-        Parameters
-        ----------
-        marker : tuple of (Path, str, bool) or None
-            Marker outline, color, and fill, or None for no icon.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Show the marker (outline, color, fill) of the selected class, or no icon for None."""
         if marker is None:
             self._class_icon.clear()
         else:
@@ -3814,6 +3143,9 @@ class XRayWindow(QMainWindow):
 
     def mark_invalid(self, field: QLineEdit | None) -> bool:
         """Mark the field of a rejected edit, or remove the mark.
+
+        The mark stays until the next accepted edit or plot update, so the user can find the field
+        that the error message names. The tooltip of the field explains the mark.
 
         Parameters
         ----------
@@ -3823,13 +3155,8 @@ class XRayWindow(QMainWindow):
         Returns
         -------
         bool
-            True when the field got the mark. A field that a tab rebuild retired, because its
-            record changed, gets no mark, because Qt deletes it soon.
-
-        Notes
-        -----
-        The red border stays until the next accepted edit or plot update, so the user can find
-        the field that the error message names. The tooltip of the field explains the mark.
+            True when the field got the mark. A field that a tab rebuild retired gets no mark,
+            because Qt deletes it soon.
         """
         if field is not None and field.property("retired"):
             field = None
@@ -3840,25 +3167,10 @@ class XRayWindow(QMainWindow):
         return field is not None
 
     def _show_error_symbol(self, field: QLineEdit, shown: bool) -> None:
-        """Show an error symbol at the left end of a field whose last entry was rejected.
+        """Show or remove an error symbol at the left end of a field.
 
-        Parameters
-        ----------
-        field : QLineEdit
-            Field to mark.
-        shown : bool
-            True shows the symbol, False removes it.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The symbol sits at the left end, and the numbers are right-aligned, so the digits keep
-        their column. Together with the red border, the symbol marks the field without relying on
-        color.
+        The numbers are right-aligned, so the symbol at the left end leaves the digits in their
+        column.
         """
         action = self._error_actions.get(field)
         if shown and action is None:
@@ -3875,19 +3187,7 @@ class XRayWindow(QMainWindow):
             del self._error_actions[field]
 
     def _paint_tone(self, field: QLineEdit) -> None:
-        """Paint one field with the strongest tone that applies to it.
-
-        Parameters
-        ----------
-        field : QLineEdit
-            Field to paint. An invalid mark wins over a changed mark, which wins over the base
-            tone of the field.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Paint one field with its strongest tone: invalid, then changed, then its base tone."""
         if field is self._invalid_field:
             tone = "invalid"
         elif field in self._changed_fields:
@@ -3904,7 +3204,10 @@ class XRayWindow(QMainWindow):
         field.setToolTip(notes.get(tone, "") + str(field.property("baseToolTip") or ""))
 
     def show_variable(self, index: int, domain: XRayDomain) -> None:
-        """Show the accepted bounds of one design variable in its fields and slider.
+        """Show the accepted bounds of one design variable in its fields and its slider.
+
+        A field keeps its text when the text already reads the same, because writing equal text
+        would move the cursor of a field that the user is editing.
 
         Parameters
         ----------
@@ -3912,16 +3215,6 @@ class XRayWindow(QMainWindow):
             Zero-based design-variable index.
         domain : XRayDomain
             Domain that holds the accepted record.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A field keeps its text when the text already reads the same. Writing equal text would move
-        the cursor of a field that the user is editing.
         """
         variable = domain.variables[index]
         for field, value in zip(
@@ -3937,21 +3230,14 @@ class XRayWindow(QMainWindow):
     def show_domain(self, domain: XRayDomain) -> None:
         """Show every accepted record of the domain in its controls.
 
+        A direct domain edit can change the records or the evaluator; the tab pages are then built
+        again, so each control belongs to one current record. A value edit keeps the pages, the
+        focus, and the cursor.
+
         Parameters
         ----------
         domain : XRayDomain
             Domain that holds the accepted records.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A direct domain edit can change the records or the evaluator. The method then builds the
-        tab pages again, so a control always belongs to one current record and states its current
-        meaning. A value edit keeps the pages, the focus, and the cursor.
         """
         if _tab_signature(domain) != self._tab_signature:
             self.build_tabs()
@@ -3993,34 +3279,29 @@ class XRayWindow(QMainWindow):
         quantity_states: list[tuple[str, bool | None]] | None = None,
         projection: str = "none",
     ) -> None:
-        """Show the values, the class, and the QoI states of a selected sample.
+        """Show the values, the class, and the QoI states of a selected sample on the Inspect tab.
 
         Parameters
         ----------
         values : list of str
             Text of each design variable, then of each QoI. A missing entry shows ``N/A``.
         response : str
-            Model response or stored response state.
+            Model response or stored response state, such as ``"available"`` or ``"rejected"``.
         feasibility : str
-            Physical feasibility state.
+            Physical feasibility state, such as ``"feasible"`` or ``"infeasible"``.
         dimensionless : bool, default=False
-            True when the QoI values are normalized deficits. Their conversion removes physical
-            units, so their labels then omit the units.
+            True when the QoI values are normalized deficits, which have no physical units; their
+            labels then omit the units.
         classification : str, default="No sample is selected."
             Class of the sample, as the legend names it.
         classification_marker : tuple of (Path, str, bool) or None, default=None
-            Marker outline, color, and fill of the class, so the page shows the same marker as
-            the plot. None shows no marker.
+            Marker outline, color, and fill of the class, so the page shows the marker of the plot.
+            None shows no marker.
         quantity_states : list of tuple[str, bool or None] or None, default=None
-            For each QoI, a state text and whether the sample meets the limits. False shows the
-            text in red, True in green, and None in gray. None leaves every state empty.
+            For each QoI, a state text and whether the sample meets the limits. False shows the text
+            in red, True in green, and None in gray. None leaves every state empty.
         projection : str, default="none"
             Rich text that names the projection where the user selected the sample.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         for label, quantity in zip(
             self._quantity_name_labels, self._domain.quantities_of_interest, strict=False
@@ -4065,36 +3346,12 @@ class XRayWindow(QMainWindow):
             label.setText(f'<span style="color:{color};">{html.escape(text)}</span>')
 
     def clear_selection(self) -> None:
-        """Return every selected-value field to its unavailable text.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        New samples replace the selected sample, so the fields cannot describe a sample that is no
-        longer shown.
-        """
+        """Return every selected-value field to its unavailable text."""
         self.show_selection([], "unavailable", "unavailable")
 
     @override
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Report that the user closes the window, then accept the close.
-
-        Parameters
-        ----------
-        event : QCloseEvent
-            Qt close event.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Emit ``closing`` unless the window is retired, then accept the close."""
         if not self._retired:
             self.closing.emit()
         event.accept()
@@ -4102,18 +3359,9 @@ class XRayWindow(QMainWindow):
     def retire(self) -> None:
         """Close the window and let Qt delete it on its own thread.
 
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A running event loop deletes the window after the current event finishes, because the
-        current event can belong to this window. Without a running loop, for example in a script
-        that uses a hidden window, the method deletes the window at once.
+        A running event loop deletes the window after the current event, because that event can
+        belong to this window. Without a running loop, for example in a script with a hidden window,
+        the method deletes the window at once.
         """
         self._retired = True
         cast(QApplication, QApplication.instance()).focusChanged.disconnect(self._follow_focus)
@@ -4128,22 +3376,15 @@ class XRayWindow(QMainWindow):
 def _align_decimals(labels: list[QLabel]) -> None:
     """Align the decimal points of a column of number labels.
 
+    Each label is left-aligned with a left margin, so the text before the decimal point ends at one
+    position. The text itself stays the exact number, so a copied value needs no cleanup. A number
+    without a decimal point aligns at its end, and an exponent starts where the decimal point would
+    be.
+
     Parameters
     ----------
     labels : list of QLabel
         Labels of one column. Each shows one number, optionally after a text prefix.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each label is left-aligned and gets a left margin, so the text before the decimal point
-    ends at one position in every label. The text itself stays the exact number, so a copied
-    value needs no cleanup. A number without a decimal point aligns at its end, and an exponent
-    starts where the decimal point would be.
     """
     if not labels:
         return
@@ -4177,9 +3418,11 @@ def _text_height(probe: QLabel, template: QLabel, texts: Sequence[str], width: i
     Parameters
     ----------
     probe : QLabel
-        Hidden label that performs the measurement. It takes the settings of ``template``.
+        Hidden label that performs the measurement. It takes the font, style sheet, and text
+        format of ``template``; an unchanged style sheet is not assigned again, because each
+        assignment polishes the label again.
     template : QLabel
-        Label whose font, style sheet, and text format the measurement uses.
+        Label whose settings the measurement uses.
     texts : Sequence[str]
         Nonempty texts to measure.
     width : int
@@ -4189,12 +3432,6 @@ def _text_height(probe: QLabel, template: QLabel, texts: Sequence[str], width: i
     -------
     int
         Largest height in pixels, including the padding and the border of the style sheet.
-
-    Notes
-    -----
-    The probe takes the font and the style sheet once, so only the text layout repeats for
-    each text. An unchanged style sheet is not assigned again, because each assignment
-    polishes the label again.
     """
     probe.setTextFormat(template.textFormat())
     probe.setWordWrap(True)
@@ -4210,24 +3447,9 @@ def _text_height(probe: QLabel, template: QLabel, texts: Sequence[str], width: i
 
 
 def _show_text(field: QLineEdit, text: str) -> None:
-    """Write text to a field only when it differs from the shown text.
+    """Write text to a field only when it differs, and show its start when the field has no focus.
 
-    Parameters
-    ----------
-    field : QLineEdit
-        Field to update.
-    text : str
-        Accepted text.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A field without the focus then shows the start of its text. A text longer than the field
-    therefore keeps its leading digits visible.
+    A text longer than the field then keeps its leading digits visible.
     """
     if field.text() != text:
         field.setText(text)

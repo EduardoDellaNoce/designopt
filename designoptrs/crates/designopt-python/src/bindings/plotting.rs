@@ -1,4 +1,4 @@
-//! Render supplied numerical evidence with native SVG primitives and explicit missing-data counts.
+//! SVG plots of supplied data, sampled contours and isosurfaces, and candidate region slices.
 
 use super::scalars::checked_extract;
 use super::{BooleanArray1, PyDesignBox, RealArray1, RealArray2, RealArrayDyn, native_error};
@@ -9,18 +9,17 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::path::PathBuf;
 
-/// Parse native image appearance, text sizes, axis scales, and work limits; omitted keys retain
-/// the native defaults.
+/// Parse the plot `options` dict: appearance, text sizes, axis scales, and work limits.
 ///
-/// Axis scales: `x_scale` and `y_scale` take `"linear"`, `"log"`, or `"symlog"`. A `"symlog"` axis
-/// needs its finite positive threshold in `x_linear_threshold` or `y_linear_threshold` (the
-/// Matplotlib `linthresh`); a threshold with another scale is an error, so no key is silently
-/// ignored. The native `PlotOptions::validate` checks the threshold value itself.
+/// An omitted key keeps its default.
 ///
-/// Figure size: `figure_size` (`[width, height]`, two finite positive values) and
-/// `figure_size_units` (`"px"`, `"pt"`, `"in"`, `"cm"`, `"mm"`; native default `"px"`) set
-/// `width` and `height` through `PlotOptions::set_figure_size` at 96 pixels per inch, after the
-/// other keys. `figure_size` with `width` or `height` is an error, and so is `figure_size_units`
+/// Axis scales: `x_scale` and `y_scale` take `"linear"`, `"log"`, or `"symlog"`. A `"symlog"` axis needs its
+/// finite positive threshold in `x_linear_threshold` or `y_linear_threshold` (the Matplotlib `linthresh`); a
+/// threshold with another scale is an error, so no key is silently ignored.
+///
+/// Figure size: `figure_size` (`[width, height]`, two finite positive values) and `figure_size_units`
+/// (`"px"`, `"pt"`, `"in"`, `"cm"`, `"mm"`; default `"px"`) set `width` and `height` at 96 pixels per inch,
+/// after the other keys. `figure_size` with `width` or `height` is an error, and so is `figure_size_units`
 /// without `figure_size`. Errors are `ValueError` for values and `TypeError` for kinds.
 pub(super) fn plot_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<PlotOptions> {
     let mut result = PlotOptions::default();
@@ -122,7 +121,8 @@ fn axis_scale(axis: &str, scale: Option<&str>, threshold: Option<f64>) -> PyResu
     }
 }
 
-/// Parse native sampled-field allocation and generated-primitive limits with strict integer boundaries.
+/// Parse the sampled-field `limits`: `max_nodes`, `max_cell_levels`, and `max_primitives`, each 1000000 by
+/// default.
 pub(super) fn field_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<FieldLimits> {
     let mut result = FieldLimits::default();
     if let Some(options) = options {
@@ -142,7 +142,7 @@ pub(super) fn field_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<Fiel
     Ok(result)
 }
 
-/// Reject unknown record keys before any native plotting work occurs.
+/// Raise `ValueError` for a record key outside `allowed`, before any plotting work.
 pub(super) fn check_keys(record: &Bound<'_, PyDict>, allowed: &[&str]) -> PyResult<()> {
     for key in record.keys() {
         let key: String = key.extract()?;
@@ -154,13 +154,15 @@ pub(super) fn check_keys(record: &Bound<'_, PyDict>, allowed: &[&str]) -> PyResu
     }
     Ok(())
 }
-/// Return a required record value with a clear missing-field error.
+/// Return a required record value; a missing key raises `ValueError`.
 pub(super) fn required<'py>(record: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {
     record
         .get_item(key)?
         .ok_or_else(|| PyValueError::new_err(format!("missing plotting field: {key}")))
 }
-/// Parse an explicit curve ordering policy; no route sorts supplied coordinates.
+/// Parse a coordinate order: "as-provided", "strictly-increasing", or "nondecreasing".
+///
+/// No plot sorts the coordinates.
 fn coordinate_order(value: &str) -> PyResult<CoordinateOrder> {
     match designopt_core::choice!(
         value,
@@ -174,7 +176,7 @@ fn coordinate_order(value: &str) -> PyResult<CoordinateOrder> {
         )),
     }
 }
-/// Copy a matrix into fixed-width point records while retaining nonfinite missing values.
+/// Copy a matrix of `N` columns into point records; a nonfinite value stays as a missing value.
 fn matrix_rows<const N: usize>(array: RealArray2) -> PyResult<Vec<[f64; N]>> {
     if array.0.ncols() != N {
         return Err(PyValueError::new_err(format!(
@@ -189,45 +191,52 @@ fn matrix_rows<const N: usize>(array: RealArray2) -> PyResult<Vec<[f64; N]>> {
         .collect())
 }
 
-/// An immutable native SVG document with actual emitted and omitted item counts.
+/// An SVG document with the counts of drawn and omitted items.
 #[pyclass(name = "SvgPlot", frozen, module = "designoptrs")]
 pub(super) struct PySvgPlot {
     pub(super) inner: SvgPlot,
 }
 #[pymethods]
 impl PySvgPlot {
-    /// Return the self-contained XML document; reading it opens no window.
+    /// Return the self-contained SVG text.
     #[getter]
     fn svg(&self) -> &str {
         &self.inner.svg
     }
-    /// Return the number of finite items drawn; explicit axis clipping can hide a drawn item.
-    /// It counts every finite surface triangle, written or culled: the culled back faces of
-    /// `hidden_back_faces` belong to drawn surfaces.
+    /// Return the number of finite items drawn.
+    ///
+    /// Explicit axis clipping can hide a drawn item. The count includes every finite surface triangle,
+    /// written or culled: the culled back faces of `hidden_back_faces` belong to drawn surfaces.
     #[getter]
     fn plotted(&self) -> usize {
         self.inner.plotted
     }
-    /// Return the number of omitted items: a required value was nonfinite, or zero or negative on
-    /// a logarithmic axis. The count infers no convergence or feasibility.
+    /// Return the number of omitted items.
+    ///
+    /// An item is omitted when a required value is nonfinite, or zero or negative on a logarithmic axis.
+    /// A figure can still draw such an item as reference geometry without the missing value, as
+    /// `truss_diagnostic_svg` does. The count infers no convergence or feasibility.
     #[getter]
     fn skipped(&self) -> usize {
         self.inner.skipped
     }
-    /// Return the number of surface triangles that `plotted` counts but the document does not
-    /// write: back faces of closed translucent surfaces, which nearer front faces of the same
-    /// surface always cover (back-face culling). Zero for a figure without such surfaces.
+    /// Return the number of surface triangles that `plotted` counts but the document does not write.
+    ///
+    /// These are the back faces of closed translucent surfaces, which nearer front faces of the same surface
+    /// always cover (back-face culling). The count is zero for a figure without such surfaces.
     #[getter]
     fn hidden_back_faces(&self) -> usize {
         self.inner.hidden_back_faces
     }
-    /// Write the SVG text to a caller-owned path whose parent directory exists.
+    /// Write the SVG text to `path`; the parent folder must exist, and a failure raises `OSError`.
     fn write(&self, path: PathBuf) -> PyResult<()> {
         self.inner.write(path).map_err(native_error)
     }
 }
 
-/// Draw two-column point rows with optional actual Boolean labels and truthful missing-row counts.
+/// Draw a scatter plot of two-column point rows, with optional Boolean labels.
+///
+/// A nonfinite row is skipped and counted.
 #[pyfunction(name="scatter_svg",signature=(points,*,labels=None,options=None))]
 fn py_scatter(
     points: RealArray2,
@@ -244,7 +253,8 @@ fn py_scatter(
         .map_err(native_error)?,
     })
 }
-/// Draw two-column point rows with one strict RGB integer triple per input row.
+/// Draw a scatter plot of two-column point rows with one `[r, g, b]` integer color per row.
+///
 /// Optional `categories` records `{"color": [r, g, b], "label": str}` name the row colors in a legend.
 #[pyfunction(name="scatter_svg_colored",signature=(points,colors,*,categories=None,options=None))]
 fn py_colored(
@@ -271,15 +281,17 @@ fn py_colored(
         .map_err(native_error)?,
     })
 }
-/// Draw one value per native zero-based history coordinate, breaking lines across missing observations.
+/// Draw a history line of one value per zero-based index; a missing value breaks the line.
 #[pyfunction(name="history_svg",signature=(values,*,options=None))]
 fn py_history(values: RealArray1, options: Option<&Bound<'_, PyDict>>) -> PyResult<PySvgPlot> {
     Ok(PySvgPlot {
         inner: history_svg(&values.0.to_vec(), &plot_options(options)?).map_err(native_error)?,
     })
 }
-/// Draw aligned values against supplied increasing or nondecreasing physical coordinates without renumbering.
-/// `line` takes the native `HistoryLine` names: "line" (straight segments), "stairs" (each value holds
+/// Draw values against their coordinates, in the given order.
+///
+/// `order` is "strictly-increasing" (default), "nondecreasing", or "as-provided".
+/// `line` is "line" (straight segments, default), "stairs" (each value holds
 /// until the next record), or "stem" (a stem from zero to each value). With a logarithmic axis of
 /// `options`, a zero or negative value has no position: it is omitted and counted in `skipped`.
 #[pyfunction(name="history_xy_svg",signature=(coordinates,values,*,order="strictly-increasing",line="line",options=None))]
@@ -312,7 +324,9 @@ fn py_history_xy(
         .map_err(native_error)?,
     })
 }
-/// Draw aligned closed scalar intervals; missing bounds are omitted and counted.
+/// Draw one closed interval per index from `lower` and `upper`.
+///
+/// An interval with a missing bound is skipped and counted.
 #[pyfunction(name="intervals_svg",signature=(lower,upper,*,options=None))]
 fn py_intervals(
     lower: RealArray1,
@@ -328,7 +342,7 @@ fn py_intervals(
         .map_err(native_error)?,
     })
 }
-/// Draw projected two-dimensional boxes with aligned lower/upper rows and no sample-feasibility claim.
+/// Draw two-dimensional boxes, one per row of `lower` and `upper`.
 #[pyfunction(name="boxes_svg",signature=(lower,upper,*,options=None))]
 fn py_boxes(
     lower: RealArray2,
@@ -340,7 +354,9 @@ fn py_boxes(
             .map_err(native_error)?,
     })
 }
-/// Draw sampled cells shaped y-by-x with a numerical color key; `options["color_label"]` names the scalar and its units.
+/// Draw sampled cells shaped y-by-x with a numerical color key.
+///
+/// `options["color_label"]` names the scalar and its units.
 #[pyfunction(name="heatmap_svg",signature=(x_edges,y_edges,values,*,options=None))]
 fn py_heatmap(
     x_edges: RealArray1,
@@ -359,7 +375,12 @@ fn py_heatmap(
     })
 }
 
-/// Render labeled native lines/scatter, envelopes, and reference lines from explicit checked record dictionaries.
+/// Draw a diagnostic plot of labeled series, bands, and reference lines.
+///
+/// Each `series` dict holds `points` (two columns), `label`, `color` ([r, g, b]), `style` ("line" by default,
+/// "scatter", or "line-and-markers"), `order` (default "as-provided"), and `dashed`. Each `bands` dict holds
+/// `values` (`[x, lower, upper]` rows), `label`, `color`, and `order`. Each `references` dict holds `axis`
+/// ("x" or "y"), `value`, `label`, and `color`. An unknown key raises `ValueError`.
 #[pyfunction(name="diagnostic_svg",signature=(series,*,bands=None,references=None,options=None))]
 fn py_diagnostic(
     series: Vec<Bound<'_, PyDict>>,
@@ -487,14 +508,16 @@ fn py_diagnostic(
     })
 }
 
-/// Immutable sampled level segments; they describe a piecewise-linear interpolant, not an exact model boundary.
+/// Contour segments of sampled level sets.
+///
+/// They describe a piecewise-linear interpolant, not an exact model boundary.
 #[pyclass(name = "ContourData", frozen, module = "designoptrs")]
 pub(super) struct PyContourData {
     pub(super) inner: ContourData,
 }
 #[pymethods]
 impl PyContourData {
-    /// Return detached level/endpoint dictionaries in native generation order.
+    /// Return a new list of segment dicts, with the level and the two endpoints, in generation order.
     #[getter]
     fn segments<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let output = PyList::empty(py);
@@ -511,7 +534,7 @@ impl PyContourData {
     fn skipped_cells(&self) -> usize {
         self.inner.skipped_cells
     }
-    /// Draw the retained native sampled contours with explicit plot resource bounds.
+    /// Draw the contours as an `SvgPlot`.
     #[pyo3(signature=(*,options=None))]
     fn svg(&self, options: Option<&Bound<'_, PyDict>>) -> PyResult<PySvgPlot> {
         Ok(PySvgPlot {
@@ -519,14 +542,14 @@ impl PyContourData {
         })
     }
 }
-/// Immutable sampled level triangles, retaining missing-voxel evidence without claiming exact model normals.
+/// Isosurface triangles of sampled level sets; they describe an interpolant, not exact model normals.
 #[pyclass(name = "IsosurfaceData", frozen, module = "designoptrs")]
 pub(super) struct PyIsosurfaceData {
     pub(super) inner: IsosurfaceData,
 }
 #[pymethods]
 impl PyIsosurfaceData {
-    /// Return detached dictionaries of scalar levels and three finite spatial vertices.
+    /// Return a new list of triangle dicts, with the level and three finite vertices.
     #[getter]
     fn triangles<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let output = PyList::empty(py);
@@ -538,13 +561,15 @@ impl PyIsosurfaceData {
         }
         Ok(output)
     }
-    /// Return the number of omitted voxels with at least one nonfinite corner sample.
+    /// Return the number of voxels omitted because a corner sample was nonfinite.
     #[getter]
     fn skipped_cells(&self) -> usize {
         self.inner.skipped_cells
     }
 }
-/// Locate a finite scalar level in increasing one-dimensional coordinates without crossing missing observations.
+/// Return the coordinates where sampled `values` cross `level` along increasing `x`.
+///
+/// No crossing spans a missing value. `limits` takes the `contours_2d` field limits.
 #[pyfunction(name="level_crossings_1d",signature=(x,values,level,*,limits=None))]
 fn py_crossings(
     x: RealArray1,
@@ -560,7 +585,11 @@ fn py_crossings(
     )
     .map_err(native_error)
 }
-/// Extract bounded native contours from a y-by-x scalar grid using the documented fixed triangulation.
+/// Return the `ContourData` of a y-by-x grid of values at the given levels.
+///
+/// Each cell has a fixed triangulation. `limits` (the field limits) holds `max_nodes` (supplied values),
+/// `max_cell_levels` (cells times levels), and `max_primitives` (generated segments, triangles, or crossings),
+/// each at least 1 and 1000000 by default. An unknown key raises `ValueError`.
 #[pyfunction(name="contours_2d",signature=(x,y,values,levels,*,limits=None))]
 fn py_contours(
     x: RealArray1,
@@ -580,7 +609,9 @@ fn py_contours(
         .map_err(native_error)?,
     })
 }
-/// Extract bounded native isosurfaces from a z-by-y-by-x scalar grid; missing voxels remain explicitly counted.
+/// Return the `IsosurfaceData` of a z-by-y-by-x grid of values at the given levels.
+///
+/// Voxels with a missing value are omitted and counted. `limits` takes the `contours_2d` field limits.
 #[pyfunction(name="isosurfaces_3d",signature=(x,y,z,values,levels,*,limits=None))]
 fn py_isosurfaces(
     x: RealArray1,
@@ -606,7 +637,7 @@ fn py_isosurfaces(
         .map_err(native_error)?,
     })
 }
-/// Combine checked native SVG documents into an explicit column grid without opening any display.
+/// Combine plots into one SVG grid with `columns` columns.
 #[pyfunction(name="svg_grid",signature=(plots,columns))]
 fn py_grid(
     plots: Vec<PyRef<'_, PySvgPlot>>,
@@ -623,7 +654,8 @@ fn py_grid(
         .map_err(native_error)?,
     })
 }
-/// Draw numerical scatter panels for each selected variable pair under a shared primitive limit.
+/// Draw a scatter matrix: one panel per pair of variables, under one shared item limit.
+///
 /// Optional `good` labels the samples; optional `box_lower` and `box_upper` draw a projected box.
 #[pyfunction(name="scatter_matrix_svg",signature=(samples,labels,*,lower_triangle_only=false,good=None,box_lower=None,box_upper=None,options=None))]
 #[allow(
@@ -663,7 +695,9 @@ fn py_scatter_matrix(
         .map_err(native_error)?,
     })
 }
-/// Render a finite ellipse as native polygon chords; segment count controls display resolution only.
+/// Draw a finite ellipse as a polygon of `segments` chords (default 64).
+///
+/// The count sets only the display resolution.
 #[pyfunction(name="ellipse_svg",signature=(center,radii,*,rotation_degrees=0.0,segments=64,options=None))]
 fn py_ellipse(
     center: &Bound<'_, PyAny>,
@@ -683,7 +717,9 @@ fn py_ellipse(
         .map_err(native_error)?,
     })
 }
-/// Plot supplied objective columns and optional strict integer ranks without calculating dominance or feasibility.
+/// Draw two objective columns of a population, with optional integer ranks.
+///
+/// The plot computes no dominance or feasibility.
 #[pyfunction(name="population_svg",signature=(objectives,x_objective,y_objective,*,ranks=None,options=None))]
 fn py_population(
     objectives: RealArray2,
@@ -704,7 +740,7 @@ fn py_population(
         .map_err(native_error)?,
     })
 }
-/// Compare aligned observed/predicted vectors and optional deviations without asserting uncertainty calibration.
+/// Draw predicted against observed values, with optional standard deviations as error bars.
 #[pyfunction(name="surrogate_svg",signature=(observed,predicted,*,standard_deviation=None,options=None))]
 fn py_surrogate(
     observed: RealArray1,
@@ -782,7 +818,7 @@ fn py_box_history(
     })
 }
 
-/// Register native numerical rendering and inspectable sampled-boundary results.
+/// Register the plotting bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyCandidateSliceData>()?;
     module.add_function(wrap_pyfunction!(py_candidate_slice, module)?)?;
@@ -905,7 +941,7 @@ fn py_component_regions(
     })
 }
 
-/// Detached candidate geometry. Grid sampling is complete before this record is returned.
+/// The sampled candidate region on a slice of one to three displayed coordinates, from `candidate_slice`.
 #[pyclass(name = "CandidateSliceData", frozen, module = "designoptrs")]
 pub(super) struct PyCandidateSliceData {
     pub(super) inner: CandidateSliceData,
@@ -913,51 +949,56 @@ pub(super) struct PyCandidateSliceData {
 
 #[pymethods]
 impl PyCandidateSliceData {
-    /// Return displayed original coordinates in axis order.
+    /// Return the displayed zero-based design coordinates, in axis order.
     #[getter]
     fn dimensions(&self) -> Vec<usize> {
         self.inner.dimensions.clone()
     }
-    /// Return the exact number of grid nodes submitted to membership classification.
+    /// Return the number of grid nodes that the classifier labeled.
     #[getter]
     fn query_count(&self) -> usize {
         self.inner.query_count
     }
-    /// Return the actual number of membership callback calls.
+    /// Return the number of classifier calls.
     #[getter]
     fn classification_batches(&self) -> usize {
         self.inner.classification_batches
     }
-    /// Return closed inside intervals, or an empty list for another displayed dimension.
+    /// Return the closed inside intervals of a 1D slice, or an empty list for a 2D or 3D slice.
     #[getter]
     fn intervals(&self) -> Vec<[f64; 2]> {
         self.inner.intervals.clone()
     }
-    /// Return physical 2D fill triangles. Their interior is the sampled interpolant, not a membership proof.
+    /// Return the fill triangles of a 2D slice.
+    ///
+    /// Their interior is the sampled interpolant, not a membership proof.
     #[getter]
     fn filled_triangles(&self) -> Vec<[[f64; 2]; 3]> {
         self.inner.filled_triangles.clone()
     }
-    /// Return distinct physical 3D vertices.
+    /// Return the distinct surface vertices of a 3D slice.
     #[getter]
     fn vertices(&self) -> Vec<[f64; 3]> {
         self.inner.vertices.clone()
     }
-    /// Return zero-based triangle vertex indices.
+    /// Return the zero-based vertex indices of each surface triangle.
     #[getter]
     fn faces(&self) -> Vec<[usize; 3]> {
         self.inner.faces.clone()
     }
-    /// Return True when the 3D faces form a closed surface with outward winding: every edge
-    /// belongs to exactly two faces, which traverse it in opposite directions. The slice checks
-    /// the returned faces exactly. False for 1D and 2D slices, an empty surface, an open sheet,
-    /// and a surface that rounding leaves open. `svg` skips the back faces of a closed surface.
+    /// Return True when the 3D faces form a closed surface with outward winding.
+    ///
+    /// A closed surface has every edge in exactly two faces, which traverse it in opposite directions. The
+    /// slice checks the returned faces exactly. The value is False for 1D and 2D slices, an empty surface, an
+    /// open sheet, and a surface that rounding leaves open. `svg` skips the back faces of a closed surface.
     #[getter]
     fn closed_surface(&self) -> bool {
         self.inner.closed_surface
     }
-    /// Render retained geometry without another membership query. Camera applies only to a 3D slice.
-    /// Optional `variable_names` (one per design coordinate, such as "x3 (mm)") name fixed values in 1D/2D notes.
+    /// Draw the slice without another classifier call; `camera` applies only to a 3D slice.
+    ///
+    /// The optional `variable_names` (one per design coordinate, such as "x3 (mm)") name the fixed values in
+    /// the notes of a 1D or 2D slice.
     #[pyo3(signature = (*, options=None, camera=None, variable_names=None))]
     fn svg(
         &self,
@@ -983,13 +1024,20 @@ impl PyCandidateSliceData {
     }
 }
 
-/// Sample an explicit candidate plot envelope with authoritative labels and signed interpolation scores.
-/// The callback returns (Boolean labels, real scores), or a mapping/record with is_inside and score fields.
-/// Each has one value per row. A score matrix contributes its first column.
-/// The grid cap rejects before allocation and callbacks. Fixed omitted coordinates must be finite and inside bounds.
-/// Exact zero scores can shift 2D/3D crossings by up to one grid step. Triangle interiors and unresolved thin features are not certified.
-/// `coarse_grid_stride=None` (the default) classifies every grid node. A positive stride classifies a coarse
-/// grid first and refines only the cells next to a label change; features smaller than a coarse cell can be missed.
+/// Sample the candidate region on a grid of a slice and return a `CandidateSliceData`.
+///
+/// The grid covers `plot_envelope` in the `dimensions` coordinates. `classifier(points)` returns `(labels,
+/// scores)` (Boolean labels and real signed scores), or a mapping or record with `is_inside` and `score`
+/// fields, with one value per row; a score matrix gives its first column. The labels decide membership, and
+/// the scores place the boundary by interpolation. A score of exactly zero can shift a 2D or 3D crossing by
+/// up to one grid step. The triangle interiors and thin features that the grid does not resolve are not
+/// certified. The other coordinates take the finite `fixed_variables` values inside `bounds`. `step_size` is
+/// the grid spacing as a fraction of the envelope span, in (0, 1] (default None: 0.001 in 1D and 2D, 0.01 in
+/// 3D). A grid larger than `maximum_grid_points` (default 2000000; None removes the cap) raises `ValueError`
+/// before any allocation or call. `membership_batch_size` (default 10000; None: one call) caps the rows of
+/// one call. `coarse_grid_stride=None` (default) classifies every grid node. A positive stride classifies a
+/// coarse grid first and refines only the cells next to a label change; features smaller than a coarse cell
+/// can be missed.
 #[pyfunction(name = "candidate_slice", signature = (bounds, plot_envelope, dimensions, fixed_variables, classifier, *, step_size=None, maximum_grid_points=Some(2_000_000), membership_batch_size=Some(10_000), coarse_grid_stride=None), text_signature = "(bounds, plot_envelope, dimensions, fixed_variables, classifier, *, step_size=None, maximum_grid_points=2000000, membership_batch_size=10000, coarse_grid_stride=None)")]
 #[allow(
     clippy::too_many_arguments,

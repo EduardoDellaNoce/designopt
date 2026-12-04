@@ -55,10 +55,7 @@ fn damping_acceptance_threshold_preserves_the_rejected_trial_update_regime() {
     );
 }
 
-/// Records without the Jacobian keep the solver path, the counts, and the status.
-///
-/// This protects the `retain_derivatives` switch against a change of the numerical result and
-/// against records that still copy the residual Jacobian.
+/// Levenberg-Marquardt records without the Jacobian keep the solver path, the counts, and the status.
 #[test]
 fn records_without_jacobians_keep_the_levenberg_marquardt_result() {
     let solve = |retain_derivatives: bool| {
@@ -156,7 +153,7 @@ fn rank_deficient_residuals_retain_minimum_norm_and_stationarity_evidence() {
     assert!(result.final_residuals.unwrap()[1] > 1.9);
 }
 
-/// Protect the rank rule `max(rows, columns) * EPSILON`: a singular value of 1e-13 counts as nonzero.
+/// The default rank rule `max(rows, columns) * EPSILON` counts a resolvable singular value of `1e-13` as nonzero.
 #[test]
 fn default_rank_cutoff_keeps_small_but_resolvable_singular_values() {
     let mut residual = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
@@ -351,8 +348,7 @@ fn observation_and_callback_validation_keep_their_contracts() {
     );
 }
 
-/// Protect against a closed-form damped step that leaves the augmented-model solution.
-/// One Jacobian decomposition must serve rejected trials and still reach the same stationary point.
+/// Closed-form damped steps reach the augmented-model solution while one Jacobian decomposition serves rejected trials.
 #[test]
 fn closed_form_damped_steps_reach_the_augmented_solution() {
     let mut points = Vec::new();
@@ -413,15 +409,6 @@ fn damping_fixture_run(
 }
 
 /// Levenberg-Marquardt reports the damping of its next trial in every termination.
-///
-/// Fixture: residuals `[x0 - 1, 2 (x1 + 1)]` from `[0, 0]` without bounds. A converged run reports the
-/// `next_damping` of its last record, with and without retained history, and the same value with a
-/// one-record history cap. Zero iterations and a zero residual budget report `initial_damping`. A
-/// progress callback that stops after the first trial reports that trial's `next_damping`, with and
-/// without retained history. Gauss-Newton reports `None`. Damping values compare exactly.
-///
-/// Regression: the damping exists only in records, a stop reports the damping of the stopped trial, or
-/// an early return loses the initial damping.
 #[test]
 fn levenberg_marquardt_reports_the_damping_of_the_next_trial() -> Result<()> {
     let initial = LevenbergMarquardtOptions::default().initial_damping;

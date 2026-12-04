@@ -24,7 +24,7 @@ fn box_coordinates_and_relative_changes_survive_overflowing_domain_widths() {
     assert!((box_relative_change(&start, &grown, &bounds).unwrap() - 0.1).abs() < 1e-15);
 }
 
-/// Small representable endpoint changes survive scaled domain widths. Unrepresentable changes do not report exact zero.
+/// Small representable endpoint changes survive scaled domain widths, and unrepresentable changes never report zero.
 #[test]
 fn relative_box_change_preserves_strict_tolerance_evidence() {
     let domain = DesignBox::new(array![-1e308], array![1.7e308]).unwrap();

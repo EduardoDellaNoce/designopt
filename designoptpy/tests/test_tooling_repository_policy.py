@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check build-input and license diagnostics with controlled project sources.
-
-A declared build input must exist. A missing input produces a build-input diagnostic.
-A declared license header identifies compliant source. Missing headers produce diagnostics.
-These tests exercise the checkers without inspecting the working repository.
-"""
+"""Check build-input and source-license diagnostics with controlled project sources."""
 
 from __future__ import annotations
 
@@ -16,24 +11,7 @@ from tooling.repository_policy import metadata_errors, source_license_errors
 
 
 def test_missing_declared_build_input_is_diagnosed(tmp_path: Path) -> None:
-    """Verify that a missing build input is reported without prescribing a package inventory.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Build metadata cannot produce its declared package when that input is absent.
-
-    Regression: missing declared build inputs passing metadata checks.
-    """
+    """A declared build input that does not exist gives a build-input diagnostic."""
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nlicense="MIT"\n[tool.hatch.build.targets.wheel]\npackages=["missing"]\n',
         encoding="utf-8",
@@ -42,24 +20,7 @@ def test_missing_declared_build_input_is_diagnosed(tmp_path: Path) -> None:
 
 
 def test_license_diagnostic_names_the_offending_source(tmp_path: Path) -> None:
-    """Verify that licensing diagnostics distinguish compliant and undeclared sources.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The controlled pair differs only in its declared source license.
-
-    Regression: license checks blaming compliant source or omitting the offending path.
-    """
+    """The license diagnostic names a source without a license header and not a compliant one."""
     (tmp_path / "valid.py").write_text("# SPDX-License-Identifier: MIT\n", encoding="utf-8")
     invalid = tmp_path / "invalid.py"
     invalid.write_text("VALUE = 1\n", encoding="utf-8")

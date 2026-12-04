@@ -66,7 +66,7 @@ pub enum PlanarRedundancyRule {
     /// This is the default.
     #[default]
     Exact,
-    /// Search a witness among the rows that `PlanarRegionOptions::witness_source` selects, projected
+    /// Search a witness among the rows that [`PlanarRegionOptions::witness_source`] selects, projected
     /// onto each plane, then remove without proof every cut without a witness that existed before the
     /// current update. It solves no linear program; its effect on run time was not measured.
     /// Tradeoff: a failed witness search does not
@@ -99,14 +99,14 @@ impl PlanarRedundancyRule {
 
 /// Rows that the witness rule projects onto each plane to find witnesses.
 ///
-/// The choice has an effect only with `PlanarRedundancyRule::Witness`. The exact rule finds its witnesses
+/// The choice has an effect only with [`PlanarRedundancyRule::Witness`]. The exact rule finds its witnesses
 /// with linear programs (the minimizers of its redundancy programs) and stored witnesses, so it reads no
 /// projected row.
 ///
-/// Theory: `Anchors` selects a subset of the `Evidence` rows. For a cut tested against the same other cuts,
+/// `Anchors` selects a subset of the `Evidence` rows. For a cut tested against the same other cuts,
 /// a subset finds no witness that the full rows miss. `Anchors` therefore costs less work, but it usually
 /// removes more older cuts without proof, so the region grows more. This is a tendency, not a guarantee for
-/// each cut: a removal makes the tests of later cuts easier. DesignOptPy has the same option name and values.
+/// each cut: a removal makes the tests of later cuts easier.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PlanarWitnessSource {
@@ -166,53 +166,57 @@ pub enum CornerGrowthDirection {
     Diagonal,
 }
 
-/// Planar lifecycle controls. Pruning never changes the fast classification loop.
+/// Lifecycle options of a [`PlanarRegion`](crate::PlanarRegion): measure, growth, evidence, and redundancy pruning.
+///
+/// Pruning removes cuts only; it never changes how a retained cut classifies a point.
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanarRegionOptions {
-    /// Shape rows retained by component search. Default none. More rows can change later search quality and work.
+    /// Shape rows retained by component search. Default: `ShapeDefinition::None`. More rows can change later
+    /// search quality and work.
     pub shape_definition: ShapeDefinition,
-    /// Explicit positive estimate count. None uses the evidence-row factor.
+    /// Positive proposal count of a measure estimate without an explicit count.
+    /// Default: `None`, which uses `measure_estimation_factor` rows per evidence row.
     pub measure_samples: Option<usize>,
-    /// Positive proposal rows per evidence row, without a hidden count clamp.
+    /// Positive proposal rows per evidence row (at least one row counts), without a count clamp. Default: `10`.
     pub measure_estimation_factor: usize,
-    /// Stored nonnegative absolute projection tolerance. None uses local roundoff.
+    /// Nonnegative absolute projection tolerance of the cut tests.
+    /// Default: `None`, which uses the automatic rounding allowance (see [`MembershipHalfSpace`](crate::MembershipHalfSpace)).
     pub tolerance: Option<f64>,
-    /// Express centroid growth directions in domain coordinates when true.
+    /// Express centroid growth directions in domain-width units. Default: `true`.
     pub normalize_growth_direction: bool,
-    /// Plane-normal or centroid anchor movement.
+    /// Anchor movement during growth. Default: `PlaneDirection`.
     pub growth_direction: PlanarGrowthDirection,
-    /// Apply exact equal-normal pruning during growth.
+    /// Apply exact equal-normal pruning during growth. Default: `false`.
     pub check_redundant_trimming_growth: bool,
-    /// Apply pruning after updates with multiple cuts.
+    /// Apply pruning after updates with several cuts. Default: `true`.
     pub check_redundant_trimming_update: bool,
-    /// Remove duplicate grown evidence rows when true.
+    /// Remove duplicate grown evidence rows. Default: `false`.
     pub check_duplicate_points_growth: bool,
-    /// Remove duplicate updated evidence rows when true.
+    /// Remove duplicate updated evidence rows. Default: `true`.
     pub check_duplicate_points_update: bool,
-    /// Positive count of cut-adding updates between detailed proofs. Default five. Growth and refreshes do not count.
+    /// Positive count of cut-adding updates between detailed proofs. Default: `5`. Growth and refreshes do not count.
     pub check_redundancy_cadence: usize,
     /// Permit the detailed redundancy pass of `redundancy_rule` at a cadence slot of an update that adds cuts.
-    /// Under the default `Exact` rule the pass runs linear-program proofs. Under `Witness` it runs the
+    /// Default: `true`. Under the `Exact` rule the pass runs linear-program proofs. Under `Witness` it runs the
     /// projected-witness search, which solves no linear program and removes older cuts without proof.
     pub perform_detailed_redundancy_check: bool,
     /// Nonnegative keep-side margin of the detailed pass, in unit-box projection coordinates (fractions of the
-    /// domain widths along the unit normal). Default 1e-6. Under the default `Exact` rule a cut is removed only
+    /// domain widths along the unit normal). Default: `1e-6`. Under the default `Exact` rule a cut is removed only
     /// when the other cuts imply it by at least this margin. Under `Witness` a projected row is a witness only
     /// when its projection lies below the threshold of the cut plus this margin.
     pub redundancy_margin: f64,
-    /// Rule for the cuts without a witness in a detailed pass. Default `Exact`, which proves every
+    /// Rule for the cuts without a witness in a detailed pass. Default: `Exact`, which proves every
     /// removal. `Witness` is an opt-in rule without proofs that can remove cuts that still bound the region.
     pub redundancy_rule: PlanarRedundancyRule,
-    /// Rows that the `Witness` rule projects onto each plane. Default `Evidence`: the stored evidence before the
-    /// update, the update samples, and the current anchors. It has an effect only when `redundancy_rule` is
-    /// `Witness`; the exact rule reads no projected row. Tradeoff: `Anchors` projects fewer rows, so the search
-    /// costs less work, but it usually removes more older cuts without proof, so the region grows more and can
-    /// accept more bad designs. DesignOptPy has the same option name.
+    /// Rows that the `Witness` rule projects onto each plane. Default: `Evidence`. It has an effect only when
+    /// `redundancy_rule` is `Witness`. Tradeoff: `Anchors` projects fewer rows, so the search costs less work,
+    /// but it usually removes more older cuts without proof, so the region grows more and can accept more bad
+    /// designs.
     pub witness_source: PlanarWitnessSource,
 }
 
 impl Default for PlanarRegionOptions {
-    /// Return plane-direction growth, no shape rows, and a detailed proof every fifth cut-adding update.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             shape_definition: ShapeDefinition::None,
@@ -235,7 +239,12 @@ impl Default for PlanarRegionOptions {
 }
 
 impl PlanarRegionOptions {
-    /// Check tolerance, positive cadence, and the nonnegative finite redundancy margin.
+    /// Check the options.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for `measure_samples == Some(0)`, a zero `measure_estimation_factor` or
+    /// `check_redundancy_cadence`, or a negative or nonfinite `tolerance` or `redundancy_margin`.
     pub fn validate(&self) -> RegionResult<()> {
         if self.measure_samples == Some(0)
             || self.measure_estimation_factor == 0
@@ -252,43 +261,50 @@ impl PlanarRegionOptions {
     }
 }
 
-/// Corner lifecycle controls. Detailed proofs include strict boundary pieces.
+/// Lifecycle options of a [`CornerRemovalRegion`](crate::CornerRemovalRegion): measure, growth, evidence,
+/// and redundancy pruning.
+///
+/// Detailed proofs include the strict boundary pieces of each removed orthant.
 #[derive(Debug, Clone, Serialize)]
 pub struct CornerRegionOptions {
-    /// Explicit positive estimate count. None uses the evidence-row factor.
+    /// Positive proposal count of a measure estimate without an explicit count.
+    /// Default: `None`, which uses `measure_estimation_factor` rows per evidence row.
     pub measure_samples: Option<usize>,
-    /// Positive proposal rows per evidence row, without a hidden count clamp.
+    /// Positive proposal rows per evidence row (at least one row counts), without a count clamp. Default: `10`.
     pub measure_estimation_factor: usize,
-    /// Nonnegative prior-inside-span fraction used to align neighboring opposite faces.
+    /// Nonnegative fraction of the prior inside span within which neighboring opposite faces are aligned.
+    /// Default: `0` (no alignment). A positive value moves earlier anchors, so proposal masks are then not exact.
     pub detach_tolerance: f64,
-    /// Shape rows retained by component search. Default coordinate extrema and cut anchors.
+    /// Shape rows retained by component search. Default: `ShapeDefinition::ExtremesAndAnchors`.
     pub shape_definition: ShapeDefinition,
-    /// Normalize evidence directions by domain widths.
+    /// Express growth directions in domain-width units. Default: `true`.
     pub normalize_growth_direction: bool,
-    /// Anchor axis-weight rule. Default proportional.
+    /// Anchor axis-weight rule during growth. Default: `Proportional`.
     pub growth_direction: CornerGrowthDirection,
-    /// Apply exact dominance during growth, without a partition proof.
+    /// Apply exact dominance during growth, without a partition proof. Default: `false`.
     pub check_redundant_trimming_growth: bool,
-    /// Apply exact dominance and cadence-controlled detailed proofs during updates.
+    /// Apply exact dominance and cadence-controlled detailed proofs during updates. Default: `true`.
     pub check_redundant_trimming_update: bool,
-    /// Remove duplicate grown rows.
+    /// Remove duplicate grown rows. Default: `false`.
     pub check_duplicate_points_growth: bool,
-    /// Remove duplicate updated rows.
+    /// Remove duplicate updated rows. Default: `true`.
     pub check_duplicate_points_update: bool,
-    /// Positive cut-adding-update cadence. Default ten. Growth and evidence-only refreshes do not count.
+    /// Positive count of cut-adding updates between detailed proofs. Default: `10`.
+    /// Growth and evidence-only refreshes do not count.
     pub check_redundancy_cadence: usize,
-    /// Positive maximum partition representatives in a detailed proof. Default 100000.
+    /// Positive maximum partition representatives in a detailed proof. Default: `100_000`.
     pub redundancy_maximum_cells: usize,
-    /// Maximum neighbors in a capped full-partition fallback. Default 24. Zero disables neighbor proofs.
+    /// Maximum neighbors in a capped full-partition fallback. Default: `24`. Zero disables neighbor proofs.
     pub redundancy_neighbor_count: usize,
-    /// Positive grid-point cap for one sampling-box face proof. Default 100000. A capped face stays conservative.
+    /// Positive grid-point cap for one sampling-box face proof. Default: `100_000`.
+    /// A capped face keeps its wider, unproved coordinate.
     pub sampling_box_maximum_points: usize,
-    /// Permit detailed proofs at updates that add cuts.
+    /// Permit detailed proofs at updates that add cuts. Default: `true`.
     pub perform_detailed_redundancy_check: bool,
 }
 
 impl Default for CornerRegionOptions {
-    /// Return proportional anchor motion and target pruning/evidence defaults.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             measure_samples: None,
@@ -311,7 +327,13 @@ impl Default for CornerRegionOptions {
 }
 
 impl CornerRegionOptions {
-    /// Validate finite detachment, positive cadence, and positive partition work limit.
+    /// Check the options.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for `measure_samples == Some(0)`, a negative or nonfinite `detach_tolerance`, or a zero
+    /// `measure_estimation_factor`, `check_redundancy_cadence`, `redundancy_maximum_cells`, or
+    /// `sampling_box_maximum_points`.
     pub fn validate(&self) -> RegionResult<()> {
         if self.measure_samples == Some(0)
             || self.measure_estimation_factor == 0
@@ -389,13 +411,19 @@ fn parallel_dominance(cuts: &[PlanarCut], widths: &Array1<f64>) -> Vec<bool> {
 
 /// Remove cuts that are parallel to a stronger cut, and optionally prove further redundancy with linear programs.
 ///
-/// With `detailed` true, each cut is tested in input order against the cuts that remain and the domain.
-/// A cut is redundant when its minimum signed distance over that set is at least `redundancy_margin` domain widths.
-/// Return retained cuts and aligned physical witness points. A failed solve keeps its cut.
-/// A stored witness on the keep side of the margin proves that a cut is needed, so it replaces a repeated solve.
-/// The finite nonnegative margin lies on the keep side, so near-parallel narrow strips are preserved.
-/// Each minimum comes from `redundancy_minimum`, which solves the program on a growing subset of rows.
-/// This is the rule `PlanarRedundancyRule::Exact`.
+/// This is the rule [`PlanarRedundancyRule::Exact`]. With `detailed` true, each cut is tested in input
+/// order against the cuts that remain and the domain. A cut is redundant when its minimum signed
+/// distance over that set is at least `redundancy_margin` (finite, nonnegative) domain widths. The
+/// margin lies on the keep side, so near-parallel narrow strips stay. A failed solve keeps its cut. A
+/// stored witness on the keep side of the margin proves that a cut is needed, so no program runs for it.
+/// `witnesses` is empty or holds one optional physical point per cut.
+///
+/// Returns the retained cuts and one optional physical witness per retained cut.
+///
+/// # Errors
+///
+/// `InvalidInput` for a negative or nonfinite margin, a witness count other than zero or the cut count,
+/// or cuts of another dimension. `ArithmeticUnavailable` geometry when a detailed threshold is not finite.
 pub fn prune_planar_cuts(
     cuts: &[PlanarCut],
     bounds: &DesignBox,
@@ -474,22 +502,25 @@ fn prune_planar_cuts_exact(
 
 /// Remove parallel weaker cuts, then remove without proof every older cut without a witness.
 ///
-/// Inputs: the cuts, the domain, the margin, stored witnesses (empty or one per cut), finite evidence
-/// rows of domain dimension, and one flag per cut that marks the cuts of the current update.
-/// Output: retained cuts and aligned physical witnesses, as `prune_planar_cuts` returns them.
+/// This is the rule [`PlanarRedundancyRule::Witness`]. `witnesses` is empty or holds one optional
+/// physical point per cut, `evidence` holds finite rows of domain dimension, and `is_new` flags the
+/// cuts of the current update. The cuts are tested in input order against the cuts that remain and
+/// the domain. A cut keeps a stored witness that is still valid. Otherwise each evidence row is
+/// projected orthogonally onto the cut's plane in domain-unit coordinates and clamped to the unit box;
+/// the first projected row that the other cuts accept and that lies within the margin of the plane
+/// becomes the witness. A cut with a witness stays, and so does a new cut. Every other cut is removed,
+/// with no linear program.
 ///
-/// Behavior: the cuts are tested in input order against the cuts that remain and the domain. A cut
-/// keeps a stored witness that is still valid. Otherwise each evidence row is projected orthogonally
-/// onto the cut's plane in domain-unit coordinates and clamped to the unit box; the first projected
-/// row that the other cuts accept and that lies within the margin of the plane becomes the witness.
-/// A cut with a witness stays. A cut of the current update without a witness also stays. Every other
-/// cut without a witness is removed, with no linear program. This is the rule
-/// `PlanarRedundancyRule::Witness`.
+/// A witness proves that its cut bounds the region. A failed search proves nothing: the evidence rows
+/// can miss a facet that still bounds the region, and removing it enlarges the region. A removal never
+/// invalidates the witness of another cut, because that witness then faces fewer constraints.
 ///
-/// Theory: a witness on the plane inside the other cuts proves that the cut bounds the region, so a
-/// kept cut is always needed. A failed search proves nothing: the evidence rows can miss a facet that
-/// still bounds the region. Removing such a cut enlarges the region. Removing cuts never invalidates
-/// the witness of another cut, because the witness then faces fewer constraints.
+/// Returns the retained cuts and witnesses, as [`prune_planar_cuts`] returns them.
+///
+/// # Errors
+///
+/// The errors of [`prune_planar_cuts`], and `InvalidInput` for nonfinite evidence, evidence of another
+/// dimension, or a flag count other than the cut count.
 pub fn prune_planar_cuts_by_witness(
     cuts: &[PlanarCut],
     bounds: &DesignBox,
@@ -867,8 +898,14 @@ pub(super) fn solve_unit_lp(
     )
 }
 
-/// Remove cuts whose strict removed set is covered by the other retained cuts throughout the bounded domain.
-/// Enumerate knots and interval interiors. A cap prevents the proof and keeps every cut.
+/// Remove corner cuts whose removed set the other retained cuts already remove, throughout the domain.
+///
+/// The proof enumerates a coordinate partition: the anchor knots and the interval interiors, strict
+/// boundaries included. A partition larger than `maximum_cells` stops the proof and keeps every cut.
+///
+/// # Errors
+///
+/// `InvalidInput` for a zero `maximum_cells` or cuts of another dimension.
 pub fn prune_corner_cuts_detailed(
     cuts: &[CornerCut],
     bounds: &DesignBox,
@@ -1503,8 +1540,14 @@ impl super::PlanarRegion {
     pub fn redundancy_check_count(&self) -> usize {
         self.redundancy_check_count
     }
-    /// Generate geometry from finite evidence and cuts. Without an explicit envelope, require retained in-domain evidence.
-    /// Classify every evidence row exactly once. The inferred returned envelope contains those retained rows.
+    /// Return a new region of the same domain and options from finite evidence rows and cuts.
+    ///
+    /// With `envelope` `None`, the envelope is inferred: first from the in-domain rows, then, after one
+    /// classification pass, from the rows labeled inside.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for invalid rows or cuts, or for an inferred envelope without in-domain evidence.
     pub fn generated(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -1661,7 +1704,9 @@ impl super::PlanarRegion {
         )?;
         Ok((region, evidence))
     }
-    /// Add cuts and evidence under the target pruning cadence. Relabel the prepared evidence exactly once.
+    /// Return the region after adding `cuts` and the evidence rows `samples`, pruned at the configured cadence.
+    ///
+    /// The prepared evidence is classified once. A `trial` update skips the detailed redundancy pass.
     pub fn updated(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -1885,7 +1930,14 @@ impl super::CornerRemovalRegion {
     pub fn redundancy_check_count(&self) -> usize {
         self.redundancy_check_count
     }
-    /// Generate finite cut geometry from evidence and an optional envelope, using one membership pass.
+    /// Return a new region of the same domain and options from finite evidence rows and cuts.
+    ///
+    /// With `envelope` `None`, the envelope is inferred: first from the in-domain rows, then, after one
+    /// classification pass, from the rows labeled inside.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for invalid rows or cuts, or for an inferred envelope without in-domain evidence.
     pub fn generated(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -1993,12 +2045,11 @@ impl super::CornerRemovalRegion {
         )?;
         Ok((region, evidence))
     }
-    /// Add cuts under the configured cadence, then classify each final evidence row exactly once.
+    /// Return the region after adding `cuts` and the evidence rows `samples`, pruned at the configured cadence.
     ///
-    /// An update without cuts of an initialized region keeps the region set: the envelope stays, and pruning
-    /// removes only dominated cuts. Its face search would start from the source sampling box. When the source
-    /// search was complete, that box is the smallest box of the region (or the start box of a proven empty
-    /// region), so the new search would return it again. The update then keeps the source box without a search.
+    /// The prepared evidence is classified once. A `trial` update skips the detailed redundancy pass.
+    /// An update without cuts keeps the region set, so it reuses a complete sampling-box search of the
+    /// source region instead of searching again.
     pub fn updated(
         &self,
         samples: ArrayView2<'_, f64>,

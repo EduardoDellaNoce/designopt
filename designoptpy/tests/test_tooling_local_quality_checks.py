@@ -17,47 +17,13 @@ type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValu
 
 
 def _report(root: Path) -> dict[str, JsonValue]:
-    """Decode the static-quality runner's saved JSON report.
-
-    Parameters
-    ----------
-    root : Path
-        Controlled temporary root used to create or read the fixture files.
-
-    Returns
-    -------
-    dict[str, JsonValue]
-        The decoded report mapping with stage outcomes and any terminal failure.
-
-    Notes
-    -----
-    The helper reads reported evidence without independently changing the verdict.
-    """
+    """Decode the static-quality runner's saved JSON report."""
     return json.loads((root / "local-quality-report.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("return_code", [0, 5])
 def test_quality_report_records_the_checker_outcome(tmp_path: Path, return_code: int) -> None:
-    """Record checker success or failure as static-quality evidence.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    return_code : int
-        Controlled checker exit status, either zero for success or five for failure.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A failed checker stops the run; a successful run records every configured static stage.
-
-    Regression: static checker outcomes claiming behavior tests ran or losing their exit status.
-    """
+    """The report records the checker exit status and that no behavior tests ran."""
 
     def execute(
         name: str,
@@ -67,34 +33,7 @@ def test_quality_report_records_the_checker_outcome(tmp_path: Path, return_code:
         timeout_seconds: int,
         log_file: Path,
     ) -> StageResult:
-        """Return the enclosing test's controlled static-checker status.
-
-        Parameters
-        ----------
-        name : str
-            Stage display name retained in the controlled result.
-        command : tuple[str, ...]
-            Requested stage command tokens; controlled executors accept them without
-            launching a checker.
-        environment : dict[str, str]
-            Child environment containing the runner's private-storage and artifact bindings.
-        timeout_seconds : int
-            Positive stage or job deadline in seconds; controlled executors accept it
-            without waiting.
-        log_file : Path
-            Destination of the current stage's evidence log.
-
-        Returns
-        -------
-        StageResult
-            A StageResult with the requested name and command, zero duration, and captured
-            return code.
-
-        Notes
-        -----
-        No external checker runs; the test isolates report aggregation and stopping
-        behavior.
-        """
+        """Return the test's controlled checker status without launching a checker."""
         return StageResult(name, command, 0.0, return_code)
 
     assert run_local_quality_checks.main((str(tmp_path),), stage_executor=execute) == return_code
@@ -109,48 +48,12 @@ def test_quality_report_records_the_checker_outcome(tmp_path: Path, return_code:
 
 
 def test_quality_report_records_a_checker_exception(tmp_path: Path) -> None:
-    """Record an infrastructure exception before propagating it.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The terminal failure retains the exception type for later diagnosis.
-
-    Regression: a checker exception leaving a passing or missing quality report.
-    """
+    """A checker exception is recorded as a failed report before it propagates."""
 
     def execute(
         *_arguments: str | tuple[str, ...] | dict[str, str], **_options: int | Path
     ) -> StageResult:
-        """Raise an injected static-checker infrastructure failure.
-
-        Parameters
-        ----------
-        *_arguments : str | tuple[str, ...] | dict[str, str]
-            Ignored positional executor inputs: stage name, command tokens, and child
-            environment.
-        **_options : int | Path
-            Ignored keyword options accepted to preserve the injected callback's public
-            calling contract.
-
-        Returns
-        -------
-        StageResult
-            No result is returned; RuntimeError always interrupts the checker.
-
-        Notes
-        -----
-        Executor arguments are accepted without launching the requested command.
-        """
+        """Raise an injected checker infrastructure failure."""
         raise RuntimeError("controlled checker failure")
 
     with pytest.raises(RuntimeError, match="controlled checker failure"):

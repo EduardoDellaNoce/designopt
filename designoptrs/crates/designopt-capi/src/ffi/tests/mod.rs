@@ -254,8 +254,7 @@ fn borrowed_entries_can_be_cloned_but_cannot_be_consumed() {
     // Do not use the borrowed token after parent mutation.
 }
 
-/// Protect value semantics of shared trees: a clone and its source never see each other's mutations,
-/// and a borrowed entry of the source keeps its value after the clone changes.
+/// A clone and its source never see each other's mutations, and a borrowed source entry keeps its value.
 #[test]
 fn cloned_values_keep_value_semantics_under_mutation() {
     let _fixture = Fixture::new();
@@ -324,10 +323,6 @@ type CallbackFixture = (
 );
 
 /// Emulate a host trampoline that contains exceptions and returns owned results.
-///
-/// # Safety
-/// user points to the live CallbackState transferred during registration.
-/// args/scope live only for this call; result is writable and initially NULL.
 unsafe extern "C-unwind" fn invoke_host(
     user: *mut c_void,
     args: *const DoptValue,
@@ -390,9 +385,6 @@ unsafe extern "C-unwind" fn invoke_host(
 }
 
 /// Release one transferred callback context without unwinding into the ABI.
-///
-/// # Safety
-/// user must be the sole Box pointer transferred during callback registration.
 unsafe extern "C-unwind" fn release_host(user: *mut c_void) {
     // SAFETY: Host::drop calls release once after successful ownership transfer.
     let state = unsafe { Box::from_raw(user.cast::<CallbackState>()) };
@@ -429,7 +421,7 @@ fn callback(mode: u8) -> CallbackFixture {
     (ValueHandle(output), calls, releases, scope)
 }
 
-/// Protect the reserved flags field: a nonzero value fails, and ownership stays with the caller.
+/// A nonzero reserved flags field fails registration and leaves ownership with the caller.
 #[test]
 fn nonzero_callback_flags_fail_without_taking_ownership() {
     let _fixture = Fixture::new();

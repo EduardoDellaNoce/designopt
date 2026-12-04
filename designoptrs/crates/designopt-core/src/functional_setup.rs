@@ -1,4 +1,4 @@
-//! Functional-variable setup expands scalar design data over independent interpolation nodes.
+//! Setup of a functional mapping from per-variable bounds and node options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,30 +11,34 @@ use crate::{
     Result,
 };
 
-/// Node placement, prescribed support data, and component expansion controls for functional design setup.
+/// Options of [`ContinuousVariableMapping::from_design_spaces`]: node placement, fixed points, and component
+/// groups.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContinuousMappingOptions {
-    /// One shared positive node count or one positive count per functional variable. Defaults to one midpoint node.
+    /// One positive free-node count for all functional variables, or one per variable. Default: `[1]`, one
+    /// node at the midpoint.
     pub number_of_free_interpolation_nodes: Vec<usize>,
-    /// Optional explicit free node coordinates, one strictly increasing finite vector per functional variable,
-    /// inside its base-variable bounds (bounds included). Default `None`: the grid of the node counts.
+    /// Explicit free-node coordinates: one strictly increasing finite vector per functional variable, inside
+    /// its location bounds (bounds included). Default: `None`, the grid of the node counts.
     ///
-    /// The vectors replace the grid. Fixed points then replace coincident free nodes, and the value bounds,
-    /// initial values, and component indices expand over the remaining free nodes, as for the grid. Explicit
-    /// nodes place the free values where the design needs resolution, for example denser near a load. A
-    /// node count other than one cannot be combined with them; one is the default count, so it cannot be
-    /// told apart from an omitted count and passes.
+    /// The vectors replace the grid, so the free values can sit where the design needs resolution, for example
+    /// denser near a load. Fixed points then replace coincident nodes, as for the grid. A node count other than
+    /// one is an error with explicit nodes. A count of one passes, because it equals the default.
     #[serde(default)]
     pub free_interpolation_nodes: Option<Vec<Array1<f64>>>,
-    /// Optional row-by-variable fixed locations. NaN locations mark absent fixed points.
+    /// Fixed-point locations, one row per point and one column per variable. NaN marks an absent point.
+    /// Default: `None`.
     pub fixed_point_locations: Option<Array2<f64>>,
-    /// Fixed values aligned with locations. Values at present locations must be finite.
+    /// Fixed values with the shape of `fixed_point_locations`. A value at a present location must be finite.
+    /// Default: `None`.
     pub fixed_point_values: Option<Array2<f64>>,
-    /// Zero-based groups of functional variables, expanded into their remaining free-node index ranges.
+    /// Zero-based groups of functional variables. Setup expands each group to the free-node indices of its
+    /// variables. Default: empty.
     pub component_indices: Vec<Vec<usize>>,
-    /// Native interpolation method. Defaults to shape-preserving cubic Hermite interpolation.
+    /// Interpolation method. Default: [`InterpolationMethod::Pchip`], the shape-preserving cubic Hermite
+    /// interpolation.
     pub interpolation_method: InterpolationMethod,
-    /// Permit continuation beyond outer support locations. Defaults to true.
+    /// Allow evaluation beyond the outer support locations. Default: `true`.
     pub extrapolate: bool,
 }
 
@@ -52,44 +56,50 @@ impl Default for ContinuousMappingOptions {
     }
 }
 
-/// A functional-variable mapping with bounds, starting values, and component groups expanded over its free nodes.
+/// Result of [`ContinuousVariableMapping::from_design_spaces`]: the mapping and its design data, one entry per
+/// free node.
 pub struct ContinuousMappingSetup<M> {
-    /// Constructed model adapter. Its input width equals the expanded free-node count.
+    /// The mapping. Its input width is the total free-node count.
     pub mapping: ContinuousVariableMapping<M>,
-    /// Lower and upper value bounds in two rows. Infinite nonrestrictive bounds remain present.
+    /// Lower and upper value bounds in two rows, one column per free node. Infinite bounds stay.
     pub functional_bounds: Array2<f64>,
-    /// Finite initial values repeated at each remaining free node.
+    /// The initial value of each variable, repeated at each of its free nodes.
     pub initial_design: Array1<f64>,
-    /// Component groups expanded into free-node indices, preserving group order, repetitions, and empty groups.
+    /// Component groups as free-node indices. Group order, repetitions, and empty groups stay.
     pub component_indices: Vec<Vec<usize>>,
 }
 
 impl<M> ContinuousVariableMapping<M> {
-    /// Build a native functional mapping and expand one value interval and starting value per variable over its free nodes.
+    /// Build a functional mapping and expand the per-variable design data over the free nodes.
     ///
-    /// Both bound matrices have shape `(2, n_variables)` with at least one variable.
-    /// Location bounds must be finite and ordered. Equal endpoints accept only one requested node.
-    /// Value bounds must be ordered and contain no NaN.
-    /// Initial values must be finite, have one entry per variable, and lie inside their value intervals.
-    /// Node counts accept one shared value or one positive value per variable.
-    /// One node uses the interval midpoint. More nodes include both ends of an equally spaced unit-coordinate grid.
-    /// On an equal-endpoint domain the midpoint is that endpoint. More nodes would coincide and are invalid.
+    /// Each functional variable is a curve over a location interval, with its values at interpolation nodes.
+    /// `base_variable_bounds` holds the location interval of each variable; `functional_bounds` and
+    /// `initial_design` hold its value interval and initial value. Each free node gets the value interval and
+    /// the initial value of its variable.
     ///
-    /// `options.free_interpolation_nodes` replaces the grid with explicit node coordinates: one strictly
-    /// increasing finite vector per functional variable, inside its location bounds. The checks run in this
-    /// order: the node-count format, then the conflict with a node count other than one
-    /// (`"free_interpolation_nodes and number_of_free_interpolation_nodes cannot be combined"`), then the
-    /// vectors (`"free_interpolation_nodes must contain one node vector per functional variable"` and
-    /// `"free_interpolation_nodes must be strictly increasing finite vectors inside the base-variable
-    /// bounds"`). The equal-endpoint rule applies to the grid only. Example: nodes `([0, 0.25, 1], [15])`
-    /// with a fixed point at 0.25 for the first variable leave the free nodes `([0, 1], [15])`, so the value
-    /// bounds and the initial value of the first variable appear twice and those of the second once.
+    /// Node placement: one node lies at the midpoint; more nodes are equally spaced and include both ends. An
+    /// interval with equal ends accepts only one node. `options.free_interpolation_nodes` replaces this grid.
+    /// Fixed points replace coincident free nodes. A fixed value need not lie inside the value interval. Equal
+    /// repeated fixed points merge. A variable with only fixed nodes has no free value and no component entry;
+    /// with all variables fixed, the mapping takes zero columns.
     ///
-    /// Prescribed fixed support points replace coincident free nodes before setup data is expanded.
-    /// Fixed values need not lie inside free-node value bounds. Their finite values are prescribed independently.
-    /// NaN location markers ignore their paired values. Repeated identical fixed constraints are merged; contradictions fail.
-    /// Component indices expand to the remaining free nodes of each referenced functional variable.
-    /// All-fixed variables contribute no free values or component entries. The returned mapping accepts zero columns when all variables are fixed.
+    /// Example: nodes `([0, 0.25, 1], [15])` with a fixed point at 0.25 for the first variable leave the free
+    /// nodes `([0, 1], [15])`. The value interval and the initial value of the first variable then appear twice,
+    /// and those of the second once.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when:
+    /// - the bound matrices are not both `(2, n_variables)` with at least one variable, a location bound is not
+    ///   finite, a value bound is NaN, or a pair of bounds is not ordered;
+    /// - `initial_design` does not have one finite value per variable inside its value interval;
+    /// - the node counts are not one shared positive count or one positive count per variable, or a component
+    ///   index is out of range;
+    /// - explicit nodes are combined with a node count other than one, or they are not one strictly increasing
+    ///   finite vector per variable inside its location bounds (checked in this order);
+    /// - an interval with equal ends has more than one grid node;
+    /// - fixed points are malformed or contradict each other;
+    /// - the expanded dimension overflows.
     pub fn from_design_spaces(
         mapping: M,
         base_variable_bounds: ArrayView2<'_, f64>,

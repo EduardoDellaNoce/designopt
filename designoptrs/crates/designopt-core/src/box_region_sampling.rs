@@ -14,56 +14,52 @@ use crate::{
     SamplingHistory, SamplingResult, sample_box, sample_latin_hypercube_with_options,
 };
 
-/// A mutable region predicate for finite sample-major proposal rows, with one Boolean output per input row.
-/// Callback failures propagate unchanged. The explicit lifetime permits borrowed state without thread-safety restrictions.
+/// A region criterion: it returns one Boolean per row of finite proposals, true inside the region.
+///
+/// It can borrow state for `'callback` and need not be `Send` or `Sync`. Its errors propagate unchanged.
 pub type BoxRegionCriterion<'callback> =
     dyn for<'sample> FnMut(ArrayView2<'sample, f64>) -> Result<Array1<bool>> + 'callback;
 
-/// Construction used for each complete batch before optional region rejection.
+/// How [`sample_box_region`] draws each proposal batch. Default: [`Uniform`](Self::Uniform).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BoxSamplingMethod {
-    /// Independent uniform coordinates in the finite box.
+    /// Independent uniform rows in the box.
     #[default]
     Uniform,
-    /// One native Latin design per batch, with explicit scrambling, strength, and quality controls.
+    /// One Latin hypercube per batch, with these options.
     LatinHypercube(LatinHypercubeOptions),
 }
 
-/// Limits and diagnostics for uniform or Latin box sampling.
-/// The defaults are 1000 batches and no proposal cap, as in DesignOptPy. The batch limit bounds the work of a region with a tiny acceptance rate.
+/// Options of [`sample_box_region`]: work limits, batch sizing, and history.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoxRegionSamplingOptions {
-    /// Positive maximum number of proposal batches. By default each batch contains the original target row count.
+    /// Largest number of proposal batches, at least 1. It bounds the work for a region with a tiny acceptance
+    /// fraction. Default: `1000`.
     pub max_iterations: usize,
-    /// Hard total proposed-row cap, including rejected rows. None leaves this cap disabled.
-    /// A cap bounds the number of criterion evaluations exactly. This matters for an expensive criterion.
+    /// Largest total number of proposed rows, rejected rows included. It bounds the criterion evaluations exactly,
+    /// which matters for an expensive criterion. Default: `None`, no cap.
     pub max_proposals: Option<usize>,
-    /// Size each uniform batch after the first by the rows still missing. Default false.
+    /// Size each uniform batch after an accepted row by the rows still missing. Default: `false`.
     ///
-    /// False: every batch proposes `count` rows, shortened only by the remaining proposal budget, as in DesignOptPy.
-    /// True: a batch that follows at least one accepted row proposes `need_sized_batch(missing, proposals,
-    /// accepted, count)` rows: `ceil(missing * proposals / accepted)` in exact integer arithmetic, at least one and
-    /// at most `count`. The remaining proposal budget still shortens it. `missing` is the count of rows still
-    /// needed, and `proposals / accepted` is the inverse of the acceptance fraction observed so far.
-    /// The option applies to `BoxSamplingMethod::Uniform` only. A Latin batch is one stratified design of its
-    /// full size, so the option with a Latin method is an input error.
-    /// `RegionSamplingOptions::adaptive_batch_size` of the region sampler uses the same rule.
+    /// False: every batch proposes `count` rows, shortened only by the remaining proposal budget.
+    /// True: a batch after at least one accepted row proposes [`need_sized_batch`] rows, also shortened by the
+    /// remaining proposal budget. The option applies to [`BoxSamplingMethod::Uniform`] only. A Latin batch is one
+    /// stratified design of its full size, so the option with a Latin method is an input error.
     ///
-    /// Theory: rows after the last needed accepted row are discarded. At acceptance fraction 0.9 and 1000 rows,
-    /// the second full batch makes the criterion label 1000 rows to find about 100. A batch sized by the need
-    /// labels about 112 rows instead. The expected acceptance of that batch equals the need, so it falls short in
-    /// about half of the cases, and a third small batch then follows. Uniform rows are drawn one after another from one generator, so the batches only
-    /// cut one proposal stream at other places. For a criterion whose label of a row does not depend on the other rows
-    /// of its call, both modes keep the first accepted rows of that stream, so the samples are the same.
+    /// Rows after the last needed accepted row are discarded. At acceptance fraction 0.9 and 1000 rows, the second
+    /// full batch makes the criterion label 1000 rows to find about 100; a batch sized by the need labels about
+    /// 112. Uniform rows come one after another from one generator, so the batches only cut one proposal stream
+    /// at other places. For a criterion that labels each row independently of the other rows of its call, both
+    /// modes keep the same accepted rows.
     ///
-    /// Tradeoff: the generator advances less, so later draws of the caller from the same generator differ, and a
-    /// seeded run that continues with that generator changes. `proposals`, `batches`, and the history differ, and
-    /// the criterion receives more calls with fewer rows. A short batch needs one more batch, so `max_iterations`
-    /// can stop a request that the default would complete.
+    /// Tradeoff: the generator advances less, so later draws of the caller from the same generator differ.
+    /// `proposals`, `batches`, and the history differ, and the criterion receives more calls with fewer rows.
+    /// A short batch can need one more batch, so `max_iterations` can stop a request that the default completes.
     #[serde(default)]
     pub adaptive_batch_size: bool,
-    /// Retain all proposed rows and their region labels, including unused accepted rows in the last batch.
+    /// Keep every proposed row and its label in the history, also accepted rows beyond the target.
+    /// Default: `false`.
     pub retain_history: bool,
 }
 
@@ -80,20 +76,28 @@ impl Default for BoxRegionSamplingOptions {
 
 /// Return the size of a later rejection batch sized by the remaining need.
 ///
-/// Inputs: `missing`, the positive count of accepted rows still needed; `proposals`, the rows tested so far in
-/// this request; `accepted`, the accepted rows among them; and `full_batch`, the positive size of the first
-/// batch, which is also the largest batch of the rule.
-/// Output: `full_batch` when `accepted == 0`, because a sampler without acceptance evidence keeps its first
-/// batch size. Otherwise `ceil(missing * proposals / accepted)` clipped to `[1, full_batch]`, computed in exact
-/// integer arithmetic. Because `proposals >= accepted`, a value below `full_batch` is at least `missing`.
-/// `BoxRegionSamplingOptions::adaptive_batch_size` and the region sampler's `adaptive_batch_size` use this rule,
-/// which is the rule of DesignOptPy.
+/// The ratio `proposals / accepted` is the inverse of the observed acceptance fraction. Before rounding and clipping,
+/// the size targets the missing count if the observed acceptance fraction stays constant. The rule has no safety
+/// factor: a batch fills the need in about half of the cases, and a third small batch then follows. In exchange, few
+/// rows are labeled after the last needed one. A low acceptance fraction gives the full batch, so no batch is larger
+/// than the first one.
 ///
-/// Theory: the ratio `proposals / accepted` is the inverse of the observed acceptance fraction, so the expected
-/// acceptance of a batch of this size equals the need. The rule has no safety factor. A batch therefore fills the
-/// need in about half of the cases, and the rows after the last needed accepted row stay few. A low acceptance
-/// fraction gives the full batch, so the rule never makes a batch larger than the first one. The integer form
-/// avoids a rounding of the fraction: the product of two `usize` values fits in `u128`.
+/// Inputs: `missing`, the positive count of accepted rows still needed; `proposals`, the rows tested so far;
+/// `accepted`, the accepted rows among them; and `full_batch`, the positive size of the first batch.
+///
+/// Output: `full_batch` when `accepted == 0`, because there is no acceptance evidence yet. Otherwise
+/// `ceil(missing * proposals / accepted)` clipped to `[1, full_batch]`. The product is computed in `u128`
+/// integers, so the fraction is not rounded. Because `proposals >= accepted`, a value below `full_batch` is at
+/// least `missing`.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::need_sized_batch;
+///
+/// assert_eq!(need_sized_batch(100, 1000, 900, 1000), 112);
+/// assert_eq!(need_sized_batch(100, 1000, 0, 1000), 1000);
+/// ```
 pub fn need_sized_batch(
     missing: usize,
     proposals: usize,
@@ -108,36 +112,34 @@ pub fn need_sized_batch(
     needed.min(full_batch as u128).max(1) as usize
 }
 
-/// Accepted samples and optional evidence for complete Latin proposal searches.
+/// Result of [`sample_box_region`].
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxRegionSamplingResult {
-    /// Accepted rows, actual work counts, and optional region history.
+    /// Accepted rows, work counts, and the optional proposal history.
     pub sampling: SamplingResult,
-    /// One complete Latin result per evaluated batch when the Latin method requests its own history.
-    /// Uniform sampling and disabled Latin history return None.
+    /// One Latin hypercube result per batch, when the Latin options keep their history; otherwise `None`.
     pub latin_batches: Option<Vec<LatinHypercubeResult>>,
 }
 
-/// Draw uniform or Latin box batches and retain rows accepted by an optional mutable region criterion.
+/// Draw `count` rows inside a region of the box by rejection sampling.
 ///
-/// The finite validated box determines the coordinate width. `count` is the target accepted row count.
-/// Each iteration proposes `count` rows, shortened only by the remaining optional proposal budget.
-/// With `adaptive_batch_size`, a uniform batch after an accepted row is sized by the rows still missing instead.
-/// A criterion returns one Boolean per proposed row. None accepts all proposed rows.
-/// Retain accepted rows in proposal order and truncate the last batch to the remaining target.
-/// A zero target validates options, returns an empty design, and makes no random draws or criterion calls.
+/// Rejection sampling proposes rows in the box and keeps those that the criterion accepts. With uniform proposals
+/// and a deterministic criterion whose region has positive volume, the kept rows are uniform in the region. Latin
+/// proposals stratify each batch, but rejection, truncation, and the combination of batches can remove the Latin
+/// or orthogonal-array balance of the result.
 ///
-/// The result always holds exactly `count` rows.
-/// If `max_iterations` batches end first, the function returns a numerical error that starts with
-/// "maximum iterations reached". If `max_proposals` ends first, the error starts with "proposal limit reached".
-/// Both errors return no partial sample, because a partial sample would not follow the requested distribution.
-/// Such an error does not prove that the region is empty. It shows that the limits ended the search.
-/// Invalid settings return input errors. Criterion shape failures return evaluation errors; callback errors propagate unchanged.
-/// Neither criterion nor random generator needs a global state, thread-safety bound, or static lifetime.
+/// Each batch proposes `count` rows (see [`BoxRegionSamplingOptions::adaptive_batch_size`]). The accepted rows
+/// keep proposal order; the last batch is cut at the target. `None` as the criterion accepts every row. A zero
+/// `count` checks the options and returns an empty design without random draws or criterion calls.
 ///
-/// Uniform proposals give rejection sampling on the selected region when its criterion is deterministic and has positive volume.
-/// Latin proposals stratify each original batch. Rejection, truncation, and combining batches can remove final Latin or orthogonal-array balance.
-/// Optional Latin history retains candidate-quality evidence separately from optional proposal membership history.
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for zero `max_iterations`, invalid Latin options, `adaptive_batch_size` with
+///   a Latin method, or a size beyond the addressable range.
+/// - [`DesignOptError::Numerical`] when the limits end the search before `count` rows are accepted. The message
+///   starts with "maximum iterations reached" or "proposal limit reached". No partial sample is returned, because
+///   it would not follow the requested distribution. The error does not prove that the region is empty.
+/// - [`DesignOptError::Evaluation`] when the criterion returns another length. Criterion errors propagate.
 pub fn sample_box_region(
     bounds: &DesignBox,
     count: usize,
@@ -265,7 +267,7 @@ pub fn sample_box_region(
     })
 }
 
-/// Validate a finite sample-major buffer size before allocating accepted rows or retained proposal history.
+/// Reject a row buffer too large to address, before allocation.
 fn validate_shape(rows: usize, columns: usize) -> Result<()> {
     if rows > isize::MAX as usize
         || rows

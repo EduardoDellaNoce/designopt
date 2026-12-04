@@ -64,17 +64,10 @@ fn fixture_regions() -> [BoundingBoxRegion; 2] {
 }
 
 /// The common-design search with linear rows reproduces cases L1 to L6 of the DesignOptPy reference vector.
-///
-/// Fixture: the regions, known designs, flags, rows, and tolerance of each case of
-/// `G342-common-design-linear-rows.json`. L1 to L3 qualify known designs (score search and linear program off);
-/// L4 to L6 pass the rows to the linear-program test (no known design, score search off).
-/// Tolerances: the outcome, the reason (`serde_json::to_value`, the DesignOptPy text), and the pooled counts
-/// compare exactly; the design absolute `1e-9`.
-///
-/// Regression: the retained-row step or the linear-program test ignores the linear rows, the rows apply
-/// without the allowance, or the certificate or the witness check of the program point ignores them.
 #[test]
 fn common_design_linear_rows_match_reference_vectors() {
+    // L1 to L3 qualify known designs with the score search and the linear program off.
+    // L4 to L6 pass the rows to the linear-program test with no known design.
     let vectors = reference_vectors("G342-common-design-linear-rows.json");
     for case in vectors["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -147,19 +140,11 @@ fn common_design_linear_rows_match_reference_vectors() {
     }
 }
 
-/// The score search keeps its proposal inside a linear row and reports the rejected start with the reason and
-/// the residuals; an overflowing residual rejects every point without an error.
-///
-/// Fixture: the two regions of the reference vector (common bounds `[1, 2]`), no known design, the native
-/// sequential quadratic programming, and the linear program off. L7: the row `x <= 1.1`; the start is the
-/// bound midpoint `1.5`, so its residual is `0.4`. L8: the row `f64::MAX * x <= -f64::MAX`, whose residual
-/// overflows to `+inf` at every design of `[1, 2]`. Tolerances: the proposal lies in `[1, 1.1 + 1e-6]`; the L7
-/// residual absolute `1e-12`; the L8 residual is exactly `+inf`.
-///
-/// Regression: the solver does not see the rows, the start passes a violated row, or an overflowing residual
-/// raises an error or certifies a point.
+/// The score search keeps its proposal inside a linear row, reports a rejected start, and rejects an overflowing residual.
 #[test]
 fn score_search_respects_and_reports_linear_rows() {
+    // L7: the start is the bound midpoint 1.5, so its residual for the row `x <= 1.1` is 0.4.
+    // L8: the row `f64::MAX * x <= -f64::MAX` overflows to `+inf` at every design of `[1, 2]`.
     let regions = fixture_regions();
     let references: [&dyn CandidateRegion; 2] = [&regions[0], &regions[1]];
     let search = |matrix: Array2<f64>, rhs: Array1<f64>| {
@@ -221,12 +206,7 @@ fn score_search_respects_and_reports_linear_rows() {
     assert_eq!(incumbent.linear_inequality, Some(vec![f64::INFINITY]));
 }
 
-/// Linear rows of another width than the regions, or with a missing right-hand side, are input errors.
-///
-/// Fixture: the two one-coordinate regions; the row `[1, 2] x <= 1` (two columns), and the row `x <= [1, 2]`
-/// (two right-hand sides for one row). Both give `InvalidInput` before any search work.
-///
-/// Regression: a malformed row set reaches the search and fails later, or is ignored.
+/// Linear rows of another width than the regions, or with a missing right-hand side, are input errors before any search.
 #[test]
 fn linear_rows_must_match_the_region_width() {
     let regions = fixture_regions();
@@ -255,16 +235,11 @@ fn linear_rows_must_match_the_region_width() {
     }
 }
 
-/// The grouping functions reject linear rows of another width than the regions before a caller finder runs.
-///
-/// Fixture: the two one-coordinate regions, the row `[1, 1] x <= 1` (two columns), and a caller finder that counts
-/// its calls and returns the witness `[1.5]` of the common bounds `[1, 2]`. A caller finder skips the width check of
-/// `find_common_design`, but the grouping functions check its witness against the rows. Expected:
-/// `validate_component_commonality` and `clique_compatible_groups` both give `InvalidInput`, and the finder never runs.
-///
-/// Regression: the witness check of a finder multiplies the rows with the witness and panics on the width mismatch.
+/// The grouping functions reject linear rows of another width before a caller finder runs.
 #[test]
 fn grouping_with_a_finder_rejects_linear_rows_of_another_width() {
+    // A caller finder skips the width check of `find_common_design`, but the grouping functions check its
+    // witness against the rows.
     let regions = fixture_regions();
     let references: [&dyn CandidateRegion; 2] = [&regions[0], &regions[1]];
     let common = CommonDesignOptions {

@@ -1,5 +1,4 @@
-//! Protects the public geometry description: it must equal the normalized description that the geometry
-//! comparisons use, for every native region kind and for incomplete descriptions.
+//! The public geometry description equals the normalized description that the geometry comparisons use.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,9 +9,7 @@ use ndarray::{Array1, Array2};
 use serde_json::Value;
 use std::path::Path;
 
-/// Read one reference vector of this crate.
-///
-/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+/// Read and parse one JSON file of `tests/data/reference-vectors`.
 fn reference_vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -46,8 +43,7 @@ fn design_box(value: &Value) -> DesignBox {
     DesignBox::new(floats(&value["lower"]), floats(&value["upper"])).unwrap()
 }
 
-/// Build the native region of one vector case: a bounding box, a planar or corner region with an explicit
-/// envelope, or a hull fitted from inside rows with a classification tolerance.
+/// Build the native box, planar, corner, or hull region of one vector case.
 fn case_region(inputs: &Value) -> Region {
     let bounds = design_box(&inputs["bounds"]);
     match inputs["region"].as_str().unwrap() {
@@ -125,8 +121,7 @@ fn status(name: &str) -> GeometryStatus {
     }
 }
 
-/// Assert that an optional matrix equals the vector entry within absolute `1e-12`. The entry is a row list with
-/// the shape `shape`, or `{"state": "unavailable"}` for None.
+/// Assert that an optional matrix equals the vector entry (rows of shape `shape`, or the unavailable state for None).
 fn assert_matrix(
     actual: Option<&Array2<f64>>,
     expected: &Value,
@@ -150,18 +145,7 @@ fn assert_matrix(
     }
 }
 
-/// `describe_geometry` returns the DesignOptPy descriptions of `G031-describe-geometry.json`, and the comparison of
-/// two described regions agrees with their descriptions.
-///
-/// Seven cases: a fitted bounding box, a planar region without cuts, a planar triangle, an L-shaped corner region,
-/// a hull with a positive classification tolerance (incomplete, `MembershipTolerance`), the triangle under
-/// `maximum_combinations = 1` (incomplete, `WorkLimit`), and a planar region whose cut excludes the envelope
-/// (complete, a `0 x 2` boundary, no bounds). Kind, completeness, and status compare exactly; arrays with absolute
-/// tolerance `1e-12`. Rust uses `None` where the vector holds the status `"complete"`. The change from the uncut
-/// box `[0.25, 0.75]^2` to the triangle is `0.25` within `1e-9`: the box enters as its four corners, and the corner
-/// `(0.75, 0.75)` and each triangle vertex lie at infinity-norm distance `0.25` from the other set.
-///
-/// Regression: the public description must equal the comparison description.
+/// `describe_geometry` returns the DesignOptPy descriptions, and a comparison of two described regions agrees with them.
 #[test]
 fn describe_geometry_matches_the_reference_descriptions() {
     let vector = reference_vector("G031-describe-geometry.json");
@@ -182,6 +166,7 @@ fn describe_geometry_matches_the_reference_descriptions() {
         let description = describe_geometry(&region, &policy).unwrap();
         assert_eq!(description.kind.as_str(), case["kind"], "{name}");
         assert_eq!(description.complete, case["complete"], "{name}");
+        // Rust uses `None` where the vector holds the status `"complete"`.
         let expected_status = case["status"].as_str().unwrap();
         assert_eq!(
             description.status,
@@ -207,6 +192,8 @@ fn describe_geometry_matches_the_reference_descriptions() {
         );
         regions.insert(name.to_owned(), region);
     }
+    // The uncut box `[0.25, 0.75]^2` enters as its four corners. The corner `(0.75, 0.75)` and each triangle
+    // vertex lie at infinity-norm distance `0.25` from the other set.
     let change = geometry_change(
         &regions["uncut-planar"],
         &regions["planar"],

@@ -15,14 +15,10 @@ class NativeFigureOptionBehavior(unittest.TestCase):
     """Keep each new figure option effective and each invalid value explicit."""
 
     def test_axis_scales_omit_values_without_a_position_and_need_their_threshold(self) -> None:
-        """Protect the `x_scale`/`y_scale` keys and their `*_linear_threshold` rule.
-
-        A zero value has no position on a logarithmic axis, so it is omitted and counted in
-        `skipped`; the linear default draws it. `"symlog"` without its threshold, a threshold with
-        another scale, and an unknown scale name raise ValueError instead of being ignored.
-        """
+        """Axis scales omit values without a position, and the symlog threshold rule rejects a wrong combination."""
         values = [1.0, 10.0, 100.0, 0.0]
         self.assertEqual(history_svg(values).skipped, 0)
+        # Zero has no position on a logarithmic axis.
         self.assertEqual(history_svg(values, options={"y_scale": "log"}).skipped, 1)
         symlog = history_svg(values, options={"y_scale": "symlog", "y_linear_threshold": 1.0})
         self.assertEqual(symlog.skipped, 0)
@@ -35,12 +31,7 @@ class NativeFigureOptionBehavior(unittest.TestCase):
             history_svg(values, options={"x_scale": "logarithmic"})
 
     def test_text_sizes_interpreter_and_figure_size_reach_the_svg(self) -> None:
-        """Protect the text-size, `interpreter`, and `figure_size` keys of `PlotOptions`.
-
-        The title size reaches the SVG text, `"none"` keeps a caret literally while the default
-        `"tex"` writes a superscript, and a physical size converts at 96 pixels per inch. `"latex"`,
-        a nonpositive size, and `figure_size` together with `width` raise ValueError.
-        """
+        """The text-size, `interpreter`, and `figure_size` keys of `PlotOptions` reach the SVG."""
         values = [3.0, 2.0, 1.0]
         sized = history_svg(values, options={"title": "volume (m^3)", "title_font_size": 30.0})
         self.assertIn('font-size="30"', sized.svg)
@@ -50,6 +41,7 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         self.assertNotIn("baseline-shift", literal.svg)
         physical = ElementTree.fromstring(
             history_svg(values, options={"figure_size": [4.0, 3.0], "figure_size_units": "in"}).svg)
+        # A physical size converts at 96 pixels per inch.
         self.assertEqual((float(physical.attrib["width"]), float(physical.attrib["height"])), (384.0, 288.0))
         with self.assertRaisesRegex(ValueError, "interpreter must be tex or none"):
             history_svg(values, options={"interpreter": "latex"})
@@ -61,11 +53,7 @@ class NativeFigureOptionBehavior(unittest.TestCase):
             history_svg(values, options={"figure_size_units": "cm"})
 
     def test_history_lines_take_the_designoptpy_names(self) -> None:
-        """Protect rename 1 of `history_xy_svg(line=...)` and the new `"stem"` value.
-
-        `"line"`, `"stairs"`, and `"stem"` draw valid SVG with the same counts; the old names
-        `"straight"` and `"step"` raise ValueError and have no alias.
-        """
+        """history_xy_svg draws the "line", "stairs", and "stem" styles, and the former names raise ValueError."""
         coordinates, values = [0.0, 1.0, 2.0], [3.0, float("nan"), 1.0]
         for line in ["line", "stairs", "stem"]:
             plot = history_xy_svg(coordinates, values, line=line)
@@ -76,12 +64,7 @@ class NativeFigureOptionBehavior(unittest.TestCase):
                 history_xy_svg(coordinates, values, line=old)
 
     def test_truss_figure_takes_renamed_fields_and_layer_styles(self) -> None:
-        """Protect rename 2 of the truss figure and the nested layer and label styles.
-
-        The renamed keywords reach the native record (a missing response is counted), a layer color
-        and the label font size reach the SVG, and the old names and unknown nested keys raise
-        ValueError or TypeError instead of being ignored.
-        """
+        """The truss figure takes its keywords and nested layer and label styles, and rejects unknown keys."""
         nodes = [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]
         members = [[0, 1], [1, 2]]
         plot = truss_diagnostic_svg(nodes, members, cross_section_areas=[1.0, 2.0],
@@ -106,11 +89,7 @@ class NativeFigureOptionBehavior(unittest.TestCase):
             truss_diagnostic_svg(nodes, members, style={"deformed_options": {"linestyle": "--"}})  # type: ignore[typeddict-item]
 
     def test_scene_axis_limits_and_title_are_kept_and_drawn(self) -> None:
-        """Protect the `axis_limits` and `title` fields of `Scene3d`.
-
-        Both reach the native scene: `definition` returns them, and the title appears in the SVG.
-        A scene without them keeps None and an empty title.
-        """
+        """The `axis_limits` and `title` of `Scene3d` reach its definition and its SVG."""
         limits = [[0.0, 2.0], [0.0, 2.0], [0.0, 2.0]]
         scene = Scene3d(points=[{"position": [0.5, 0.5, 0.5]}], axis_limits=limits, title="design space")
         self.assertEqual(scene.definition["axis_limits"], limits)
@@ -122,17 +101,14 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         self.assertEqual(plain.definition["lines"][0]["pattern"], "dotted")
 
     def test_scene_definition_colors_are_json_integer_lists(self) -> None:
-        """Protect the plain-data form of the `Scene3d.definition` colors.
-
-        PyO3 turns a native `[u8; 3]` color into `bytes`, so `json.dumps` of a definition failed. Each point, line,
-        triangle, and legend color must come back as a list of three integers, and the definition must survive JSON.
-        """
+        """Every `Scene3d.definition` color is a list of three integers, so the definition survives JSON."""
         scene = Scene3d(
             points=[{"position": [0.5, 0.5, 0.5], "color": [10, 20, 30]}],
             lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], "color": [40, 50, 60]}],
             triangles=[{"points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], "color": [70, 80, 90]}],
             legend=[{"label": "box", "color": [200, 210, 255], "symbol": "surface"}],
         )
+        # PyO3 turns a native [u8; 3] color into bytes, which json.dumps rejects.
         definition = scene.definition
         self.assertEqual(definition["points"][0]["color"], [10, 20, 30])
         self.assertEqual(definition["lines"][0]["color"], [40, 50, 60])

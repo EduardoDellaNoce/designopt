@@ -38,12 +38,7 @@ fn matrix(value: &Value, width: usize) -> Array2<f64> {
     Array2::from_shape_fn((rows.len(), width), |(i, j)| number(&rows[i][j]))
 }
 
-/// Linear-programming membership reproduces the DesignOptPy labels and categorical scores exactly.
-///
-/// The cases are a triangle, a segment in three coordinates, a single point, and zero queries.
-/// Scores are `-1` (feasible), `1` (certified infeasible), or NaN (inconclusive); NaN matches only NaN.
-/// Regression: a wrong mapping of feasibility or of the infeasibility certificate, or a full-dimensional
-/// assumption that rejects segments and single points.
+/// Linear-programming membership reproduces the DesignOptPy labels and scores, also for segments and single points.
 #[test]
 fn linear_programming_membership_matches_designoptpy_reference_vectors() {
     let options = LinearProgrammingMembershipOptions::default();
@@ -75,6 +70,7 @@ fn linear_programming_membership_matches_designoptpy_reference_vectors() {
             .map(number)
             .collect();
         assert_eq!(result.score.len(), scores.len(), "{name}");
+        // Scores are `-1` (feasible), `1` (certified infeasible), or NaN (inconclusive).
         for (actual, expected) in result.score.iter().zip(&scores) {
             assert!(
                 actual == expected || (actual.is_nan() && expected.is_nan()),
@@ -85,8 +81,6 @@ fn linear_programming_membership_matches_designoptpy_reference_vectors() {
 }
 
 /// Each query row solves exactly one program, and zero query rows solve none.
-///
-/// Regression: work counts that disagree with the programs actually solved.
 #[test]
 fn linear_programming_membership_counts_one_program_per_query() {
     let options = LinearProgrammingMembershipOptions::default();
@@ -109,12 +103,10 @@ fn linear_programming_membership_counts_one_program_per_query() {
 }
 
 /// Programs over the hull vertices only keep the labels of queries far from the boundary.
-///
-/// The square has an extra interior point, which the reduced programs leave out.
-/// Regression: the reduced program changes clear labels.
 #[test]
 fn hull_vertices_only_keeps_clear_labels() {
     let policy = GeometryWorkPolicy::default();
+    // The reduced programs leave out the interior point `(0.5, 0.5)`.
     let square = array![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]];
     let queries = array![[0.5, 0.25], [2.0, 2.0]];
     let all = is_in_convex_hull_linear_programming(

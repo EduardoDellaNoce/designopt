@@ -1,7 +1,5 @@
-//! Convert the point-solver evidence records that have no `serde` form into Python dictionaries.
-//!
-//! Each converter copies every native field under its native name. Unavailable values stay None,
-//! and signed infinities keep their sign, because NumPy arrays and Python floats hold them unchanged.
+//! Convert point-solver records without a `serde` form into Python dictionaries; each field keeps
+//! its native name, None, and signed infinities.
 
 use super::constrained::PyConstraintResiduals;
 use designopt_core::StencilDerivativeResult;
@@ -28,11 +26,11 @@ pub(super) fn optional_evaluations<'py>(
 
 /// Copy the state of one completed iteration that a custom convergence rule receives.
 ///
-/// The record holds `iteration` (one-based), `point` and `starting_point` (owned copies of the accepted design
-/// after and before the iteration), `objective_value` and `starting_objective_value` (the scalars at those
-/// designs), `tolerance` (the absolute objective-change tolerance of the method), and `constraints` (the
-/// `ConstraintResiduals` at `point`, or None for the unconstrained gradient methods). DesignOptPy passes the
-/// same fields in its `ConvergenceState`.
+/// The record holds `iteration` (one-based), `point` and `starting_point` (copies of the accepted
+/// design after and before the iteration), `objective_value` and `starting_objective_value` (the
+/// values at those designs), `tolerance` (the absolute objective-change tolerance of the method),
+/// and `constraints` (the `ConstraintResiduals` at `point`, or None for the unconstrained gradient
+/// methods).
 pub(super) fn convergence_state<'py>(
     py: Python<'py>,
     state: &designopt_point::ConvergenceState<'_>,
@@ -66,8 +64,8 @@ pub(super) fn convergence_state<'py>(
 
 /// Copy one finite-difference record of a solver derivative, or None when the record was not kept.
 ///
-/// The record holds the probe rows, the raw responses, the steps, and the conditioning evidence. A
-/// constrained Jacobian record keeps negative infinity in the column of an inactive inequality.
+/// The record holds the probe rows, the raw responses, the steps, and the conditioning record. A
+/// constrained Jacobian record keeps `-inf` in the column of an inactive inequality.
 pub(super) fn derivative_record<'py>(
     py: Python<'py>,
     record: Option<&StencilDerivativeResult>,
@@ -79,8 +77,9 @@ pub(super) fn derivative_record<'py>(
 
 /// Copy the merit decomposition of one evaluated design.
 ///
-/// The record keeps the raw objective columns, the scalarized objective `u`, the merit, the observed
-/// residuals, the three penalty and barrier totals, and one term per residual. Terms are finite or `+inf`.
+/// The record keeps the raw objective columns, the scalarized objective `u`, the merit, the
+/// observed residuals, the three penalty and barrier totals, and one term per residual. Terms are
+/// finite or `+inf`.
 pub(super) fn objective_evaluation<'py>(
     py: Python<'py>,
     value: &ObjectiveEvaluation,
@@ -120,7 +119,7 @@ pub(super) fn objective_evaluation<'py>(
     Ok(item)
 }
 
-/// Copy an optional merit decomposition, keeping None when the solver did not retain it.
+/// Copy an optional merit decomposition; None when the solver did not keep it.
 pub(super) fn optional_evaluation<'py>(
     py: Python<'py>,
     value: Option<&ObjectiveEvaluation>,
@@ -180,7 +179,7 @@ pub(super) fn augmented_lagrangian<'py>(
     Ok(item)
 }
 
-/// Copy the inclusive variable bounds of a program; infinite endpoints mean no bound.
+/// Copy the inclusive variable bounds of a program; an infinite endpoint means no bound.
 pub(super) fn program_bounds<'py>(
     py: Python<'py>,
     value: &ProgramBounds,
@@ -193,7 +192,8 @@ pub(super) fn program_bounds<'py>(
 
 /// Copy one tested Phase-I dual candidate of an infeasibility proof.
 ///
-/// `contradiction` and `stationarity_residual` are None when the proof failed or did not compute them.
+/// `contradiction` and `stationarity_residual` are None when the proof failed or did not compute
+/// them.
 pub(super) fn infeasibility_candidate<'py>(
     py: Python<'py>,
     value: &InfeasibilityCandidate,
@@ -213,10 +213,11 @@ pub(super) fn infeasibility_candidate<'py>(
     Ok(item)
 }
 
-/// Copy the verdict and the evidence of one constrained first-order stationarity check.
+/// Copy the verdict and the record of one constrained first-order stationarity check.
 ///
-/// `measure` and `directional_derivative` are None when the verification program value is not finite.
-/// `linearization` and `linear_program` are None when the check needed no derivative or no program.
+/// `measure` and `directional_derivative` are None when the verification program value is not
+/// finite. `linearization` and `linear_program` are None when the check needed no derivative or no
+/// program.
 pub(super) fn stationarity_evidence<'py>(
     py: Python<'py>,
     value: &StationarityEvidence,

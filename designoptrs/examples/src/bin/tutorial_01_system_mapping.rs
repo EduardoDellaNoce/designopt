@@ -1,7 +1,25 @@
 //! Map beam dimensions to physical responses, then convert responses to signed requirement deficits.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_01_system_mapping -- --diagnostics`.
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
-//! `--help` lists the options.
+//! `--diagnostics` also prints the mapping work: calls, rows, and seconds. `--help` lists the options.
+//!
+//! Problem: a beam design is `[width, height]` in metres. The bottom-up mapping of `BeamParameters` returns three
+//! physical responses per design: the mass in kg, the tip deflection in m, and the peak stress in Pa. The
+//! performance requirements are the upper limits 30 kg, 0.005 m, and 150 MPa.
+//!
+//! Steps:
+//!
+//! 1. Map the designs `[0.04, 0.04]` and `[0.04, 0.08]` to their responses. The second has the mass 25.12 kg.
+//! 2. Convert each response to a signed deficit `(response - limit) / limit`. A positive deficit violates its
+//!    limit; a deficit at or below zero satisfies it, including equality. The fixed scales make the labels
+//!    independent of the other designs in the same batch. A design is good when all three deficits are at most
+//!    zero. The run prints the labels and the aggregate ranking scores.
+//! 3. Evaluate eight Latin-hypercube designs in `[0.02, 0.06] x [0.02, 0.10]` and count the good ones. Latin
+//!    hypercube sampling visits each coordinate stratum once; it does not optimize the spacing between rows.
+//! 4. Fix the width at 0.04 m. The fixed-variable mapping leaves a one-variable design problem in the height,
+//!    without a change of the physical model.
+//!
+//! Tutorial 02 continues with a box solution space of good designs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,9 +37,7 @@ use rand_chacha::ChaCha8Rng;
 const USAGE: &str = "Map beam dimensions to physical responses, then \
      convert responses to signed requirement deficits.";
 
-/// Evaluate finite beam widths and heights in metres and print response and requirement labels.
-/// Limits are 30 kilograms, 0.005 metres deflection, and 150 megapascals stress.
-/// A positive deficit violates a limit. A nonpositive deficit satisfies it, including equality.
+/// Run the four steps of the file header and print the responses, deficits, and labels.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -35,6 +51,7 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    // Step 1: the responses of two known designs.
     let beam = BeamParameters::default();
     let known = array![[0.04, 0.04], [0.04, 0.08]];
     let response = beam.map(known.view())?;
@@ -48,7 +65,7 @@ fn main() -> Result<()> {
         "Reference at width 0.04 m, height 0.08 m: mass = 25.12 kg"
     );
 
-    // Fixed scales make labels independent of the other designs evaluated in the same batch.
+    // Step 2: signed deficits with fixed scales.
     let performance = DeficitConversionPolicy {
         upper_limit: Some(array![30.0, 0.005, 150e6]),
         normalization_factor: Some(array![30.0, 0.005, 150e6]),
@@ -66,7 +83,7 @@ fn main() -> Result<()> {
         "Satisfied: {satisfied}; aggregate ranking scores: {score}"
     );
 
-    // Latin hypercube sampling visits each coordinate stratum once. It does not optimize spacing between rows.
+    // Step 3: Latin-hypercube designs.
     let domain = DesignBox::new(array![0.02, 0.02], array![0.06, 0.10])?;
     let samples = sample_latin_hypercube(&domain, 8, &mut ChaCha8Rng::seed_from_u64(11))?;
     let sampled = evaluator.evaluate(samples.view())?;
@@ -78,7 +95,7 @@ fn main() -> Result<()> {
         samples.nrows()
     );
 
-    // Removing the width coordinate exposes a one-variable design problem without changing the physical model.
+    // Step 4: the width fixed at 0.04 m.
     let mut fixed_width = FixedVariableMapping::new(
         move |samples: ArrayView2<'_, f64>| beam.map(samples),
         vec![Some(0.04), None],

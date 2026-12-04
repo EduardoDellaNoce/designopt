@@ -1,36 +1,76 @@
-//! Select weighted objective terms and aggregate finite sample-major response matrices.
+//! Turn a matrix of responses into one scalar score per sample row.
+//!
+//! Each response column becomes one weighted term per sample row. The targets of that column
+//! select the term before any arithmetic is done:
+//!
+//! - with a lower or upper limit: the weighted positive violation divided by the normalization
+//!   (the two violations are added when both limits exist);
+//! - otherwise, with a nominal target: the weighted absolute deviation from it;
+//! - otherwise: the weighted raw value.
+//!
+//! An [`Aggregation`] then combines the selected terms of a row into one scalar.
+//!
+//! A limit expresses "good enough": a satisfied limit contributes zero, and a violated limit
+//! takes precedence over the nominal and raw terms. Normalization puts violations of different
+//! units on a comparable scale. Every selected operation must stay inside finite `f64`
+//! arithmetic, so no NaN or infinity becomes a score. Only the selected terms are computed, so an
+//! overflow in an unused term cannot change the result. Response targets are not design bounds.
+//! A scalar score certifies neither feasibility nor an optimum.
+//!
+//! ```rust
+//! use designopt_point::scalarization::{scalarize_linear, ScalarizationOptions};
+//! use ndarray::{array, Array1};
+//!
+//! // Two responses. Column 0 has an upper limit 1.0; column 1 has no target (raw value).
+//! let responses = array![[0.5, 2.0], [3.0, 2.0]];
+//! let options = ScalarizationOptions {
+//!     upper: Some(Array1::from(vec![1.0, f64::NAN])),
+//!     ..Default::default()
+//! };
+//! let scores = scalarize_linear(responses.view(), Some(&options)).unwrap();
+//! // Row 0 satisfies the limit (term 0). Row 1 violates it by 2.0, divided by |upper| = 1.0.
+//! assert_eq!(scores.to_vec(), vec![2.0, 4.0]);
+//! ```
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView2};
 
-/// Configure weights and output targets; each supplied vector has length one or the output width.
+/// Weights and response targets of a scalarization.
 ///
-/// A length-one vector broadcasts. Omission supplies unit weights and no targets.
-/// Finite signed weights are allowed. Explicit normalization must be positive and finite.
-/// Nominal targets are finite or NaN. Lower targets also allow negative infinity;
-/// upper targets also allow positive infinity. NaN omits that target.
-/// Finite paired lower/upper targets must be ordered. These are response targets, not design bounds.
+/// Each supplied vector has length one or the response width. A length-one vector broadcasts to
+/// every response. A NaN target entry omits that target for its response. Finite paired lower and
+/// upper limits must satisfy `lower <= upper`.
 #[derive(Clone, Debug, Default)]
 pub struct ScalarizationOptions {
-    /// Optional finite signed weights, applied before quadratic aggregation.
+    /// Finite signed weights, applied to each term before aggregation (also before squaring).
+    /// Default (`None`): unit weights.
     pub weights: Option<Array1<f64>>,
-    /// Optional positive finite divisors used only for limit violations.
+    /// Positive finite divisors of the limit violations. Nominal and raw terms are not normalized.
+    /// Default (`None`): per response, the first positive finite value among `upper - lower`,
+    /// `|upper|`, `|lower|`, `|nominal|`, and `1.0`.
     pub normalization: Option<Array1<f64>>,
-    /// Optional absolute-deviation targets. NaN omits a nominal target.
+    /// Nominal targets of the absolute deviation, finite or NaN. Default (`None`): no nominal target.
     pub nominal: Option<Array1<f64>>,
-    /// Optional lower targets. Negative infinity selects a zero lower violation.
+    /// Lower limits, finite, NaN, or negative infinity. Negative infinity selects a lower limit
+    /// whose violation is always zero. Default (`None`): no lower limit.
     pub lower: Option<Array1<f64>>,
-    /// Optional upper targets. Positive infinity selects a zero upper violation.
+    /// Upper limits, finite, NaN, or positive infinity. Positive infinity selects an upper limit
+    /// whose violation is always zero. Default (`None`): no upper limit.
     pub upper: Option<Array1<f64>>,
 }
 
 impl ScalarizationOptions {
-    /// Validate option domains and broadcast-compatible paired targets without an objective matrix.
+    /// Check the option domains without a response matrix.
     ///
-    /// Return `InvalidInput` for empty vectors, invalid values, incompatible paired widths,
-    /// or reversed finite target pairs. Aggregation also validates all widths against its matrix.
+    /// The scalarization functions also check each width against the response width.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` for an empty vector, a value outside its field domain, lower and
+    /// upper widths that cannot broadcast together, or a finite lower limit above its upper limit.
     pub fn validate(&self) -> Result<()> {
         for (name, option) in [
             ("weights", &self.weights),
@@ -79,16 +119,11 @@ impl ScalarizationOptions {
     }
 }
 
-/// Store four weighted term families with sample rows and response columns, and three
-/// term-definition masks with one entry per response column.
+/// All four weighted term families of a response matrix, and the masks of the defined targets.
 ///
-/// Behavior: missing target terms use NaN. Outward infinite limits produce finite zero
-/// violations. `has_nominal`, `has_lower`, and `has_upper` mark the columns whose nominal target,
-/// lower limit, or upper limit is defined (not NaN).
-///
-/// Theory: a mask marks a declared target. A NaN target means "undefined", not an observed value,
-/// so the masks depend only on the options and not on the response rows. Selection reads them to
-/// pick one term per column (`select_objective_terms`).
+/// Each matrix has the input shape (sample rows, response columns). A term of an omitted target
+/// is NaN. Each mask has one entry per response column and depends only on the options, not on
+/// the response rows. The masks state the selection rule of [`select_objective_terms`] as data.
 #[derive(Clone, Debug)]
 pub struct ObjectiveBaseTerms {
     /// Weight times the raw response.
@@ -99,36 +134,32 @@ pub struct ObjectiveBaseTerms {
     pub lower: Array2<f64>,
     /// Weighted positive upper violation divided by its normalization.
     pub upper: Array2<f64>,
-    /// True where the nominal target is defined (not NaN), one entry per response column.
-    /// The mask is a property of the options. A returned term of a defined target is finite,
-    /// because an overflowing term returns `Numerical`. The masks also exist for a zero-row batch,
-    /// which has no term.
+    /// True where the nominal target is defined (not NaN). The terms of a defined target are
+    /// finite. The mask also exists for a zero-row batch.
     pub has_nominal: Array1<bool>,
-    /// True where the lower limit is defined (not NaN), with the rules of `has_nominal`.
-    /// A defined `-inf` lower limit gives a zero term.
+    /// True where the lower limit is defined (not NaN). A `-inf` limit is defined and gives zero terms.
     pub has_lower: Array1<bool>,
-    /// True where the upper limit is defined (not NaN), with the rules of `has_nominal`.
-    /// A defined `+inf` upper limit gives a zero term.
+    /// True where the upper limit is defined (not NaN). A `+inf` limit is defined and gives zero terms.
     pub has_upper: Array1<bool>,
 }
 
-/// Select an aggregation of weighted terms. All return one finite scalar per input row.
+/// Rule that combines the selected terms of one sample row into one finite scalar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Aggregation {
     /// Sum signed selected terms.
     Linear,
-    /// Sum squares after weighting, including signed raw terms.
+    /// Sum the squares of the weighted terms. A negative raw term adds a positive square.
     Quadratic,
     /// Take the signed maximum, not the maximum absolute magnitude.
     WorstCase,
 }
 
-/// Return scalar rows and optional selected-term evidence, independent of diagnostic retention.
+/// Scores of [`scalarize`] and, optionally, the selected terms that produced them.
 #[derive(Clone, Debug)]
 pub struct ScalarizationResult {
     /// One finite aggregated scalar per sample row.
     pub values: Array1<f64>,
-    /// Optional finite selected weighted terms, with the same shape as the input matrix.
+    /// Finite selected weighted terms, with the input shape. `None` unless `retain_terms` is true.
     pub selected_terms: Option<Array2<f64>>,
 }
 
@@ -235,18 +266,18 @@ fn limit_term(value: f64, target: f64, weight: f64, divisor: f64, lower: bool) -
     finite(finite(weight * violation)? / divisor)
 }
 
-/// Return weighted raw, nominal, lower, and upper matrices and the term-definition masks for
-/// finite response rows.
+/// Compute every term family of finite response rows, for inspection.
 ///
-/// Input: finite sample-major rows with at least one column (zero rows allowed) and optional
-/// options. Options default when omitted. Each option broadcasts from length one or matches the
-/// response width. Targets use the domains documented in `ScalarizationOptions`; missing terms
-/// contain NaN markers. Output: the four matrices with the input shape, and the masks
-/// `has_nominal`, `has_lower`, and `has_upper` (`!target.is_nan()` of each expanded target).
-/// A defined term of a zero-weight column is exactly `0.0`.
-/// Errors: `InvalidInput` for invalid rows or options. Every requested present term must fit
-/// finite f64 arithmetic, or this function returns `Numerical`.
-/// Scalar aggregation evaluates selected families only, so unused-family overflow cannot change policy.
+/// `values` has shape `(n_samples, n_responses)`, with `n_responses >= 1` and `n_samples >= 0`.
+/// `None` options select unit weights and no targets. A defined term of a zero-weight column is
+/// exactly `0.0`. This function computes all families, so it can overflow where [`scalarize`]
+/// does not.
+///
+/// # Errors
+///
+/// Returns `InvalidInput` for a non-finite value, zero columns, or invalid options (see
+/// [`ScalarizationOptions::validate`] and the width rule). Returns `Numerical` when a raw term or
+/// a term of a defined target overflows `f64`.
 pub fn objective_base_terms(
     values: ArrayView2<'_, f64>,
     options: Option<&ScalarizationOptions>,
@@ -283,12 +314,14 @@ pub fn objective_base_terms(
     Ok(terms)
 }
 
-/// Select one finite weighted term per response, with limit, nominal, then raw precedence.
+/// Select one finite weighted term per response, by the rule in the [module docs](self).
 ///
-/// Inputs are finite sample-major rows and optional checked scalarization options.
-/// Add both limit violations when both targets exist. Outward infinities remain selected zero limits.
-/// Normalize only limit violations. Do not evaluate unused families, including overflowing raw terms.
-/// Return the input shape, or an explicit invalid-input/numerical-range error.
+/// The output has the input shape. Only the selected term is computed, so an overflowing raw term
+/// of a response with a target does not cause an error.
+///
+/// # Errors
+///
+/// The same as [`objective_base_terms`], but `Numerical` applies only to selected terms.
 pub fn select_objective_terms(
     values: ArrayView2<'_, f64>,
     options: Option<&ScalarizationOptions>,
@@ -330,13 +363,17 @@ pub fn select_objective_terms(
     Ok(selected)
 }
 
-/// Aggregate finite response rows and optionally retain the selected weighted term matrix.
+/// Score each response row with the selected terms and an [`Aggregation`].
 ///
-/// Options default when omitted. Output scalars have shape `(n_samples,)`; retained terms match input.
-/// Linear sums signed terms. Quadratic sums squared weighted terms. Worst-case uses the signed maximum.
-/// Every batch needs at least one column. Zero-row positive-width batches return empty scalar vectors.
-/// All selected arithmetic and running sums must remain finite; overflow returns `Numerical`.
-/// Diagnostics do not change selection or numerical acceptance. No optimization certificate is implied.
+/// `values` has shape `(n_samples, n_responses)`, with `n_responses >= 1`. `None` options select
+/// unit weights and no targets. The scores have shape `(n_samples,)`; zero rows give an empty
+/// vector. `retain_terms` keeps the selected term matrix in the result and does not change the
+/// scores.
+///
+/// # Errors
+///
+/// The same as [`select_objective_terms`]. Also returns `Numerical` when a running sum or a
+/// square overflows `f64`.
 pub fn scalarize(
     values: ArrayView2<'_, f64>,
     options: Option<&ScalarizationOptions>,
@@ -371,8 +408,11 @@ pub fn scalarize(
     })
 }
 
-/// Sum selected signed weighted terms for finite response rows; optional options default to raw unit weights.
-/// Return one finite scalar per row, or the shape, option, and numerical errors documented by `scalarize`.
+/// Return the [`scalarize`] scores with [`Aggregation::Linear`].
+///
+/// # Errors
+///
+/// The same as [`scalarize`].
 pub fn scalarize_linear(
     values: ArrayView2<'_, f64>,
     options: Option<&ScalarizationOptions>,
@@ -380,8 +420,11 @@ pub fn scalarize_linear(
     Ok(scalarize(values, options, Aggregation::Linear, false)?.values)
 }
 
-/// Sum squares of selected weighted terms for finite response rows; weighting precedes squaring.
-/// Return one finite scalar per row, or the shape, option, and numerical errors documented by `scalarize`.
+/// Return the [`scalarize`] scores with [`Aggregation::Quadratic`].
+///
+/// # Errors
+///
+/// The same as [`scalarize`].
 pub fn scalarize_quadratic(
     values: ArrayView2<'_, f64>,
     options: Option<&ScalarizationOptions>,
@@ -389,8 +432,11 @@ pub fn scalarize_quadratic(
     Ok(scalarize(values, options, Aggregation::Quadratic, false)?.values)
 }
 
-/// Take the signed maximum selected weighted term per finite response row; require positive response width.
-/// Return one finite scalar per row, or the shape, option, and numerical errors documented by `scalarize`.
+/// Return the [`scalarize`] scores with [`Aggregation::WorstCase`].
+///
+/// # Errors
+///
+/// The same as [`scalarize`].
 pub fn scalarize_worst_case(
     values: ArrayView2<'_, f64>,
     options: Option<&ScalarizationOptions>,

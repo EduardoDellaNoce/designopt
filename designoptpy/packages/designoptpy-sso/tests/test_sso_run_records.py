@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test the run-level records of box and component solution space optimization (SSO).
-
-A run record states what the run executed and what it observed as a whole: the requested and
-effective options, an optional evaluator snapshot, the operation summary, and the timings of
-the final processing. Small fixtures with fixed seeds give the expected values by hand.
-"""
+"""Test the run-level records of box and component solution space optimization (SSO)."""
 
 from __future__ import annotations
 
@@ -43,75 +38,26 @@ _CENTER_BOX = Box([0.4, 0.4], [0.6, 0.6])
 
 
 def _disk(samples: FloatArray) -> DesignEvaluation:
-    """Evaluate the disk requirement ``x1**2 + x2**2 <= 0.5`` without physical requirements.
-
-    Parameters
-    ----------
-    samples : FloatArray, shape (n_samples, 2)
-        Finite designs, one per row.
-
-    Returns
-    -------
-    DesignEvaluation
-        One performance deficit ``x1**2 + x2**2 - 0.5`` per row and an empty physical matrix.
-    """
+    """Evaluate the disk requirement ``x1**2 + x2**2 <= 0.5`` without physical requirements."""
     return DesignEvaluation(
         np.sum(samples**2, axis=1, keepdims=True) - 0.5, np.empty((len(samples), 0))
     )
 
 
 def _all_good(samples: FloatArray) -> DesignEvaluation:
-    """Return the satisfied performance deficit ``-1`` for every row, without physical deficits.
-
-    Parameters
-    ----------
-    samples : FloatArray, shape (n_samples, n_variables)
-        Finite designs, one per row.
-
-    Returns
-    -------
-    DesignEvaluation
-        One performance deficit of ``-1`` per row and an empty physical matrix.
-    """
+    """Return the satisfied performance deficit ``-1`` for every row."""
     return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
 def _all_bad(samples: FloatArray) -> DesignEvaluation:
-    """Return the violated performance deficit ``+1`` for every row, without physical deficits.
-
-    Parameters
-    ----------
-    samples : FloatArray, shape (n_samples, n_variables)
-        Finite designs, one per row.
-
-    Returns
-    -------
-    DesignEvaluation
-        One performance deficit of ``+1`` per row and an empty physical matrix.
-    """
+    """Return the violated performance deficit ``+1`` for every row."""
     return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
 def test_effective_options_state_the_executed_settings() -> None:
-    """Effective options state the derived phase limits, schedules, and clipped rate.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A total of 7 iterations without phase limits gives exploration ``7 // 2 = 3`` and
-    consolidation ``7 - 3 = 4``. Without phase schedules, both phases use the default
-    ``number_samples`` of 100, which is one constant count. Adaptive growth clips the rate 0.5
-    to the default maximum 0.2. A component record with exploration 5 and a total of 3 gives
-    consolidation ``max(0, 3 - 5) = 0``, and the stated total becomes ``5 + 0``.
-
-    Regression: the run record cannot state what ran.
-    """
+    """Effective options state the derived phase limits, schedules, and clipped rate."""
+    # A total of 7 iterations splits into exploration ``7 // 2 = 3`` and consolidation 4. Both
+    # phases use the default 100 samples, and adaptive growth clips the rate 0.5 to 0.2.
     effective = BoxSsoOptions(maximum_iterations=7, growth_rate=0.5).effective_options()
     assert isinstance(effective, BoxSsoOptions)
     assert effective.maximum_exploration_iterations == 3
@@ -121,6 +67,7 @@ def test_effective_options_state_the_executed_settings() -> None:
     assert effective.number_samples == 100
     assert effective.growth_rate == 0.2
     assert effective.effective_options() == effective
+    # Exploration 5 with a total of 3 gives consolidation ``max(0, 3 - 5) = 0`` and a total of 5.
     component = ComponentSsoOptions(
         maximum_exploration_iterations=5, maximum_iterations=3
     ).effective_options()
@@ -131,25 +78,10 @@ def test_effective_options_state_the_executed_settings() -> None:
 
 
 def test_run_records_keep_requested_and_effective_options() -> None:
-    """A run keeps the requested options object and their effective record.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The requested record is returned unchanged, so it can configure a new run. The effective
-    record equals the record that :meth:`CommonSsoOptions.effective_options` derives from it:
-    exploration 2, consolidation 2, schedules of 8, and the rate clipped to 0.2.
-
-    Regression: the run record drops the request or states settings that did not run.
-    """
+    """A run keeps the requested options object and their effective record."""
     options = BoxSsoOptions(maximum_iterations=4, number_samples=8, growth_rate=0.5)
     result = optimize_box(_disk, _INITIAL_BOX, _DESIGN_SPACE, options=options, rng=0)
+    # The unchanged request can configure a new run.
     assert result.options is options
     assert result.effective_options == options.effective_options()
     assert result.effective_options is not None
@@ -158,96 +90,27 @@ def test_run_records_keep_requested_and_effective_options() -> None:
 
 @pytest.mark.parametrize("component", [False, True], ids=["box", "component"])
 def test_evaluator_snapshot_runs_once_before_the_first_batch(component: bool) -> None:
-    """The snapshot function runs once, before any evaluation, and its value is kept.
-
-    Parameters
-    ----------
-    component : bool
-        Whether the run is a component run instead of a box run.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The evaluator counts its calls, and the snapshot returns that count. A snapshot taken
-    before the first batch therefore records zero calls, although the run evaluates two
-    batches. Without the option, the record holds ``None``. An error of the snapshot function
-    propagates, because a run record without the requested snapshot would be incomplete.
-
-    Regression: no snapshot reaches the record, or it describes the evaluator after the run.
-    """
+    """The evaluator snapshot runs once before the first batch, and its errors propagate."""
     evaluator_calls = 0
     snapshots: list[dict[str, int]] = []
 
     def evaluator(samples: FloatArray) -> DesignEvaluation:
-        """Count one evaluator call and evaluate the disk requirement.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Designs of one batch, one per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            Disk deficits of the batch.
-        """
+        """Count one evaluator call and evaluate the disk requirement."""
         nonlocal evaluator_calls
         evaluator_calls += 1
         return _disk(samples)
 
     def snapshot(_: object) -> dict[str, int]:
-        """Record and return the evaluator call count at the time of the call.
-
-        Parameters
-        ----------
-        _ : object
-            Evaluator of the run; not read.
-
-        Returns
-        -------
-        dict of str to int
-            New record ``{"calls": count}``.
-        """
+        """Record and return the evaluator call count at the time of the call."""
         snapshots.append({"calls": evaluator_calls})
         return snapshots[-1]
 
     def failing(_: object) -> object:
-        """Raise the error that the run must propagate.
-
-        Parameters
-        ----------
-        _ : object
-            Evaluator of the run; not read.
-
-        Returns
-        -------
-        object
-            Never returns.
-
-        Raises
-        ------
-        RuntimeError
-            Always.
-        """
+        """Raise the error that the run must propagate."""
         raise RuntimeError("snapshot failed")
 
     def run(snapshot_function: Callable[[object], object] | None) -> object:
-        """Run one small box or component search and return its evaluator snapshot.
-
-        Parameters
-        ----------
-        snapshot_function : callable or None
-            ``evaluator_snapshot`` option of the run.
-
-        Returns
-        -------
-        object
-            ``result.evaluator_snapshot`` of the run.
-        """
+        """Run one small box or component search and return its evaluator snapshot."""
         if component:
             return optimize_components(
                 evaluator,
@@ -275,11 +138,14 @@ def test_evaluator_snapshot_runs_once_before_the_first_batch(component: bool) ->
             rng=0,
         ).evaluator_snapshot
 
+    # The snapshot returns the evaluator call count, so a snapshot taken before the first
+    # batch records zero calls, although the run evaluates two batches.
     recorded = run(snapshot)
     assert recorded is snapshots[0]
     assert snapshots == [{"calls": 0}]
     assert evaluator_calls == 2
     assert run(None) is None
+    # A run record without the requested snapshot would be incomplete, so the error propagates.
     with pytest.raises(RuntimeError, match="snapshot failed"):
         run(failing)
 
@@ -305,25 +171,10 @@ _CAP_REFUSAL_SUMMARY = SsoOperationSummary(
 
 
 def test_operation_summary_reports_cap_refusal_and_exhausted_iterations() -> None:
-    """A box run reports a cap that refused a batch before the cap was reached.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Three exploration batches of 10 rows use 30 of the 35 rows. The first consolidation batch
-    of 10 rows does not fit the remaining 5, so the total cap refuses it and consolidation
-    evaluates nothing. The total budget is exhausted although only 30 rows ran. Exploration
-    ran its 3 of 3 iterations; consolidation ran 0 of 2. No phase cap exists, every row is
-    good, and fixed iterations disable convergence.
-
-    Regression: a cap refusal is invisible when the cap is not reached exactly.
-    """
+    """A box run reports a cap that refused a batch before the cap was reached."""
+    # Three exploration batches of 10 rows use 30 of the 35 rows. The first consolidation batch
+    # of 10 rows does not fit the remaining 5, so the total cap refuses it. Every row is good,
+    # and fixed iterations disable convergence.
     result = optimize_box(
         _all_good,
         _CENTER_BOX,
@@ -340,23 +191,8 @@ def test_operation_summary_reports_cap_refusal_and_exhausted_iterations() -> Non
 
 
 def test_operation_summary_marks_a_rolled_back_last_batch_invalid() -> None:
-    """A run whose last batch has no acceptable and useful row reports it invalid.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Every row is bad, so both exploration batches roll back and the last batch is invalid.
-    Exploration ran 2 of 2 iterations. Consolidation has a zero limit, which counts as
-    exhausted. No witness remains, so the status is ``no-valid-sample``.
-
-    Regression: an invalid last batch or a zero iteration limit is not reported.
-    """
+    """A rolled-back last batch is invalid, and a zero iteration limit counts as exhausted."""
+    # Every row is bad, so both exploration batches roll back and no witness remains.
     result = optimize_box(
         _all_bad,
         _CENTER_BOX,
@@ -378,23 +214,8 @@ def test_operation_summary_marks_a_rolled_back_last_batch_invalid() -> None:
 
 
 def test_component_operation_summary_reports_cap_refusal() -> None:
-    """A component run reports the cap refusal of the box case with the same counts.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The fixture, schedule, and caps are those of the box case, with two one-variable
-    components. The component run admits batches by the same whole-batch rule, so the same
-    30 rows run and the total cap refuses the first consolidation batch.
-
-    Regression: component runs omit the operation summary or count other batches.
-    """
+    """A component run reports the cap refusal of the box case with the same counts."""
+    # Component runs admit batches by the same whole-batch rule, so the same 30 rows run.
     result = optimize_components(
         _all_good,
         _CENTER_BOX,
@@ -413,28 +234,7 @@ def test_component_operation_summary_reports_cap_refusal() -> None:
 
 @pytest.mark.parametrize("component", [False, True], ids=["box", "component"])
 def test_operation_summary_keeps_the_convergence_of_both_phases(component: bool) -> None:
-    """A run that converges in exploration and then in consolidation reports both facts.
-
-    Parameters
-    ----------
-    component : bool
-        Whether the run is a component run with two one-variable components.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Every row is good and the growth rate is zero, so no grown region changes and no row is
-    trimmed. Exploration converges at its first geometry comparison: after one batch for a box,
-    and after two for components, whose first accepted batch defines the regions to compare.
-    The first consolidation batch is pure, so the purity test stops consolidation. Leanness is
-    off, so no region shrinks.
-
-    Regression: the consolidation stop clears the exploration convergence fact.
-    """
+    """The operation summary keeps the convergence of both phases."""
     result = (
         optimize_components(
             _all_good,
@@ -471,6 +271,10 @@ def test_operation_summary_keeps_the_convergence_of_both_phases(component: bool)
             rng=0,
         )
     )
+    # Every row is good and the growth rate is zero, so no region changes. Exploration converges
+    # at its first geometry comparison: after one box batch, or after two component batches,
+    # because the first accepted batch defines the regions. The first consolidation batch is
+    # pure, so the purity test stops consolidation.
     summary = result.operation_summary
     assert summary is not None
     assert summary.exploration_iterations == (2 if component else 1)
@@ -485,27 +289,7 @@ class _UnavailableProposalRegion(PlanarRegion):
     """Planar region whose every trimming proposal has unavailable arithmetic."""
 
     def propose_trimming(self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike) -> Never:
-        """Raise the unavailable-geometry error of a failed proposal.
-
-        Parameters
-        ----------
-        samples : array-like
-            Local designs of the trimming input; not read.
-        remove_index : int
-            Zero-based row that the proposal would remove; not read.
-        is_keep : array-like
-            Boolean mask of the rows to keep; not read.
-
-        Returns
-        -------
-        Never
-            Never returns.
-
-        Raises
-        ------
-        GeometryUnavailableError
-            Always, with the status ``arithmetic-unavailable``.
-        """
+        """Raise an ``arithmetic-unavailable`` geometry error for every proposal."""
         del samples, remove_index, is_keep
         raise GeometryUnavailableError("controlled proposal", status="arithmetic-unavailable")
 
@@ -514,44 +298,10 @@ class _UnavailableProposalRegion(PlanarRegion):
 def test_operation_summary_separates_unavailable_geometry_from_the_pass_cap(
     maximum_passes: int, stopped_at_cap: bool
 ) -> None:
-    """Only a pass cap that refused a requested pass marks the trimming search incomplete.
-
-    Parameters
-    ----------
-    maximum_passes : int
-        ``maximum_trimming_passes`` of the run.
-    stopped_at_cap : bool
-        Whether the cap refuses a requested pass, and so the expected summary flag.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Rows with ``x1 > 0.55`` are bad, so the batch has rows to trim. Every proposal of both
-    components raises unavailable arithmetic, so every trimming search is incomplete and keeps
-    its regions. Single passes over the two default removal orders request two passes. A cap of
-    2 refuses no pass: the search is incomplete only because of unavailable geometry, although
-    it completed exactly ``maximum_trimming_passes`` passes. A cap of 1 refuses the second pass.
-
-    Regression: a search that used exactly the allowed passes is reported as stopped at the cap.
-    """
+    """Only a pass cap that refused a requested pass marks the trimming search incomplete."""
 
     def evaluator(samples: FloatArray) -> DesignEvaluation:
-        """Return the performance deficit ``x1 - 0.55`` without physical deficits.
-
-        Parameters
-        ----------
-        samples : FloatArray, shape (n_samples, 2)
-            Finite designs, one per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance deficit per row and an empty physical matrix.
-        """
+        """Return the performance deficit ``x1 - 0.55`` without physical deficits."""
         return DesignEvaluation(samples[:, :1] - 0.55, np.empty((len(samples), 0)))
 
     result = optimize_components(
@@ -569,6 +319,9 @@ def test_operation_summary_separates_unavailable_geometry_from_the_pass_cap(
         ),
         rng=0,
     )
+    # Rows with x1 > 0.55 are bad, and every proposal raises, so every search is incomplete.
+    # Single passes over the two default removal orders request two passes: a cap of 2 refuses
+    # no pass, and a cap of 1 refuses the second.
     record = result.iterations[0]
     assert record.trimming_search_complete is False
     assert record.trimming_passes_completed == maximum_passes
@@ -580,27 +333,7 @@ def test_operation_summary_separates_unavailable_geometry_from_the_pass_cap(
 
 @pytest.mark.parametrize("component", [False, True], ids=["box", "component"])
 def test_finalization_timings_separate_final_leanness(component: bool) -> None:
-    """Final leanness has its own time inside the final processing time of the run.
-
-    Parameters
-    ----------
-    component : bool
-        Whether the run is a component run with two one-variable components.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The disk fixture accepts its first batch, so a run with ``apply_leanness="always"`` has
-    evidence for final leanness. The final processing contains the final leanness, and the run
-    contains every iteration and the final processing, so the three times are ordered. With
-    ``"never"``, no final leanness runs, so its time is unavailable, not zero.
-
-    Regression: final leanness time hides inside an untimed tail of the run.
-    """
+    """Final leanness has its own time inside the final processing time of the run."""
     for policy in ("always", "never"):
         result = (
             optimize_components(
@@ -630,12 +363,14 @@ def test_finalization_timings_separate_final_leanness(component: bool) -> None:
                 rng=1,
             )
         )
+        # The disk fixture accepts its first batch, so final leanness has evidence to run on.
         timings = result.finalization_timings
         assert timings is not None and result.elapsed_seconds is not None
         if policy == "always":
             assert timings.leanness is not None
             assert 0.0 <= timings.leanness <= timings.total
         else:
+            # No final leanness runs, so its time is unavailable, not zero.
             assert timings.leanness is None
         assert result.elapsed_seconds >= timings.total
         assert result.elapsed_seconds >= sum(record.timings.total for record in result.iterations)

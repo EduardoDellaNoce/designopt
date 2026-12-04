@@ -1,4 +1,4 @@
-//! Preserve complete native physical channels and opaque metadata around selected-response learning.
+//! Mapping learning workflow: learn selected responses while keeping every physical channel and the metadata.
 
 use super::acquisition::PyResponseLimits;
 use super::bayesian_learning::{require_callable, with_workflow_callbacks, workflow_callbacks};
@@ -30,8 +30,11 @@ use std::cell::RefCell;
 type Metadata = Py<PyAny>;
 type State = ();
 
-/// Reborrow each supplied collaborator for one mapping call, so its enriched trace shares only that local callback scope.
-/// Reborrowing preserves absent hooks and avoids moving a longer-lived invariant callback container into the trace's lifetime.
+/// Reborrow each supplied callback for one mapping call, so the trace of the call borrows only that local
+/// scope.
+///
+/// A reborrow keeps an absent callback absent, and does not move the longer-lived callback container into the
+/// lifetime of the trace.
 fn scoped_callbacks<'short, 'long: 'short>(
     callbacks: &'short mut designopt_surrogate::LearningWorkflowCallbacks<
         'long,
@@ -69,10 +72,9 @@ fn scoped_callbacks<'short, 'long: 'short>(
     }
 }
 
-/// Remove the training weight function from a copy of the `callbacks` dictionary of one mapping call.
+/// Remove `training_weight_function` from a copy of the `callbacks` dictionary and return it, or None.
 ///
-/// Input: the copy, which then holds only the shared lifecycle callbacks. Output: the weight function, or
-/// None when the key is missing or None. Error: TypeError for a weight function that is not callable.
+/// The copy then holds only the shared lifecycle callbacks. A value that is not callable raises `TypeError`.
 fn take_training_weights(callbacks: &Bound<'_, PyDict>) -> PyResult<Option<Py<PyAny>>> {
     let Some(function) = callbacks.get_item("training_weight_function")? else {
         return Ok(None);
@@ -85,14 +87,16 @@ fn take_training_weights(callbacks: &Bound<'_, PyDict>) -> PyResult<Option<Py<Py
     Ok(Some(function.unbind()))
 }
 
-/// Own optional sample-major physical channels and opaque Python metadata; unavailable and present-empty groups stay distinct.
+/// One batch of physical evaluations: optional performance and physical feasibility rows and opaque metadata.
+///
+/// An unavailable channel (None) differs from a present channel with zero columns.
 #[pyclass(name = "LearningEvaluation", frozen, module = "designoptrs")]
 pub(super) struct PyLearningEvaluation {
     pub(super) inner: LearningEvaluation<Metadata>,
 }
 
 impl PyLearningEvaluation {
-    /// Copy numerical groups and retain the same opaque metadata object for a native callback or historical observation batch.
+    /// Copy the numerical channels and share the same metadata object.
     pub(super) fn copied(&self, py: Python<'_>) -> LearningEvaluation<Metadata> {
         LearningEvaluation {
             performance: self.inner.performance.clone(),
@@ -108,7 +112,9 @@ impl PyLearningEvaluation {
 
 #[pymethods]
 impl PyLearningEvaluation {
-    /// Copy optional aligned real channels without NaN; signed infinity is valid physical evidence and metadata identity is retained.
+    /// Copy the optional row-aligned channels; NaN raises `ValueError`, and signed infinity is valid.
+    ///
+    /// `metadata` is any Python object; it is kept by identity, not copied.
     #[new]
     #[pyo3(signature=(performance=None, physical_feasibility=None, metadata=None))]
     fn new(
@@ -126,7 +132,9 @@ impl PyLearningEvaluation {
         })
     }
 
-    /// Copy both core mapping channels, including present zero-column groups, and retain optional opaque metadata identity.
+    /// Copy both channels of a `MappingResponse` and keep `metadata` by identity.
+    ///
+    /// Zero-column channels are copied as present channels.
     #[staticmethod]
     #[pyo3(signature=(response, metadata=None))]
     fn from_response(response: &PyMappingResponse, metadata: Option<Metadata>) -> Self {
@@ -135,7 +143,7 @@ impl PyLearningEvaluation {
         }
     }
 
-    /// Support generic opaque metadata typing with one runtime class.
+    /// Support the type hint `LearningEvaluation[Metadata]`; every parameter gives the same class.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -144,7 +152,7 @@ impl PyLearningEvaluation {
         class.clone().into_any().unbind()
     }
 
-    /// Return copied performance rows, or None when unavailable.
+    /// Return a copy of the performance rows, or None when unavailable.
     #[getter]
     fn performance<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
         self.inner
@@ -153,7 +161,7 @@ impl PyLearningEvaluation {
             .map(|value| value.to_owned().into_pyarray(py))
     }
 
-    /// Return copied physical feasibility rows, including present zero-column groups, or None when unavailable.
+    /// Return a copy of the physical feasibility rows, or None when unavailable.
     #[getter]
     fn physical_feasibility<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
         self.inner
@@ -172,7 +180,7 @@ impl PyLearningEvaluation {
     }
 }
 
-/// Copy a complete physical evaluation into an independent numerical Python record while preserving metadata identity.
+/// Copy a native evaluation to a new `LearningEvaluation` that shares the metadata object.
 pub(super) fn evaluation_result(
     py: Python<'_>,
     record: &LearningEvaluation<Metadata>,
@@ -189,7 +197,7 @@ pub(super) fn evaluation_result(
     )
 }
 
-/// Invoke one explicit physical evaluator with copied designs and require the typed physical-channel record.
+/// Call `evaluate(designs)` with a copy of the rows and require a `LearningEvaluation`.
 pub(super) fn evaluate(
     callback: &Py<PyAny>,
     errors: &RefCell<Option<PyErr>>,
@@ -206,7 +214,7 @@ pub(super) fn evaluate(
     )
 }
 
-/// Parse the explicit physical channel used as finite regression targets or classifier labels.
+/// Parse the `response` channel: "performance" or "physical-feasibility".
 pub(super) fn response_choice(value: &str) -> PyResult<LearningResponseChoice> {
     match designopt_core::choice!(value, ["performance", "physical-feasibility"]) {
         Some("performance") => Ok(LearningResponseChoice::Performance),
@@ -217,7 +225,10 @@ pub(super) fn response_choice(value: &str) -> PyResult<LearningResponseChoice> {
     }
 }
 
-/// Resolve exactly one mapping-aware initialization route; complete historical channels may accompany exterior finite designs.
+/// Select the initialization route; "observations" takes `initial_designs` and `initial_evaluation`.
+///
+/// The historical designs can lie outside the bounds. An array or region that the route does not use
+/// raises `ValueError`.
 pub(super) fn initialization<M>(
     mode: &str,
     model: M,
@@ -243,12 +254,12 @@ pub(super) fn initialization<M>(
     }
 }
 
-/// Copy an optional numeric acquisition state; None states remain unavailable.
+/// Convert the strategy state, which this workflow does not expose, to None.
 fn state_result(py: Python<'_>, _state: &State) -> PyResult<Py<PyAny>> {
     Ok(py.None())
 }
 
-/// Copy one physical batch associated with a requested round, without inventing an evaluation for an empty round.
+/// Copy the evaluation of one round, or None for a round without an evaluation.
 pub(super) fn evaluation_record<'py>(
     py: Python<'py>,
     record: &MappingLearningEvaluationRecord<Metadata>,
@@ -266,7 +277,10 @@ pub(super) fn evaluation_record<'py>(
     Ok(result)
 }
 
-/// Copy native mapping aggregates and their parallel optional physical history beside a separately serialized selected-response result.
+/// Copy the mapping result.
+///
+/// The result holds the selected-response learning result, the combined evaluations, and the optional
+/// evaluation history of each round.
 pub(super) fn mapping_result<'py, M, A>(
     py: Python<'py>,
     record: MappingLearningResult<M, ArrayD<f64>, A, Metadata>,
@@ -326,12 +340,17 @@ pub(super) fn mapping_result<'py, M, A>(
     Ok(result)
 }
 
-/// Learn selected responses without NaN while native orchestration retains complete optional physical channels and opaque metadata.
-/// Physical channels and selected responses may contain signed infinity. The model filters rejected regression rows.
-/// Missing historical channels remain unavailable in complete aggregates; metadata retains identity and numerical arrays are copied.
-/// `callbacks["training_weight_function"](measures, lower_limits, upper_limits)` (scheduled top-down with `limits`)
-/// returns one observation weight per fit row of the selected responses before every fit, as in
-/// `train_learning_workflow`; it needs a model with weight support and excludes `fitter`.
+/// Learn a surrogate of selected responses, and keep every evaluated channel and its metadata.
+///
+/// `evaluate(designs)` returns a `LearningEvaluation`. The model learns the `response` channel
+/// ("performance" or "physical-feasibility"), or the rows that `selector(evaluation)` returns; with a
+/// `selector`, leave `response` at its default. The channels can hold signed infinity, and the model filters
+/// the rejected rows. The other parameters are those of `train_learning_workflow`; "observations" uses
+/// `initial_evaluation` (a `LearningEvaluation`) instead of `initial_measures`. `trace(record)` receives
+/// `{round, evaluation}` for each round and returns None.
+///
+/// The result copies the numerical arrays and shares the metadata objects. A channel that a historical
+/// evaluation lacks stays None in the combined evaluations.
 #[pyfunction]
 #[pyo3(signature=(model, evaluate, bounds, *, response="performance", selector=None, initialization="sample", initial_designs=None, initial_evaluation=None, initial_region=None, strategy="uncertainty", limits=None, options=None, strategy_options=None, callbacks=None, limit_selector=None, exploration_selector=None, trace=None, seed=0))]
 #[allow(
@@ -381,7 +400,7 @@ fn train_mapping_workflow<'py>(
         options,
     )?;
     let settings = self::strategy_options(strategy, strategy_options)?;
-    // The weights join the shared lifecycle callbacks only here; the copy keeps the caller's dictionary unchanged.
+    // The weight function is removed from a copy, so the dictionary of the call does not change.
     let shared = callbacks.map(|dictionary| dictionary.copy()).transpose()?;
     let weight_function = shared
         .as_ref()
@@ -550,7 +569,7 @@ fn train_mapping_workflow<'py>(
     })
 }
 
-/// Register the complete typed physical-evaluation record and mapping-aware native lifecycle runner.
+/// Register the `LearningEvaluation` class and the mapping learning workflow.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLearningEvaluation>()?;
     module.add_function(wrap_pyfunction!(train_mapping_workflow, module)?)?;
