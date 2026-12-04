@@ -394,9 +394,7 @@ def test_range_slider_handles_stop_at_each_other_and_at_the_limits() -> None:
         y = 12
         left = 22
         track = 200
-        QTest.mousePress(
-            slider, Qt.MouseButton.LeftButton, pos=QPoint(left + int(0.3 * track), y)
-        )
+        QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + int(0.3 * track), y))
         QTest.mouseMove(slider, QPoint(left + int(0.9 * track), y))
         QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + track, y))
         assert_allclose(slider.values(), [6.0, 6.0], atol=1e-12)
