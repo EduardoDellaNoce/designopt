@@ -236,8 +236,6 @@ def test_score_search_records_checked_multioutput_classifications() -> None:
     assert_allclose(result.evaluated_score, result.predicted_score, atol=1e-12)
     np.testing.assert_array_equal(result.evaluated_label, result.predicted_label)
     assert result.iterations[0].evaluated_score.ndim == 1
-    with pytest.raises(ValueError, match="number_candidate_samples"):
-        find_uncertainty_score(mapping, model, 0.0, 1.0, number_candidate_samples=0)
 
 
 @pytest.mark.parametrize("measure_choice", ["solution", "physical-feasibility"])
@@ -470,6 +468,19 @@ def test_maximum_evaluations_accepts_only_positive_integers_or_none(
     assert result.tested_rows == 7
     assert result.evaluation_budget is None
     assert result.checked_indices.tolist() == list(range(7))
+
+
+def test_zero_candidate_count_fails_before_sampling() -> None:
+    """A zero candidate count fails before sampling, prediction, or evaluation."""
+    with pytest.raises(ValueError, match="number_candidate_samples"):
+        find_uncertainty_score(
+            forbidden,
+            CoordinatePrediction(),
+            0.0,
+            1.0,
+            number_candidate_samples=0,
+            sampling_function=forbidden,
+        )
 
 
 @pytest.mark.parametrize("batch_size", [0, -1, True, 1.5])

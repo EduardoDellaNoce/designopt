@@ -666,7 +666,7 @@ def test_completion_log_reports_actual_budget_limited_round(
     assert result.completed_rounds == 1
     assert result.effective_options.maximum_evaluations == 1
     messages = [record.getMessage() for record in caplog.records]
-    assert any("evaluation-budget" in message and "1" in message for message in messages)
+    assert "Completed 1 rounds; evaluation-budget" in messages
 
 
 def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model() -> None:
