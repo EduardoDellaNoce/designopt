@@ -136,7 +136,7 @@ def test_assignment_cost_scales_motor_demand_and_adds_one_complexity_cost_per_de
 
 @pytest.mark.parametrize("mass", [np.nan, 0.0, -1.0])
 def test_assignment_cost_rejects_an_invalid_coordinate_outside_the_cost_column(mass: float) -> None:
-    """Assignment cost rejects a priced design with an invalid coordinate outside its cost column."""
+    """Assignment cost rejects a priced design with an invalid coordinate the cost fit ignores."""
     with pytest.raises(ValueError, match="positive finite"):
         assignment_cost(
             np.array([2600.0, 48.0, mass]),
