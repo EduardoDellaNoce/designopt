@@ -514,7 +514,7 @@ def test_more_than_three_free_dimensions_are_rejected() -> None:
     """More than three free coordinates are rejected."""
     model = CoordinateSumModel(np.array([[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]]))
     axes = plt.figure().add_subplot(projection="3d")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="one, two, or three design variables must remain free"):
         plot_surrogate_boundary(axes, model, 1.5, interpolation_points=3)
 
 
@@ -646,7 +646,7 @@ def test_bad_score_shape_is_rejected() -> None:
             return np.ones((design_samples.shape[0] - 1, 1))
 
     _, axes = plt.subplots()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="one row per design sample"):
         plot_classifier_decision_boundary_2d(
             axes, BadClassifier(), [[0.0, 0.0], [1.0, 1.0]], resolution=5
         )
@@ -1127,8 +1127,28 @@ def test_progress_plot_draws_only_the_selected_measures_and_iterations() -> None
 
 def test_isosurface_points_are_validated() -> None:
     """A degenerate isosurface grid is rejected before any prediction."""
-    with pytest.raises(ValueError):
-        plot_top_down_iteration_progress(single_iteration_result(3), isosurface_points=1)
+    predicted_rows: list[int] = []
+
+    class CountingSumModel(CoordinateSumModel):
+        """Record the number of designs of each prediction call."""
+
+        def predict(self, design_samples: FloatArray) -> Prediction:
+            """Record the call and return the coordinate sum."""
+            predicted_rows.append(len(design_samples))
+            return CoordinateSumModel.predict(self, design_samples)
+
+    fixture = single_iteration_result(3)
+    model = CountingSumModel(fixture.design_samples)
+    result = replace(
+        fixture,
+        model=model,
+        iterations=tuple(
+            replace(iteration, model_before_update=model) for iteration in fixture.iterations
+        ),
+    )
+    with pytest.raises(ValueError, match="isosurface_points must be an integer of at least two"):
+        plot_top_down_iteration_progress(result, isosurface_points=1)
+    assert predicted_rows == []
 
 
 @pytest.mark.parametrize(
@@ -1680,7 +1700,8 @@ def test_progress_map_without_violations_leaves_the_figure_corner_blank() -> Non
         # The fixture keeps no measures, so no violation cross shows. An unclipped empty
         # scatter would draw one marker at the figure corner.
         pixels = np.asarray(figure.canvas.buffer_rgba())[-12:, :12, :3]
-        assert np.all(pixels == 255)
+        background = np.round(255 * np.asarray(to_rgb(figure.get_facecolor())))
+        assert np.all(pixels == background)
     finally:
         plt.close(figure)
 

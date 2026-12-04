@@ -161,12 +161,13 @@ impl FigureShape {
         }
     }
 
-    /// Return the shape of an exact interface name, or `None` for another name.
+    /// Return the shape that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "landscape" => Some(Self::Landscape),
-            "square" => Some(Self::Square),
-            "portrait" => Some(Self::Portrait),
+        match designopt_core::choice!(name, ["landscape", "square", "portrait"]) {
+            Some("landscape") => Some(Self::Landscape),
+            Some("square") => Some(Self::Square),
+            Some("portrait") => Some(Self::Portrait),
             _ => None,
         }
     }

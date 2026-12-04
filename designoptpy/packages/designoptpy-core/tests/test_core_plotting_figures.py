@@ -32,10 +32,10 @@ from numpy.testing import assert_allclose
 from PIL import Image, ImageSequence
 
 from designoptpy.core.plotting import (
-    activate_graphics_object,
     format_figure_text,
     legend_valid,
     load_figure,
+    request_redraw,
     save_figure,
     save_gif_video_3d_azimuth_rotation,
     save_print_figure,
@@ -92,16 +92,16 @@ def _is_nonblank(image: Image.Image) -> bool:
     return bool(np.any(np.ptp(np.asarray(image.convert("RGB")).reshape(-1, 3), axis=0) > 0))
 
 
-def test_figure_activation_returns_the_supplied_axes(figure: Figure) -> None:
-    """Activating supplied axes returns the same axes object."""
+def test_redraw_request_returns_the_supplied_axes(figure: Figure) -> None:
+    """A redraw request for axes returns the same axes object."""
     axes = figure.subplots()
-    assert activate_graphics_object(axes) is axes
+    assert request_redraw(axes) is axes
 
 
-def test_figure_activation_rejects_invalid_graphics_objects() -> None:
-    """Activating a value that is not a figure or axes raises TypeError."""
+def test_redraw_request_rejects_invalid_graphics_objects() -> None:
+    """A redraw request for a value that is not a figure or axes raises TypeError."""
     with pytest.raises(TypeError, match="graphics_object"):
-        activate_graphics_object(42)  # type: ignore[arg-type]
+        request_redraw(42)  # type: ignore[arg-type]
 
 
 def test_legend_excludes_missing_and_removed_artists(figure: Figure) -> None:
@@ -344,6 +344,12 @@ def test_savefig_options_override_export_defaults(figure: Figure, tmp_path: Path
     )
     # A 2-inch figure at 60 dots per inch without tight bounds has 120 by 120 pixels.
     assert plt.imread(tmp_path / "static.png").shape[:2] == (120, 120)
+
+
+def test_repeated_formats_return_each_path_once(figure: Figure, tmp_path: Path) -> None:
+    """A format named twice, also in another spelling, returns its path once."""
+    created = save_figure(figure, tmp_path / "plot", formats=("png", ".PNG", "pdf", "png"))
+    assert [path.name for path in created] == ["plot.png", "plot.pdf", "plot.pickle.gz"]
 
 
 def _rgba_pixels(figure: Figure, dpi: float) -> np.ndarray:

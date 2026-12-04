@@ -124,8 +124,8 @@ pub struct TrussPlotOptions {
     /// Stroke width, in pixels, of the largest area, finite, in (0, 32]. Equal areas, and a truss
     /// without areas, use this width for every member. Default: `6.0`.
     pub maximum_linewidth: f64,
-    /// Write one-based member numbers at the midpoints of the displayed members. In 3D, a member
-    /// without a finite response gets no number. Default: `false`.
+    /// Write one-based member numbers at the midpoints of the displayed members, also of a member
+    /// without a finite response. Default: `false`.
     pub show_bar_numbers: bool,
     /// Draw a marker at each displayed node: radius 2.8 pixels in 2D, and
     /// `max(maximum_linewidth / 2 + 1, 2.5)` pixels in 3D, so a node stays visible at its member
@@ -224,8 +224,9 @@ impl Default for TrussPlotOptions {
 /// - `options` is invalid;
 /// - `style.response_label` or `style.area_label` is longer than 4096 bytes or holds a
 ///   character that XML forbids;
-/// - a style line width is not finite or lies outside (0, 32];
-/// - the member-number font size is not finite or lies outside (0, 64];
+/// - a line width of a used style (`deformed_options` only with displacements) is not finite or
+///   lies outside (0, 32];
+/// - with `show_bar_numbers`, the member-number font size is not finite or lies outside (0, 64];
 /// - `data` does not satisfy the domains of [`TrussData`], `deformation_scale` is not finite,
 ///   `maximum_linewidth` lies outside (0, 32], or `minimum_linewidth` lies outside
 ///   (0, `maximum_linewidth`];
@@ -263,23 +264,26 @@ pub fn truss_diagnostic_svg(
     options.validate()?;
     label_check(&style.response_label)?;
     label_check(&style.area_label)?;
-    if [
-        &style.truss_options,
-        &style.undeformed_options,
-        &style.deformed_options,
-    ]
-    .iter()
-    .any(|layer| {
+    // Only the styles of drawn layers and labels are checked, as in `truss_structure_svg`.
+    let used_layers = [
+        Some(&style.truss_options),
+        Some(&style.undeformed_options),
+        data.node_displacements
+            .is_some()
+            .then_some(&style.deformed_options),
+    ];
+    if used_layers.iter().flatten().any(|layer| {
         layer
             .linewidth
             .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 32.0)
     }) {
         return Err(invalid("truss line width must lie in (0,32]"));
     }
-    if style
-        .bar_number_options
-        .fontsize
-        .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 64.0)
+    if style.show_bar_numbers
+        && style
+            .bar_number_options
+            .fontsize
+            .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 64.0)
     {
         return Err(invalid("truss label font size must lie in (0,64]"));
     }
@@ -621,6 +625,13 @@ pub fn truss_diagnostic_svg(
                 pattern: reference_pattern,
             });
         }
+        // Every drawn member gets its number, also a member without a response, as in 2D.
+        if style.show_bar_numbers {
+            scene.labels.push(Label3d {
+                position: std::array::from_fn(|j| deformed[a][j] * 0.5 + deformed[b][j] * 0.5),
+                text: (i + 1).to_string(),
+            });
+        }
         if !response_of(i).is_finite() {
             // A dotted line marks the member without a response, as on 2D axes. It is heavier
             // than in 2D and sorts with the data, so other members do not hide it.
@@ -638,12 +649,6 @@ pub fn truss_diagnostic_svg(
             width: member_width(i),
             pattern: displayed_pattern,
         });
-        if style.show_bar_numbers {
-            scene.labels.push(Label3d {
-                position: std::array::from_fn(|j| deformed[a][j] * 0.5 + deformed[b][j] * 0.5),
-                text: (i + 1).to_string(),
-            });
-        }
     }
     if style.node_markers {
         // Nodes are at least as wide as the members, so they stay visible at member ends.

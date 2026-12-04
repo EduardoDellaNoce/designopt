@@ -18,7 +18,6 @@ from matplotlib.figure import Figure
 from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, MappingResult
 from designoptpy.core.geometry import Box
 from designoptpy.core.plotting.style import BAD_COLOR, NEUTRAL_COLOR, darker_color
-from designoptpy.sso._projection import classify_projection_evaluation
 from designoptpy.sso.models import ProjectionEvaluation
 from designoptpy.sso.plotting import (
     SelectiveProjectionPlotResult,
@@ -1090,19 +1089,33 @@ def test_repeated_projection_export_preserves_existing_bytes(tmp_path: Path) -> 
     assert first.read_bytes() == before
 
 
-@pytest.mark.parametrize("stage", ["evaluation", "render", "formatter", "save"])
-def test_owned_projection_failure_releases_created_figure(stage: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("stage", "error", "message"),
+    [
+        ("evaluation", RuntimeError, "controlled evaluation failure"),
+        ("render", AttributeError, "invalid_artist_option"),
+        ("formatter", RuntimeError, "controlled formatter failure"),
+        ("save", ValueError, "got 'unsupported'"),
+    ],
+)
+def test_owned_projection_failure_releases_created_figure(
+    stage: str, error: type[Exception], message: str, tmp_path: Path
+) -> None:
     """A failure in evaluation, rendering, formatting, or saving closes the figure it created."""
     prior = set(plt.get_fignums())
+    # New figures open at each callback. The evaluation runs before every failing stage.
+    open_in_callbacks: list[set[int]] = []
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:
         """Return good rows, or raise in the evaluation stage."""
+        open_in_callbacks.append(set(plt.get_fignums()) - prior)
         if stage == "evaluation":
             raise RuntimeError("controlled evaluation failure")
         return DesignEvaluation(np.zeros((len(samples), 1)), np.empty((len(samples), 0)))
 
     def formatter(figure: Figure) -> Never:
         """Raise at the formatting step."""
+        open_in_callbacks.append(set(plt.get_fignums()) - prior)
         raise RuntimeError("controlled formatter failure")
 
     options: dict[str, Path | Callable[[Figure], None] | dict[str, str | dict[str, int]]] = {}
@@ -1114,10 +1127,12 @@ def test_owned_projection_failure_releases_created_figure(stage: str, tmp_path: 
         options["save_folder"] = tmp_path
         options["save_options"] = {"formats": "unsupported"}
     try:
-        with pytest.raises((RuntimeError, AttributeError, ValueError)):
+        with pytest.raises(error, match=message):
             plot_selective_projection(
                 evaluator, Box([0, 0], [1, 1]), Box([0, 0], [1, 1]), number_samples=2, **options
             )
+        assert open_in_callbacks
+        assert all(len(created) == 1 for created in open_in_callbacks)
         assert set(plt.get_fignums()) == prior
     finally:
         for number in set(plt.get_fignums()) - prior:
@@ -1148,22 +1163,36 @@ def test_projection_formatter_failure_preserves_borrowed_figure() -> None:
         plt.close(figure)
 
 
-def test_random_marker_colors_keep_the_seeded_choice_of_one_draw_per_bad_row() -> None:
-    """The random marker criterion keeps one seeded draw among the violated columns per bad row."""
-    performance = np.array(
-        [[1.0, -1.0, 2.0], [-1.0, -1.0, -1.0], [3.0, 4.0, 5.0], [-2.0, 0.5, -1.0]] * 10
-    )
-    result = classify_projection_evaluation(
-        np.zeros((40, 2)),
-        DesignEvaluation(performance, np.empty((40, 0))),
-        np.random.default_rng(7),
-        marker_colors_criterion="random",
-    )
-    # Reference: one rng.choice over the violated columns of each bad row, in row order.
-    # The marker is that column plus one, and zero for a good row.
-    reference = np.random.default_rng(7)
-    expected = [
-        int(reference.choice(np.flatnonzero(row > 0.0))) + 1 if np.any(row > 0.0) else 0
-        for row in performance
-    ]
-    np.testing.assert_array_equal(result.requirement_violated, expected)
+def _three_overlapping_deficits(samples: np.ndarray) -> DesignEvaluation:
+    """Return three performance deficits that many rows violate together."""
+    first, second = samples[:, :1], samples[:, 1:2]
+    deficits = np.hstack((first - 0.3, second - 0.3, first + second - 0.8))
+    return DesignEvaluation(deficits, np.empty((len(samples), 0)))
+
+
+def test_random_marker_colors_repeat_and_name_an_active_violation() -> None:
+    """Seeded random markers repeat, name a violated requirement, and keep the samples."""
+
+    def evaluate(criterion: Literal["worst", "random"]) -> ProjectionEvaluation:
+        """Evaluate the one projection of the unit square with seed 7."""
+        (record,) = evaluate_selective_projection(
+            _three_overlapping_deficits,
+            Box([0, 0], [1, 1]),
+            Box([0, 0], [1, 1]),
+            number_samples=200,
+            rng=7,
+            marker_colors_criterion=criterion,
+        )
+        return record
+
+    first, second, worst = evaluate("random"), evaluate("random"), evaluate("worst")
+    np.testing.assert_array_equal(first.requirement_violated, second.requirement_violated)
+    # The markers draw from their own stream, so the samples do not depend on the criterion.
+    np.testing.assert_array_equal(first.samples, worst.samples)
+    assert first.performance_deficit is not None
+    bad = ~first.is_good
+    marker = first.requirement_violated
+    assert np.all(marker[~bad] == 0)
+    assert np.all(first.performance_deficit[bad, marker[bad] - 1] > 0.0)
+    # Rows with several violations do not always show the worst one.
+    assert np.any(marker != worst.requirement_violated)

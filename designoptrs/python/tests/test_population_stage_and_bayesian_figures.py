@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 import numpy as np
 
 from designoptrs import (
-    MAX_STAGE_PAIR_ROWS, SvgPlot, bayesian_frame_svg, bayesian_history_acquisition_points,
+    SvgPlot, bayesian_frame_svg, bayesian_history_acquisition_points,
     bayesian_history_acquisition_series, bayesian_history_objective_axis_is_logarithmic, bayesian_history_objective_points,
     bayesian_history_segments, bayesian_history_svg, population_stage_data, population_stage_svg,
 )
@@ -81,7 +81,6 @@ class PopulationStageViewBehavior(unittest.TestCase):
         contour = {"x": grid, "y": grid, "values": np.add.outer(grid ** 2, grid ** 2)}
         assert_svg(self, population_stage_svg(stage_history("particle_swarm"), contour=contour,
             style={"number_of_columns": 1}))
-        self.assertEqual(MAX_STAGE_PAIR_ROWS, 3)
 
     def test_stage_views_reject_invalid_records_before_drawing(self) -> None:
         """The stage views reject an invalid record or frame before drawing."""

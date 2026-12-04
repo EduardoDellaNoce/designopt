@@ -131,8 +131,10 @@ def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axe
     return axes
 
 
-def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist | Axes | Figure:
+def request_redraw(graphics_object: Artist | Axes | Figure) -> Artist | Axes | Figure:
     """Request a redraw of the figure that contains the supplied graphics object.
+
+    The request uses ``draw_idle``, so it also works without an interactive display.
 
     Parameters
     ----------
@@ -148,12 +150,6 @@ def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist 
     ------
     TypeError
         If ``graphics_object`` is not a Matplotlib artist, axes, or figure.
-
-    Notes
-    -----
-    The function does not give the window the operating-system focus, because Matplotlib
-    has no portable interface for it. A redraw request also works without an interactive
-    display.
     """
 
     if not isinstance(graphics_object, (Artist, Axes, Figure)):
@@ -586,8 +582,8 @@ def save_figure(
     Returns
     -------
     tuple of pathlib.Path
-        Created paths in requested order; a repeated format repeats its path. The editable
-        figure file comes last when ``pickle_file`` adds it. A figure file that could not be
+        Created paths in de-duplicated format order; the editable figure file comes last
+        when ``pickle_file`` adds it. A figure file that could not be
         written is not listed.
 
     Raises
@@ -622,7 +618,7 @@ def save_figure(
     format_values = (formats,) if isinstance(formats, str) else tuple(formats)
     # Every format that the canvas can write, and the editable figure file.
     supported = (*figure.canvas.get_supported_filetypes(), "pickle")
-    normalized = tuple(_figure_format(item, supported) for item in format_values)
+    normalized = tuple(dict.fromkeys(_figure_format(item, supported) for item in format_values))
     if pickle_file and "pickle" not in normalized:
         normalized = (*normalized, "pickle")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -637,10 +633,9 @@ def save_figure(
         _figure_file_path(destination) if name == "pickle" else destination.with_suffix(f".{name}")
         for name in normalized
     )
-    render_formats = tuple(dict.fromkeys(normalized))
     options = dict(savefig_options or {})
-    with staged_output_files(tuple(dict.fromkeys(created))) as staged:
-        for format_name, temporary in zip(render_formats, staged, strict=True):
+    with staged_output_files(created) as staged:
+        for format_name, temporary in zip(normalized, staged, strict=True):
             if format_name == "pickle" and figure_file is not None:
                 temporary.write_bytes(figure_file)
                 continue

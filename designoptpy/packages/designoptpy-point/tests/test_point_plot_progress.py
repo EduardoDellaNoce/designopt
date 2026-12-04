@@ -55,6 +55,7 @@ from designoptpy.point.plotting import (
     PlotResult,
     ProgressStyleOptions,
     SliderOptions,
+    objective_landscape,
     plot_constraint_optimization_progress,
     plot_line_search,
     plot_objective_value_progress_nd,
@@ -621,16 +622,25 @@ def test_plot_export_replaces_a_file_and_keeps_it_after_a_failed_export() -> Non
         np.array([2.0]),
     )
     result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
+
+    class FailingPngInfo:
+        """Fail inside the PNG writer, after it has opened its file and written the header."""
+
+        @property
+        def chunks(self) -> list[tuple[bytes, bytes, bool]]:
+            """Raise the fixture failure when the writer reads the text chunks."""
+            raise RuntimeError("fixture_png_writer_failure")
+
     with TemporaryDirectory() as folder:
         target = Path(folder, "objective_progress.png")
         target.write_bytes(b"previous image")
-        with pytest.raises(ValueError, match="not supported"):
+        with pytest.raises(RuntimeError, match="fixture_png_writer_failure"):
             plot_objective_value_progress_nd(
                 result,
                 plot_options=PlotOptions(
                     save_path=target,
                     close_after_saving=True,
-                    save_options={"format": "not-an-image-format"},
+                    save_options={"pil_kwargs": {"pnginfo": FailingPngInfo()}},
                 ),
             )
         assert target.read_bytes() == b"previous image"
@@ -1250,6 +1260,16 @@ def test_constraint_fallback_pairs_both_channels_with_sparse_records(dimension: 
     np.testing.assert_allclose(objective.get_ydata(), [25.0, 6.25], atol=1e-12)
     np.testing.assert_allclose(violation.get_xdata(), [5, 9], atol=1e-12)
     np.testing.assert_allclose(violation.get_ydata(), [0.2, 0.0], atol=1e-12)
+
+
+def test_constraint_history_view_rejects_an_invalid_arrow_scale_or_a_landscape_grid() -> None:
+    """Without a design panel, a negative arrow_scale or a landscape_grid still raises."""
+    result = _mixed_constraint_result(3)
+    with pytest.raises(ValueError, match="arrow_scale must be finite and nonnegative"):
+        plot_constraint_optimization_progress(result, arrow_scale=-1.0)
+    grid = objective_landscape(_mixed_constraint_result(2), resolution=5)
+    with pytest.raises(ValueError, match="landscape_grid requires a two-variable problem"):
+        plot_constraint_optimization_progress(result, landscape_grid=grid)
 
 
 def test_animated_constraint_history_keeps_mixed_record_alignment() -> None:
