@@ -129,6 +129,34 @@ def test_missing_local_link_is_diagnosed(tmp_path: Path) -> None:
         check_python_markdown_local_links_and_anchors_resolve(tmp_path)
 
 
+def test_link_outside_the_workspace_root_is_not_checked(tmp_path: Path) -> None:
+    """Skip a local link whose destination resolves outside the checked workspace root.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The pre-release candidate copies only the workspace root. A link to a sibling folder
+    passes in the repository but cannot resolve in that copy.
+
+    Regression: links to sibling folders failing only in the pre-release candidate copy.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "guide.md").write_text(
+        "[sibling](../absent-sibling/README.md)\n", encoding="utf-8"
+    )
+    check_python_markdown_local_links_and_anchors_resolve(workspace)
+
+
 def test_document_without_links_is_valid(tmp_path: Path) -> None:
     """Verify that a standalone document needs no unrelated link to pass link validation.
 

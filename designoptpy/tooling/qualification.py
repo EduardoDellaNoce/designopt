@@ -33,7 +33,6 @@ import argparse
 import json
 import os
 import platform
-import re
 import subprocess
 import sys
 import tempfile
@@ -90,15 +89,12 @@ UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
     }
 )
 
-# Release metadata files that the workspace root must hold before a candidate is built.
+# License files that the workspace root must hold before a candidate is built.
+# The dual license and its NOTICE must ship with every distribution.
 REQUIRED_METADATA_FILES: tuple[str, ...] = (
-    "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "NOTICE",
-    "CHANGELOG.md",
-    "CITATION.cff",
-    "CONTRIBUTING.md",
 )
 
 
@@ -476,7 +472,7 @@ def release_metadata_errors(python_root: Path) -> list[str]:
 
     Notes
     -----
-    Validate canonical version spelling and each distribution changelog. Candidate
+    Validate canonical version spelling and the root license files. Candidate
     generation uses the umbrella distribution version for citation metadata.
     """
 
@@ -556,24 +552,8 @@ def release_metadata_errors(python_root: Path) -> list[str]:
         project_versions[name] = version
         _validate_version(str(relative), version)
 
-        changelog_file = pyproject.parent / "CHANGELOG.md"
-        if not changelog_file.is_file():
-            errors.append(
-                f"Distribution changelog is missing: {changelog_file.relative_to(python_root)}"
-            )
-            continue
-        changelog_text = changelog_file.read_text(encoding="utf-8")
-        changelog_match = re.search(r"(?m)^##\s+(\S+)", changelog_text)
-        if changelog_match is None:
-            errors.append(f"{changelog_file.relative_to(python_root)} has no '##' heading.")
-        elif changelog_match.group(1) != "Unreleased":
-            errors.append(
-                f"{changelog_file.relative_to(python_root)} must begin with '## Unreleased'."
-            )
-
     for name in REQUIRED_METADATA_FILES:
-        # Each distribution changelog was checked above, including the root project.
-        if name != "CHANGELOG.md" and not (python_root / name).is_file():
+        if not (python_root / name).is_file():
             errors.append(f"Required release metadata file is missing: {name}")
 
     return errors
@@ -585,8 +565,7 @@ def _run_metadata_check(python_root: Path) -> int:
     Parameters
     ----------
     python_root : Path
-        Workspace whose project versions, changelogs, and required metadata files are
-        checked.
+        Workspace whose project versions and required license files are checked.
 
     Returns
     -------

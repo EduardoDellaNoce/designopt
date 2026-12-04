@@ -54,3 +54,13 @@ exclude = [
     { path = "python/**/*.pyo", format = "sdist" },
 ]
 
+[tool.ruff]
+# Ruff checks the Python sources under python/, the only Python tree of DesignOptRs.
+target-version = "py311"
+
+[tool.ruff.lint]
+# ANN requires type annotations on every function.
+# D100-D104 require docstrings on public modules, classes, methods, functions, and packages.
+# Private and nested functions need no docstring.
+# W191 rejects tab indentation.
+select = ["ANN", "D100", "D101", "D102", "D103", "D104", "W191"]

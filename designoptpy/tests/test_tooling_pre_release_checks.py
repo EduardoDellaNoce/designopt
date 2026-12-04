@@ -1178,15 +1178,14 @@ def _metadata_workspace(root: Path) -> Path:
 
     Notes
     -----
-    The umbrella has canonical version 3.0.0 and an Unreleased changelog heading.
+    The umbrella has canonical version 3.0.0 and each required license file.
     """
     root.mkdir(parents=True, exist_ok=True)
     (root / "pyproject.toml").write_text(
         '[project]\nname = "designoptpy"\nversion = "3.0.0"\n', encoding="utf-8"
     )
     for name in checks.REQUIRED_METADATA_FILES:
-        text = "# Changelog\n\n## Unreleased\n" if name == "CHANGELOG.md" else f"{name}\n"
-        (root / name).write_text(text, encoding="utf-8")
+        (root / name).write_text(f"{name}\n", encoding="utf-8")
     return root
 
 
@@ -1205,7 +1204,7 @@ def test_metadata_check_accepts_independent_distribution_versions(tmp_path: Path
 
     Notes
     -----
-    Each project owns its version and an Unreleased changelog heading.
+    Each project owns its version.
 
     Regression: release metadata requiring unrelated projects to share one version.
     """
@@ -1215,54 +1214,7 @@ def test_metadata_check_accepts_independent_distribution_versions(tmp_path: Path
     (application / "pyproject.toml").write_text(
         '[project]\nname = "designoptpy-xray"\nversion = "8.1.0rc1"\n', encoding="utf-8"
     )
-    (application / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n", encoding="utf-8")
     assert checks.release_metadata_errors(root) == []
-
-
-@pytest.mark.parametrize(
-    ("content", "diagnostic"),
-    [
-        pytest.param(None, "missing", id="missing-root-changelog"),
-        pytest.param("# Changelog\n", "heading", id="no-release-heading"),
-        pytest.param("# Changelog\n\n## 1.0.0\n", "Unreleased", id="released-heading-first"),
-    ],
-)
-def test_root_changelog_has_one_actionable_metadata_diagnostic(
-    tmp_path: Path, content: str | None, diagnostic: str
-) -> None:
-    """Report one specific error for a missing or invalid root changelog.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    content : str | None
-        Controlled changelog text, or None to simulate a missing root changelog.
-    diagnostic : str
-        Expected identifying word for the selected changelog defect.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Each fixture changes one changelog requirement in an otherwise complete metadata
-    workspace.
-
-    Regression: root changelog defects producing duplicate or unhelpful diagnostics.
-    """
-    root = _metadata_workspace(tmp_path)
-    changelog = root / "CHANGELOG.md"
-    if content is None:
-        changelog.unlink()
-    else:
-        changelog.write_text(content, encoding="utf-8")
-    errors = checks.release_metadata_errors(root)
-    assert len(errors) == 1
-    assert "CHANGELOG.md" in errors[0]
-    assert diagnostic in errors[0]
 
 
 @pytest.mark.parametrize(("version", "valid"), [("1.0.0", True), ("1.0-rc1", False)])

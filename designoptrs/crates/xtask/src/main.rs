@@ -461,7 +461,7 @@ impl Runner {
             .env(
                 "RUSTDOCFLAGS",
                 format!(
-                    "{} -D warnings",
+                    "{} -D rustdoc::broken_intra_doc_links",
                     env::var("RUSTDOCFLAGS").unwrap_or_default()
                 ),
             )

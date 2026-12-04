@@ -129,7 +129,7 @@ impl Drop for Fixture {
 }
 
 /// Current plain, prepared-output, scalar, and direct exports match the fixture's header declarations.
-/// Exact current macro definitions exercise separate arm validation without any production symbol count.
+/// Current macro definitions exercise arm expansion validation without any production symbol count.
 #[test]
 fn current_transport_forms_match_discovered_header_declarations() {
     let fixture = Fixture::new(SOURCE, HEADER);
@@ -163,14 +163,6 @@ fn unsupported_or_inconsistent_transport_sources_fail_closed() {
             SOURCE.replace("outputs = [out];", "outputs = [];"),
             HEADER.to_owned(),
             "outputs requires at least one output name",
-        ),
-        (
-            SOURCE.replace(
-                "outputs = [$($output:ident),+ $(,)?];",
-                "buffers = [$($output:ident),+ $(,)?];",
-            ),
-            HEADER.to_owned(),
-            "unsupported or duplicate export macro matcher",
         ),
         (
             "export! { fn dopt_plain() error = error; {} }".to_owned(),

@@ -37,18 +37,11 @@ def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
     Returns
     -------
     tuple[Path, ...]
-        Authored Markdown paths selected by the workspace source policy.
-
-    Raises
-    ------
-    ValueError
-        If that policy selects no Markdown files.
+        Authored Markdown paths selected by the workspace source policy. The tuple can be
+        empty.
     """
 
-    files = tuple(path for path in workspace_source_files(python_root) if path.suffix == ".md")
-    if not files:
-        raise ValueError("documentation scan discovered no authored Markdown files")
-    return files
+    return tuple(path for path in workspace_source_files(python_root) if path.suffix == ".md")
 
 
 def _slug_base(heading: str) -> str:
@@ -238,7 +231,7 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
     """Reject local file links or Markdown fragments that do not resolve.
 
     Decode link paths and compare fragments with the destination document anchors.
-    Exclude external links.
+    Exclude external links and links whose destination is outside the workspace root.
 
     Parameters
     ----------
@@ -264,6 +257,9 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
             destination = (
                 document if not relative_path else (document.parent / relative_path).resolve()
             )
+            # The pre-release candidate copies only this root, so outside targets cannot resolve.
+            if not destination.is_relative_to(python_root):
+                continue
             if not destination.exists():
                 errors.append(f"{document.relative_to(python_root).as_posix()}: missing {target!r}")
                 continue

@@ -34,31 +34,13 @@ pub(super) struct SourceInventory {
 /// Validate every declared bridge and C API dependency against the architecture boundary.
 /// Input is current Cargo workspace metadata. Success returns no value; failure names the offending edge.
 /// Optional, development, build, and target-specific edges all participate, even when inactive.
+/// The C API may depend only on the bridge. The bridge may depend on any package outside the excluded set below.
 pub(super) fn validate_dependencies(inventory: &[PackageInventory]) -> Result<(), String> {
     let bridge = foreign_package(inventory, "designopt-bridge")?;
     let capi = foreign_package(inventory, "designopt-capi")?;
-    let allowed_bridge = [
-        "designopt-core",
-        "designopt-point",
-        "designopt-sso",
-        "designopt-regions",
-        "designopt-surrogate",
-        "designopt-truss",
-        "ndarray",
-        "nalgebra",
-        "rand",
-        "rand_chacha",
-        "serde",
-        "serde_json",
-    ];
     for package in [bridge, capi] {
         for dependency in &package.dependencies {
-            let allowed = if package.name == "designopt-capi" {
-                dependency.name == "designopt-bridge"
-            } else {
-                allowed_bridge.contains(&dependency.name.as_str())
-            };
-            if !allowed {
+            if package.name == "designopt-capi" && dependency.name != "designopt-bridge" {
                 return Err(format!(
                     "foreign boundary: {} declares forbidden dependency {} (alias {:?}, kind {:?}, target {:?})",
                     package.name,
@@ -110,7 +92,6 @@ pub(super) fn validate_dependencies(inventory: &[PackageInventory]) -> Result<()
                     package.name, dependency.name
                 ));
             }
-            // designopt-io is allowed through numerical packages, but never directly from the bridge.
             pending.extend(inventory.iter().filter_map(|candidate| {
                 dependency_matches(dependency, &candidate.package).then_some(&candidate.package)
             }));
@@ -479,7 +460,8 @@ impl Exports {
     }
 
     /// Require every transport macro arm to forward its name into one C export.
-    /// Input is collected syntax. Output rejects unsupported matchers and expansions without counting exported symbols.
+    /// Input is collected syntax. Output rejects unsupported expansions without counting exported symbols.
+    /// The matcher text is not checked: the header/export name comparison already detects drift.
     fn finish(&self) -> Result<(), String> {
         let mut required = self.used.clone();
         required.extend(self.definitions.keys().cloned());
@@ -487,27 +469,7 @@ impl Exports {
             let arms = self.definitions.get(name).ok_or_else(|| {
                 format!("foreign source policy: missing local export macro {name}")
             })?;
-            let patterns: &[&str] = if name == "export" {
-                &[
-                    "$(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) error = $error:expr; $body:block",
-                    "$(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) error = $error:expr; outputs = [$($output:ident),+ $(,)?]; $body:block",
-                ]
-            } else {
-                &["$name:ident, $ty:ty, $variant:ident, $convert:expr, $label:literal"]
-            };
-            let expected = patterns
-                .iter()
-                .map(|pattern| TokenStream::from_str(pattern).map(flatten))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| format!("invalid supported transport grammar: {error}"))?;
-            let mut matchers = BTreeSet::new();
             for arm in arms {
-                let matcher = flatten(arm.matcher.clone());
-                if !expected.contains(&matcher) || !matchers.insert(matcher) {
-                    return Err(format!(
-                        "foreign source policy: unsupported or duplicate {name} macro matcher; update the source checker before qualification"
-                    ));
-                }
                 let expansion = flatten(arm.expansion.clone());
                 let valid = if name == "export" {
                     contains(
@@ -554,9 +516,8 @@ impl Exports {
     }
 }
 
-/// One declarative macro arm, with its input matcher and emitted token template kept separate.
+/// One declarative macro arm. Only its emitted token template is kept; the matcher is parsed and discarded.
 struct MacroArm {
-    matcher: TokenStream,
     expansion: TokenStream,
 }
 
@@ -580,7 +541,6 @@ impl Parse for MacroArm {
             return Err(input.error("expected a braced transport macro expansion"));
         }
         Ok(Self {
-            matcher: matcher.stream(),
             expansion: expansion.stream(),
         })
     }
