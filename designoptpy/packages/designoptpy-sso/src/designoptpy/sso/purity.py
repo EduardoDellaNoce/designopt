@@ -138,7 +138,7 @@ def estimate_solution_space_purity(
     component_layout: ComponentLayout | None = None,
     rng: np.random.Generator | int | None = None,
     maximum_batches: int = 1_000,
-    adaptive_batch_size: bool = False,
+    need_sized_proposals: bool = False,
 ) -> SolutionSpacePurityEstimate | None:
     """Estimate the purity of a solution space with independent uniform draws.
 
@@ -171,9 +171,9 @@ def estimate_solution_space_purity(
     maximum_batches : int, default=1000
         Positive limit on the proposal batches of each component region. Each batch holds
         ``sample_count`` proposals. A box region does not use it. With
-        ``adaptive_batch_size``, ``maximum_batches * sample_count`` is the proposal budget of
+        ``need_sized_proposals``, ``maximum_batches * sample_count`` is the proposal budget of
         each component.
-    adaptive_batch_size : bool, default=False
+    need_sized_proposals : bool, default=False
         Whether each component batch after the first is sized from the need: the missing
         designs divided by the acceptance fraction observed so far, plus ten percent, at
         least one and at most ``sample_count`` and the remaining proposal budget. A batch
@@ -181,7 +181,8 @@ def estimate_solution_space_purity(
         proposals in every batch. The draws are uniform in the region in both modes, but the
         generator consumes a different number of values, so for one seed the designs, the
         labels, the purity, its interval, and ``proposal_count`` differ. A box region does not
-        use it.
+        use it. The name differs from ``adaptive_batch_size`` of the samplers, which adds no
+        margin and keeps ``maximum_batches`` a batch limit.
 
     Returns
     -------
@@ -200,7 +201,7 @@ def estimate_solution_space_purity(
         (for example a NaN deficit).
     TypeError
         If ``region`` is neither a ``Box`` nor a sequence of candidate regions,
-        ``maximum_batches`` is not an integer, or ``adaptive_batch_size`` is not a bool.
+        ``maximum_batches`` is not an integer, or ``need_sized_proposals`` is not a bool.
 
     Notes
     -----
@@ -211,8 +212,8 @@ def estimate_solution_space_purity(
     if isinstance(sample_count, bool) or not isinstance(sample_count, int) or sample_count < 0:
         raise ValueError("sample_count must be a nonnegative integer")
     maximum_batches = validate_integer(maximum_batches, "maximum_batches", minimum=1)
-    if not isinstance(adaptive_batch_size, bool):
-        raise TypeError("adaptive_batch_size must be bool")
+    if not isinstance(need_sized_proposals, bool):
+        raise TypeError("need_sized_proposals must be bool")
     if isinstance(region, Box):
         if region.dimension != sampling_box.dimension:
             raise ValueError("region and sampling_box dimensions differ")
@@ -243,7 +244,7 @@ def estimate_solution_space_purity(
             sample_count,
             generator,
             maximum_batches,
-            adaptive_batch_size,
+            need_sized_proposals,
         )
         designs = np.empty((0, sampling_box.dimension)) if filled is None else filled
     in_region_count = designs.shape[0]
@@ -280,7 +281,7 @@ def _component_region_draws(
     sample_count: int,
     generator: np.random.Generator,
     maximum_batches: int,
-    adaptive_batch_size: bool = False,
+    need_sized_proposals: bool = False,
 ) -> tuple[FloatArray | None, int]:
     """Draw complete designs uniformly inside a Cartesian product of component regions.
 
@@ -298,7 +299,7 @@ def _component_region_draws(
         Generator of the draws. It advances.
     maximum_batches : int
         As in :func:`estimate_solution_space_purity`.
-    adaptive_batch_size : bool, default=False
+    need_sized_proposals : bool, default=False
         As in :func:`estimate_solution_space_purity`.
 
     Returns
@@ -325,8 +326,8 @@ def _component_region_draws(
         component_proposals = 0
         budget = maximum_batches * sample_count
         batch_size = sample_count
-        for _ in range(budget if adaptive_batch_size else maximum_batches):
-            if adaptive_batch_size and accepted_count:
+        for _ in range(budget if need_sized_proposals else maximum_batches):
+            if need_sized_proposals and accepted_count:
                 # Size the batch from the need: missing designs over the acceptance fraction.
                 fraction = accepted_count / component_proposals
                 needed = math.ceil(1.1 * (sample_count - accepted_count) / fraction)

@@ -127,7 +127,7 @@ def test_adaptive_component_batches_fill_the_region_with_fewer_proposals() -> No
             1_000,
             component_layout=layout,
             rng=3,
-            adaptive_batch_size=adaptive,
+            need_sized_proposals=adaptive,
         )
         for adaptive in (False, True)
     }

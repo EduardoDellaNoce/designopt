@@ -294,6 +294,14 @@ def test_trimming_reports_step_times_that_fit_in_the_call() -> None:
     assert sum(steps) <= elapsed
 
 
+def test_cut_ranking_names_separate_product_and_component_nonexcluded_counts() -> None:
+    """Cut ranking reads NumberInsideNotExclude per product and NumberNotExclude per component."""
+    diagnostic = CutDiagnostics(0, None, 2, 0, 1, 5, (1.0, 1.0), component_nonexcluded_inside=3)
+    criteria = ("NumberInsideNotExclude", "NumberNotExclude")
+    assert preserve_viable_cut_cost(diagnostic, selection_criteria=criteria) == (5.0, 3.0)
+    assert balanced_component_choice(diagnostic, selection_criteria=criteria) == (5.0, 3.0)
+
+
 def test_component_chooser_uses_final_counts_independently_of_cut_history() -> None:
     """The pass chooser ranks final counts, so a longer cut history cannot outweigh them."""
     region = (PlanarRegion(Box([0], [1])),)
