@@ -24,12 +24,12 @@ class _OwnLimits:
         return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
 
 
-def _domain(evaluator: object, model_rows: list[int]) -> XRayDomain:
+def _domain(evaluator: _OwnLimits | None, model_rows: list[int]) -> XRayDomain:
     """Build a two-variable domain with the quantity ``q <= 0.5`` and 50 samples per pair.
 
     Parameters
     ----------
-    evaluator : object
+    evaluator : _OwnLimits or None
         Evaluator, or ``None`` for a first-coordinate measure that counts rows in ``model_rows``.
     """
 
@@ -89,12 +89,14 @@ def test_relabel_accepts_only_limit_and_activation_edits(edit: str) -> None:
     if edit == "owned limit":
         # The evaluator applies its own limit, so a relabel cannot convert its deficits.
         domain.set_quantities_of_interest([replace(quantity, upper=0.3)])
+        reason = "the evaluator owns its limits"
     else:
         # The retained samples were drawn for the old bounds.
         domain.set_design_variables(
             [replace(domain.variables[0], box_upper=0.7), domain.variables[1]]
         )
-    with pytest.raises(ValueError):
+        reason = "inputs other than the quantity limits and activation changed"
+    with pytest.raises(ValueError, match=reason):
         session.compute_relabeled_projections(rng=2)
 
 

@@ -107,3 +107,25 @@ def test_archive_metadata_allows_empty_and_ordinary_members() -> None:
     member.file_size = 20
     member.compress_size = 20
     validate_archive_members([ZipInfo("empty"), member], InputLimits())
+
+
+@pytest.mark.parametrize("problem", ["duplicate", "encrypted", "expanded", "compression"])
+def test_archive_metadata_rejects_unsafe_entries(problem: str) -> None:
+    """Archive metadata validation rejects duplicate, encrypted, large, and high-ratio members."""
+    limits = InputLimits()
+    member = ZipInfo("xl/worksheets/sheet1.xml")
+    member.file_size = 10
+    member.compress_size = 10
+    members = [member]
+    if problem == "duplicate":
+        members.append(ZipInfo(member.filename))
+    elif problem == "encrypted":
+        member.flag_bits = 1
+    elif problem == "expanded":
+        member.file_size = limits.maximum_archive_expanded_bytes + 1
+        member.compress_size = member.file_size
+    else:
+        # Ten expanded bytes from zero compressed bytes give an unbounded compression ratio.
+        member.compress_size = 0
+    with pytest.raises(ValueError, match=problem):
+        validate_archive_members(members, limits)

@@ -7,11 +7,13 @@ validation before any domain change, and resource limits."""
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
+from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
@@ -655,7 +657,9 @@ def test_quantity_active_column_deactivates_a_requirement(tmp_path: Path) -> Non
     assert [quantity.active for quantity in domain.quantities_of_interest] == [False, True]
 
 
-def test_workbook_validates_the_final_small_workload_once(tmp_path: Path) -> None:
+def test_workbook_plot_pairs_and_sample_count_keep_the_final_projection_small(
+    tmp_path: Path,
+) -> None:
     """Explicit plot pairs and sample count override expensive intermediate defaults."""
     workbook = Workbook()
     workbook.remove(workbook.active)
@@ -1026,14 +1030,25 @@ def test_workbook_reader_releases_the_file_after_success_or_missing_sheet(
     """The reader releases the file after a success or after a missing-sheet error."""
     filename = tmp_path / "reader-close.xlsx"
     _write_xray_workbook(filename, omit_options=omit_options)
-    if omit_options:
-        with pytest.raises(ValueError, match="missing sheets"):
+    # The digest, the archive check, and openpyxl all open the file through io.open.
+    original_open = io.open
+    streams: list[IO[bytes]] = []
+
+    def recording_open(file: str | os.PathLike[str], *args: int | str | None) -> IO[bytes]:
+        """Open a file as io.open does, and keep each stream of the workbook."""
+        stream = cast(IO[bytes], original_open(file, *args))  # type: ignore[call-overload]
+        if Path(file).resolve() == filename.resolve():
+            streams.append(stream)
+        return stream
+
+    with patch("io.open", recording_open):
+        if omit_options:
+            with pytest.raises(ValueError, match="missing sheets"):
+                parse_xray_workbook(filename)
+        else:
             parse_xray_workbook(filename)
-    else:
-        parse_xray_workbook(filename)
-    # On Windows, an open archive handle blocks deletion.
-    filename.unlink()
-    assert not filename.exists()
+    assert streams
+    assert all(stream.closed for stream in streams)
 
 
 def test_parsed_workbook_records_its_path_size_time_and_digest(tmp_path: Path) -> None:
