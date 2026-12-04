@@ -38,7 +38,7 @@ use designopt_sso::family::{box_commonality, group_intervals};
 use ndarray::array;
 
 /// Domain message of `--maximum-plot-patterns`.
-const PLOT_MESSAGE: &str = "maximum_plot_patterns must be a nonnegative integer";
+const PLOT_MESSAGE: &str = "--maximum-plot-patterns must be a nonnegative integer";
 /// Labeled legend entries of the default run: the product intervals and four overlays.
 const DEFAULT_LEGEND_ENTRIES: usize = 5;
 

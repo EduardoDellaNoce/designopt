@@ -13,6 +13,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Moved the split and leaf settings of `RegressionTreeOptions` into the new `TreeGrowthOptions` (field `tree`), next to `seed`. `EnsembleTreeOptions::tree` is now a `TreeGrowthOptions`, so a forest has no unused per-tree seed. The `tree` option of an ensemble in the Python binding and the bridge rejects `seed`.
 - `ModelSelectionOptions::validation` is now the new `ModelSelectionValidation`: the fields of `CrossValidationOptions` without `retain_folds` and `refit_all_rows`, which selection never used. In the Python binding and the bridge, these two keys of the selection `validation` option are now unknown-option errors. A `validation` option without `shuffle` now keeps the selection default `shuffle=False`; before, the binding parsed it with the cross-validation default `shuffle=True`, so the folds and the selection can change.
 - An unknown `nonconvergence` option of optimal sampling and Bayesian learning, in the Python binding and the bridge, now names the canonical choices `'use-candidate', 'error'` in its error.
+- The input errors of the lessons `surrogate_mapping_equivalence` and `product_family_*` now name the command-line flag, such as `--sample-count`, instead of the DesignOptPy keyword `sample_count`.
 
 ## 0.1.0 - 2026-11-30
 
