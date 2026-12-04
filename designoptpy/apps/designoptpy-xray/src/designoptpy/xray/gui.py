@@ -4179,7 +4179,8 @@ class XRayController:
         """Collect one legend entry per drawn sample class and show the legend in the strip.
 
         A projection can lack a class that another projection shows, so the legend collects the
-        classes over all projections. A class without samples has no entry. The order is the valid
+        classes over all projections. A class without samples has no entry. Each requirement class
+        has its own entry, also when two requirements share a violation text. The order is the valid
         class, the other classes in drawing order, the combined mark of :meth:`_compound_entry`,
         then the solid box of the shown samples, the dashed current box, the selection ring, and the
         band outside the design space. The Class shares display and the matrix view add the shade
@@ -4201,30 +4202,36 @@ class XRayController:
         legend_axes.clear()
         legend_axes.set_axis_off()
         self._legend_entries = ([], [])
+        # Requirement classes can share a violation text, so each one is keyed by its identifier
+        # (gid) and keeps its own entry. Other classes are keyed by their label.
         entries: dict[str, Any] = {}
+        texts: dict[str, str] = {}
         for axes in self.axes.values():
             for artist in axes.collections:
                 label = str(artist.get_label())
+                gid = str(artist.get_gid() or "")
+                key = gid if gid.startswith(_REQUIREMENT_GID) else label
                 # A drawn marker is preferred: the share tiles of the matrix hide theirs, and a
                 # legend copies the visibility of its handle.
                 if (
                     np.shape(artist.get_offsets())[0]
                     and not label.startswith("_")
                     and (
-                        label not in entries
-                        or (artist.get_visible() and not entries[label].get_visible())
+                        key not in entries
+                        or (artist.get_visible() and not entries[key].get_visible())
                     )
                 ):
-                    entries[label] = artist
+                    entries[key] = artist
+                    texts[key] = label
         if not entries:
             self.window.legend_strip.set_entries([])
             return
         valid_labels = ("valid design", "good design")
-        keys = sorted(entries, key=lambda label: label not in valid_labels)
+        keys = sorted(entries, key=lambda key: texts[key] not in valid_labels)
         handles = [entries[key] for key in keys]
         # Every legend text starts with a capital letter, also the class names of the library
         # plot, such as "physically infeasible".
-        labels = [key[:1].upper() + key[1:] for key in keys]
+        labels = [texts[key][:1].upper() + texts[key][1:] for key in keys]
         compound = None if self._share_view else self._compound_entry(handles, labels)
         if compound is not None:
             handles.append(compound[0])
@@ -4349,9 +4356,17 @@ class XRayController:
             else:
                 # The diagonal of the matrix draws the classes as areas, so each class entry
                 # shows its marker and its area side by side.
+                # A requirement class finds its area by its number, because texts can repeat.
+                areas_by_number = {number: Patch(**style) for number, style, _ in styles}
                 areas_by_text = {text: Patch(**style) for _, style, text in styles}
                 for index, text in enumerate(labels):
-                    area = areas_by_text.get(text)
+                    handle = handles[index]
+                    gid = "" if isinstance(handle, tuple) else str(handle.get_gid() or "")
+                    area = (
+                        areas_by_number.get(int(gid[len(_REQUIREMENT_GID) :]))
+                        if gid.startswith(_REQUIREMENT_GID)
+                        else areas_by_text.get(text)
+                    )
                     if area is not None and not isinstance(handles[index], tuple):
                         pair = (handles[index], area)
                         handles[index] = pair

@@ -762,6 +762,37 @@ def test_selected_sample_marker_uses_its_own_requirement_with_repeated_violation
         controller.close()
 
 
+def test_legend_keeps_one_entry_per_requirement_with_repeated_violation_texts() -> None:
+    """Two requirements with the same violation text each keep a legend entry and color."""
+    domain = zero_measure_domain()
+
+    def both_violated(samples: np.ndarray) -> np.ndarray:
+        """Return two violated quantities; the second has the larger deficit on half the rows."""
+        second = np.where(np.arange(len(samples)) % 2 == 0, 2.0, 0.5)
+        return np.column_stack((np.ones(len(samples)), second))
+
+    domain.evaluator = both_violated
+    domain.set_quantities_of_interest(
+        (
+            QuantityOfInterest("q1", upper=0, violation_color=(1, 0, 0)),
+            QuantityOfInterest("q2", upper=0, violation_color=(0, 0, 1)),
+        )
+    )
+    controller = create_xray_gui(domain, show=False)
+    try:
+        assert controller.legend_axes is not None
+        legend = controller.legend_axes.get_legend()
+        assert legend is not None
+        entries = [
+            (text.get_text(), to_hex(handle.get_facecolor()[0]))
+            for text, handle in zip(legend.get_texts(), legend.legend_handles, strict=True)
+            if text.get_text() == "Violated"
+        ]
+        assert sorted(entries) == [("Violated", "#0000ff"), ("Violated", "#ff0000")]
+    finally:
+        controller.close()
+
+
 def test_layout_box_offers_fixed_counts_up_to_the_configured_maximum() -> None:
     """The layout box offers fixed counts up to the configured maximum, then the matrix."""
     assert [rule for _, rule, _ in layout_choices(10, 4, 2)] == [
