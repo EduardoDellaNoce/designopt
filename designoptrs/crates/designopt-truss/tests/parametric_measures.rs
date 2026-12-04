@@ -54,7 +54,10 @@ fn fixed_coordinate_evaluators_reject_movable_definitions_with_their_rule() {
         let Err(TrussError::InvalidInput(message)) = result else {
             panic!("a movable definition must be an input error");
         };
-        assert!(message.contains("requires every node coordinate to be finite"), "{message}");
+        assert!(
+            message.contains("requires every node coordinate to be finite"),
+            "{message}"
+        );
     }
 }
 

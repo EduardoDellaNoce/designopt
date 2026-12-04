@@ -191,7 +191,11 @@ fn automatic_hessian_step_balances_second_derivative_rounding() {
         .evaluation_points()
         .map_axis(Axis(1), |row| (row[0] + 0.5 * row[1]).exp())
         .insert_axis(Axis(1));
-    let hessian = plan.from_function_values(values.view()).unwrap().hessian.unwrap();
+    let hessian = plan
+        .from_function_values(values.view())
+        .unwrap()
+        .hessian
+        .unwrap();
     let expected = [[1.0, 0.5], [0.5, 0.25]];
     for row in 0..2 {
         for column in 0..2 {

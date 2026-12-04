@@ -199,7 +199,10 @@ fn movable_node_bar_properties_match_the_reference_vector() {
         }
     }
     // A renamed or removed case must not skip its reason check without a failure.
-    assert_eq!(checked, [true; 2], "every case with an expected reason must exist and succeed");
+    assert_eq!(
+        checked, [true; 2],
+        "every case with an expected reason must exist and succeed"
+    );
 }
 
 /// The one-bar and 12-bar reference cases give the local buckling ratios after the Euler ratios.
