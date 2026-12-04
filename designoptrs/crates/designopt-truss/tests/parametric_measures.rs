@@ -429,7 +429,7 @@ fn assert_same_batch(serial: &TrussMappingResult, parallel: &TrussMappingResult)
             assert_eq!(first.reactions, second.reactions);
             assert_eq!(first.axial_force, second.axial_force);
             assert_eq!(first.stress, second.stress);
-            assert_eq!(first.conditioning_estimate, second.conditioning_estimate);
+            assert_eq!(first.condition_number, second.condition_number);
             assert_eq!(
                 first.equilibrium_backward_error,
                 second.equilibrium_backward_error

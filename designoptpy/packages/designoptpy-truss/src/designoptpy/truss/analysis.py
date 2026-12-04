@@ -135,6 +135,11 @@ _BACKWARD_ERROR_LIMIT = 1e-8
 """Largest accepted componentwise backward error of the two equilibrium checks."""
 _CONDITIONING_WARNING = "truss conditioning: verified equilibrium has high stiffness sensitivity"
 """Message of the RuntimeWarning for a condition number above the warning limit."""
+_UNAVAILABLE_CONDITION_WARNING = (
+    "truss conditioning: verified equilibrium, but the stiffness condition number leaves the "
+    "float64 range and is unavailable"
+)
+"""Message of the RuntimeWarning for a condition number that is not finite."""
 _STACK_ENTRY_LIMIT = 2**20
 """Largest number of entries of one working array of the stacked solver (8 MiB of floats)."""
 
@@ -233,17 +238,20 @@ class TrussResult(ImmutableArrayRecord):
         geometric strain (see the module docstring).
     stress : ndarray, shape (n_element,)
         Axial stress ``axial_force / cross_section_areas``; positive values are tension.
-    conditioning_estimate : float, default=1.0
+    condition_number : float or None, default=1.0
         One-norm condition number of the free stiffness ``K_ff`` (see the module docstring).
         With ``condition_method="exact"`` it is exact up to rounding; with
         ``"hager-higham-estimate"`` it is a lower bound. It is 1.0 when no coordinate is
-        free. A value above ``1e12`` emits a RuntimeWarning.
+        free. A value above ``1e12`` emits a RuntimeWarning. None means unavailable: the
+        computed value left the finite float64 range. The design is still accepted when the
+        separate scaled rank test and the equilibrium checks pass, and a RuntimeWarning
+        states that the value is unavailable.
     equilibrium_backward_error : float, default=0.0
         Largest componentwise backward error of the two equilibrium checks (see the module
         docstring). An accepted response has at most ``1e-8``. It is 0.0 when no coordinate
         is free.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
-        Method that computed ``conditioning_estimate`` and the scaled condition number of the
+        Method that computed ``condition_number`` and the scaled condition number of the
         rank test.
     """
 
@@ -252,7 +260,7 @@ class TrussResult(ImmutableArrayRecord):
     axial_force: FloatArray
     strain: FloatArray
     stress: FloatArray
-    conditioning_estimate: float = 1.0
+    condition_number: float | None = 1.0
     equilibrium_backward_error: float = 0.0
     condition_method: ConditionMethod = "exact"
 
@@ -653,7 +661,11 @@ def _solve_truss(
         backward_error = _backward_error(equilibrated, equilibrated_solution, equilibrated_force)
         if backward_error > _BACKWARD_ERROR_LIMIT:
             raise TrussDesignRejectedError("stiffness solve did not satisfy equilibrium")
-        if condition_estimate > _WARNING_CONDITION_LIMIT:
+        if not np.isfinite(condition_estimate):
+            warnings.warn(
+                _UNAVAILABLE_CONDITION_WARNING, RuntimeWarning, stacklevel=warning_stacklevel
+            )
+        elif condition_estimate > _WARNING_CONDITION_LIMIT:
             warnings.warn(_CONDITIONING_WARNING, RuntimeWarning, stacklevel=warning_stacklevel)
         displacement[free] = solved
     reaction = np.zeros(n_dof, dtype=np.float64)
@@ -693,7 +705,7 @@ def _solve_truss(
         axial_force,
         strain,
         stress,
-        condition_estimate,
+        float(condition_estimate) if np.isfinite(condition_estimate) else None,
         backward_error,
         condition_method,
     )

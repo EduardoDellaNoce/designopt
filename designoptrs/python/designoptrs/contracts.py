@@ -483,7 +483,7 @@ class TrussResult(TypedDict):
     axial_force: FloatArray
     strain: FloatArray
     stress: FloatArray
-    conditioning_estimate: float
+    condition_number: float | None
     conditioning_warning: bool
     condition_method: TrussConditionMethod
     equilibrium_backward_error: float

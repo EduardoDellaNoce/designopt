@@ -5,6 +5,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 ## Unreleased
 
 - `StencilStepSize::Automatic` infers a Hessian step from the second-derivative weights, `eps^(1/4)` for the default stencil, instead of the first-derivative weights. Automatic Hessian steps are larger and more accurate.
+- `TrussResult::conditioning_estimate` is renamed `condition_number` (the Python key too), because the default exact method gives the condition number itself. `condition_method` still tells exact values from lower bounds.
+- `TrussResult::condition_number` is an `Option<f64>`: `None` when the unscaled condition number leaves the `f64` range, where it was infinite. `conditioning_warning` stays true in that case.
 
 ## 0.1.0 - 2026-11-30
 
