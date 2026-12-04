@@ -496,7 +496,9 @@ class UavFamilyOptions:
         and no cost solve of an earlier run. Both searches are deterministic, so the
         assignments, designs, and costs do not change. The run times of the later runs then
         no longer describe independent runs, which the run-time summary of step 6 reports;
-        this is why the default is off. The work counters of the later runs fall too.
+        this is why the default is off. The work counters of the later runs fall too. With
+        three runs per component in a small run, step 6 made 94 commonality searches instead
+        of 245.
     separable_group_searches : bool, default=False
         Search each group of the family searches of steps 3 and 4 once, and assemble every
         assignment from these group designs, instead of one joint cost search per assignment.
@@ -508,7 +510,9 @@ class UavFamilyOptions:
         and costs can differ from the joint search, mostly at the level of the search
         tolerances; a nonconvex group problem can end in another local minimum. The candidate
         records hold the check of the assembled design, not a joint search output. The
-        genetic runs of step 6 keep the joint search.
+        genetic runs of step 6 keep the joint search. On regions of 10 iterations with 100
+        samples, the component cost searches of step 3 took about 22 s instead of 47 s, with
+        equal or lower costs.
     search_history_limit : int or None, default=None
         Most iteration records that each pattern search of the study keeps in its result: the
         cost searches of steps 3, 4, and 6, the recoveries of step 4, and the
@@ -516,13 +520,17 @@ class UavFamilyOptions:
         poll designs, objectives, and violations of one iteration. A small value lowers the
         memory of the result. The search decisions, designs, costs, and evaluation counts do
         not change, and no step reads this history; only the stored diagnostics are shorter.
+        In step 3 on regions of 10 iterations with 100 samples, a limit of 1 kept 11 of 1,047
+        records.
     workers : int, default=1
         Worker processes of step 2. ``1`` grows the solution spaces of the products one after
         another in this process. A larger value grows them in a process pool, at most one
         process per product. Each product draws from its own stream, so the results do not
         depend on this value. With more workers, the progress block of a product (its start
         and end lines and its SSO records) prints when that product ends, and the search times
-        include the contention of the other processes. The total work does not fall.
+        include the contention of the other processes. The total work does not fall. In one
+        measurement with 3 iterations of 40 samples per phase, five workers cut step 2 from
+        about 15 s to about 8 s, including the start of the processes.
 
     Raises
     ------

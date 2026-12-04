@@ -108,6 +108,23 @@ class OptimizationStatus(StrEnum):
     requested-stop outcomes. A stopping condition and a convergence certificate are distinct
     result states.
 
+    - CONVERGED and OPTIMAL state that the convergence criterion of the method, or the
+      optimality certificate of a linear or quadratic program, holds at the returned design.
+      They prove neither a global minimum nor, for a stall-type test, stationarity.
+    - OBJECTIVE_THRESHOLD states that a feasible design reached the requested objective
+      threshold, or a Pareto archive reached its hypervolume target.
+    - MAX_ITERATIONS and MAX_EVALUATIONS state that an iteration limit or the callback-row
+      budget ended the run. ``budget_exhausted`` is then True. A budget stop is never a success.
+    - INFEASIBLE states that the run returned no feasible design. Only the linear and quadratic
+      program solvers certify mathematical infeasibility. The other solvers report it, for
+      example, when their convergence test passed at an infeasible design.
+    - UNBOUNDED states that the objective decreases without bound.
+    - NO_FEASIBLE_STEP states that the method found no acceptable step before its stationarity
+      test passed. It does not prove that the nonlinear problem is infeasible.
+    - NO_REPRESENTABLE_PROGRESS states that an accepted step could not change the design in
+      float64 arithmetic.
+    - NUMERICAL_ERROR states that a numerical operation failed, for example the step
+      subproblem of SQP or MMA.
     - STALLED states that a progress stop rule fired, for example a small objective change, but
       the stationarity check at the returned design failed. The method separates this stop rule
       from its convergence test. A stalled design is not certified.

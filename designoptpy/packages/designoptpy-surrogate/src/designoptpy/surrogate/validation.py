@@ -157,6 +157,8 @@ class UncertaintyThresholdResult(ImmutableArrayRecord):
     It remains None with ``status='NoErrorsObserved'`` when all checked labels agree.
     ``tested_rows``, ``error_count``, and ``tested_absolute_score_range`` describe
     the checked sample. This evidence does not certify unchecked designs.
+    A None threshold therefore does not mean that the predicted labels can be trusted.
+    Evaluate designs physically unless you choose an explicit trust band.
 
     Parameters
     ----------

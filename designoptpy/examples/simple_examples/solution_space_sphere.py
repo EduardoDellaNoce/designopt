@@ -4,7 +4,9 @@
 """Find a candidate box inside a spherical region and validate it with independent samples.
 
 Optimization and validation use separate random generators.
-The validation purity describes sampled feasibility, with a 95 percent Wilson interval.
+The validation purity is the fraction of good designs among new uniform designs in the box,
+with a 95 percent Wilson interval. Finite samples cannot prove that every design in the box is
+good. Read tutorials 01 and 02 first.
 
 A call of :func:`run`, and also direct execution, prints the box and the validation result. It
 records this console output in a new ``RESULTS/solution_space_sphere/<timestamp>`` folder below

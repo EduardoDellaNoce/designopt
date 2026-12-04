@@ -1,71 +1,91 @@
-# DesignOpt for Python and Rust
+# DesignOpt
 
-DesignOpt selects design variables that meet requirements.
-**Point optimization** searches for one best design.
-**Solution Space Optimization (SSO)** searches for a region of acceptable designs, so that
-later decisions keep freedom. A good design meets all performance requirements.
-A valid design is good and also physically feasible.
+DesignOpt is a library for engineering design optimization, in Python and in Rust.
+It does two things that general-purpose optimizers do not:
 
-This repository holds two independent implementations of the DesignOpt methods.
-Each implementation is complete in its own folder. It has its own README, CHANGELOG,
-LICENSE-MIT, LICENSE-APACHE, NOTICE, and quality checks.
+- It shows how each optimization algorithm reaches its answer, step by step.
+- It finds **solution spaces**: ranges of good designs instead of one optimum without margin.
 
-| | DesignOptPy | DesignOptRs |
-| --- | --- | --- |
-| Folder | [`designoptpy/`](designoptpy/README.md) | [`designoptrs/`](designoptrs/README.md) |
-| Language | Python 3.12 to 3.14 | Rust (edition 2024) |
-| Packages | PyPI `designoptpy` (umbrella), `designoptpy-core`, `designoptpy-point`, `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, `designoptpy-xray` | crates `designopt-core`, `designopt-point`, `designopt-sso`, and others; PyPI `designoptrs`; Julia `DesignOptRsWrapper`; CMake `DesignOptRs` |
-| Numerical basis | NumPy, SciPy, and Matplotlib; scikit-learn for surrogate models | Native Rust kernels with no Python runtime |
-| Other languages | Python only | Python through PyO3; Julia and C++17 through one C application binary interface (ABI) |
-| Box X-Ray | Desktop application with PySide6 and Matplotlib | Headless engine and an optional native desktop interface |
-| Status | Reference implementation for names, defaults, and result signals; public items without a DesignOptRs counterpart are marked Not yet in DesignOptRs, and SciPy, scikit-learn, and SymPy adapters are marked Python only | Under active development; ports confirmed DesignOptPy behavior through the [promotion checklist](designoptrs/CONTRIBUTING.md#promote-a-designoptpy-behavior) |
-| Start here | [Example navigation guide](designoptpy/examples/README.md) | [Native tutorials and applications](designoptrs/examples/README.md) |
+## See inside every optimizer
 
-## Choose an implementation
+SciPy and NumPy give you an answer. DesignOpt gives you the answer and how the algorithm got there.
+Each solver can record its iterations, decisions, evaluation counts, and timings.
+Plot functions turn these records into figures and animations of each algorithm stage.
+Use DesignOpt to learn an algorithm, to debug a difficult problem, or to explain a result to somebody else.
+For raw speed on a well-understood problem, SciPy remains a good choice.
+DesignOptPy even includes SciPy adapters, so you can compare both on the same problem.
 
-- Use DesignOptPy to learn the methods and to work in Python with Matplotlib figures and
-  the PySide6 X-Ray application.
-- Use DesignOptRs for native speed, for use from Julia or C++, or for a Python interface
-  over native kernels.
-- Use `pip install designopt` to install both Python distributions, `designoptpy` and
-  `designoptrs`, with one command. The [`designopt`](designopt/README.md) meta-package holds no code.
+![Differential evolution: donor selection, donor vectors, recombination, and survivor selection](designoptpy/media/differential_evolution.gif)
 
-The two implementations use the same option names and status names where both support a
-feature. SSO batch tables and Box X-Ray workbooks use the same column names, option
-names, and cell value rules, so both implementations read one file with the same meaning.
-A column or option that only one implementation supports fails as an unknown name in the
-other. The random number generators differ, so seeded stochastic runs give different
-samples.
+The animation above comes from these lines of DesignOptPy:
 
-## Repository layout
+```python
+from designoptpy.point import Bounds, DifferentialEvolutionOptions, OptimizationProblem, solve
+from designoptpy.point.plotting import plot_population_progress
 
-```text
-designoptpy/   DesignOptPy: packages/, apps/designoptpy-xray, examples/, tooling/
-designoptrs/   DesignOptRs: crates/, examples/, python/designoptrs, julia/DesignOptRsWrapper, cpp/
-designopt/     The designopt meta-package: installs designoptpy and designoptrs
-AGENTS.md      Rules for documentation, tests, quality assurance, and terminology
+def himmelblau(x):
+    return (x[:, 0] ** 2 + x[:, 1] - 11) ** 2 + (x[:, 0] + x[:, 1] ** 2 - 7) ** 2
+
+problem = OptimizationProblem(objective=himmelblau, initial_design=[[0.0, 0.0]], bounds=Bounds([-5, -5], [5, 5]))
+result = solve(problem, "differential-evolution", options=DifferentialEvolutionOptions(rng=3))
+plot_population_progress(result, stage="differential_evolution", animate=True).save("evolution.gif")
 ```
 
-## Contributing
+Gradient methods show their gradients, search directions, and accepted steps in the same way:
 
-Read [`AGENTS.md`](AGENTS.md) for the shared rules. Then read the development guide of the
-implementation you change:
+![Quasi-Newton search on the Rosenbrock valley](designoptpy/media/quasi_newton.gif)
 
-- DesignOptPy: [`designoptpy/CONTRIBUTING.md`](designoptpy/CONTRIBUTING.md)
-- DesignOptRs: [`designoptrs/CONTRIBUTING.md`](designoptrs/CONTRIBUTING.md),
-  [`designoptrs/README.md`](designoptrs/README.md#development), and
-  [`designoptrs/qualification.md`](designoptrs/qualification.md)
+## Solution spaces instead of one optimum
 
-Record each behavior change in the CHANGELOG of the implementation that owns it.
-Community expectations are in [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+An optimum often sits on a requirement boundary, so it has no margin.
+A small change in any variable, from a tolerance or a late design change, can make it a bad design.
+In robust design terms, the point optimum is not robust to variation.
+A solution space is a set of designs that all meet the requirements.
+A box-shaped solution space gives each variable its own independent range:
 
-## License
+![A point optimum on the requirement boundary, without margin, and a solution box inside the good designs](designoptpy/media/point_versus_solution_space.png)
 
-DesignOptPy and DesignOptRs are licensed under MIT OR Apache-2.0, at your option.
-The license texts are in [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).
-Each implementation folder carries its own copies of these files and its own NOTICE file.
-Third-party dependencies keep their own licenses.
+This range has two practical results:
 
-The project started as an independent reimplementation of the algorithms of the
-[LPL Optimization Toolbox](https://gitlab.lrz.de/lpl-tum-open/lpl-optimization-toolbox/lpl-optimization-toolbox).
-[`third-party-notices/`](third-party-notices/README.md) records this origin and the upstream terms.
+- **Design freedom.** Any value inside the range is good, so later decisions and tolerances have room.
+- **Parallel work.** Each team or supplier receives its own ranges and can work without waiting for the others.
+
+Solution-compensation spaces extend this idea.
+Early decisions (the A-space) get ranges that later decisions (the B-space) can still compensate.
+
+## Product families without a combinatorial explosion
+
+A product family shares components between its product variants.
+Each component can be shared in any partition of the variants.
+There are B(n_p) such partitions, where B is the Bell number and n_p is the number of variants.
+A point-based method must choose the partitions of all n_c components together: B(n_p)^n_c commonality patterns.
+Solution spaces decouple the components, so each component is decided alone: n_c · B(n_p) patterns.
+With 4 variants and 5 components, this is 75 patterns instead of 759,375.
+When B(n_p) itself is too large, heuristic and metaheuristic searches handle each component.
+
+## Two implementations
+
+| | [DesignOptPy](designoptpy/README.md) | [DesignOptRs](designoptrs/README.md) |
+| --- | --- | --- |
+| Language | Python 3.12 to 3.14 | Rust, with Python, Julia, and C++17 interfaces |
+| Best for | Learning, research, figures, and Box X-Ray, an interactive view of a design box | Native speed and use from other languages |
+| Install | `pip install designoptpy` | `pip install designoptrs`, or the Rust crates |
+
+`pip install designopt` installs both Python distributions.
+DesignOptPy is the reference implementation. DesignOptRs takes over its confirmed behavior.
+Where both support a feature, they use the same option and status names.
+They read the same solution space batch tables and Box X-Ray workbooks.
+Their random number generators differ, so seeded stochastic runs give different samples.
+
+Start with the [DesignOptPy examples](designoptpy/examples/README.md) or the [DesignOptRs examples](designoptrs/examples/README.md).
+
+## Contributing and license
+
+Read [AGENTS.md](AGENTS.md) for the shared rules, then the CONTRIBUTING guide of
+[DesignOptPy](designoptpy/CONTRIBUTING.md) or [DesignOptRs](designoptrs/CONTRIBUTING.md).
+Community expectations are in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
+DesignOpt is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+It started as an independent reimplementation of the algorithms of the
+[LPL Optimization Toolbox](https://gitlab.lrz.de/lpl-tum-open/lpl-optimization-toolbox/lpl-optimization-toolbox);
+[third-party-notices/](third-party-notices/README.md) records this origin.

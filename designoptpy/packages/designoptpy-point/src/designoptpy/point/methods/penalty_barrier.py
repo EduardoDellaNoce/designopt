@@ -35,6 +35,8 @@ with the barrier function B, by default the natural-log barrier :func:`logarithm
 at or outside its barrier boundary gives positive infinity. The
 default update halves factor, so penalties become stronger and the barrier becomes weaker. These
 transformed objectives guide each inner search; final checks use the original constraint residuals.
+The subproblems add no Lagrange multiplier terms and no merit weights. A penalty continuation with
+fixed multipliers would duplicate :func:`augmented_lagrangian`, which updates its multipliers.
 The repeatable example uses steepest descent in place of the default inner method.
 
 Random generator of the default inner method. ``PenaltyOptions.rng`` has the default seed 0. The

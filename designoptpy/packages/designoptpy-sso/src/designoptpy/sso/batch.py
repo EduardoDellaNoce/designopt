@@ -18,6 +18,35 @@ identical later draws when cases consume randomness differently. The SSO options
 state, so a case cannot set its own generator.
 A typed options object stores validated named fields instead of unrestricted option keys.
 
+Table cells
+-----------
+After the literal grammar, the batch runner applies these cell rules.
+:func:`sso_stochastic_options` applies the same rules to a mapping, where ``None`` is blank.
+
+- A blank cell inherits the fixed option. ``[]`` sets an optional field to ``None`` and replaces
+  the fixed value; it fails for a field without a ``None`` setting.
+- A finite whole number becomes an integer. A matrix with one row or one column, such as
+  ``[100 200]``, or a one-row cell, such as ``{2,4}``, becomes a vector.
+- ``Inf`` means no limit only for ``maximum_function_evaluations``,
+  ``maximum_exploration_evaluations``, ``maximum_consolidation_evaluations``,
+  ``maximum_trimming_passes``, ``maximum_sampler_evaluations``, and ``maximum_reused_samples``.
+  Every other option rejects it. ``-Inf`` and ``NaN`` fail for every option.
+- Enumerated text, such as ``Omega2`` for ``requirement_space`` or ``volume`` for
+  ``growth_adaptation``, names a member value under the choice-name rule of
+  :mod:`designoptpy.core.choices`. A Boolean is ``true`` or ``false``; a number is not a Boolean.
+- A ``<field>_options`` cell holds name-value pairs: one row of alternating names and values,
+  ``{'mode','score-ascending'}``, or one name and one value per row,
+  ``{'passes','full';'slack',0.1}``. The names are the exact keywords of the configured function.
+  A name that is a field of the option record is always that field, so the component field
+  ``measure_options`` holds a :class:`~designoptpy.sso.regions.MeasureOptions`.
+  A nested configured function takes its keywords from ``<keyword>_options`` inside the cell,
+  such as ``cut_cost_options`` inside ``trimmer_options``; the sampler keywords are named
+  ``sampling_method_options``.
+- A text cell cannot name a function, so a configured-function column, such as ``trimmer``, works
+  only from Python. ``growth_adaptation`` is the exception: its three policy names select the
+  built-in policies. Callback options cannot set ``controls``, a work cap, ``geometry_work``,
+  ``retain_diagnostics``, or ``rng``; set these with their own columns or ``fixed_options``.
+
 The module also prepares the data of the batch figures without Matplotlib:
 :func:`batch_box_metric_series` and :func:`batch_component_metric_series` return the plotted
 measure, purity, and evaluation series with finite-value masks and an availability status.

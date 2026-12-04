@@ -1657,8 +1657,9 @@ class OptimizationProblem(ImmutableArrayRecord):
         """Clip points to the bounds and round declared integer variables.
 
         The method clips design rows and rounds declared integer coordinates to the nearest
-        admissible integer. The final integer interval uses ceil(lower) and floor(upper), so
-        rounded coordinates remain inside bounds.
+        admissible integer. NumPy ``rint`` rounds an exact half to the even integer. The final
+        integer interval uses ceil(lower) and floor(upper), so rounded coordinates remain inside
+        bounds.
 
         Parameters
         ----------

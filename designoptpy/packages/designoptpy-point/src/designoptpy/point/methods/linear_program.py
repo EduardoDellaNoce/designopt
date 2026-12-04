@@ -14,6 +14,11 @@ remains available and prevents a successful result. HiGHS satisfies variable bou
 its primal feasibility tolerance. The adapter snaps a returned coordinate onto its bound when
 the violation is this roundoff.
 
+Limit: HiGHS uses absolute tolerances. At a small objective scale it can report a suboptimal
+vertex as optimal: for ``min -1e-8 * x`` on [0, 1] it returns x = 0. The Python ``simplex``
+certifies its status with relative checks, at the cost of dense tableaus. Use it for small or
+badly scaled programs, and this adapter for large ones.
+
 The constant shifts the reported objective without changing the minimizing design. The adapter
 returns an empty pivot history because HiGHS does not expose its internal pivots here. To
 inspect Python dense tableau pivots, use methods/simplex.py.

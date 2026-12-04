@@ -32,7 +32,9 @@ each search, the case figures, and closes them at once.
 
 The default study searches with 200 iterations in each phase and 100 samples per iteration, so
 it is a long run; the README of the examples gives its cost relative to the other examples.
-A fast first run with the small settings of :data:`FAST_FIRST_RUN` is short::
+The three searches take most of the default run, and the figure export most of the rest. A
+fast first run with the small settings of :data:`FAST_FIRST_RUN` is short; most of it is the
+export of the figures in PNG and PDF::
 
     from examples.application_examples.bead_slide_solution_spaces import FAST_FIRST_RUN, run
 

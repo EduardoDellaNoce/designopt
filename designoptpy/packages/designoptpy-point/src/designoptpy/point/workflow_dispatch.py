@@ -416,7 +416,9 @@ def solve(
         LeastSquaresProblem; they never infer residuals from scalar objectives.
         Linear constraints and integer variables belong to the problem.
     solver : str | SolverFunction | SolverSpec
-        Bundled solver name, solver specification, or custom solver callable. A custom solver
+        Bundled solver name, solver specification, or custom solver callable. A name matches
+        under the choice-name rule of :mod:`designoptpy.core.choices`, so ``"Quasi_Newton"``
+        selects ``"quasi-newton"``. A custom solver
         takes the problem and an optional ``options`` keyword and returns a normalized result.
         The default is ``"scipy-minimize"``. Python only: the values ``"scipy-minimize"`` and
         ``"scipy-differential-evolution"`` select adapters that wrap SciPy. DesignOptRs fills

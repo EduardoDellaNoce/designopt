@@ -5,6 +5,10 @@
 
 Group compatible intervals heuristically and optimize all
 allowed sharing assignments with a common cost function.
+Products can share a component value only inside the intersection of their good intervals.
+The cost adds the number of component variants and 0.01 times the squared design magnitude, so
+fewer variants compete with smaller designs. The other ``product_family_*`` lessons of this
+folder check further family steps against exact references.
 
 A call of :func:`run`, and also direct execution, prints the heuristic and the optimal
 assignments. It records this console output in a new ``RESULTS/product_family_design/<timestamp>``

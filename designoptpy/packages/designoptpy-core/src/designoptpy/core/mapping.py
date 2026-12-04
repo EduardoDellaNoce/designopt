@@ -1816,7 +1816,8 @@ class ContinuousVariableMapping:
         point at an endpoint. For an equal-endpoint domain, the midpoint is the endpoint itself.
         More nodes would coincide there, so that case raises. A fixed point at a node location
         replaces that free node. The value bounds and the initial value of a variable are
-        repeated at each of its remaining free nodes.
+        repeated at each of its remaining free nodes. A variable whose nodes are all fixed
+        exposes no free value and still produces an interpolation function.
 
         Explicit nodes place the free values where the design needs resolution, for example
         denser near a load. Example: nodes ``([0, 0.25, 1], [15])`` with a fixed point at

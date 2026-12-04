@@ -22,8 +22,9 @@ the area distributions of trusses drawn inside a region of the last run of each 
 
 The default study has 4 division counts and 5 sample counts, so it holds 20 runs. Each run
 searches with 50 exploration and 50 consolidation iterations. The default study is a very long
-run; the README of the examples gives its cost relative to the other examples. A fast first run
-with the small settings of :data:`FAST_FIRST_RUN` is short::
+run; the README of the examples gives its cost relative to the other examples. The 4-division
+runs are the most expensive, and corner removal takes most of their time. A fast first run
+with the small settings of :data:`FAST_FIRST_RUN` is short; most of it is the figure export::
 
     from examples.application_examples.continuous_area_stiffness import FAST_FIRST_RUN, run
 
@@ -425,7 +426,9 @@ def run(
         lower bound must be below the upper bound.
     interpolation_points : int, default=1000
         Integration points per bar, an integer of at least two. Sharp area minima make the
-        integrand ``1/A`` peak, so the trapezoidal rule needs many points.
+        integrand ``1/A`` peak, so the trapezoidal rule needs many points. For 4,000 random
+        designs with four area values per bar, 1,000 points gave the labels of a 20,001-point
+        reference for all but one design; 50 points changed 46 labels.
     stiffness_lower_factor : float, default=0.9
         Nonnegative finite lower stiffness limit as a fraction of the initial stiffness.
     stiffness_upper_factor : float, default=1.1
@@ -471,7 +474,8 @@ def run(
         arrives. Each line reports the time that its run took in its worker process; this
         time includes the contention of the other processes but not the queue time. The
         progress records of the searches stay in the worker processes and are not shown. The
-        total work does not fall.
+        total work does not fall. In one measurement, 6 runs with 20 iterations per phase took
+        28 s with four workers instead of 46 s.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped ``continuous_area_stiffness`` run folder. A relative path
         is relative to the current folder. The run folder records the console output, the

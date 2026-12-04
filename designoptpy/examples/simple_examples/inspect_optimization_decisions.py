@@ -9,7 +9,11 @@ The one-variable Forrester function ``(6x - 2)**2 * sin(12x - 4)`` on ``[0, 1]``
 global minimum near x = 0.7572 with value -6.0207. It has a second, local minimum near
 x = 0.14.
 The residual problem fits a line with slope two and intercept one.
-These formula-based results let the histories illustrate each method's decisions.
+These formula-based results let the histories illustrate each method's decisions: trust-region
+steps, curvature updates, simplex moves, population stages, Bayesian acquisitions, multipliers,
+and least-squares steps. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores
+curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts the sampling
+distribution of its population. Read tutorial 06 and ``steepest_descent.py`` first.
 
 A call of :func:`run`, and also direct execution, prints the decisions and draws two library
 views: the population stages of differential evolution and the Bayesian frames. It records the

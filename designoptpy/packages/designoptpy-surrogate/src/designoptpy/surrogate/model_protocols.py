@@ -10,7 +10,20 @@ This module imports only core array interfaces.
 A Python Protocol specifies required attributes and methods without requiring
 inheritance from a common model class. Matching these members is structural typing.
 Sample-major arrays contain one row per design and one column per coordinate or
-response.
+response. A built-in model predicts with the configuration of its last successful fit.
+A changed configuration field takes effect at the next ``fit`` or ``update``.
+
+Each workflow requests only the capabilities that it uses, so a custom model needs only
+those members:
+
+- ``PredictionModel`` (``predict``): ``predict_measures``, ``validate_uncertainty_threshold``.
+- ``TrainableModel`` (adds ``fit``): ``cross_validate``.
+- ``UpdatingModel`` (adds ``update``): the base of ``SurrogateModel``.
+- ``RetainedPredictionModel`` (``predict``, ``design_samples``, ``measures``): the regional
+  samplers, the candidate strategies, ``find_uncertainty_score``, and
+  ``plot_surrogate_boundary``.
+- ``SurrogateModel`` (all of the above): the active-learning trainers and
+  ``plot_top_down_iteration_progress``.
 """
 
 from __future__ import annotations

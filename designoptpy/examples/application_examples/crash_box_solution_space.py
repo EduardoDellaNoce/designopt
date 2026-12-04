@@ -66,8 +66,10 @@ draws no figure. The script accepts ``--no-save`` and ``--no-show``.
 
 Interactive learning path: call ``result = run(results_folder=None, show_figures=False)`` and
 inspect ``result.solution_space.iterations``. ``run(iterations_per_phase=0)`` returns the
-zero-volume start box, whose share is unavailable. ``run(rng=6)`` gives a box above the
-largest good box, whose exact share is below one.
+zero-volume start box, whose share is unavailable. The default run (seed 5) gives 102.2
+percent of the largest good box and an exact good share of 99.92 percent: the box crosses the
+order line ``F1 = F2`` at its lower right corner. ``run(rng=6)`` gives 104.3 percent and 99.81
+percent, so the seed changes how far the box passes the largest good box.
 """
 
 from __future__ import annotations

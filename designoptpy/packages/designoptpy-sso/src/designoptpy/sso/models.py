@@ -1600,7 +1600,10 @@ class SsoTerminationReason(StrEnum):
     3. ``consolidation-complete``: the last evaluated consolidation batch met
        ``consolidation_purity``. This is a sampled purity certificate of the final region,
        not a convergence of its geometry. It holds also with fixed consolidation
-       iterations, where it does not stop the run.
+       iterations, where it does not stop the run. A fixed-iteration status then describes
+       only the last batch: for a region of true purity ``p``, a batch of ``n`` independent
+       uniform samples is pure with the probability ``p**n``. For example, ``p = 0.995``
+       and ``n = 100`` give about 0.61, so this status can depend on the seed.
     4. ``exploration-converged``: exploration met its convergence criterion in a run
        without a consolidation phase. With a consolidation phase, consolidation decides
        the status.

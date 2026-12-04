@@ -9,7 +9,7 @@ Membership combines these exclusions with design bounds and configured evidence 
 Bounded redundancy proofs retain every cut whose coverage they cannot prove.
 Trimming proposals construct candidate corner cuts and their removal masks from labeled samples.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
-formulas. The package README section "Supported numeric domain" lists the errors outside it.
+formulas. The :mod:`designoptpy.sso.regions` docstring lists the errors outside it.
 """
 
 from __future__ import annotations

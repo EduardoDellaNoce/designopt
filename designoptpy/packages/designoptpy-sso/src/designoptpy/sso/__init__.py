@@ -10,8 +10,10 @@ Solution Space Optimization (SSO) searches for sets of acceptable designs, rathe
 A deficit at or below zero satisfies a requirement; a positive deficit violates it.
 
 Importing this package imports every listed name directly. This is an eager import.
-It does not import Matplotlib. Import plots from ``designoptpy.sso.plotting`` and
-``designoptpy.sso.batch_plotting``, and the Box X-Ray engine from ``designoptpy.sso.xray``.
+It does not import Matplotlib, and it loads no SciPy module: a function that needs SciPy, such
+as a linear program, a hull, or a local solve, imports it on its first call. Import plots from
+``designoptpy.sso.plotting`` and ``designoptpy.sso.batch_plotting``, and the Box X-Ray engine
+from ``designoptpy.sso.xray``.
 Import shared core objects, such as ``Box``, ``RequirementSpace``, ``DesignEvaluation``, and
 ``DesignEvaluator``, from ``designoptpy.core`` and its submodules.
 """

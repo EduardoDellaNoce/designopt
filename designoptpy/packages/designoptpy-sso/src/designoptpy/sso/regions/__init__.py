@@ -15,6 +15,37 @@ use the caller's score and optional box intersection. Geometry and distances inh
 design-variable units unless a region explicitly normalizes coordinates.
 
 Every public name stays importable from ``designoptpy.sso.regions``.
+
+Supported numeric domain
+------------------------
+The region, trimming, and sampling formulas support ordinary engineering magnitudes in double
+precision. They use their plain form and do not rescale differences, products, ratios, or
+volumes that leave the float64 range. Outside this domain, a local check raises an error. It
+never changes a membership label:
+
+- Planar membership, reconstruction, and redundancy checks raise ``GeometryUnavailableError``
+  with ``arithmetic-unavailable`` status when a projection or a unit-box coefficient is not
+  finite. ``convex_hull_evidence`` and geometry comparisons report this status instead.
+- ``PlanarCut`` raises ``ValueError`` when ``inward_normal / normalization`` is not finite or
+  is zero in every entry.
+- ``planar_trimming_candidates`` and ``corner_removal_candidates`` raise
+  ``TrimmingGeometryUnavailableError`` when a span, distance, projection, anchor, or cut
+  direction is not finite. Component trimming records such a proposal as unavailable, never as
+  a proposal that removes no rows.
+- A normalized ``ConvexHullRegion.fit`` raises ``GeometryUnavailableError``
+  (``arithmetic-unavailable``) when a physical facet coefficient is not finite or underflows to
+  zero. A fit whose physical volume underflows or overflows keeps its facets and membership,
+  and its ``volume`` and ``measure`` are ``None``: unavailable, not zero.
+- Geometry changes and containment checks raise ``GeometryUnavailableError``
+  (``arithmetic-unavailable``) when Qhull cannot build the hull of nearly flat vertices.
+- ``sample_set_hit_and_run`` with the default chord locator raises ``ValueError`` when a
+  proposal-box side length is not finite.
+
+The finite checks cannot detect precision loss in finite results: ``(1e308 - 1) - 1e308``
+rounds to zero instead of minus one. Keep coordinates, bounds, and cut anchors at comparable,
+ordinary magnitudes. Growth, trimming, and walk directions divide each vector by its largest
+magnitude before its Euclidean norm, so tiny and large finite directions do not become zero or
+infinite.
 """
 
 from .analytical import AnalyticalRegion

@@ -428,7 +428,10 @@ def analyze_truss(
         coordinate. ``"hager-higham-estimate"`` needs at most 10 solves per condition number
         and gives lower bounds. This trades accuracy for speed: near the ``1 / eps`` rejection
         limit and the ``1e12`` warning limit, the estimate can accept a design that the exact
-        method rejects, or omit a warning. The result records the method.
+        method rejects, or omit a warning. The result records the method. In one measurement
+        on braced lattices with prepared geometry, the estimate made one analysis about 9
+        times faster at 580 free coordinates and about 23 times faster at 1416. For a few free
+        coordinates it is not faster, because the exact method then needs one block solve.
 
     Returns
     -------

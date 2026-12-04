@@ -22,6 +22,13 @@ it in ``Results.json``, and draws from it; a redraw reads it from the file
 (:func:`read_uav_figure_data`) and draws the same figures. A file written by DesignOptRs uses the
 same keys, so it redraws too.
 
+The run histories dominate the file size. A tiny run with step 4 (one iteration per phase) wrote
+0.8 MB, of which the run histories were about 72 kB; scaled to the 600 iterations of a default
+search, this gives about 21 MiB, below the 50 MiB limit of the reader. :func:`read_uav_figure_data`
+and ``redraw_figures`` take ``input_limits`` for a larger file. Tradeoff: building and writing
+these records made a saved fast first run about 10 percent longer in one measurement;
+``results_folder=None`` writes no file and skips this work.
+
 This module imports no Matplotlib. It imports the study types of ``uav_product_family.py`` only
 for annotations, because that module imports this one.
 """
