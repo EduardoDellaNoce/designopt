@@ -55,8 +55,7 @@ pub struct HullRegionOptions {
     /// The trimming results count these trials in `shortcut_trials`. A selected proposal still receives the full update.
     ///
     /// Tradeoff (speed versus truthful signals): the option suits well-scaled hulls in few coordinates and many
-    /// trimming passes. On the `component_hull_4d` benchmark (two 2D hulls), it made the five-seed run about
-    /// 2.8 times faster with the same regions.
+    /// trimming passes.
     pub fast_trial_membership: bool,
     /// Keep only the evidence rows that define the hull after a full update ([`refit`](ConvexHullRegion::refit)).
     /// Default: `false` (keep every row).

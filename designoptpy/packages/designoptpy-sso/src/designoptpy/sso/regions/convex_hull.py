@@ -329,10 +329,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
     fast_trial_membership : bool, default=False
         False gives every trial of component trimming and component leanness the full trial
         update, so membership and availability are exact. True lets both searches first ask
-        :meth:`shortcut_trial_membership` (see the module docstring). Tradeoff: on the
-        ``component_hull_4d`` benchmark (component SSO of two 2-D hulls), the run is about 3.3
-        times as fast with the same regions, but a search can report complete where full
-        trials would report it incomplete, and leanness can select other cuts. It suits
+        :meth:`shortcut_trial_membership` (see the module docstring). Tradeoff: the run is
+        faster, but a search can report complete where full trials would report it incomplete,
+        and leanness can select other cuts. It suits
         well-scaled hulls in few dimensions with many trimming passes. Keep it off when a
         complete-search signal must be exact.
     keep_only_defining_evidence : bool, default=False

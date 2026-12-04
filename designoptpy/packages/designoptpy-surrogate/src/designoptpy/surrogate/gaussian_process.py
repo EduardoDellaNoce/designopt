@@ -1254,9 +1254,8 @@ class GaussianProcessSurrogate:
         Positive number of threads that fit candidate pairs. The results equal those of the
         serial run. The pool runs only for native kernels and bases with the SciPy
         optimizer, and not for a Generator ``rng`` with several starts, whose draws would
-        follow the thread schedule. Tradeoff: a 400-row fit ran about 1.9 times faster with
-        4 threads, but a 40-row fit ran slower, because Python code that holds the
-        interpreter lock dominates small fits. BLAS threads multiply with these threads.
+        follow the thread schedule. Tradeoff: large fits can run faster, but small fits
+        can run slower, because Python code that holds the interpreter lock dominates them. BLAS threads multiply with these threads.
     optimizer : callable or None, default=None
         Replacement of :func:`scipy.optimize.minimize`, called as ``optimizer(objective,
         initial, method=..., jac=..., bounds=None, options=...)``. The unconstrained vector
