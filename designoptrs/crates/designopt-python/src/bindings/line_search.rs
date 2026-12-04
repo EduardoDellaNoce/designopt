@@ -238,7 +238,7 @@ fn backtracking_search<'py>(
     evaluation: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let LineSearchOptions::Armijo(settings) =
-        standalone_options(py, options, "backtracking_search")?
+        standalone_options(py, options, "backtracking-search")?
     else {
         unreachable!("selected Armijo policy")
     };

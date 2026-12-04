@@ -606,15 +606,7 @@ def balanced_component_choice(
         As in :func:`preserve_viable_cut_cost`.
     """
 
-    if selection_criteria is None:
-        return (
-            float(diagnostic.viable_inside),
-            float(diagnostic.excluded_removed),
-            float(diagnostic.component_excluded_removed),
-            float(diagnostic.component_viable_inside),
-            float(diagnostic.component_nonexcluded_inside),
-        )
-    return _diagnostic_ranking(diagnostic, selection_criteria)
+    return preserve_viable_cut_cost(diagnostic, selection_criteria=selection_criteria)
 
 
 def choose_component_trim_result(

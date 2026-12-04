@@ -36,18 +36,22 @@ pub(super) fn feasibility_options(
                     options.max_constraint_evaluations = super::scalars::checked_extract(&value)?
                 }
                 "integer_projection" => {
-                    options.integer_projection = match designopt_core::choice!(
-                        value.extract::<String>()?.as_str(),
-                        ["ties-to-even", "ties-away-from-zero"]
-                    ) {
-                        Some("ties-to-even") => IntegerProjection::TiesToEven,
-                        Some("ties-away-from-zero") => IntegerProjection::TiesAwayFromZero,
-                        _ => {
-                            return Err(PyValueError::new_err(
-                                "integer_projection must be ties_to_even or ties_away_from_zero",
-                            ));
+                    const PROJECTIONS: &[&str] = &["ties-to-even", "ties-away-from-zero"];
+                    let given = value.extract::<String>()?;
+                    options.integer_projection =
+                        match designopt_core::choice!(given.as_str(), PROJECTIONS) {
+                            Some("ties-to-even") => IntegerProjection::TiesToEven,
+                            Some("ties-away-from-zero") => IntegerProjection::TiesAwayFromZero,
+                            _ => {
+                                return Err(PyValueError::new_err(
+                                    designopt_core::choice_names::unknown_choice(
+                                        "integer_projection",
+                                        &given,
+                                        PROJECTIONS,
+                                    ),
+                                ));
+                            }
                         }
-                    }
                 }
                 "infeasible_spread" => {
                     options.infeasible_spread = match designopt_core::choice!(
@@ -586,7 +590,7 @@ fn optimize_population_domain<'py>(
     }
     if method != "sampling" && direct.is_some() {
         return Err(PyValueError::new_err(
-            "direct controls require method=brute-force-sampling",
+            "direct controls require method=sampling",
         ));
     }
     if constraints.is_none() && (inequality_tolerances.is_some() || equality_tolerances.is_some()) {
