@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_regions::{
     BoundingBoxRegion, CandidateRegion, GeometryWorkPolicy, RegionClassification, RegionDefinition,
     RegionResult,
@@ -175,6 +175,28 @@ impl CandidateRegion for RejectingRegion {
     fn expanded(&self, _: f64, _: &GeometryWorkPolicy) -> RegionResult<Self> {
         Ok(self.clone())
     }
+}
+
+/// Invalid known designs raise an input error also when the region bounds are disjoint.
+#[test]
+fn invalid_known_designs_raise_before_the_disjoint_bounds_return()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let first = BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?;
+    let disjoint = BoundingBoxRegion::new(interval_box(2.0, 3.0)?)?;
+    for known in [array![f64::NAN], array![0.0, 0.0]] {
+        let result = find_common_design(
+            &[&first, &disjoint],
+            &CommonDesignOptions {
+                known_designs: vec![known],
+                ..CommonDesignOptions::default()
+            },
+            &mut ChaCha8Rng::seed_from_u64(7),
+            None,
+            None,
+        );
+        assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
+    }
+    Ok(())
 }
 
 /// Separate exact empty-intersection proofs from finite misses and verify inclusive touching-point witnesses.

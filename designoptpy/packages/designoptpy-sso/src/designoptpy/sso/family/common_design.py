@@ -952,8 +952,8 @@ def find_common_design(
         Region data, known designs, scores, constraint residuals, guidance residuals, solver
         proposals, or ``initial_design`` are invalid. ``initial_design`` must lie inside the
         common bounds; the search checks it after step 2, so an early stop at a retained witness
-        does not check it. Also if a linear-row matrix has another column count than the region
-        dimension; this check runs before step 1, so it also runs for disjoint bounds.
+        does not check it. The checks of the known designs and of the linear-row widths run
+        before step 1, so they also run for disjoint bounds.
     """
     return _find_common_design(regions, options)
 
@@ -1036,6 +1036,12 @@ def _search_common_design(
     dimension = _validate_regions(regions)
     _check_variant_weight_width(settings.variant_score_policy, len(regions))
     _check_linear_row_width(settings, dimension)
+    # Check the known designs before any early return, so invalid input always raises.
+    known = (
+        None
+        if settings.known_designs is None
+        else _candidate_matrix(settings.known_designs, dimension, "known_designs")
+    )
     selected = tuple(regions)
     bounds = _bound_intersection(selected)
     if bounds is None:
@@ -1260,11 +1266,9 @@ def _search_common_design(
     diagnostic: FloatArray | None = None
     diagnostic_score = np.inf
     parts: list[FloatArray] = []
-    if settings.known_designs is not None:
-        known = _candidate_matrix(settings.known_designs, dimension, "known_designs")
-        # An empty known-design matrix adds no row, so an empty pool skips the ranking.
-        if known.shape[0]:
-            parts.append(known)
+    # An empty known-design matrix adds no row, so an empty pool skips the ranking.
+    if known is not None and known.shape[0]:
+        parts.append(known)
     if settings.check_existing_samples:
         parts.extend(
             samples

@@ -459,6 +459,19 @@ def test_empty_and_disjoint_regions_have_no_common_design() -> None:
     assert disjoint.design is None
 
 
+@pytest.mark.parametrize("known", [[[np.nan]], [[0.0, 0.0]]], ids=["nonfinite", "wide"])
+def test_invalid_known_designs_raise_before_the_disjoint_bounds_return(
+    known: list[list[float]],
+) -> None:
+    """Invalid known designs raise ValueError also when the region bounds are disjoint."""
+    disjoint = (
+        BoxRegion(np.array([0.0]), np.array([1.0])),
+        BoxRegion(np.array([2.0]), np.array([3.0])),
+    )
+    with pytest.raises(ValueError, match="known_designs"):
+        find_common_design(disjoint, CommonDesignOptions(known_designs=np.array(known)))
+
+
 def test_component_bounds_and_common_design_edge_contracts() -> None:
     """Common bounds intersect boxes, inclusive bounds enclose them; disjoint boxes give None."""
 

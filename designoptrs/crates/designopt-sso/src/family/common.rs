@@ -1107,9 +1107,9 @@ pub fn find_common_design<'a, R: Rng>(
 /// # Errors
 ///
 /// - `InvalidInput` for invalid options ([`CommonDesignOptions::validate`]), regions of different
-///   dimensions, linear rows of another width than the regions (checked before the common bounds),
-///   known designs that are not finite or not of the region width, or an `initial_design` outside the
-///   common bounds. Weights need one entry or one entry per region. Variant-score inputs need
+///   dimensions, linear rows of another width than the regions or known designs that are not finite or
+///   not of the region width (both checked before the common bounds), or an `initial_design` outside
+///   the common bounds. Weights need one entry or one entry per region. Variant-score inputs need
 ///   `use_variant_score` and no custom `execution.score`.
 /// - `Evaluation` for invalid region classifications or callback values. Callback errors propagate.
 pub fn find_common_design_with_execution<R: Rng>(
@@ -1167,8 +1167,18 @@ pub(super) fn find_common_design_reusing<R: Rng>(
         ));
     }
     let dimension = validate_regions(regions)?;
-    // The width check runs before the common bounds, so it also runs for disjoint bounds.
+    // The width and known-design checks run before the common bounds, so they also run for disjoint
+    // bounds.
     check_linear_row_width(options, dimension)?;
+    if options
+        .known_designs
+        .iter()
+        .any(|point| point.len() != dimension || point.iter().any(|value| !value.is_finite()))
+    {
+        return Err(DesignOptError::InvalidInput(
+            "known_designs must contain finite vectors of the region width".into(),
+        ));
+    }
     // Subset weights come checked from their call. Direct weights need one entry or one per region.
     let weights = match member_weights {
         Some(weights) => Some(weights),
@@ -1191,14 +1201,6 @@ pub(super) fn find_common_design_reusing<R: Rng>(
         ));
     };
     let mut pool = options.known_designs.clone();
-    if pool
-        .iter()
-        .any(|point| point.len() != dimension || point.iter().any(|value| !value.is_finite()))
-    {
-        return Err(DesignOptError::InvalidInput(
-            "known_designs must contain finite vectors of the region width".into(),
-        ));
-    }
     // Owner and row count of each consecutive pool block: the known designs, then each region's rows.
     let mut blocks: Vec<(Option<usize>, usize)> = vec![(None, pool.len())];
     if options.check_existing_samples {
