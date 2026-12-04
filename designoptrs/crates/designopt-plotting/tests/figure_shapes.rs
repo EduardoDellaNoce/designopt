@@ -129,6 +129,8 @@ fn shape_names_and_the_default_size_agree() {
         assert_eq!(FigureShape::from_name(shape.as_str()), Some(shape));
     }
     assert_eq!(FigureShape::from_name("golden"), None);
+    // The choice-name rule folds ASCII case, as for the column names.
+    assert_eq!(FigureShape::from_name("Square"), Some(FigureShape::Square));
     let default = PlotOptions::default();
     assert_eq!(
         [default.width, default.height],

@@ -1821,7 +1821,7 @@ fn search_metric_figures(
 /// `<View>` is a view of `designopt_plotting::sso_metric_views`), and `Convergence figures: {t:.1} s.`.
 /// When the data hold polytopes that are unavailable (a catalogue hull, a component space, or, with
 /// step 4, a compensation space), the call prints
-/// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` Then, for each
+/// `{n} solution space regions or catalogue hulls cannot be reconstructed and are not drawn.` Then, for each
 /// component of the data, in its order: `Drawing the figures of component {name}.`, the solution space figure
 /// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, with
 /// `selection.assignment_figures` the assignment figures of each family search (box, component, then compensation)
@@ -1888,7 +1888,7 @@ pub fn write_family_figures(
         .sum();
     if undrawn > 0 {
         progress(&format!(
-            "{undrawn} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn."
+            "{undrawn} solution space regions or catalogue hulls cannot be reconstructed and are not drawn."
         ));
     }
     for figure in &data.components {
