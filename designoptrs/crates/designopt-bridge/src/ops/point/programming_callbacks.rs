@@ -299,8 +299,8 @@ fn program(
     };
     let residual = constraints.map(|_| &mut residual as &mut dyn CoefficientFunction);
     if solve {
-        let initial = Array1::read(args.required("initial_point")?)?;
         if quadratic {
+            let initial = Array1::read(args.required("initial_point")?)?;
             let solver = optional::<ActiveSetOptions>(args, "solver_options")?.unwrap_or_default();
             let result = callbacks.finish(solve_quadratic_program_callbacks(
                 &mut scalar,
@@ -317,7 +317,6 @@ fn program(
             let result = callbacks.finish(solve_linear_program_callbacks(
                 &mut scalar,
                 residual,
-                initial.view(),
                 &bounds,
                 &settings,
                 &solver,
@@ -564,7 +563,6 @@ pub(super) fn register(registry: &mut Registry) {
         const {
             &[
                 p("objective", K::Callback),
-                p("initial_point", K::RealArray),
                 p("lower", K::RealArray),
                 p("upper", K::RealArray),
                 k("constraints", K::Any, "None"),

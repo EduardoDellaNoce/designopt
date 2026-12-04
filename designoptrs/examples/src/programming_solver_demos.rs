@@ -300,9 +300,8 @@ impl LinearProgrammingDemoOptions {
 ///
 /// The check has the method `"Linear program"` (with another pivot limit than 30,
 /// `"Linear program, <n> pivot(s)"`).
-/// The initial design `[0.1, 0.1]` supplies only the dimension and the bound check; the simplex
-/// starts at its tableau origin. Row 0 of the path is that origin, with the objective evaluated
-/// there once, outside the solver counts.
+/// The simplex takes no initial design; it starts at its tableau origin. Row 0 of the path is that
+/// origin, with the objective evaluated there once, outside the solver counts.
 ///
 /// # Errors
 ///
@@ -322,7 +321,6 @@ pub fn linear_programming_demo(
     let result = solve_linear_program_callbacks(
         &mut objective_rows(linear_objective),
         Some(&mut inequality_rows(linear_inequalities)),
-        array![0.1, 0.1].view(),
         &ProgramBounds::new(lesson.lower.clone(), lesson.upper.clone())?,
         &CallbackProgramOptions::default(),
         &options.simplex_options(),

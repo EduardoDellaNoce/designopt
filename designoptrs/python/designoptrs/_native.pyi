@@ -2673,7 +2673,7 @@ def recover_quadratic_program(objective: CoefficientFunction, lower: ArrayLike, 
     """Recover a `QuadraticProgram` from objective and constraint callbacks inside bounds."""
     ...
 
-def solve_linear_program_callbacks(objective: CoefficientFunction, initial_point: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, constraints: CoefficientFunction | None=None, options: CallbackProgramOptions | None=None, solver_options: SimplexOptions | None=None) -> LinearCallbackProgramResult:
+def solve_linear_program_callbacks(objective: CoefficientFunction, lower: ArrayLike, upper: ArrayLike, *, constraints: CoefficientFunction | None=None, options: CallbackProgramOptions | None=None, solver_options: SimplexOptions | None=None) -> LinearCallbackProgramResult:
     """Recover, optionally validate, and solve a callback linear program."""
     ...
 

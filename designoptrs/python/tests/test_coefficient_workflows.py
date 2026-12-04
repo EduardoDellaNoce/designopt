@@ -35,7 +35,7 @@ class NativeCoefficientBehavior(unittest.TestCase):
             constraint_batches.append(points.shape[0])
             return FunctionEvaluation([points - 18.0, np.empty((points.shape[0], 0))])
 
-        result = solve_linear_program_callbacks(linear, [15.0], [10.0], [20.0],
+        result = solve_linear_program_callbacks(linear, [10.0], [20.0],
             constraints=constraints, options={"probes": {"batch_size": 2}})
         solver = result["solver_result"]
         assert solver is not None
@@ -99,11 +99,11 @@ class NativeCoefficientBehavior(unittest.TestCase):
             """Return a smooth nonaffine response that independent affine samples reject."""
             return FunctionEvaluation.single(points ** 2)
 
-        rejected = solve_linear_program_callbacks(curved, [0.5], [0.0], [1.0])
+        rejected = solve_linear_program_callbacks(curved, [0.0], [1.0])
         self.assertIsNone(rejected["solver_result"])
         assert rejected["recovery"]["validation"] is not None
         self.assertFalse(rejected["recovery"]["validation"]["passed"])
-        interpolant = solve_linear_program_callbacks(curved, [0.5], [0.0], [1.0], options={"validate_model": False})
+        interpolant = solve_linear_program_callbacks(curved, [0.0], [1.0], options={"validate_model": False})
         self.assertIsNone(interpolant["recovery"]["validation"])
         self.assertIsNotNone(interpolant["solver_result"])
 
@@ -148,7 +148,7 @@ class NativeCoefficientBehavior(unittest.TestCase):
             """Return the nonlinear inequality and an empty equality group."""
             return FunctionEvaluation([0.1 - (points - 1.0) ** 2, np.empty((len(points), 0))])
 
-        result = solve_linear_program_callbacks(objective, [0.5], [0.0], [1.0],
+        result = solve_linear_program_callbacks(objective, [0.0], [1.0],
             constraints=constraints, options={"validate_model": False})
         solver = result["solver_result"]
         qualification = result["final_qualification"]
@@ -160,7 +160,7 @@ class NativeCoefficientBehavior(unittest.TestCase):
         self.assertEqual(result["constraint_counts"], {"rows": 3, "batches": 2})
         for validate in (True, False):
             with self.assertRaises(ValueError):
-                solve_linear_program_callbacks(objective, [0.5], [0.0], [1.0],
+                solve_linear_program_callbacks(objective, [0.0], [1.0],
                     options={"validate_model": validate, "validation_tolerance": 0.0})
 
 
