@@ -1265,9 +1265,10 @@ def is_in_convex_hull_linear_programming(
     hull_vertices_only : bool, default=False
         True first reduces the generators to the vertices of their convex hull, found with
         :func:`convex_hull`. The generators must then span all coordinate directions. The vertices
-        describe the same convex set with fewer columns, so each program is smaller. Tradeoff: the solver works on another program,
-        so a query within the feasibility tolerance of the boundary can change its label, and an
-        inconclusive status (NaN score) can appear or disappear.
+        describe the same convex set with fewer columns, so each program is smaller. Tradeoff:
+        the solver works on another program, so a query within the feasibility tolerance of the
+        boundary can change its label, and an inconclusive status (NaN score) can appear or
+        disappear.
 
     Returns
     -------

@@ -1255,7 +1255,8 @@ class GaussianProcessSurrogate:
         serial run. The pool runs only for native kernels and bases with the SciPy
         optimizer, and not for a Generator ``rng`` with several starts, whose draws would
         follow the thread schedule. Tradeoff: large fits can run faster, but small fits
-        can run slower, because Python code that holds the interpreter lock dominates them. BLAS threads multiply with these threads.
+        can run slower, because Python code that holds the interpreter lock dominates them.
+        BLAS threads multiply with these threads.
     optimizer : callable or None, default=None
         Replacement of :func:`scipy.optimize.minimize`, called as ``optimizer(objective,
         initial, method=..., jac=..., bounds=None, options=...)``. The unconstrained vector
