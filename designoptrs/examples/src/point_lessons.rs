@@ -979,8 +979,10 @@ pub fn swarm_order_two_terms(
 /// and never `null`.
 ///
 /// A missing objective (`None` in `objective_value` or `recomputed_objective`) is the NaN tag
-/// `{"state": "nonfinite", "value": "nan"}`. The other
-/// `None` values are the unavailable tag `{"state": "unavailable"}`. Neither value reads back as zero.
+/// `{"state": "nonfinite", "value": "nan"}`. No reader needs to tell it from a computed NaN:
+/// either one makes the result invalid, with the termination reason [`INVALID_NUMERICAL_RESULT`].
+/// The other `None` values are the unavailable tag `{"state": "unavailable"}`. Neither value reads
+/// back as zero.
 pub fn point_run_record(summary: &PointRunSummary) -> Value {
     let run = &summary.run;
     let mut record = Map::new();
