@@ -77,7 +77,7 @@ from designoptpy.point.methods._gradient import (
     _TrialRecorder,
     _validated_line_search,
 )
-from designoptpy.point.options import LocalOptions
+from designoptpy.point.options import QuasiNewtonOptions, _check_options_type
 from designoptpy.point.problem import OptimizationProblem
 from designoptpy.point.results import (
     ConvergenceFunction,
@@ -100,7 +100,7 @@ class QuasiNewtonIteration(GradientIteration):
     inverse_hessian : FloatArray
         Approximation after this iteration's update, shape (n_variables, n_variables); the
         direction uses its free-coordinate Schur complement. Shape (0, 0) when
-        ``LocalOptions.retain_derivatives`` is False.
+        ``QuasiNewtonOptions.retain_derivatives`` is False.
     update_applied : bool | None
         None on the first step, which has no update. True when the previous displacement passed
         the BFGS curvature and finiteness guards; False when the update was skipped.
@@ -140,7 +140,7 @@ def _reduced_inverse(inverse_hessian: FloatArray, free: BoolArray) -> FloatArray
 def quasi_newton(
     problem: OptimizationProblem,
     *,
-    options: LocalOptions | None = None,
+    options: QuasiNewtonOptions | None = None,
     line_search: LineSearch | None = None,
     gradient_function: GradientFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
@@ -154,8 +154,8 @@ def quasi_newton(
     ----------
     problem : OptimizationProblem
         Continuous problem with one initial design. Bounds can be finite or outward infinite.
-    options : LocalOptions | None
-        Solver controls; None uses the :class:`LocalOptions` defaults.
+    options : QuasiNewtonOptions | None
+        Solver controls; None uses the :class:`QuasiNewtonOptions` defaults.
     line_search : LineSearch | None
         Optional search callback (:class:`LineSearch`). None uses golden-section search with
         ``options.line_search``.
@@ -175,9 +175,15 @@ def quasi_newton(
         ``counts.gradient`` includes the gradient of the stationarity pass. When the budget
         denies the initial evaluation, the result holds the initial design with a NaN
         objective.
+
+    Raises
+    ------
+    TypeError
+        ``options`` is not exactly a :class:`QuasiNewtonOptions`.
     """
 
-    options = LocalOptions() if options is None else options
+    options = QuasiNewtonOptions() if options is None else options
+    _check_options_type(options, QuasiNewtonOptions)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
     initial_point = current.copy()

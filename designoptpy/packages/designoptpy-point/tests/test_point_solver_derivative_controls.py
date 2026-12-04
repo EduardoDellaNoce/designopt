@@ -10,7 +10,13 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.point import DerivativePolicy, LocalOptions, OptimizationProblem
+from designoptpy.point import (
+    DerivativePolicy,
+    LocalOptions,
+    ModifiedNewtonOptions,
+    OptimizationProblem,
+    QuasiNewtonOptions,
+)
 from designoptpy.point.least_squares import LeastSquaresOptions, LeastSquaresProblem
 from designoptpy.point.methods.gauss_newton import (
     GaussNewtonIteration,
@@ -56,7 +62,7 @@ def _box_problem(
 
 def test_general_gradient_stencil_drives_quasi_newton_to_the_minimum() -> None:
     """A five-point gradient stencil reaches the minimum and is exact for a quartic."""
-    options = LocalOptions(
+    options = QuasiNewtonOptions(
         gradient_relative_points=_FIVE_POINT, use_relative_step_size=False, gradient_step=1e-3
     )
     result = quasi_newton(_box_problem(_valley, (0.0, 0.0)), options=options)
@@ -143,7 +149,7 @@ def test_evaluation_batch_size_caps_rows_per_objective_call(
     "build",
     [
         lambda: LocalOptions(first_derivative_stencil="two-point", gradient_relative_points=(0, 1)),
-        lambda: LocalOptions(hessian_relative_points=(0, 1)),
+        lambda: ModifiedNewtonOptions(hessian_relative_points=(0, 1)),
         lambda: LocalOptions(gradient_relative_points=(0, 0, 1)),
         lambda: LeastSquaresOptions(evaluation_batch_size=0),
         lambda: DerivativePolicy(
@@ -157,6 +163,15 @@ def test_derivative_option_conflicts_raise_before_the_run(
     """Contradictory or malformed derivative options raise when the options record is built."""
     with pytest.raises(ValueError):
         build()
+
+
+def test_method_fields_belong_to_the_options_of_their_method() -> None:
+    """A modified-Newton field is a TypeError on LocalOptions and accepted on its own record."""
+    with pytest.raises(TypeError, match="hessian_step"):
+        LocalOptions(hessian_step=1e-3)  # type: ignore[call-arg]
+    assert ModifiedNewtonOptions(hessian_step=1e-3).hessian_step == pytest.approx(1e-3)
+    with pytest.raises(TypeError, match="LocalOptions"):
+        steepest_descent(_box_problem(_valley, (0.0, 0.0)), options=ModifiedNewtonOptions())
 
 
 def test_boolean_row_cap_is_rejected() -> None:
@@ -202,7 +217,7 @@ def test_newton_reuse_shares_one_record() -> None:
     # gradient.
     result = modified_newton(
         _box_problem(_valley, (0.0, 0.0)),
-        options=LocalOptions(
+        options=ModifiedNewtonOptions(
             max_iterations=1,
             gradient_step=1e-4,
             hessian_step=1e-4,

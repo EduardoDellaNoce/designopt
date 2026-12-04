@@ -212,7 +212,13 @@ from designoptpy.point.methods.trust_region import (
     TrustRegionResult,
     trust_region,
 )
-from designoptpy.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
+from designoptpy.point.options import (
+    FeasibleStartOptions,
+    LocalOptions,
+    ModifiedNewtonOptions,
+    PopulationOptions,
+    QuasiNewtonOptions,
+)
 from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
@@ -331,6 +337,7 @@ __all__ = [
     "MmaIteration",
     "MmaOptions",
     "MmaSubproblemResult",
+    "ModifiedNewtonOptions",
     "MultiobjectiveOptimizationResult",
     "NelderMeadIteration",
     "NelderMeadOptions",
@@ -356,6 +363,7 @@ __all__ = [
     "QuadraticOptimalityCertificate",
     "QuadraticProgram",
     "QuadraticProgrammingResult",
+    "QuasiNewtonOptions",
     "SamplingOptions",
     "SamplingResult",
     "ScalarizationOptions",

@@ -4,6 +4,13 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `LocalOptions` keeps only the controls that all four local gradient methods read.
+  `QuasiNewtonOptions` adds `curvature_tolerance` and `inverse_update_form`.
+  `ModifiedNewtonOptions` adds `hessian_step`, `hessian_relative_points`,
+  `two_probe_mixed_derivatives`, and `hessian_from_gradient`. `quasi_newton`,
+  `modified_newton`, and `AugmentedLagrangianOptions.inner_options` take their own type;
+  `steepest_descent` and `conjugate_gradient` take exactly `LocalOptions`. A wrong type raises
+  TypeError. Results do not change.
 - `activate_graphics_object` is renamed `request_redraw`, which states what it does.
 - `save_figure` returns each path once when a format repeats, as `save_print_figure` does.
 - `plot_population_progress` raises ValueError for `animate=True` without retained generation

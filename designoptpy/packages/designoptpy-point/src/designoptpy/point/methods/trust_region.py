@@ -97,7 +97,8 @@ class TrustRegionOptions(ImmutableArrayRecord):
     """Options of :func:`trust_region`.
 
     The derivative fields have the meaning of the same fields of
-    :class:`designoptpy.point.LocalOptions`, which also states their tradeoffs.
+    :class:`designoptpy.point.LocalOptions` and :class:`designoptpy.point.ModifiedNewtonOptions`,
+    which also state their tradeoffs.
 
     Attributes
     ----------

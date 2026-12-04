@@ -40,6 +40,7 @@ from designoptpy.point import (
     ParetoSearchOptions,
     ParticleSwarmOptions,
     PatternSearchOptions,
+    QuasiNewtonOptions,
     SamplingOptions,
     SequentialOptimizationResult,
     SlpOptions,
@@ -164,7 +165,7 @@ def _nested_backoff_solver(problem: OptimizationProblem) -> OptimizationResult:
 
 
 def _quasi_newton_pair(
-    problem: OptimizationProblem, *, options: LocalOptions | None = None
+    problem: OptimizationProblem, *, options: QuasiNewtonOptions | None = None
 ) -> OptimizationResult:
     """SolverSpec fixture: a quasi-Newton search refined by quasi-Newton."""
     return solve(
@@ -909,7 +910,7 @@ def test_refinement_merit_matches_its_objective_value() -> None:
         "nelder-mead",
         options=NelderMeadOptions(evaluation=evaluation),
         refinement="quasi-newton",
-        refinement_options=LocalOptions(evaluation=evaluation),
+        refinement_options=QuasiNewtonOptions(evaluation=evaluation),
     )
     assert isinstance(result, SequentialOptimizationResult)
     assert result.merit_function(result.point)[0] == pytest.approx(
@@ -969,11 +970,11 @@ def test_nested_workflow_phases_use_caller_callbacks() -> None:
     spec = SolverSpec(
         "quasi-newton-pair",
         f"{__name__}._quasi_newton_pair",
-        "designoptpy.point.options.LocalOptions",
+        "designoptpy.point.options.QuasiNewtonOptions",
     )
     problem = OptimizationProblem(_distance_to_point_two, [[0.9]], Bounds([0.0], [1.0]))
     # A nested phase that kept a counted callback, a local function, would make pickle fail.
-    settings = LocalOptions(max_iterations=2)
+    settings = QuasiNewtonOptions(max_iterations=2)
     result = solve(
         problem, spec, options=settings, refinement="quasi-newton", refinement_options=settings
     )

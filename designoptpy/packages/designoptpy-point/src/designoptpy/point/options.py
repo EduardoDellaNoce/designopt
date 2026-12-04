@@ -19,8 +19,13 @@ initial state of a new generator), or None. The solver converts it with
 integer seed creates a new generator at each solve so that repeated solves give the same draws,
 and None draws fresh operating-system entropy.
 
-In the step formulas of :class:`LocalOptions`, eps is the float64 machine epsilon, the gap
-between 1 and the next larger float64 value.
+The four line-search gradient methods share :class:`LocalOptions`. Quasi-Newton and modified
+Newton take the subclasses :class:`QuasiNewtonOptions` and :class:`ModifiedNewtonOptions`, which
+add the fields that only that method reads. A field of one method is then a TypeError on the
+options of another, not a silently unused value.
+
+In the step formulas of these records, eps is the float64 machine epsilon, the gap between 1 and
+the next larger float64 value.
 """
 
 from __future__ import annotations
@@ -268,10 +273,10 @@ class LocalOptions(ImmutableArrayRecord):
         derivative: ``gradient_record``, and ``hessian_record`` of modified Newton. A record
         holds the probe designs, their objective values, the stencil offsets, the requested
         steps, and the row count ``evaluations``. It is None for a derivative from a callback or
-        from ``hessian_from_gradient``. Independent of ``retain_derivatives`` and of history
-        thinning: every record passed to ``stop_callback`` carries it. Tradeoff: memory of
-        about ``2 n`` rows per gradient and ``2 n**2`` rows per Hessian for ``n`` coordinates;
-        iterates, counts, and statuses do not change.
+        from ``ModifiedNewtonOptions.hessian_from_gradient``. Independent of
+        ``retain_derivatives`` and of history thinning: every record passed to ``stop_callback``
+        carries it. Tradeoff: memory of about ``2 n`` rows per gradient and ``2 n**2`` rows per
+        Hessian for ``n`` coordinates; iterates, counts, and statuses do not change.
     max_iterations : int, default=100
         Largest number of iterations, at least 0.
     objective_tolerance : float, default=1e-6
@@ -298,41 +303,17 @@ class LocalOptions(ImmutableArrayRecord):
         ``gradient_step[i] * max(|x_i|, typical_x[i])``, or ``gradient_step[i]`` with
         ``use_relative_step_size=False``. The default does not depend on the stencil: set it to
         match ``gradient_relative_points``.
-    hessian_step : float | FloatArray, default=1e-4
-        Finite-difference step of the modified-Newton Hessian, positive and finite, one scalar or
-        one value per variable, relative or absolute as ``gradient_step``. The default is near
-        ``eps**(1/4)``, which balances the rounding error ``O(eps / h**2)`` of a second
-        difference against its truncation error. Without a derivative callback, when
-        ``gradient_step`` equals ``hessian_step``, ``first_derivative_stencil`` is
-        ``"three-point"``, and ``gradient_relative_points`` equals ``hessian_relative_points``,
-        modified Newton takes the gradient from the Hessian probes and saves the gradient probes.
-    two_probe_mixed_derivatives : bool, default=False
-        False estimates each mixed entry of the modified-Newton Hessian with four corner probes
-        per pair of central coordinates. True uses the two-probe mixed formula of
-        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior Hessian
-        then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the truncation error
-        gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about three times larger,
-        so iterates, counts, and statuses can change. Conflicts with ``hessian_relative_points``
-        (ValueError).
-    hessian_from_gradient : bool, default=False
-        False estimates a missing modified-Newton Hessian from objective values, about
-        ``2 n**2`` objective rows. True differences the supplied ``gradient_function`` with the
-        step ``gradient_step`` instead: two gradient calls per free coordinate and no objective
-        row. The result is symmetrized, and ``counts.gradient`` includes these calls. The solver
-        raises ValueError without ``gradient_function`` or with ``hessian_function``; the
-        options raise ValueError with ``hessian_relative_points``. Tradeoff: other truncation
-        and rounding errors, so iterates, counts, and statuses can change.
     typical_x : float | FloatArray, default=1.0
         Typical magnitude of the coordinates, positive and finite, one scalar or one value per
         variable. It sets the relative step scale where ``|x_i|`` is smaller, for example near
         zero. Absolute steps ignore it.
     use_relative_step_size : bool, default=True
         True scales each finite-difference step by ``max(|x_i|, typical_x[i])``. False uses
-        ``gradient_step`` and ``hessian_step`` as absolute steps for every finite-difference
-        derivative of the solver, the gradient-difference Hessian of ``hessian_from_gradient``
-        included. Tradeoff: an absolute step can round away at a large coordinate, and the stencil
-        check then raises ValueError; a relative step can be too large for a function whose
-        curvature does not grow with ``|x_i|``.
+        the steps as absolute steps for every finite-difference derivative of the solver, the
+        Hessian steps of :class:`ModifiedNewtonOptions` included. Tradeoff: an absolute step can
+        round away at a large coordinate, and the stencil check then raises ValueError; a
+        relative step can be too large for a function whose curvature does not grow with
+        ``|x_i|``.
     first_derivative_stencil : {"three-point", "two-point"}, default="three-point"
         Stencil of the finite-difference gradient. ``"two-point"`` uses one one-sided probe per
         free coordinate instead of two, so a gradient costs about half the rows. Tradeoff: the
@@ -349,12 +330,6 @@ class LocalOptions(ImmutableArrayRecord):
         with ``first_derivative_stencil="two-point"`` (ValueError). Tradeoff: a wider stencil costs
         more rows per gradient; match the step to it, for example near ``eps**(1/5)`` for the
         five-point central stencil ``(-2, -1, 0, 1, 2)``.
-    hessian_relative_points : tuple[int, ...] | None, default=None
-        None keeps the nominal three-point Hessian stencil. A tuple of at least three distinct
-        integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian` for the
-        modified-Newton Hessian, with ``hessian_step``; the other methods ignore it. Conflicts
-        with ``two_probe_mixed_derivatives`` and ``hessian_from_gradient`` (ValueError). Tradeoff:
-        about ``(k - 1)**2`` rows per coordinate pair for ``k`` offsets.
     evaluation_batch_size : int | None, default=1
         Largest number of finite-difference probe rows in one objective call. 1 sends one row
         per call; an objective that accepts only one design per call needs it. None sends all
@@ -365,16 +340,6 @@ class LocalOptions(ImmutableArrayRecord):
         limit can stop before it spends the remaining rows (the status stays MAX_EVALUATIONS);
         the batch counts fall; and an objective whose batch arithmetic differs at rounding level
         gives other last bits.
-    curvature_tolerance : float, default=1e-12
-        Curvature threshold of the quasi-Newton update, finite and at least 0.
-    inverse_update_form : {"product", "rank-two"}, default="product"
-        Arithmetic of the quasi-Newton inverse BFGS update. ``"product"`` uses two dense matrix
-        products: ``O(n**2)`` memory and ``O(n**3)`` work per iteration. ``"rank-two"``
-        evaluates the equal expanded formula with one matrix-vector product, ``O(n**2)`` work (see
-        :func:`~designoptpy.point.differentiation.bfgs_inverse_update`). Tradeoff: the rounding
-        differs, so iterates can differ in the last bits, and at extreme magnitudes the update guard
-        and ``update_applied`` can differ. The gain matters for some hundreds of variables with an
-        analytic gradient.
     normalize_direction : bool, default=False
         Whether the line search receives the direction rescaled to unit norm. The
         conjugate-gradient recurrence keeps the unscaled projected direction. A line search that
@@ -415,17 +380,11 @@ class LocalOptions(ImmutableArrayRecord):
     objective_relative_tolerance: float = 0.0
     gradient_tolerance: float = 1e-6
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
-    hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
-    two_probe_mixed_derivatives: bool = False
-    hessian_from_gradient: bool = False
     typical_x: float | FloatArray = 1.0
     use_relative_step_size: bool = True
     first_derivative_stencil: FirstDerivativeStencil = "three-point"
     gradient_relative_points: tuple[int, ...] | None = None
-    hessian_relative_points: tuple[int, ...] | None = None
     evaluation_batch_size: int | None = 1
-    curvature_tolerance: float = 1e-12
-    inverse_update_form: InverseUpdateForm = "product"
     retain_evaluations: bool = True
     retain_line_search: bool = True
     retain_derivatives: bool = True
@@ -438,6 +397,11 @@ class LocalOptions(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
+        self._validate_local_fields()
+        ImmutableArrayRecord.__post_init__(self)
+
+    def _validate_local_fields(self) -> None:
+        """Validate and normalize the fields of this class, not those of a subclass."""
         _normalize_real_fields(self)
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=1)
@@ -451,10 +415,8 @@ class LocalOptions(ImmutableArrayRecord):
             raise ValueError("objective_relative_tolerance must be finite and nonnegative.")
         if self.gradient_tolerance < 0.0 or not np.isfinite(self.gradient_tolerance):
             raise ValueError("gradient_tolerance must be finite and nonnegative.")
-        for name in ("gradient_step", "hessian_step", "typical_x"):
+        for name in ("gradient_step", "typical_x"):
             object.__setattr__(self, name, _positive_coordinate_control(getattr(self, name), name))
-        if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
-            raise ValueError("curvature_tolerance must be finite and nonnegative.")
         object.__setattr__(
             self,
             "first_derivative_stencil",
@@ -464,8 +426,11 @@ class LocalOptions(ImmutableArrayRecord):
                 name="first_derivative_stencil",
             ),
         )
-        for name, minimum in (("gradient_relative_points", 2), ("hessian_relative_points", 3)):
-            object.__setattr__(self, name, _relative_points(getattr(self, name), name, minimum))
+        object.__setattr__(
+            self,
+            "gradient_relative_points",
+            _relative_points(self.gradient_relative_points, "gradient_relative_points", 2),
+        )
         object.__setattr__(
             self, "evaluation_batch_size", _evaluation_batch_size(self.evaluation_batch_size)
         )
@@ -476,16 +441,6 @@ class LocalOptions(ImmutableArrayRecord):
             raise ValueError(
                 'gradient_relative_points conflicts with first_derivative_stencil="two-point".'
             )
-        for name in ("two_probe_mixed_derivatives", "hessian_from_gradient"):
-            if self.hessian_relative_points is not None and getattr(self, name) is True:
-                raise ValueError(f"hessian_relative_points conflicts with {name}=True.")
-        object.__setattr__(
-            self,
-            "inverse_update_form",
-            parse_choice(
-                self.inverse_update_form, ("product", "rank-two"), name="inverse_update_form"
-            ),
-        )
         if not isinstance(self.line_search, GoldenSectionOptions):
             raise TypeError("line_search must be GoldenSectionOptions.")
         if not isinstance(self.evaluation, EvaluationOptions):
@@ -496,17 +451,132 @@ class LocalOptions(ImmutableArrayRecord):
             "retain_derivatives",
             "retain_derivative_records",
             "use_relative_step_size",
-            "two_probe_mixed_derivatives",
             "adaptive_initial_step",
-            "hessian_from_gradient",
+            "normalize_direction",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
-        if not isinstance(self.normalize_direction, bool):
-            raise TypeError("normalize_direction must be a boolean.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class QuasiNewtonOptions(LocalOptions):
+    """Options of quasi-Newton: the :class:`LocalOptions` fields and the inverse BFGS update.
+
+    Attributes
+    ----------
+    curvature_tolerance : float, default=1e-12
+        Curvature threshold of the inverse BFGS update, finite and at least 0.
+    inverse_update_form : {"product", "rank-two"}, default="product"
+        Arithmetic of the inverse BFGS update. ``"product"`` uses two dense matrix products:
+        ``O(n**2)`` memory and ``O(n**3)`` work per iteration. ``"rank-two"`` evaluates the equal
+        expanded formula with one matrix-vector product, ``O(n**2)`` work (see
+        :func:`~designoptpy.point.differentiation.bfgs_inverse_update`). Tradeoff: the rounding
+        differs, so iterates can differ in the last bits, and at extreme magnitudes the update guard
+        and ``update_applied`` can differ. The gain matters for some hundreds of variables with an
+        analytic gradient.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain, as for
+        :class:`LocalOptions`.
+    """
+
+    curvature_tolerance: float = 1e-12
+    inverse_update_form: InverseUpdateForm = "product"
+
+    def __post_init__(self) -> None:
+        """Validate the fields; the class docstrings state their domains."""
+        self._validate_local_fields()
+        if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
+            raise ValueError("curvature_tolerance must be finite and nonnegative.")
+        object.__setattr__(
+            self,
+            "inverse_update_form",
+            parse_choice(
+                self.inverse_update_form, ("product", "rank-two"), name="inverse_update_form"
+            ),
+        )
         ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ModifiedNewtonOptions(LocalOptions):
+    """Options of modified Newton: the :class:`LocalOptions` fields and the Hessian estimate.
+
+    Attributes
+    ----------
+    hessian_step : float | FloatArray, default=1e-4
+        Finite-difference step of the Hessian, positive and finite, one scalar or one value per
+        variable, relative or absolute as ``gradient_step``. The default is near ``eps**(1/4)``,
+        which balances the rounding error ``O(eps / h**2)`` of a second difference against its
+        truncation error. Without a derivative callback, when ``gradient_step`` equals
+        ``hessian_step``, ``first_derivative_stencil`` is ``"three-point"``, and
+        ``gradient_relative_points`` equals ``hessian_relative_points``, the solver takes the
+        gradient from the Hessian probes and saves the gradient probes.
+    hessian_relative_points : tuple[int, ...] | None, default=None
+        None keeps the nominal three-point Hessian stencil. A tuple of at least three distinct
+        integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian`, with
+        ``hessian_step``. Conflicts with ``two_probe_mixed_derivatives`` and
+        ``hessian_from_gradient`` (ValueError). Tradeoff: about ``(k - 1)**2`` rows per
+        coordinate pair for ``k`` offsets.
+    two_probe_mixed_derivatives : bool, default=False
+        False estimates each mixed Hessian entry with four corner probes per pair of central
+        coordinates. True uses the two-probe mixed formula of
+        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior Hessian
+        then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the truncation error
+        gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about three times larger,
+        so iterates, counts, and statuses can change.
+    hessian_from_gradient : bool, default=False
+        False estimates a missing Hessian from objective values, about ``2 n**2`` objective rows.
+        True differences the supplied ``gradient_function`` with the step ``gradient_step``
+        instead: two gradient calls per free coordinate and no objective row. The result is
+        symmetrized, and ``counts.gradient`` includes these calls. The solver raises ValueError
+        without ``gradient_function`` or with ``hessian_function``. Tradeoff: other truncation
+        and rounding errors, so iterates, counts, and statuses can change.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type, a value outside its domain, or a conflicting
+        combination named above, as for :class:`LocalOptions`.
+    """
+
+    hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
+    hessian_relative_points: tuple[int, ...] | None = None
+    two_probe_mixed_derivatives: bool = False
+    hessian_from_gradient: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate the fields; the class docstrings state their domains."""
+        self._validate_local_fields()
+        object.__setattr__(
+            self, "hessian_step", _positive_coordinate_control(self.hessian_step, "hessian_step")
+        )
+        object.__setattr__(
+            self,
+            "hessian_relative_points",
+            _relative_points(self.hessian_relative_points, "hessian_relative_points", 3),
+        )
+        for name in ("two_probe_mixed_derivatives", "hessian_from_gradient"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
+            if self.hessian_relative_points is not None and getattr(self, name):
+                raise ValueError(f"hessian_relative_points conflicts with {name}=True.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+def _check_options_type(options: LocalOptions, expected: type[LocalOptions]) -> None:
+    """Raise TypeError unless ``options`` is exactly of the options class of the method.
+
+    An exact class check keeps the fields of another method from being silently unused: for
+    example, steepest descent rejects :class:`ModifiedNewtonOptions`, although it is a
+    :class:`LocalOptions`.
+    """
+    if type(options) is not expected:
+        raise TypeError(f"options must be {expected.__name__}, not {type(options).__name__}.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
