@@ -986,7 +986,7 @@ def assignment_cost(
         for group in range(assignment.number_of_groups)
     ]
     priced = [group for group, demand in enumerate(demands) if demand > 0.0]
-    unit_costs = component.cost(blocks[priced])
+    unit_costs = component.cost(blocks[priced, component.cost_column])
     total = complexity_cost * assignment.number_of_groups
     for group, unit_cost in zip(priced, unit_costs, strict=True):
         demand = demands[group]

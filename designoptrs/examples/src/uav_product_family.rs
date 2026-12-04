@@ -518,13 +518,16 @@ pub fn component_unit_cost(
     component: QuadrotorComponent,
     design: ArrayView1<'_, f64>,
 ) -> Result<f64> {
-    let row = design.insert_axis(Axis(0));
+    let value = design.slice_axis(
+        Axis(0),
+        Slice::from(component.cost_column()..component.cost_column() + 1),
+    );
     let cost = match component {
-        QuadrotorComponent::Motor => motor_cost(row)?,
-        QuadrotorComponent::Frame => frame_cost(row)?,
-        QuadrotorComponent::Esc => esc_cost(row)?,
-        QuadrotorComponent::Battery => battery_cost(row)?,
-        QuadrotorComponent::Propeller => propeller_cost(row)?,
+        QuadrotorComponent::Motor => motor_cost(value)?,
+        QuadrotorComponent::Frame => frame_cost(value)?,
+        QuadrotorComponent::Esc => esc_cost(value)?,
+        QuadrotorComponent::Battery => battery_cost(value)?,
+        QuadrotorComponent::Propeller => propeller_cost(value)?,
     };
     Ok(cost[0])
 }

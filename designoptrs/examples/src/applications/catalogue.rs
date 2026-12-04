@@ -57,6 +57,16 @@ impl QuadrotorComponent {
         }
     }
 
+    /// Return the column of the one property that sets the unit cost, counted within the component row.
+    ///
+    /// Each empirical cost fit, such as [`motor_cost`](super::motor_cost), reads only this property:
+    /// the motor speed constant, frame size, controller current rating, battery capacity, or propeller diameter.
+    pub const fn cost_column(self) -> usize {
+        match self {
+            Self::Motor | Self::Frame | Self::Esc | Self::Battery | Self::Propeller => 0,
+        }
+    }
+
     /// Return the matching column in physical feasibility and component-cost outputs.
     pub const fn output_column(self) -> usize {
         match self {

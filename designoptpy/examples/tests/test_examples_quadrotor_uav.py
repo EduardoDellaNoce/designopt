@@ -76,7 +76,7 @@ def _write_catalogue(
 
 
 def _component_cost_id(
-    value: Callable[[ArrayLike], np.ndarray] | list[list[float]] | int,
+    value: Callable[[ArrayLike], np.ndarray] | list[float] | int,
 ) -> str | None:
     """Return the name of a callable cost parameter, or None to let pytest name the others."""
     return getattr(value, "__name__", None)
@@ -145,31 +145,30 @@ def test_battery_capacity_scales_hover_time_without_changing_thrust() -> None:
 
 
 @pytest.mark.parametrize(
-    "cost,designs,direction",
+    "cost,ratings,direction",
     [
-        (motor_cost, [[1000, 10, 10], [2000, 10, 10], [1000, 100, 100]], -1),
-        (frame_cost, [[2, 10], [4, 10], [2, 100]], 1),
-        (esc_cost, [[10, 10], [20, 10], [10, 100]], 1),
-        (battery_cost, [[1000, 10, 10], [2000, 10, 10], [1000, 100, 100]], 1),
-        (propeller_cost, [[2, 2, 10], [4, 2, 10], [2, 4, 100]], 1),
+        (motor_cost, [1000, 2000], -1),
+        (frame_cost, [2, 4], 1),
+        (esc_cost, [10, 20], 1),
+        (battery_cost, [1000, 2000], 1),
+        (propeller_cost, [2, 4], 1),
     ],
     ids=_component_cost_id,
 )
-def test_catalogue_costs_follow_rating_trends_and_ignore_unused_properties(
-    cost: Callable[[ArrayLike], np.ndarray], designs: list[list[float]], direction: int
+def test_catalogue_costs_follow_rating_trends(
+    cost: Callable[[ArrayLike], np.ndarray], ratings: list[float], direction: int
 ) -> None:
-    """Each catalogue cost follows its first rating in the fitted direction and ignores the rest."""
-    # Rows: baseline, doubled first rating, and changed unused properties.
-    costs = cost(designs)
+    """Each catalogue cost reads one rating vector and follows it in the fitted direction."""
+    costs = cost(ratings)
+    assert costs.shape == (2,)
     assert np.all(costs > 0.0)
     assert direction * (costs[1] - costs[0]) > 0.0
-    assert_allclose(costs[2], costs[0], rtol=1e-12, atol=1e-12)
 
 
 def test_frame_cost_uses_the_refit_constant() -> None:
     """A frame costs ``2.7722 * size**2 + 18.855``, the least-squares refit of the supplier rows."""
-    # 2.7722 * 25 + 18.855 = 88.16 and 2.7722 * 4 + 18.855 = 29.9438. The mass does not enter.
-    assert_allclose(frame_cost(np.array([[5.0, 120.0], [2.0, 50.0]])), [88.16, 29.9438], rtol=1e-14)
+    # 2.7722 * 25 + 18.855 = 88.16 and 2.7722 * 4 + 18.855 = 29.9438.
+    assert_allclose(frame_cost(np.array([5.0, 2.0])), [88.16, 29.9438], rtol=1e-14)
 
 
 def test_insufficient_thrust_retains_conditional_energy_duration(

@@ -41,9 +41,9 @@ fn small_bead_study_orders_times_and_shares_the_seed() -> Result<()> {
     Ok(())
 }
 
-/// Each study setting outside its domain is an input error before any work.
+/// Each study setting outside its domain is an input error.
 #[test]
-fn bead_study_rejects_invalid_settings_before_any_work() {
+fn bead_study_rejects_invalid_settings_as_input_errors() {
     let defaults = BeadSlideStudyOptions::default;
     for options in [
         BeadSlideStudyOptions {

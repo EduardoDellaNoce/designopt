@@ -272,9 +272,7 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
 
     The racer speed and the surveyor hover time are chosen for the no-load speed bound of
     :func:`quadrotor_uav_model`, which lowers the thrust of a motor with a low speed
-    constant. With a faster racer (75 m/s) or a longer surveyor hover time (90 min), the
-    solution spaces of these products are too small to share a frame with the other
-    products. The racer is still the fastest product and the surveyor the longest-flying one.
+    constant. The racer is still the fastest product and the surveyor the longest-flying one.
 
     Production and cost parameters: the products are built in the volumes 60,000, 90,000,
     30,000, 20,000, and 15,000. The economies-of-scale exponent is ``-0.01``, and each distinct

@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 use std::time::Instant;
 
 use designopt_core::{DesignOptError, MappingResponse, Result};
-use ndarray::{Array1, Array2, ArrayView2, Axis, Slice};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use serde::Serialize;
 
 use crate::applications::{
@@ -355,70 +355,73 @@ impl IndividualDesignResult {
     }
 }
 
-/// Estimate one motor's cost from positive finite `[speed_constant rpm/V, current A, mass g]` rows.
+/// Estimate one motor's cost from positive finite speed constants `[rpm/V]`, one value per sample.
 ///
 /// The fit is `159220*kv^-1.3409 + 578.5293*kv^-0.4142`, in the monetary units of the supplier data.
-/// Current and mass are required but do not enter the fit.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
+/// `InvalidInput` for a nonpositive or nonfinite value.
 /// `Numerical` when a cost is not positive and finite.
-pub fn motor_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
-    component_cost(designs, 3, "motor", |value| {
+pub fn motor_cost(speed_constant: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+    component_cost(speed_constant, "motor speed constant", |value| {
         1.5922e5 * value.powf(-1.3409) + 578.5293 * value.powf(-0.4142)
     })
 }
 
-/// Estimate one frame's cost from positive finite `[size inch, mass g]` rows.
+/// Estimate one frame's cost from positive finite sizes `[inch]`, one value per sample.
 ///
 /// The fit is `2.7722*size^2 + 18.855`, least squares on the supplier frame rows, with no linear term.
-/// Mass is required but does not enter the fit.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
+/// `InvalidInput` for a nonpositive or nonfinite value.
 /// `Numerical` when a cost is not positive and finite.
-pub fn frame_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
-    component_cost(designs, 2, "frame", |value| 2.7722 * value.powi(2) + 18.855)
+pub fn frame_cost(size: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+    component_cost(size, "frame size", |value| 2.7722 * value.powi(2) + 18.855)
 }
 
-/// Estimate one electronic speed controller's cost from positive finite `[current A, mass g]` rows.
+/// Estimate one electronic speed controller's cost from positive finite current ratings `[A]`, one value
+/// per sample.
 ///
-/// The fit is `54.4346*exp(0.0177*current)`. Mass is required but does not enter the fit.
+/// The fit is `54.4346*exp(0.0177*current)`.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
+/// `InvalidInput` for a nonpositive or nonfinite value.
 /// `Numerical` when a cost is not positive and finite.
-pub fn esc_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
-    component_cost(designs, 2, "electronic speed controller", |value| {
-        54.4346 * (0.0177 * value).exp()
+pub fn esc_cost(current_rating: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+    component_cost(
+        current_rating,
+        "electronic speed controller current rating",
+        |value| 54.4346 * (0.0177 * value).exp(),
+    )
+}
+
+/// Estimate one battery's cost from positive finite capacities `[mAh]`, one value per sample.
+///
+/// The fit is `0.0255*capacity + 16.5971`.
+///
+/// # Errors
+///
+/// `InvalidInput` for a nonpositive or nonfinite value.
+/// `Numerical` when a cost is not positive and finite.
+pub fn battery_cost(capacity: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+    component_cost(capacity, "battery capacity", |value| {
+        0.0255 * value + 16.5971
     })
 }
 
-/// Estimate one battery's cost from positive finite `[capacity mAh, current A, mass g]` rows.
-///
-/// The fit is `0.0255*capacity + 16.5971`. Current and mass are required but do not enter the fit.
-///
-/// # Errors
-///
-/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
-/// `Numerical` when a cost is not positive and finite.
-pub fn battery_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
-    component_cost(designs, 3, "battery", |value| 0.0255 * value + 16.5971)
-}
-
-/// Estimate one propeller's cost from positive finite `[diameter inch, pitch inch, four-set mass g]` rows.
+/// Estimate one propeller's cost from positive finite diameters `[inch]`, one value per sample.
 ///
 /// The cost is the fitted four-propeller cost `4.6038*exp(0.1687*diameter)` divided by four.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a wrong column count or a nonpositive or nonfinite value.
+/// `InvalidInput` for a nonpositive or nonfinite value.
 /// `Numerical` when a cost is not positive and finite.
-pub fn propeller_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
-    component_cost(designs, 3, "propeller", |value| {
+pub fn propeller_cost(diameter: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+    component_cost(diameter, "propeller diameter", |value| {
         4.6038 * (0.1687 * value).exp() / 4.0
     })
 }
@@ -705,12 +708,15 @@ fn fleet_result(
     system: QuadrotorResult,
     started: Instant,
 ) -> Result<IndividualDesignResult> {
+    let cost_values = |component: QuadrotorComponent| {
+        designs.column(component.first_column() + component.cost_column())
+    };
     let costs = [
-        motor_cost(designs.slice_axis(Axis(1), Slice::from(0..3)))?,
-        frame_cost(designs.slice_axis(Axis(1), Slice::from(3..5)))?,
-        esc_cost(designs.slice_axis(Axis(1), Slice::from(5..7)))?,
-        battery_cost(designs.slice_axis(Axis(1), Slice::from(7..10)))?,
-        propeller_cost(designs.slice_axis(Axis(1), Slice::from(10..13)))?,
+        motor_cost(cost_values(QuadrotorComponent::Motor))?,
+        frame_cost(cost_values(QuadrotorComponent::Frame))?,
+        esc_cost(cost_values(QuadrotorComponent::Esc))?,
+        battery_cost(cost_values(QuadrotorComponent::Battery))?,
+        propeller_cost(cost_values(QuadrotorComponent::Propeller))?,
     ];
     let mut performance = Array2::zeros((designs.nrows(), 10));
     for (component, values) in costs.iter().enumerate() {
@@ -927,17 +933,23 @@ pub(crate) fn validate_samples(
     Ok(())
 }
 
-/// Apply a scalar empirical fit to the first column after validating the complete positive component layout.
-/// Return one positive finite cost per input row, including an empty vector for a valid empty batch.
+/// Apply a scalar empirical fit to each positive finite value of the one property that sets the cost.
+/// Return one positive finite cost per value, including an empty vector for a valid empty batch.
 fn component_cost(
-    designs: ArrayView2<'_, f64>,
-    columns: usize,
+    values: ArrayView1<'_, f64>,
     name: &str,
     formula: impl Fn(f64) -> f64,
 ) -> Result<Array1<f64>> {
-    validate_samples(designs, columns, name)?;
-    let mut costs = Array1::zeros(designs.nrows());
-    for (sample, value) in designs.column(0).iter().copied().enumerate() {
+    if values
+        .iter()
+        .any(|value| !value.is_finite() || *value <= 0.0)
+    {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{name} requires positive finite values"
+        )));
+    }
+    let mut costs = Array1::zeros(values.len());
+    for (sample, value) in values.iter().copied().enumerate() {
         let cost = formula(value);
         // Apply the `positive_finite` domain test first. Format the row label only for an error.
         if !cost.is_finite() || cost <= 0.0 {

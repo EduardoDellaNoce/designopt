@@ -108,8 +108,7 @@ def test_racer_speed_and_surveyor_hover_time_suit_the_capped_model() -> None:
     """The racer and surveyor requirements suit the capped model and keep their character."""
     problem = uav_problem()
     racer, surveyor = 2, 3
-    # The model caps the rotor speed at Kv * V / 60. With the cap, the former 75 m/s
-    # and 90 min left the racer and surveyor frame regions apart from the others.
+    # The model caps the rotor speed at Kv * V / 60. The limits are chosen for that cap.
     assert problem.performance_lower[racer, 2] == 60.0
     assert problem.performance_lower[surveyor, 1] == 50.0
     assert np.argmax(problem.performance_lower[:, 2]) == racer
@@ -120,7 +119,7 @@ def test_assignment_cost_scales_motor_demand_and_adds_one_complexity_cost_per_de
     """Assignment cost pools four motors per aircraft and adds one complexity cost per design."""
     component = QUADROTOR_COMPONENTS["motor"]
     designs = np.array([[2000.0, 40.0, 30.0], [5000.0, 20.0, 15.0]])
-    unit = component.cost(designs)
+    unit = component.cost(designs[:, component.cost_column])
     exponent = -0.01
     # Design A serves 100 + 300 aircraft (n = 1600 motors), design B 200 (n = 800).
     expected = 1600.0 * unit[0] * 1600.0**exponent + 800.0 * unit[1] * 800.0**exponent + 2 * 1000.0

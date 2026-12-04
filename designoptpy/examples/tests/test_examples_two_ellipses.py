@@ -81,26 +81,27 @@ def test_two_ellipse_component_lesson_returns_one_region_per_group(
         assert_array_equal(lesson.sampling_box.upper[[1, 0]], regions[0].sampling_box.upper)
 
 
-_SHARED_INVALID_INPUTS: list[dict[str, object]] = [
-    {"requirement_space": "Omega4"},
-    {"performance_ellipse": (11.0, 5.0, -7.0, 2.0, 1.8)},
-    {"initial_design": (20.0, 6.0)},
+# Each invalid input with the start of its error message, which names the checked input.
+_SHARED_INVALID_INPUTS: list[tuple[dict[str, object], str]] = [
+    ({"requirement_space": "Omega4"}, "^requirement space must"),
+    ({"performance_ellipse": (11.0, 5.0, -7.0, 2.0, 1.8)}, "^performance_ellipse must"),
+    ({"initial_design": (20.0, 6.0)}, "^initial_design must"),
 ]
-_COMPONENT_INVALID_INPUTS: list[dict[str, object]] = [
-    {"component_indices": ((0,),)},
+_COMPONENT_INVALID_INPUTS: list[tuple[dict[str, object], str]] = [
+    ({"component_indices": ((0,),)}, "^component_indices must"),
     # The groups must hold each of the two variables exactly once.
-    {"component_indices": ((0, 0),)},
+    ({"component_indices": ((0, 0),)}, "^component_indices must"),
     # The component search starts from a point, so a zero growth rate would keep it flat.
-    {"growth_rate": 0.0},
+    ({"growth_rate": 0.0}, "^growth_rate must"),
 ]
 
 
 @pytest.mark.parametrize(
-    ("lesson", "settings"),
-    [(run_box_lesson, settings) for settings in _SHARED_INVALID_INPUTS]
+    ("lesson", "settings", "match"),
+    [(run_box_lesson, settings, match) for settings, match in _SHARED_INVALID_INPUTS]
     + [
-        (run_component_lesson, settings)
-        for settings in _SHARED_INVALID_INPUTS + _COMPONENT_INVALID_INPUTS
+        (run_component_lesson, settings, match)
+        for settings, match in _SHARED_INVALID_INPUTS + _COMPONENT_INVALID_INPUTS
     ],
     ids=[
         "box-rule",
@@ -118,8 +119,9 @@ def test_two_ellipse_lessons_reject_invalid_inputs_before_creating_a_run_folder(
     tmp_path: Path,
     lesson: Callable[..., object],
     settings: dict[str, object],
+    match: str,
 ) -> None:
-    """An invalid lesson input raises ``ValueError`` before the run folder opens."""
-    with pytest.raises(ValueError):
+    """An invalid lesson input raises the error of that input before the run folder opens."""
+    with pytest.raises(ValueError, match=match):
         lesson(**settings, results_folder=tmp_path, show_figures=False)
     assert not any(tmp_path.iterdir())
