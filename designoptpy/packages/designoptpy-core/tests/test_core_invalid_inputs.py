@@ -18,10 +18,16 @@ from numpy.typing import ArrayLike
 from designoptpy.core import InputLimits, requirement_space_labels
 from designoptpy.core.geometry import Box, ConvexPolytope
 from designoptpy.core.integrate import OdeResult, integrate_runge_kutta
-from designoptpy.core.io import validate_archive_members
+from designoptpy.core.io import ConsoleLogging, validate_archive_members
 from designoptpy.core.mapping import ContinuousVariableMapping
 from designoptpy.core.regions import region_limit_line_search
-from designoptpy.core.sampling import HitAndRunOptions
+from designoptpy.core.sampling import (
+    HitAndRunOptions,
+    LatinHypercubeBackendOptions,
+    full_factorial_sample,
+)
+from designoptpy.core.signal import derivative_with_low_pass_filter
+from designoptpy.core.validation import is_valid_component_index
 
 
 @pytest.mark.parametrize("indices", [[0.9], [True], [2**64]])
@@ -87,6 +93,57 @@ def test_option_names_that_are_not_strings_raise_type_error(
     """Option names that are not strings raise TypeError, not an attribute error."""
     with pytest.raises(TypeError, match=name):
         operation()
+
+
+@pytest.mark.parametrize(
+    ("operation", "name"),
+    [
+        (lambda: HitAndRunOptions(burn_in_steps=True), "burn_in_steps"),
+        (lambda: HitAndRunOptions(max_steps=2.0), "max_steps"),
+        (lambda: HitAndRunOptions(ball_walk_probability=True), "ball_walk_probability"),
+        (lambda: HitAndRunOptions(ball_walk_ensure_in_box=1), "ball_walk_ensure_in_box"),
+        (lambda: LatinHypercubeBackendOptions(strength=True), "strength"),
+        (lambda: full_factorial_sample(Box([0.0], [1.0]), 2, condensed=1), "condensed"),
+        (
+            lambda: integrate_runge_kutta(
+                lambda x, _t: x, [0.0, 1.0], [1.0], evaluate_auxiliary_outputs=1
+            ),
+            "evaluate_auxiliary_outputs",
+        ),
+        (
+            lambda: derivative_with_low_pass_filter(
+                [0.0, 1.0, 2.0], [0.0, 1.0, 2.0], startup_polynomial_degree=True
+            ),
+            "startup_polynomial_degree",
+        ),
+        (lambda: ConsoleLogging(True), "severity_log_level"),
+    ],
+)
+def test_wrong_option_types_raise_type_error(operation: Callable[[], object], name: str) -> None:
+    """A Boolean where a number is expected, or another wrong type, raises TypeError."""
+    with pytest.raises(TypeError, match=name):
+        operation()
+
+
+@pytest.mark.parametrize(
+    ("operation", "name"),
+    [
+        (lambda: HitAndRunOptions(burn_in_steps=-1), "burn_in_steps"),
+        (lambda: LatinHypercubeBackendOptions(strength=3), "strength"),
+        (lambda: ConsoleLogging(8), "severity_log_level"),
+    ],
+)
+def test_wrong_option_values_raise_value_error(operation: Callable[[], object], name: str) -> None:
+    """An option of the right type with a value outside its domain raises ValueError."""
+    with pytest.raises(ValueError, match=name):
+        operation()
+
+
+def test_component_index_predicate_reports_duration_groups() -> None:
+    """The component-index predicate reports a timedelta64 group instead of raising."""
+    valid, message = is_valid_component_index([np.array([0], dtype="timedelta64[D]")])
+    assert not valid
+    assert "integers" in message
 
 
 def test_hit_and_run_rejects_nan_radius_factor() -> None:

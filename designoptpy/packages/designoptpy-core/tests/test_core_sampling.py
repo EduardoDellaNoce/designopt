@@ -424,14 +424,10 @@ def test_hit_and_run_options_own_nested_arrays_and_roundtrip_value_equality() ->
             "minimum acceptance ratio",
         ),
         ({"ball_walk_target_acceptance_ratio": 0.0}, "acceptance ratios"),
-        ({"ball_walk_ensure_in_box": 1}, "ball_walk_ensure_in_box"),
-        ({"burn_in_steps": False}, "burn_in_steps"),
     ],
 )
-def test_hit_and_run_option_ordering_and_types_are_validated(
-    option: dict[str, float | int | bool], token: str
-) -> None:
-    """Inconsistent adaptation ranges and non-Boolean controls fail at construction."""
+def test_hit_and_run_option_ordering_is_validated(option: dict[str, float], token: str) -> None:
+    """Inconsistent adaptation ranges fail at construction."""
     with pytest.raises(ValueError, match=token):
         HitAndRunOptions(**option)  # type: ignore[arg-type]
 

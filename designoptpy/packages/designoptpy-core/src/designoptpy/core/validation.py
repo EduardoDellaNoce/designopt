@@ -158,12 +158,7 @@ def is_valid_component_index(
     message : str
         Empty on success. Otherwise it names the invalid, duplicate, extra, or missing indices. A
         missing-index message lists at most the first 20 missing indices. Malformed input, such as
-        text, ragged groups, or non-integer values, is reported here.
-
-    Raises
-    ------
-    TypeError
-        A group has the NumPy ``timedelta64`` data type, which the integer conversion rejects.
+        text, ragged groups, durations, or non-integer values, is reported here.
 
     Notes
     -----

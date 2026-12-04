@@ -63,6 +63,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array, as_vector
 from designoptpy.core.choices import parse_choice
+from designoptpy.core.validation import validate_integer
 
 type TimeConstantPolicy = Literal["clamp", "error"]
 
@@ -312,9 +313,10 @@ def derivative_with_low_pass_filter(
     Raises
     ------
     TypeError
-        ``continuation`` is not a FilterState or None, or ``return_state`` is not a bool.
+        ``continuation`` is not a FilterState or None, ``return_state`` is not a bool, or
+        ``startup_polynomial_degree`` is not an integer (a bool is rejected).
     ValueError
-        ``startup_polynomial_degree`` is not a positive int, ``filter_time_constant`` is not
+        ``startup_polynomial_degree`` is below one, ``filter_time_constant`` is not
         positive and finite, the signal or times are invalid, ``time_constant_policy`` is unknown,
         ``initial_derivative`` is not a finite real scalar, or the ``"error"`` policy rejects the
         time constant. Also raised when continued times do not advance past the saved time or
@@ -328,8 +330,9 @@ def derivative_with_low_pass_filter(
     """
 
     signal, times = _signal_and_times(function_values, time_values)
-    if not isinstance(startup_polynomial_degree, int) or startup_polynomial_degree < 1:
-        raise ValueError("startup_polynomial_degree must be positive")
+    startup_polynomial_degree = validate_integer(
+        startup_polynomial_degree, "startup_polynomial_degree", minimum=1
+    )
     if not np.isfinite(filter_time_constant) or filter_time_constant <= 0.0:
         raise ValueError("filter_time_constant must be positive and finite")
     start = (
