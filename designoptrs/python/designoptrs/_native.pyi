@@ -3124,12 +3124,12 @@ def read_workbook_model_data(path: str | PathLike[str], quantity_columns: Sequen
     """Read the model data of an XLSX or ODS file; the parameters and the result are as for `Workbook.model_data`."""
     ...
 
-def read_csv(path: str | PathLike[str], *, options: CsvOptions | None=None) -> list[list[str]]:
+def read_csv(path: str | PathLike[str], *, options: CsvOptions | None=None, rectangular: bool=True) -> list[list[str]]:
     """Read the literal text rows of a CSV file."""
     ...
 
-def write_csv(path: str | PathLike[str], rows: Sequence[Sequence[str]], *, options: CsvOptions | None=None) -> None:
-    """Write literal text rows to a CSV file with native quoting; `options` are as for `read_csv`."""
+def write_csv(path: str | PathLike[str], rows: Sequence[Sequence[str]], *, options: CsvOptions | None=None, rectangular: bool=True) -> None:
+    """Write literal text rows to a CSV file with native quoting; `options` and `rectangular` are as for `read_csv`."""
     ...
 
 def read_numeric_csv(path: str | PathLike[str], *, options: CsvOptions | None=None) -> list[list[float | None]]:

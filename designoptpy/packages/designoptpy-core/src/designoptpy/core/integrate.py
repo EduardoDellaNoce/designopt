@@ -168,13 +168,14 @@ def integrate_runge_kutta(
     Raises
     ------
     TypeError
-        ``method`` is neither a :class:`RungeKuttaMethod` member nor a string.
+        ``method`` is neither a :class:`RungeKuttaMethod` member nor a string,
+        ``evaluate_auxiliary_outputs`` is neither a bool nor None, or
+        ``reuse_first_stage_outputs`` is not a bool.
     ValueError
         The times, state, external input, derivatives, or auxiliary outputs have invalid shapes or
         NaN or infinite values, the state overflows or diverges, the auxiliary output is returned
-        for some times and not for others, ``evaluate_auxiliary_outputs`` is neither a bool nor
-        None, ``reuse_first_stage_outputs`` is not a bool, or ``method`` names no method. A
-        requested auxiliary output is checked without checking the derivative of that call.
+        for some times and not for others, or ``method`` names no method. A requested auxiliary
+        output is checked without checking the derivative of that call.
 
     Notes
     -----
@@ -207,9 +208,9 @@ def integrate_runge_kutta(
         inputs = input_array
     a, b, c = _tableau(RungeKuttaMethod.parse(method))
     if evaluate_auxiliary_outputs is not None and not isinstance(evaluate_auxiliary_outputs, bool):
-        raise ValueError("evaluate_auxiliary_outputs must be bool or None")
+        raise TypeError("evaluate_auxiliary_outputs must be bool or None")
     if not isinstance(reuse_first_stage_outputs, bool):
-        raise ValueError("reuse_first_stage_outputs must be bool")
+        raise TypeError("reuse_first_stage_outputs must be bool")
     request_outputs = (
         times.size > 1 if evaluate_auxiliary_outputs is None else evaluate_auxiliary_outputs
     )

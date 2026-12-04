@@ -35,7 +35,7 @@
 //!
 //! Condition. The scaled condition decides the rank test: a zero applied load does not bypass it, and stiffness
 //! contrasts that diagonal scaling removes can pass with a large unscaled condition. The unscaled condition is the
-//! sensitivity signal [`TrussResult::conditioning_estimate`]. Its exact value needs one factor solve per free
+//! sensitivity signal [`TrussResult::condition_number`]. Its exact value needs one factor solve per free
 //! coordinate; [`ConditionMethod`] describes the cheaper estimate and its tradeoff.
 //!
 //! Limits: no automatic unit conversion and no material nonlinearity. Derived area, stiffness, inertia, Euler

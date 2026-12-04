@@ -1696,6 +1696,13 @@ fn evaluate_tubes(
 ) -> TrussAnalysisResult<TrussMappingResult> {
     let started = Instant::now();
     let (samples, elements) = properties.radius.dim();
+    if !definition.movable_coordinates().is_empty() {
+        return Err(TrussError::InvalidInput(
+            "fixed-coordinate bar-property evaluation requires every node coordinate to be finite; \
+             a definition with NaN movable coordinates needs evaluate_truss_bar_properties_movable_nodes"
+                .into(),
+        ));
+    }
     let unit = Array1::ones(elements);
     let unit_model = definition.model(unit.clone(), unit)?;
     let geometry = prepare_truss_geometry(&unit_model)?;

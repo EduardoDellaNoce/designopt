@@ -49,7 +49,7 @@ fn session_roundtrip_retains_numeric_evidence_without_loading_model_code() {
         max_rows: 100,
         ..Default::default()
     };
-    let rows = designopt_io::csv::read_csv(csv.as_slice(), &reader).unwrap();
+    let rows = designopt_io::csv::read_csv(csv.as_slice(), &reader, true).unwrap();
     assert_eq!(rows.len(), 49);
     assert!(rows[0].contains(&"performance_measure:squared_radius".into()));
     let svg = restored.projection_svg(0, 900, 600).unwrap();

@@ -174,6 +174,38 @@ fn forward_stencil_reuses_a_shared_base_and_stored_responses() {
     assert_eq!(automatic.step_sizes()[[0, 0]], f64::EPSILON.sqrt());
 }
 
+/// An automatic Hessian step uses the second-derivative weights and stays accurate.
+#[test]
+fn automatic_hessian_step_balances_second_derivative_rounding() {
+    let plan = StencilDifferentiationPlan::new(
+        array![[1.0, 0.0]].view(),
+        DerivativeOrder::Hessian,
+        &StencilDifferentiationOptions {
+            step_size: StencilStepSize::Automatic,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.step_sizes()[[0, 1]], f64::EPSILON.powf(0.25));
+    let values = plan
+        .evaluation_points()
+        .map_axis(Axis(1), |row| (row[0] + 0.5 * row[1]).exp())
+        .insert_axis(Axis(1));
+    let hessian = plan
+        .from_function_values(values.view())
+        .unwrap()
+        .hessian
+        .unwrap();
+    let expected = [[1.0, 0.5], [0.5, 0.25]];
+    for row in 0..2 {
+        for column in 0..2 {
+            let exact = std::f64::consts::E * expected[row][column];
+            // A first-derivative step, eps^(1/3), gives relative errors near 1e-5 here.
+            assert!((hessian[[0, 0, row, column]] - exact).abs() <= 1e-7 * exact);
+        }
+    }
+}
+
 /// Scaled and far-offset Hessian stencils retain polynomial moments and remove large constant response offsets.
 #[test]
 fn selected_hessian_stencils_preserve_polynomial_moments_and_constant_responses() {

@@ -52,7 +52,7 @@ fn axial_loads_and_support_settlement_give_analytic_responses() {
         close(result.axial_force[0], load, 1e-12);
         close(result.stress[0], load / 2.0, 1e-12);
         close(result.strain[0], load / 200.0, 1e-12);
-        close(result.conditioning_estimate, 1.0, 1e-14);
+        close(result.condition_number.unwrap(), 1.0, 1e-14);
         assert!(result.equilibrium_backward_error <= 1e-8);
         assert!(!result.conditioning_warning);
         let diagnostic = result.diagnostics.unwrap();
@@ -208,7 +208,7 @@ fn ill_conditioned_rigid_geometry_reports_sensitivity_without_false_singularity(
     )
     .unwrap();
     let response = analyze_truss(&model, None).unwrap();
-    assert!(response.conditioning_estimate > 1e12);
+    assert!(response.condition_number.unwrap() > 1e12);
     assert!(response.conditioning_warning);
     assert!(response.equilibrium_backward_error <= 1e-8);
     close(

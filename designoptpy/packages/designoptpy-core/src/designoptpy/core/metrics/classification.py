@@ -342,10 +342,10 @@ def classification_metrics(expected: ArrayLike, predicted: ArrayLike) -> Classif
 
 
 def classification_evaluation_metrics(
-    false_positive: object,
-    false_negative: object,
-    true_positive: object,
-    true_negative: object,
+    false_positive: ArrayLike,
+    false_negative: ArrayLike,
+    true_positive: ArrayLike,
+    true_negative: ArrayLike,
 ) -> tuple[
     FloatArray | float,
     FloatArray | float,
@@ -367,7 +367,7 @@ def classification_evaluation_metrics(
 
     Parameters
     ----------
-    false_positive, false_negative, true_positive, true_negative : object
+    false_positive, false_negative, true_positive, true_negative : array_like
         Either four finite, nonnegative, real scalar counts, which can be fractional (for
         example weighted counts), or four binary membership arrays with identical shapes and at
         least one dimension.

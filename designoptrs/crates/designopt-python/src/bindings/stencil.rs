@@ -268,8 +268,8 @@ impl PyStencilPlan {
     /// Return the derivatives of output group `group` from stored responses aligned with
     /// `evaluation_points`.
     ///
-    /// When the plan replaced row 0 with a known `base_value`, the row `base_value[group]` fills
-    /// it. Without `base_value`, `group` is not used and the result equals `from_function_values`.
+    /// `group` selects the known row `base_value[group]`, which fills row 0 when the plan replaced
+    /// it. A plan without `base_value` raises `ValueError`; use `from_function_values` for it.
     #[pyo3(name = "from_group_values")]
     fn reconstruct_from_group_values<'py>(
         &self,

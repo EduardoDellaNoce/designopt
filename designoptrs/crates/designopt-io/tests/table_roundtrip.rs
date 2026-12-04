@@ -26,7 +26,8 @@ fn one_column_missing_cell_survives_a_round_trip() {
 3
 "
             .as_slice(),
-            &options
+            &options,
+            true
         )
         .unwrap()
         .len(),
@@ -40,8 +41,8 @@ fn csv_retains_quotes_missing_and_special_numbers() {
     let options = CsvOptions::default();
     let text = vec![vec!["a,b".into(), "line\n\"quoted\"".into(), "µm".into()]];
     let mut bytes = Vec::new();
-    write_csv(&mut bytes, &text, &options).unwrap();
-    assert_eq!(read_csv(bytes.as_slice(), &options).unwrap(), text);
+    write_csv(&mut bytes, &text, &options, true).unwrap();
+    assert_eq!(read_csv(bytes.as_slice(), &options, true).unwrap(), text);
     let values = vec![vec![
         None,
         Some(f64::NAN),
@@ -65,7 +66,7 @@ fn csv_retains_quotes_missing_and_special_numbers() {
         max_bytes: 2,
         ..options
     };
-    assert!(read_csv(b"123".as_slice(), &small).is_err());
+    assert!(read_csv(b"123".as_slice(), &small, true).is_err());
     assert!(read_numeric_csv(b"1,text".as_slice(), &CsvOptions::default()).is_err());
     assert!(read_numeric_csv(b"1e9999".as_slice(), &CsvOptions::default()).is_err());
     assert!(write_numeric_csv(Vec::new(), &[vec![]], &CsvOptions::default()).is_err());
@@ -74,16 +75,12 @@ fn csv_retains_quotes_missing_and_special_numbers() {
 /// The single-pass numerical CSV reader reports a limit error first, then a shape error, then a parse error.
 #[test]
 fn numerical_csv_errors_keep_shape_and_limit_priority() {
-    let ragged = CsvOptions {
-        rectangular: false,
-        ..CsvOptions::default()
-    };
     // The shape error wins even though an earlier field is not a number.
-    let error = read_numeric_csv(b"x,1\n2\n".as_slice(), &ragged).unwrap_err();
+    let error = read_numeric_csv(b"x,1\n2\n".as_slice(), &CsvOptions::default()).unwrap_err();
     assert!(error.to_string().contains("rectangular"), "{error}");
     let limited = CsvOptions {
         max_rows: 2,
-        ..ragged
+        ..CsvOptions::default()
     };
     // A limit error in a later record wins over both.
     let error = read_numeric_csv(b"x,1\n2\n3\n".as_slice(), &limited).unwrap_err();

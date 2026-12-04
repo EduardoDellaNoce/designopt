@@ -236,7 +236,7 @@ pub(super) fn register(registry: &mut Registry) {
                 ),
                 method(
                     "from_group_values",
-                    "Reconstruct finite row-aligned responses of zero-based output group `group`. With a known base_value, the group's known row is checked and inserted as planned row 0 when the plan replaced that row; without it, the group index is unused. Return the from_function_values record.",
+                    "Reconstruct finite row-aligned responses of zero-based output group `group`. The group selects its known base_value row, which is checked and inserted as planned row 0 when the plan replaced that row. A plan without base_value raises; use from_function_values. Return the from_function_values record.",
                     const {
                         &[
                             req("group", ParamKind::UInt),

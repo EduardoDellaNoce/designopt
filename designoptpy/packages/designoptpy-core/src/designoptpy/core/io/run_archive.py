@@ -61,6 +61,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io.outputs import rename_staged
+from designoptpy.core.validation import validate_integer
 
 _INVALID_FOLDER_CHARACTER = re.compile(r'[<>:"|?*/\\]')
 _STREAM_REDIRECTION_LOCK = threading.RLock()
@@ -199,7 +200,8 @@ class ConsoleLogging:
     ValueError
         If ``severity_log_level`` is not an accepted name or position.
     TypeError
-        If a stream has no ``write`` method.
+        If ``severity_log_level`` is neither a string nor an integer (a bool is rejected), or if
+        a stream has no ``write`` method.
     """
 
     severity_level_names = ("ALL", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF")
@@ -217,10 +219,10 @@ class ConsoleLogging:
                 severity_log_level, self.severity_level_names, name="severity_log_level"
             )
             level_index = self.severity_level_names.index(level_name) + 1
-        elif isinstance(severity_log_level, int) and 1 <= severity_log_level <= 7:
-            level_index = severity_log_level
         else:
-            raise ValueError("logging level not accepted")
+            level_index = validate_integer(severity_log_level, "severity_log_level", minimum=1)
+            if level_index > 7:
+                raise ValueError("severity_log_level must be a position from 1 to 7")
         self.severity_log_level = level_index
         self.streams = tuple(streams)
         if any(not hasattr(stream, "write") for stream in self.streams):

@@ -433,6 +433,22 @@ fn from_group_values_inserts_the_known_row_of_its_group() {
         plan.from_function_values(values.view()),
         Err(DesignOptError::InvalidInput(_))
     ));
+    // Without base_value there is no row to select, so a group index is rejected.
+    let unknown = StencilDifferentiationPlan::new(
+        array![[1.0, 2.0]].view(),
+        DerivativeOrder::Jacobian,
+        &StencilDifferentiationOptions {
+            base_value: None,
+            ..options
+        },
+    )
+    .unwrap();
+    let values = Array2::zeros((unknown.evaluation_points().nrows(), 1));
+    assert!(matches!(
+        unknown.from_group_values(0, values.view()),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+    assert!(unknown.from_function_values(values.view()).is_ok());
 }
 
 /// Return the model values with the metadata `{"call": "<index>"}` of each call.

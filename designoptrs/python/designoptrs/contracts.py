@@ -483,7 +483,7 @@ class TrussResult(TypedDict):
     axial_force: FloatArray
     strain: FloatArray
     stress: FloatArray
-    conditioning_estimate: float
+    condition_number: float | None
     conditioning_warning: bool
     condition_method: TrussConditionMethod
     equilibrium_backward_error: float
@@ -5531,7 +5531,6 @@ class CsvOptions(TypedDict, total=False):
     max_rows: int
     max_columns: int
     max_field_bytes: int
-    rectangular: bool
 
 class LiteralLimits(TypedDict, total=False):
     """Work limits for one literal and all values nested in it, on parsing and on formatting."""

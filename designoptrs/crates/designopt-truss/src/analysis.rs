@@ -408,7 +408,7 @@ pub fn prepare_truss_geometry(model: &TrussModel) -> TrussAnalysisResult<TrussGe
 ///
 /// The condition number `norm(K) * norm(inverse(K))` needs the one-norm of the inverse stiffness.
 /// The analysis computes two: the scaled one for the rank test and the unscaled one for
-/// [`TrussResult::conditioning_estimate`]. `Exact` forms every inverse column, so it needs one factor
+/// [`TrussResult::condition_number`]. `Exact` forms every inverse column, so it needs one factor
 /// solve per free coordinate. `HagerHighamEstimate` needs at most 10 factor solves per condition
 /// number, whatever the number of free coordinates.
 ///
@@ -506,13 +506,13 @@ pub struct TrussResult {
     pub stress: Array1<f64>,
     /// One-norm condition number of the unscaled free stiffness, at least one; one without free
     /// coordinates. It is exact up to rounding with [`ConditionMethod::Exact`] and a lower bound with
-    /// the estimate. It is infinite when the unscaled inverse overflows; the design is still accepted
-    /// if the scaled stiffness passes its rank test, and `conditioning_warning` is then true.
-    pub conditioning_estimate: f64,
-    /// True when `conditioning_estimate` exceeds `1e12`. The response is accepted, but it is sensitive
-    /// to its inputs.
+    /// the estimate. `None` means unavailable: the computed value left the finite `f64` range. The
+    /// design is still accepted if the scaled stiffness passes its rank test and both equilibrium checks.
+    pub condition_number: Option<f64>,
+    /// True when `condition_number` exceeds `1e12` or is unavailable. The response is accepted, but it
+    /// can be sensitive to its inputs.
     pub conditioning_warning: bool,
-    /// Method that computed `conditioning_estimate` and the scaled condition of the rank test.
+    /// Method that computed `condition_number` and the scaled condition of the rank test.
     pub condition_method: ConditionMethod,
     /// Larger of the two componentwise backward errors of [`TrussDiagnostics`], at most `1e-8`.
     pub equilibrium_backward_error: f64,
@@ -663,7 +663,7 @@ pub(crate) fn solve_prepared(
     }
     let force = &supports.force;
     let mut displacement = supports.prescribed.clone();
-    let mut conditioning_estimate = 1.0;
+    let mut condition_number = Some(1.0);
     let mut stiffness_error = 0.0;
     let mut stiffness_nonzeros = 0;
     if !free.is_empty() {
@@ -734,7 +734,7 @@ pub(crate) fn solve_prepared(
                     .into(),
             ));
         }
-        conditioning_estimate = unscaled_condition;
+        condition_number = unscaled_condition.is_finite().then_some(unscaled_condition);
         let mut scaled_solution = factor_solve(&factor, &scaled_rhs)?;
         let image = sparse_action(scaled, &scaled_solution, false);
         let residual: Vec<f64> = scaled_rhs
@@ -837,8 +837,8 @@ pub(crate) fn solve_prepared(
         axial_force,
         stress,
         strain,
-        conditioning_estimate,
-        conditioning_warning: conditioning_estimate > 1e12,
+        condition_number,
+        conditioning_warning: condition_number.is_none_or(|value| value > 1e12),
         condition_method: options.condition_method,
         equilibrium_backward_error: stiffness_error.max(recovered_error),
         diagnostics: options.keep_diagnostics.then(|| TrussDiagnostics {

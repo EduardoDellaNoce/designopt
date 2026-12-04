@@ -494,6 +494,13 @@ def test_two_sheets_are_design_then_measure(tmp_path: Path) -> None:
     assert data.measure_names == ("response",)
 
 
+def test_two_sheets_reject_quantity_columns(tmp_path: Path) -> None:
+    """A two-sheet workbook rejects a measure-column selection that it cannot use."""
+    path = _write_workbook(tmp_path / "model.xlsx", [((1, 2),), ((5,),)])
+    with pytest.raises(ValueError, match="quantity_columns must be empty"):
+        read_workbook_model_data(path, has_header=False, quantity_columns=(1,))
+
+
 def test_quantity_columns_preserve_requested_order(tmp_path: Path) -> None:
     """Quantity columns give the measures in the requested order."""
     path = _write_workbook(tmp_path / "model.xlsx", [(("A", "B", "C"), (1, 2, 3), (4, 5, 6))])

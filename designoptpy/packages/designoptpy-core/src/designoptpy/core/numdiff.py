@@ -19,12 +19,15 @@ it by ``p_j**k``. :func:`gradient` and :func:`hessian` therefore skip only the n
 weights are exactly zero.
 
 Step selection balances truncation error with rounding error. Let ``q`` be the degree of the
-first stencil moment that the weights do not cancel; a stencil moment is the sum of each weight
-times its offset raised to that degree. For a smooth function, the truncation error of a first
-derivative is proportional to ``h**(q-1)``. The rounding error of the responses grows roughly as
-``epsilon / h``, where ``epsilon`` is the float64 machine precision. Balancing the two terms
-gives ``h`` proportional to ``epsilon**(1/q)``: a cube-root scale for the central stencil
-``(-1, 0, 1)`` and a square-root scale for the forward stencil ``(0, 1)``. This heuristic
+first stencil moment that the weights of the derivative order ``d`` do not cancel; a stencil
+moment is the sum of each weight times its offset raised to that degree. For a smooth function,
+the truncation error of a d-th derivative is proportional to ``h**(q-d)``. The rounding error of
+the responses grows roughly as ``epsilon / h**d``, where ``epsilon`` is the float64 machine
+precision. Balancing the two terms gives ``h`` proportional to ``epsilon**(1/q)``. For the
+central stencil ``(-1, 0, 1)``, this is a cube-root scale for a first derivative and a
+fourth-root scale for a second derivative. For the forward stencil ``(0, 1)``, it is a
+square-root scale for a first derivative. In terms of the order of accuracy ``q - d``, the
+step is ``epsilon**(1/(accuracy + d))``. This heuristic
 omits the unknown derivative magnitudes, the response scale, and function noise. It does not
 guarantee an accurate derivative or an optimal step.
 
@@ -552,7 +555,7 @@ def gradient(
     known = _evaluation_controls(samples, max_evaluations, evaluation_batch_size, base_value)
     stencil = as_vector(relative_points, name="relative_points")
     weight_cache: dict[tuple[float, ...], tuple[FloatArray, FloatArray | None]] = {}
-    steps = _step_sizes(samples, step_size, use_relative_step_size, typical_x, stencil)
+    steps = _step_sizes(samples, step_size, use_relative_step_size, typical_x, stencil, 1)
     lower, upper = _resolve_bounds(samples, lower_bound, upper_bound)
     n_sample, n_dimension = samples.shape
     shared = _shared_stencil_nodes(samples, lower, upper, stencil, steps)
@@ -668,7 +671,7 @@ def hessian(
     function: BatchedFunction,
     design_sample: ArrayLike,
     *,
-    step_size: ArrayLike = 1e-4,
+    step_size: ArrayLike | None = 1e-4,
     use_relative_step_size: bool = True,
     typical_x: ArrayLike = 1.0,
     relative_points: ArrayLike = (-1, 0, 1),
@@ -693,8 +696,10 @@ def hessian(
         As in :func:`gradient`.
     design_sample : array_like
         Finite base points with shape ``(n_samples, n_dimensions)``.
-    step_size : array_like, default=1e-4
-        Positive finite scalar or one value per dimension: the base step ``h``.
+    step_size : array_like or None, default=1e-4
+        Positive finite scalar or one value per dimension: the base step ``h``. None infers
+        ``h = epsilon**(1/q)`` from the second-derivative weights of the stencil (see the module
+        docstring). The mixed entries use the same step.
     use_relative_step_size : bool, default=True
         As in :func:`gradient`, with the same truncation-error tradeoff at large ``abs(x)``.
     typical_x : float or array_like, default=1.0
@@ -758,7 +763,7 @@ def hessian(
     known = _evaluation_controls(samples, max_evaluations, evaluation_batch_size, base_value)
     stencil = as_vector(relative_points, name="relative_points")
     weight_cache: dict[tuple[float, ...], tuple[FloatArray, FloatArray | None]] = {}
-    steps = _step_sizes(samples, step_size, use_relative_step_size, typical_x, stencil)
+    steps = _step_sizes(samples, step_size, use_relative_step_size, typical_x, stencil, 2)
     lower, upper = _resolve_bounds(samples, lower_bound, upper_bound)
     n_sample, dimension = samples.shape
     shared = _shared_stencil_nodes(samples, lower, upper, stencil, steps)
@@ -1662,6 +1667,7 @@ def _step_sizes(
     use_relative: bool,
     typical_x: ArrayLike,
     relative: FloatArray,
+    derivative_order: int,
 ) -> FloatArray:
     """Calculate the requested physical step of every sample and dimension.
 
@@ -1671,13 +1677,15 @@ def _step_sizes(
         Base coordinates with shape ``(n_samples, n_dimensions)``.
     step_size : array_like or None
         Positive scalar or dimension-sized base steps ``h``. None infers ``epsilon**(1/q)``
-        from the first-derivative weights of ``relative`` (see the module docstring).
+        from the weights of ``derivative_order`` for ``relative`` (see the module docstring).
     use_relative : bool
         True gives the physical step ``h * max(abs(x), typical_x)``; False gives ``h``.
     typical_x : float or array_like
         Positive finite scalar or dimension-sized typical coordinate magnitudes.
     relative : numpy.ndarray
         Requested stencil offsets.
+    derivative_order : int
+        Order ``d`` of the derivative weights that set an inferred step: 1 or 2.
 
     Returns
     -------
@@ -1689,7 +1697,8 @@ def _step_sizes(
     ValueError
         If explicit step or ``typical_x`` shapes or values are invalid, or if relative scaling
         overflows. With an omitted ``step_size``, also if the offsets are not distinct
-        integers or have fewer than two entries; see :func:`finite_difference_coefficients`.
+        integers or are too few for ``derivative_order``; see
+        :func:`finite_difference_coefficients`.
 
     Notes
     -----
@@ -1701,7 +1710,9 @@ def _step_sizes(
     if step_size is None:
         # The fitted stencils report ill-conditioning; a zero threshold avoids a second
         # warning for the same requested stencil.
-        coefficients = finite_difference_coefficients(relative, 1, conditioning_threshold=0.0)
+        coefficients = finite_difference_coefficients(
+            relative, derivative_order, conditioning_threshold=0.0
+        )
         leading_degree = relative.size
         terms = coefficients * relative**leading_degree
         tolerance = 100.0 * np.finfo(np.float64).eps * max(1.0, float(np.sum(np.abs(terms))))

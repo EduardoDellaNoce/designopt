@@ -80,11 +80,14 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         result.displacements
     );
     say!(out, "Support reactions [N]:\n{}", result.reactions);
+    let condition_number = result
+        .condition_number
+        .map_or_else(|| "unavailable".to_string(), |value| format!("{value:.3e}"));
     say!(
         out,
-        "Equilibrium backward error: {:.3e}; condition estimate: {:.3e}; conditioning warning: {}",
+        "Equilibrium backward error: {:.3e}; condition number: {}; conditioning warning: {}",
         result.equilibrium_backward_error,
-        result.conditioning_estimate,
+        condition_number,
         result.conditioning_warning
     );
     say!(

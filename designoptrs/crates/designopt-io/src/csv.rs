@@ -25,9 +25,6 @@ pub struct CsvOptions {
     pub max_columns: usize,
     /// Maximum decoded UTF-8 byte length of one field. Default: 128 KiB.
     pub max_field_bytes: usize,
-    /// Require all records of [`read_csv`] and [`write_csv`] to have the same width. The numerical functions
-    /// always require it. Default: `true`.
-    pub rectangular: bool,
 }
 
 impl Default for CsvOptions {
@@ -39,7 +36,6 @@ impl Default for CsvOptions {
             max_rows: 100_000,
             max_columns: 4096,
             max_field_bytes: 128 * 1024,
-            rectangular: true,
         }
     }
 }
@@ -69,17 +65,22 @@ impl CsvOptions {
 
 /// Read delimited text into records of literal UTF-8 fields.
 ///
+/// `rectangular` requires all records to have the same width; `false` accepts ragged records.
 /// The reader skips blank lines, so a one-column table cannot hold an empty cell as an empty line.
 /// The writers of this module quote a lone empty field (`""`), so their output keeps such a row.
 ///
 /// # Errors
 ///
 /// Invalid `options` (see [`CsvOptions::validate`]); `Io` when `reader` fails; and `InvalidInput` for input
-/// longer than `max_bytes`, invalid CSV syntax or UTF-8, unequal widths when `rectangular` is set, or a record
+/// longer than `max_bytes`, invalid CSV syntax or UTF-8, unequal widths when `rectangular` is true, or a record
 /// beyond the row, column, or field limits. The first error in record order wins.
-pub fn read_csv(reader: impl Read, options: &CsvOptions) -> Result<Vec<Vec<String>>> {
+pub fn read_csv(
+    reader: impl Read,
+    options: &CsvOptions,
+    rectangular: bool,
+) -> Result<Vec<Vec<String>>> {
     let mut rows = Vec::new();
-    visit_records(reader, options, |record| {
+    visit_records(reader, options, rectangular, |record| {
         rows.push(record.iter().map(str::to_owned).collect());
     })?;
     Ok(rows)
@@ -87,19 +88,20 @@ pub fn read_csv(reader: impl Read, options: &CsvOptions) -> Result<Vec<Vec<Strin
 
 /// Parse bounded delimited text and pass each checked record, in order, to `visit`.
 ///
-/// Check the options, the byte limit, CSV syntax, UTF-8, and the row, column, and field limits.
-/// Return the first such error in record order. A record reaches `visit` only after its checks pass.
-/// One record buffer is reused, so a visitor that parses fields needs no text copy per cell.
+/// Check the options, the byte limit, CSV syntax, UTF-8, equal widths when `rectangular` is true, and the row,
+/// column, and field limits. Return the first such error in record order. A record reaches `visit` only after
+/// its checks pass. One record buffer is reused, so a visitor that parses fields needs no text copy per cell.
 fn visit_records(
     reader: impl Read,
     options: &CsvOptions,
+    rectangular: bool,
     mut visit: impl FnMut(&::csv::StringRecord),
 ) -> Result<()> {
     options.validate()?;
     let bytes = read_bounded(reader, options.max_bytes)?;
     let mut parser = ::csv::ReaderBuilder::new()
         .has_headers(false)
-        .flexible(!options.rectangular)
+        .flexible(!rectangular)
         .delimiter(options.delimiter)
         .from_reader(bytes.as_slice());
     let mut record = ::csv::StringRecord::new();
@@ -124,15 +126,21 @@ fn visit_records(
 
 /// Write records of literal UTF-8 fields with standard CSV quoting and a final line feed.
 ///
+/// `rectangular` requires all records to have the same width; `false` accepts ragged records.
 /// The writer encodes and checks the whole table in memory first, so an invalid table writes no byte to
 /// `writer`.
 ///
 /// # Errors
 ///
 /// Invalid `options`; `InvalidInput` for more than `max_rows` records, a record with zero fields (CSV cannot
-/// keep the row count of such a record), unequal widths when `rectangular` is set, a field or record beyond the
-/// limits, or output longer than `max_bytes`; and `Io` when `writer` fails.
-pub fn write_csv(mut writer: impl Write, rows: &[Vec<String>], options: &CsvOptions) -> Result<()> {
+/// keep the row count of such a record), unequal widths when `rectangular` is true, a field or record beyond
+/// the limits, or output longer than `max_bytes`; and `Io` when `writer` fails.
+pub fn write_csv(
+    mut writer: impl Write,
+    rows: &[Vec<String>],
+    options: &CsvOptions,
+    rectangular: bool,
+) -> Result<()> {
     options.validate()?;
     if rows.len() > options.max_rows {
         return Err(invalid("CSV record count exceeds its limit"));
@@ -140,14 +148,14 @@ pub fn write_csv(mut writer: impl Write, rows: &[Vec<String>], options: &CsvOpti
     let width = rows.first().map(Vec::len);
     let mut encoder = ::csv::WriterBuilder::new()
         .has_headers(false)
-        .flexible(!options.rectangular)
+        .flexible(!rectangular)
         .delimiter(options.delimiter)
         .from_writer(Vec::new());
     let mut decoded_bytes = 0usize;
     for row in rows {
         if row.is_empty()
             || row.len() > options.max_columns
-            || (options.rectangular && Some(row.len()) != width)
+            || (rectangular && Some(row.len()) != width)
             || row
                 .iter()
                 .any(|field| field.len() > options.max_field_bytes)
@@ -219,8 +227,8 @@ pub fn parse_optional_number(text: &str) -> Result<Option<f64>> {
 ///
 /// # Errors
 ///
-/// In this priority: the errors of [`read_csv`] in record order, then `InvalidInput` for unequal record widths
-/// (also when `rectangular` is `false`), then the error of the first invalid field in row-major order.
+/// In this priority: the errors of [`read_csv`] with ragged records allowed, in record order, then
+/// `InvalidInput` for unequal record widths, then the error of the first invalid field in row-major order.
 ///
 /// # Examples
 ///
@@ -236,7 +244,8 @@ pub fn read_numeric_csv(reader: impl Read, options: &CsvOptions) -> Result<Vec<V
     let mut width = None;
     let mut rectangular = true;
     let mut first_invalid_number = None;
-    visit_records(reader, options, |record| {
+    // Ragged records pass the parser, so that this check gives one error that names the rectangular rule.
+    visit_records(reader, options, false, |record| {
         rectangular &= *width.get_or_insert(record.len()) == record.len();
         if !rectangular || first_invalid_number.is_some() {
             return;

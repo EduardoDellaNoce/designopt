@@ -1008,7 +1008,8 @@ class CompensationScoring(ImmutableArrayRecord):
         None follow :class:`~designoptpy.core.DeficitScoringPolicy`: ``"geometric-mean"`` or
         ``"worst-case"`` for good rows, and ``"euclidean-norm"`` or ``"worst-case"`` for bad rows.
     score_good_options, score_bad_options : sequence, mapping, or None, default=None
-        Positional or keyword arguments of the matching scoring function.
+        Positional or keyword arguments of the matching custom scoring function. A built-in
+        rule takes no options.
 
     Notes
     -----

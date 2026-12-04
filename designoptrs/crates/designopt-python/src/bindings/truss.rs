@@ -166,7 +166,7 @@ pub(super) fn result_to_python<'py>(
     dictionary.set_item("axial_force", result.axial_force.into_pyarray(py))?;
     dictionary.set_item("strain", result.strain.into_pyarray(py))?;
     dictionary.set_item("stress", result.stress.into_pyarray(py))?;
-    dictionary.set_item("conditioning_estimate", result.conditioning_estimate)?;
+    dictionary.set_item("condition_number", result.condition_number)?;
     dictionary.set_item("conditioning_warning", result.conditioning_warning)?;
     dictionary.set_item("condition_method", result.condition_method.name())?;
     dictionary.set_item(

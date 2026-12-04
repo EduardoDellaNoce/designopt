@@ -9,7 +9,7 @@
 //!   column is a design variable. The indices are zero-based: index 0 is the first column. In the bundled one-sheet
 //!   workbook, `quantity_columns = [3, 4]` selects the fourth and fifth columns.
 //! - Two sheets. The first worksheet holds the designs, and the second worksheet holds the measures, row by row.
-//!   The reader ignores `quantity_columns` in this layout.
+//!   `quantity_columns` must be empty in this layout.
 //!
 //! The header choice `has_header` is required. With `true`, the first row of each sheet holds the column names.
 //! With `false`, every row is data, and the reader names the columns `Column1`, `Column2`, and so on.

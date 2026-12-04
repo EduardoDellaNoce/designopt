@@ -47,6 +47,21 @@ impl MappingResponse {
         })
     }
 
+    /// Combine two groups that the caller already checked: equal row counts and no NaN value.
+    pub(crate) fn from_checked(
+        performance_measure: Array2<f64>,
+        physical_feasibility_measure: Array2<f64>,
+    ) -> Self {
+        debug_assert_eq!(
+            performance_measure.nrows(),
+            physical_feasibility_measure.nrows()
+        );
+        Self {
+            performance_measure,
+            physical_feasibility_measure,
+        }
+    }
+
     /// Return sample-major performance measures without copying them.
     pub fn performance_measure(&self) -> &Array2<f64> {
         &self.performance_measure
