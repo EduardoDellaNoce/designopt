@@ -1679,9 +1679,8 @@ def assembled_group_designs(
 
     The function has the signature of :class:`~designoptpy.sso.family.BoundedOptimizer`. With
     ``separable_group_searches``, the start of an assignment already joins the searched design
-    of each of its groups, so no joint search follows. The function ignores the bounds and the
-    constraints: the family workflow checks the start against them and the regions, and
-    recomputes its cost.
+    of each of its groups, so no joint search follows. The family workflow checks the start
+    against the bounds, the constraints, and the regions, and recomputes its cost.
 
     Parameters
     ----------
@@ -1690,9 +1689,9 @@ def assembled_group_designs(
     initial_design : ndarray of shape (d,)
         Assembled group designs, one block per group.
     lower_bounds, upper_bounds : ndarray of shape (d,)
-        Bounds of the assignment; unused here, because the family check applies them.
+        Not used by this optimizer.
     constraint, equality_constraint : callable or None
-        Residuals of one design; unused here, because the family check applies them.
+        Not used by this optimizer.
 
     Returns
     -------
