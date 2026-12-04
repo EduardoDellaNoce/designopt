@@ -1164,7 +1164,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         Each vertex moves away from the vertex centroid, in unit coordinates of ``bounds``, and
         stops at the first domain face. The new hull is fitted to the original and the moved
-        vertices only, so it contains the prior hull. A pending box moves each face outward by
+        vertices only, so it contains the prior hull. It keeps the class and the configuration
+        of this region. A pending box moves each face outward by
         ``growth_rate`` times the domain width, clipped to the domain
         (:func:`~designoptpy.core.geometry.grow_box`), and stays pending without a corner fit.
         An uninitialized region is the whole domain and is returned unchanged.
@@ -1206,7 +1207,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         steps = face_limited_steps(coordinates, unit, growth_rate)
         expanded = self.bounds.interpolate(np.clip(coordinates + steps[:, None] * unit, 0.0, 1.0))
         expanded = np.unique(np.vstack((self.vertices, expanded)), axis=0)
-        return ConvexHullRegion.fit(
+        return type(self).fit(
             self.bounds,
             expanded,
             np.ones(expanded.shape[0], dtype=bool),
@@ -1218,4 +1219,5 @@ class ConvexHullRegion(ImmutableArrayRecord):
             compute_variant_score=self.compute_variant_score,
             variant_score_policy=self.variant_score_policy,
             fast_trial_membership=self.fast_trial_membership,
+            keep_only_defining_evidence=self.keep_only_defining_evidence,
         )

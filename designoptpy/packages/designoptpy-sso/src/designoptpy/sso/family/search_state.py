@@ -969,8 +969,8 @@ class CommonalityValidationResult(ImmutableArrayRecord):
     complete : bool
         Whether every requested pattern check ran. It describes the requested work, not
         feasibility.
-    stop_reason : str
-        ``"completed"`` or ``"evaluation-budget"``.
+    stop_reason : {"completed", "evaluation-budget"}
+        Whether the requested checks finished or the evaluation budget ended them.
     number_evaluations : int
         Explicit pattern checks, one common-design search each.
     number_pruned : int
@@ -989,7 +989,7 @@ class CommonalityValidationResult(ImmutableArrayRecord):
     failed_patterns: NDArray[np.bool_]
     unresolved_patterns: NDArray[np.bool_]
     complete: bool
-    stop_reason: str
+    stop_reason: Literal["completed", "evaluation-budget"]
     number_evaluations: int
     number_pruned: int
     next_pattern: NDArray[np.bool_]

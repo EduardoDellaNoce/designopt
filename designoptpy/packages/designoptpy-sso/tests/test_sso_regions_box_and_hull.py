@@ -378,6 +378,21 @@ def test_thin_normalized_hull_reports_facets_that_disagree_with_its_evidence() -
     assert caught.value.status == "hull-consistency"
 
 
+def test_hull_growth_keeps_the_subclass_and_the_evidence_option() -> None:
+    """A grown fitted hull keeps its subclass and ``keep_only_defining_evidence``."""
+
+    class ChildHull(ConvexHullRegion):
+        """Subclass whose growth must stay a subclass."""
+
+    points = np.array([[0.2, 0.2], [0.8, 0.2], [0.5, 0.8]])
+    region = ChildHull.fit(
+        Box([0.0, 0.0], [1.0, 1.0]), points, [True] * 3, keep_only_defining_evidence=True
+    )
+    grown = region.expanded(0.05)
+    assert type(grown) is ChildHull
+    assert grown.keep_only_defining_evidence
+
+
 @pytest.mark.parametrize("width", [1.0, 1e-20])
 @pytest.mark.parametrize("normalize_direction", [False, True])
 def test_square_hull_growth_preserves_direction_after_unit_change(
@@ -564,6 +579,15 @@ def test_analytical_infinite_scores_keep_their_labels() -> None:
         Box([0.0], [1.0]), score_function=lambda samples: np.array([-np.inf, np.inf])
     )
     np.testing.assert_array_equal(region.classify([[0.2], [0.8]]).is_inside, [True, False])
+
+
+def test_unconstrained_analytical_region_scores_every_row_minus_infinity() -> None:
+    """Without a score function and a box check, every row is inside with the score -inf."""
+    region = AnalyticalRegion(Box([0.0, 0.0], [1.0, 1.0]), consider_sampling_box=False)
+    # The declared bounds do not limit membership, so a row beyond them is also inside.
+    result = region.classify([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [2.0, -1.0]])
+    np.testing.assert_array_equal(result.is_inside, [True, True, True, True])
+    np.testing.assert_array_equal(result.score, np.full(4, -np.inf))
 
 
 def test_analytical_region_supports_queries_but_rejects_mutation() -> None:

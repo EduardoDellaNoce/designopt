@@ -228,6 +228,16 @@ def test_tiny_nonzero_span_preserves_the_normalized_plane_geometry() -> None:
     )
 
 
+@pytest.mark.parametrize("propose", [planar_cut_candidates, corner_cut_candidates])
+@pytest.mark.parametrize("slack", [-0.1, 2.0])
+def test_simple_trimming_helpers_reject_an_extrapolating_slack(
+    propose: Callable[..., tuple[PlanarCut, ...] | tuple[CornerCut, ...]], slack: float
+) -> None:
+    """A slack outside [0, 1] would extrapolate the anchor, so both helpers reject it."""
+    with pytest.raises(ValueError, match=r"slack must lie in \[0, 1\]"):
+        propose([1.0], [[0.0]], slack=slack)
+
+
 def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint() -> None:
     """Simple trimming helpers place separators at the analytic midpoint."""
     domain = Box([-1.0], [1.0])

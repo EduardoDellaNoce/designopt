@@ -1862,7 +1862,7 @@ def corner_cut_candidates(
         If true, generate only the orthant directed away from the centroid: True on each axis
         where ``remove`` is at or above the centroid. If false, generate every direction.
     slack : float, default=0.5
-        Anchor position between the centroid (zero) and ``remove`` (one).
+        Anchor position in [0, 1] between the centroid (zero) and ``remove`` (one).
 
     Returns
     -------
@@ -1872,14 +1872,17 @@ def corner_cut_candidates(
     Raises
     ------
     ValueError
-        The dimensions differ, or the kept centroid or the anchor is outside the
-        floating-point range.
+        The dimensions differ, ``slack`` lies outside [0, 1], or the kept centroid or the anchor
+        is outside the floating-point range.
     """
 
     rejected = as_float_array(remove, name="remove")
     retained = as_float_array(keep, name="keep")
     if rejected.ndim != 1 or retained.ndim != 2 or retained.shape[1] != rejected.size:
         raise ValueError("remove/keep dimensions differ")
+    # Interpolation only: an extrapolated anchor can leave ``remove`` on the kept side.
+    if not 0 <= slack <= 1:
+        raise ValueError("slack must lie in [0, 1]")
     if retained.shape[0] == 0:
         return ()
     center = np.mean(retained, axis=0)

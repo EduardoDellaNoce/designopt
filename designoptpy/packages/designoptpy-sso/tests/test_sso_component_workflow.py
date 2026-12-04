@@ -833,6 +833,37 @@ def test_padding_is_bounded_supplemented_and_passed_to_trimming() -> None:
     np.testing.assert_allclose(metrics.padding_ratio, [0.6])
 
 
+def test_disabled_padding_draws_no_supplement() -> None:
+    """With use_padding False, a padding minimum draws no supplemental rows."""
+
+    def padding_sampler(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
+        """Fail, because no supplement is expected."""
+        raise AssertionError("padding_sampler was called")
+
+    options = ComponentSsoOptions(
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=0,
+        number_samples=2,
+        minimum_padding=3,
+        maximum_padding=3,
+        use_padding=False,
+        candidate_sampler=FixedComponentSampler(),
+        padding_sampler=padding_sampler,
+        trimmer=RecordingComponentTrimmer(),
+        use_shape_samples_exploration=False,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    result = optimize_components(
+        CountingThresholdEvaluator(),
+        _UNIT_SQUARE,
+        _UNIT_SQUARE,
+        _TWO_COMPONENTS,
+        options=options,
+        rng=np.random.default_rng(2),
+    )
+    assert result.iterations[0].number_padding_samples_generated == 0
+
+
 def test_component_adaptive_growth_uses_the_supplied_factor() -> None:
     """Component exploration applies the supplied growth adaptation factor."""
 

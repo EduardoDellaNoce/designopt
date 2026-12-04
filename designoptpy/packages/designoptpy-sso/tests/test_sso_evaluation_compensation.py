@@ -450,6 +450,19 @@ def test_scaled_witness_metrics_use_the_spread_of_the_stored_witnesses(
     np.testing.assert_allclose(result.metadata.b_space_optimal[0], [expected], atol=0)
 
 
+@pytest.mark.parametrize("distance", [np.nan, np.inf, -1.0])
+def test_a_space_path_rejects_an_unusable_distance(distance: float) -> None:
+    """A NaN, infinite, or negative A-space distance raises a ValueError that names the metric."""
+
+    def unusable(first: np.ndarray, second: np.ndarray) -> float:
+        """Return the parametrized distance."""
+        return distance
+
+    evaluator = _compensation(_quadratic, a_space_distance_metric=unusable)
+    with pytest.raises(ValueError, match="'unusable' returned a distance that is not finite"):
+        evaluator.evaluate(np.array([[0.1], [0.9]]))
+
+
 def test_additional_start_precedes_the_b_space_center() -> None:
     """The additional start comes before the B-space center in the start order."""
 

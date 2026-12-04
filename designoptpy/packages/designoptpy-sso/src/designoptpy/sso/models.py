@@ -2338,7 +2338,8 @@ class ComponentSsoOptions(CommonSsoOptions):
         reaches the cap, or its batch limit, raises ``SamplingLimitError``; component SSO then also
         stops with ``work-limit`` and keeps the completed iterations. ``None`` sets no cap.
     use_padding : bool, default=True
-        Use the padding rows in component trimming. False uses none.
+        Use the padding rows in component trimming. False uses none and draws no supplement
+        up to ``minimum_padding``.
     use_shape_samples_exploration, use_shape_samples_consolidation : bool, default=True
         Add shape rows to the trimming rows of the phase.
     shape_samples_useful_exploration, shape_samples_useful_consolidation : bool, default=False
