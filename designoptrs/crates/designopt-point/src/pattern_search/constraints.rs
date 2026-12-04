@@ -376,6 +376,9 @@ fn improves(candidate: &Observation, current: &Observation, objective_tolerance:
     if candidate.violation < current.violation - f64::EPSILON {
         return true;
     }
+    // The near-tie band has a fixed absolute part 1e-8 in violation units and a relative part
+    // 1e-5. The absolute part dominates below a violation of 1e-3. Below about 1e-8, all
+    // violations are close, so the objective ranks them.
     let close = candidate.violation == current.violation
         || (candidate.violation.is_finite()
             && current.violation.is_finite()

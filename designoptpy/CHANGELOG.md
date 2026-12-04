@@ -30,6 +30,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `BenchmarkDefinition.compensation_is_a_space` is renamed `a_space_mask`.
 - `designoptpy.point` exports the callback types `LineSearch`, `GradientFunction`,
   `HessianFunction`, and `ConjugacyCoefficientFunction`.
+- `solve` calls the solver of a `SolverSpec` without an options type as `function(problem)` when
+  no options value is supplied, in direct, workflow, and refinement calls. Such a solver needs no
+  `options` parameter.
 
 ## 0.1.0 - 2026-11-30
 

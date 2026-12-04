@@ -479,7 +479,8 @@ def _improves(candidate: _Standing, current: _Standing, objective_tolerance: flo
     """Return whether a candidate ranks before the current design.
 
     The module docstring states the feasibility-first rule. A lower violation must be lower by
-    more than the float64 machine epsilon; ``numpy.isclose`` decides close violations.
+    more than the float64 machine epsilon. Two violations are close when they differ by at most
+    ``1e-8 + 1e-5 * |current violation|``; the objective then decides.
 
     Parameters
     ----------
@@ -500,7 +501,10 @@ def _improves(candidate: _Standing, current: _Standing, objective_tolerance: flo
         return candidate.objective < current.objective - objective_tolerance
     if candidate.violation < current.violation - np.finfo(np.float64).eps:
         return True
+    # The near-tie band has a fixed absolute part 1e-8 in violation units and a relative part
+    # 1e-5. The absolute part dominates below a violation of 1e-3. Below about 1e-8, all
+    # violations are close, so the objective ranks them.
     return bool(
-        np.isclose(candidate.violation, current.violation)
+        np.isclose(candidate.violation, current.violation, rtol=1e-5, atol=1e-8)
         and candidate.objective < current.objective - objective_tolerance
     )

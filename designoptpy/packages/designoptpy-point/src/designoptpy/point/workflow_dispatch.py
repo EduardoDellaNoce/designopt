@@ -126,7 +126,8 @@ class SolverSpec:
         Dotted import path ``"module.attribute"`` of the solver callable.
     options_type : str | None
         Dotted import path of the options class. :func:`solve` rejects options of another type.
-        None declares no options type; :func:`solve` then passes the options value unchanged.
+        None declares no options type. :func:`solve` then calls ``function(problem)`` without
+        an ``options`` keyword, or passes a supplied options value unchanged.
     integers : bool, default=False
         Whether the solver accepts declared integer variables.
     problem_family : {"scalar", "multiobjective", "residual"}, default="scalar"
@@ -578,7 +579,7 @@ def solve(
             and not isinstance(options, options_type)
         ):
             raise TypeError(f"solver options must be {options_type.__name__}.")
-        return function(problem, options=options)
+        return _with_options(function, options, options_type)(problem)
     if callable(solver):
         if workflow_requested:
             raise ValueError("workflow options apply only to named solvers.")
@@ -596,7 +597,7 @@ def solve(
     function, options_type = entry.load()
     effective_options = _checked_options(options, options_type)
     if not workflow_requested:
-        return function(problem, options=effective_options)
+        return _with_options(function, effective_options, options_type)(problem)
 
     # Load the workflow policies, like the solvers, only when a caller selects them.
     from designoptpy.point.workflow_wrappers import (
@@ -609,7 +610,7 @@ def solve(
     # The random generator of a stochastic solver also seeds integer recovery when
     # feasible_start has none. One Generator serves both phases.
     effective_options, recovery_generator = _shared_generator(effective_options)
-    run = partial(function, options=effective_options)
+    run = _with_options(function, effective_options, options_type)
     # Each workflow runs counted callbacks, which count rows and enforce the evaluation budget.
     # When it returns, its retained phase and recovery results get the caller's callbacks back.
     # Later inspection, such as a merit plot, then neither charges the finished run nor depends
@@ -659,7 +660,9 @@ def solve(
         scalar_run,
         cast(
             Callable[[OptimizationProblem], OptimizationResult],
-            partial(refinement_function, options=refinement_effective_options),
+            _with_options(
+                refinement_function, refinement_effective_options, refinement_options_type
+            ),
         ),
         log_evaluations=log_evaluations,
         log_history_limit=log_history_limit,
@@ -675,6 +678,33 @@ def solve(
         backoff_tolerance=backoff_tolerance,
     )
     return _with_caller_callbacks(sequential, problem)
+
+
+def _with_options(
+    function: SolverFunction, options: object, options_type: type[object] | None
+) -> SolverFunction:
+    """Return the solver with its ``options`` keyword bound, or unchanged when it has none.
+
+    A specification without an options type may name a solver without an ``options``
+    parameter. Its call omits the keyword when no options value is supplied.
+
+    Parameters
+    ----------
+    function : SolverFunction
+        Loaded solver callable.
+    options : object
+        Checked options value, or None.
+    options_type : type | None
+        Options class of the solver specification, or None.
+
+    Returns
+    -------
+    SolverFunction
+        Callable that takes only the problem.
+    """
+    if options_type is None and options is None:
+        return function
+    return partial(function, options=options)
 
 
 def _shared_generator(options: object) -> tuple[object, np.random.Generator | None]:
