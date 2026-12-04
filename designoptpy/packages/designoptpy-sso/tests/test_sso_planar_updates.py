@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Protect planar shape policies, coordinate bounds, exact removal labels, and redundancy rules.
-
-The tests use finite double-precision geometry and compare public membership with proposed
-removal labels. They also compare reused coordinate bounds with independently rebuilt regions,
-and the cuts and solver work of the redundancy proofs with a reference proof. Hand-computed
-fixtures fix the kept cuts and witnesses of the opt-in witness rule and its witness sources.
-"""
+"""Test planar shape policies, coordinate bounds, removal labels, and cut redundancy rules."""
 
 from __future__ import annotations
 
@@ -34,19 +28,7 @@ from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 
 @pytest.mark.parametrize("mode", ["none", "extremes", "extremes-and-anchors"])
 def test_shape_policy_selects_evidence_without_changing_membership(mode: str) -> None:
-    """Keep the geometry identical while each policy selects its documented shape rows.
-
-    Parameters
-    ----------
-    mode : str
-        Shape policy exercised by pytest. The regression protects the new no-shape default
-        and retains an explicit route to the earlier anchors-and-extremes policy.
-
-    Returns
-    -------
-    None
-        Assertions report a policy or membership regression.
-    """
+    """Each shape policy selects its shape rows without changing membership; the default is none."""
     bounds = Box([0, 0], [1, 1])
     points = np.array([[0, 0], [1, 1], [0.2, 0.9], [0.9, 0.2], [0.5, 0.5], [0.6, 0.6]])
     cut = PlanarCut([0.5, 0.5], [1, 1], [1, 1])
@@ -70,15 +52,7 @@ def test_shape_policy_selects_evidence_without_changing_membership(mode: str) ->
 
 
 def test_evidence_refresh_and_growth_leave_detailed_check_cadence_unchanged() -> None:
-    """Count only cut-adding updates toward a detailed redundancy check.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        Assertions report a regression where evidence refresh or growth consumes a proof slot.
-    """
+    """Only cut-adding updates count toward the detailed redundancy check cadence."""
     bounds = Box([0, 0], [1, 1])
     region = PlanarRegion(bounds, check_redundancy_cadence=2).generated(
         [[0, 0], [1, 1]], envelope=bounds
@@ -107,30 +81,12 @@ def test_evidence_refresh_and_growth_leave_detailed_check_cadence_unchanged() ->
 
 @pytest.mark.parametrize("margin", [-1.0, float("nan")])
 def test_update_checks_the_margin_only_when_the_detailed_proof_runs(margin: float) -> None:
-    """Reject an invalid redundancy margin only when two cuts reach the detailed proof.
-
-    Parameters
-    ----------
-    margin : float
-        Negative or unavailable margin selected by pytest.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The cadence of one makes every cut-adding update a detailed opportunity. A duplicate of the
-    only cut leaves one cut after the equal-normal rule, so no proof runs and the update keeps
-    that cut. A second cut with another normal reaches the proof, which reads the margin.
-
-    Regression: Prevents an update from raising the margin error when the equal-normal rule
-    leaves a single cut and no proof runs.
-    """
+    """Check the redundancy margin only when two cuts reach the detailed proof."""
     bounds = Box([0, 0], [1, 1])
     cut = PlanarCut([0.4, 0], [1, 0], [1, 1])
+    # A cadence of one makes every cut-adding update a detailed opportunity.
     region = PlanarRegion(bounds, cuts=(cut,), sampling_bounds=bounds, check_redundancy_cadence=1)
+    # A duplicate of the only cut leaves one cut after the equal-normal rule, so no proof runs.
     assert region.updated((cut,), redundancy_margin=margin).cuts == (cut,)
     with pytest.raises(ValueError, match="redundancy_margin must be finite and nonnegative"):
         region.updated((PlanarCut([0, 0.4], [0, 1], [1, 1]),), redundancy_margin=margin)
@@ -140,19 +96,7 @@ def test_update_checks_the_margin_only_when_the_detailed_proof_runs(margin: floa
 def test_updated_and_grown_bounds_match_independent_reconstruction(
     tolerance: float | None,
 ) -> None:
-    """Retain valid coordinate bounds through cut updates and plane-direction growth.
-
-    Parameters
-    ----------
-    tolerance : float or None
-        Persistent membership tolerance. The regression protects both reused optima and
-        invalidation after tolerance-expanded redundant cuts are removed.
-
-    Returns
-    -------
-    None
-        Assertions compare bounds and membership with independently rebuilt regions.
-    """
+    """Updated and grown regions keep the coordinate bounds of an independent rebuild."""
     bounds = Box([0, 0], [1, 1])
     cuts = (
         PlanarCut([0.2, 0.2], [1, 1], [1, 1]),
@@ -165,6 +109,7 @@ def test_updated_and_grown_bounds_match_independent_reconstruction(
     updated = region.updated((PlanarCut([0.5, 0.1], [1, 0.5], [1, 1]),))
     grown = updated.expanded(0.03)
     for actual in (updated, grown):
+        # replace rebuilds the region without its stored bounds and optima.
         independent = replace(actual)
         np.testing.assert_allclose(
             actual.sampling_box.as_array(), independent.sampling_box.as_array(), atol=1e-12
@@ -178,25 +123,7 @@ def test_updated_and_grown_bounds_match_independent_reconstruction(
 def test_stored_optimum_stays_when_it_satisfies_the_cuts_added_since_its_solve(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A new cut that excludes no stored optimum needs no linear program.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Replaces the solver with a function that fails, and restores it after the test.
-
-    Returns
-    -------
-    None
-        Assertions compare the bounds of the updated region with the stored bounds.
-
-    Notes
-    -----
-    A stored optimum usually lies on an earlier plane, where a test against all cuts can fail by
-    rounding. Only a new cut can exclude it, so the test reads only the new cuts.
-
-    Regression: Prevents repeated programs and rounding changes of unchanged sampling bounds.
-    """
+    """A new cut that excludes no stored optimum keeps the sampling box without a solve."""
     domain = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
     normals = (
         [0.1257302210933933, -0.1321048632913019, 0.6404226504432821],
@@ -216,44 +143,18 @@ def test_stored_optimum_stays_when_it_satisfies_the_cuts_added_since_its_solve(
     solved = region.sampling_box.as_array()
 
     def no_solve(*args: object, **kwargs: object) -> None:
-        """Fail if the update solves a linear program.
-
-        Parameters
-        ----------
-        *args, **kwargs : object
-            Solver inputs; unused.
-
-        Returns
-        -------
-        None
-            This function always raises.
-        """
+        """Fail if the update solves a linear program."""
         raise AssertionError("a stored optimum that satisfies the new cut needs no solve")
 
+    # Stored optima lie on earlier planes, where a test against all cuts can fail by
+    # rounding. Only a new cut can exclude them, so the update tests only the new cuts.
     monkeypatch.setattr("scipy.optimize.linprog", no_solve)
     updated = region.updated((PlanarCut([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], np.ones(3)),))
     np.testing.assert_array_equal(updated.sampling_box.as_array(), solved)
 
 
 def test_grown_stored_optimum_on_an_envelope_face_keeps_the_sampling_box() -> None:
-    """A stored optimum that growth moves to an envelope face stays usable after an update.
-
-    Returns
-    -------
-    None
-        Assertions compare the sampling box after the update with the grown sampling box.
-
-    Notes
-    -----
-    Plane-direction growth moves each stored coordinate optimum by the growth step, and it
-    computes the grown envelope separately. In this region, moved optima lie one rounding step
-    outside the grown envelope. A later update that keeps the optima reads their unit
-    coordinates, which are then slightly outside ``[0, 1]``. The added cut keeps the whole
-    domain, so the update keeps the grown sampling box exactly.
-
-    Regression: Prevents ``ValueError: unit_samples must have box width and lie in [0, 1]``
-    from the sampling box, which stopped component SSO with planar regions.
-    """
+    """Keep the grown sampling box when grown optima lie one rounding step outside the envelope."""
     domain = Box([-1.0, -1.0], [1.0, 1.0])
     cuts = (
         PlanarCut([-0.08, 0.1], [0.485, -0.235], np.ones(2)),
@@ -262,7 +163,10 @@ def test_grown_stored_optimum_on_an_envelope_face_keeps_the_sampling_box() -> No
     region = PlanarRegion(domain, cuts=cuts, sampling_bounds=Box([-0.3, -0.69], [0.42, 0.43]))
     # Reading the sampling box solves its programs and stores one optimum per coordinate bound.
     _ = region.sampling_box
+    # Growth moves each optimum by the step and computes the grown envelope separately.
+    # Here the moved optima lie one rounding step outside the grown envelope.
     grown = region.expanded(0.1)
+    # The added cut keeps the whole domain, so the update must keep the grown box exactly.
     updated = grown.updated((PlanarCut([-1.0, -1.0], [1.0, 1.0], np.ones(2)),))
     np.testing.assert_array_equal(updated.sampling_box.as_array(), grown.sampling_box.as_array())
 
@@ -272,23 +176,10 @@ def test_grown_stored_optimum_on_an_envelope_face_keeps_the_sampling_box() -> No
 def test_shifted_proposal_masks_equal_installed_plane_membership(
     scale: float, membership_tolerance: float | None
 ) -> None:
-    """Keep exact removal labels for shifted anchors, boundary rows, and rescaled domains.
-
-    Parameters
-    ----------
-    scale : float
-        Finite coordinate scale, including domains where squared lengths underflow or overflow.
-    membership_tolerance : float or None
-        Persistent plane tolerance. The regression protects rounding-band recomputation and
-        the double-precision normalization of single-precision input rows.
-
-    Returns
-    -------
-    None
-        Assertions compare each proposal mask with the corresponding installed half-space.
-    """
+    """Proposal masks equal installed-plane membership for shifted anchors and rescaled domains."""
     unit = np.random.default_rng(19).uniform(0.0, 1.0, (35, 3)).astype(np.float32)
     unit[1] = unit[0]
+    # Scales 1e-200 and 1e200 make squared lengths underflow or overflow.
     points = unit.astype(float) * scale
     keep = np.arange(points.shape[0]) > 0
     bounds = Box(np.zeros(3), np.full(3, scale))
@@ -308,16 +199,7 @@ def test_shifted_proposal_masks_equal_installed_plane_membership(
 
 
 def test_nearly_parallel_intersections_do_not_abort_bounded_hull() -> None:
-    """Skip unstable exterior intersections while retaining the bounded region's vertices.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        Assertions protect reconstruction when nearly parallel cuts intersect beyond float64
-        range. Those cut pairs have no reliable unique intersection and supply no vertex.
-    """
+    """Skip nearly parallel cut pairs that meet beyond float64 range and keep the hull vertices."""
     bounds = Box([0, 0], [1, 1])
     cuts = (
         PlanarCut([0.2, 0], [1, 0], [1, 1]),
@@ -330,15 +212,7 @@ def test_nearly_parallel_intersections_do_not_abort_bounded_hull() -> None:
 
 
 def test_shifted_masks_preserve_unavailable_tolerance_arithmetic() -> None:
-    """Report an unrepresentable adjusted deficit even when a shortcut could infer its sign.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        The expected error protects the numeric-domain contract of installed plane membership.
-    """
+    """Report an unrepresentable adjusted deficit even when a shortcut could infer its sign."""
     with pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"):
         planar_trimming_candidates(
             [[0], [8e307]],
@@ -351,18 +225,7 @@ def test_shifted_masks_preserve_unavailable_tolerance_arithmetic() -> None:
 
 
 def _octagon_cuts(radius: float) -> tuple[PlanarCut, ...]:
-    """Return eight cuts tangent to a circle around the center of the unit square.
-
-    Parameters
-    ----------
-    radius : float
-        Distance of each plane from the point ``(0.5, 0.5)``, in ``(0, 0.5)``.
-
-    Returns
-    -------
-    tuple of PlanarCut
-        Cuts with outward directions at the angles ``k * pi / 4``; each keeps the center.
-    """
+    """Return eight cuts tangent to a circle of ``radius`` in (0, 0.5) around (0.5, 0.5)."""
     angles = np.arange(8) * np.pi / 4
     outward = np.column_stack((np.cos(angles), np.sin(angles)))
     return tuple(PlanarCut(0.5 + radius * row, -row, np.ones(2)) for row in outward)
@@ -371,51 +234,17 @@ def _octagon_cuts(radius: float) -> tuple[PlanarCut, ...]:
 def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solver_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Witnesses moved with growth keep the same cuts and shrink the next detailed check.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Wraps the solver to count its constraint rows, and restores it after the test.
-
-    Returns
-    -------
-    None
-        Assertions compare the retained cuts and the solver rows of both settings of
-        ``move_witnesses_on_growth``.
-
-    Notes
-    -----
-    The octagon needs every cut. Plane-direction growth moves each plane outward by the same
-    step, so a witness moved with its anchor keeps its own projection and gains slack to the
-    other planes. The added cut lies beyond every octagon vertex and every moved witness, so it
-    is redundant and excludes no witness. With moved witnesses only the added cut enters a
-    linear program: one program with the eight other cuts as rows. Without them, every cut
-    enters the joint programs, each with the other cuts as rows.
-
-    Regression: Prevents growth from discarding the witnesses under the default option, and
-    prevents the moved witnesses from changing the cuts that the check keeps.
-    """
+    """Witnesses moved with growth keep the checked cuts and reduce the next solver rows."""
     domain = Box([0.0, 0.0], [1.0, 1.0])
     angle = np.pi / 8
     outward = np.array([np.cos(angle), np.sin(angle)])
+    # The added cut lies beyond every octagon vertex and moved witness, so it is redundant.
     added = PlanarCut(0.5 + 0.42 * outward, -outward, np.ones(2))
     rows: list[int] = []
     solver = linprog
 
     def counted(*args: object, **kwargs: object) -> object:
-        """Record the constraint rows of one solver call and solve it.
-
-        Parameters
-        ----------
-        *args, **kwargs : object
-            Solver inputs, passed on unchanged.
-
-        Returns
-        -------
-        object
-            The result of :func:`scipy.optimize.linprog`.
-        """
+        """Record the constraint rows of one solver call and solve it."""
         constraints = kwargs.get("A_ub")
         rows.append(0 if constraints is None else int(constraints.shape[0]))
         return solver(*args, **kwargs)
@@ -435,6 +264,7 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
         solver_rows[move] = sum(rows)
         np.testing.assert_array_equal(retained[move], np.stack([cut.anchor for cut in grown.cuts]))
     np.testing.assert_array_equal(retained[True], retained[False])
+    # Moved witnesses leave only the added cut for a program, with eight other cuts as rows.
     assert solver_rows[True] == 8
     assert solver_rows[False] > solver_rows[True]
 
@@ -442,34 +272,11 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
 def test_screened_proof_removes_implied_candidates_without_one_program_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Remove many candidates that other candidates imply with one joint program.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Wraps the solver to count its calls, and restores it after the test.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Sixty cuts tangent to a sphere of radius 0.4 around the center of the unit cube need every
-    cut. Twenty farther cuts, at distance 0.47, lie beyond the polytope, so the near cuts imply
-    them. No cut has a witness. The screen then has no constraint row, so its bounds are the
-    closed-form box minima and it calls no solver. One joint program bounds every test. After
-    the first removal, the bound of each later far cut, recomputed from its multipliers of the
-    remaining cuts, still proves it redundant. So one solver call decides all twenty removals,
-    and the per-cut proof keeps the same cuts.
-
-    Regression: Prevents a return to one linear program per implied candidate after the first
-    removal of a block, and to a solver call for a screen without witnessed cuts.
-    """
+    """The screened proof keeps the per-cut result and removes implied cuts with one solve."""
     rng = np.random.default_rng(63)
     directions = rng.normal(size=(80, 3))
     directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    # All sixty near cuts are needed; the twenty far cuts lie beyond the polytope.
     radii = np.r_[np.full(60, 0.4), np.full(20, 0.47)]
     cuts = [
         PlanarCut(0.5 + radius * row, -row, np.ones(3))
@@ -482,18 +289,7 @@ def test_screened_proof_removes_implied_candidates_without_one_program_each(
     solver = linprog
 
     def counted(*args: object, **kwargs: object) -> object:
-        """Count one solver call and solve it.
-
-        Parameters
-        ----------
-        *args, **kwargs : object
-            Solver inputs, passed on unchanged.
-
-        Returns
-        -------
-        object
-            The result of :func:`scipy.optimize.linprog`.
-        """
+        """Count one solver call and solve it."""
         calls.append(1)
         return solver(*args, **kwargs)
 
@@ -501,6 +297,8 @@ def test_screened_proof_removes_implied_candidates_without_one_program_each(
     screened, _ = prune_planar_cuts(cuts, bounds, redundancy_proof="screened")
     assert [id(cut) for cut in screened] == [id(cut) for cut in per_cut]
     assert len(screened) == 60
+    # No cut has a witness, so the screen uses closed-form box minima and no solver.
+    # One joint program, with bounds recomputed from its multipliers, proves all removals.
     assert len(calls) == 1
 
 
@@ -511,37 +309,10 @@ def test_screened_proof_removes_implied_candidates_without_one_program_each(
 def test_screened_proof_removes_only_proven_cuts_when_programs_fail(
     monkeypatch: pytest.MonkeyPatch, failing: str, expected: list[int]
 ) -> None:
-    """With failed linear programs, remove exactly the cuts that a proven bound shows redundant.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Replaces the solver with one that fails, and restores it after the test.
-    failing : str
-        Programs that fail: every program, or each program with one objective cut, which has
-        one variable per coordinate.
-    expected : list of int
-        Input positions of the cuts that stay.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Cut 0 holds on the whole unit square, so its box minimum proves it redundant without a
-    solver. Cuts 3 to 6 bound the square ``[0.2, 0.8]**2``, which implies cuts 1 and 2; only a
-    linear program shows this. When every program fails, the screen still removes cut 0 with
-    its closed-form box minimum, and every other cut stays without proof. When only the one-cut
-    programs fail, the joint program succeeds. Its bound removes cut 1, and the bound
-    recomputed from the multipliers of the remaining cuts removes cut 2. A working solver also
-    keeps cuts 3 to 6.
-
-    Regression: Prevents a solver failure from removing a cut without a proven bound, and
-    prevents a failed program from keeping a cut that a proven bound removes.
-    """
+    """With failed programs, remove only the cuts that a proven bound shows redundant."""
     bounds = Box([0.0, 0.0], [1.0, 1.0])
+    # Cut 0 holds on the whole square, so its box minimum proves it redundant without a solver.
+    # Cuts 3 to 6 bound [0.2, 0.8]**2, which implies cuts 1 and 2; only a program shows this.
     cuts = [
         PlanarCut(anchor, normal, [1.0, 1.0])
         for anchor, normal in (
@@ -557,53 +328,28 @@ def test_screened_proof_removes_only_proven_cuts_when_programs_fail(
     solver = linprog
 
     def failing_solver(objective: np.ndarray, *args: object, **kwargs: object) -> object:
-        """Report a failed solve for the selected programs and solve the others.
-
-        Parameters
-        ----------
-        objective : numpy.ndarray
-            Objective vector of the program.
-        *args, **kwargs : object
-            Other solver inputs, passed on unchanged.
-
-        Returns
-        -------
-        object
-            A result with ``success=False``, or the result of :func:`scipy.optimize.linprog`.
-        """
+        """Report a failed solve for the selected programs and solve the others."""
+        # A one-cut program has one variable per coordinate.
         if failing == "every program" or np.size(objective) == bounds.dimension:
             return OptimizeResult(success=False, status=4, message="injected failure")
         return solver(objective, *args, **kwargs)
 
     monkeypatch.setattr("scipy.optimize.linprog", failing_solver)
+    # If every program fails, only the closed-form box minimum removes cut 0. If only the
+    # one-cut programs fail, the joint bound removes cut 1 and its multipliers remove cut 2.
     retained, _ = prune_planar_cuts(cuts, bounds)
     assert [cuts.index(cut) for cut in retained] == expected
 
 
 def test_repeated_hull_reconstruction_keeps_the_work_limit_and_returns_read_only_arrays() -> None:
-    """A repeated reconstruction returns the same geometry and still reports the work limit.
-
-    Returns
-    -------
-    None
-        Assertions compare a repeated reconstruction with the first one and check the limit.
-
-    Notes
-    -----
-    The octagon in the unit square has 8 cut planes and 4 box faces, so the enumeration
-    compares ``comb(12, 2) = 66`` plane choices with the cap. A first call without a cap
-    completes. A second call with a cap of 65 must report ``work-limit``, as a new
-    enumeration would, although the region kept the first result.
-
-    Regression: Prevents a kept reconstruction from hiding the work-limit signal of a smaller
-    cap, and prevents callers from changing the kept arrays.
-    """
+    """A kept hull returns read-only arrays and still reports the work limit of a smaller cap."""
     domain = Box([0.0, 0.0], [1.0, 1.0])
     region = PlanarRegion(domain, cuts=_octagon_cuts(0.3), sampling_bounds=domain)
     vertices, facets, area = region.convex_hull(maximum_candidates=None)
     assert vertices.shape == (8, 2)
     assert not vertices.flags.writeable
     assert not facets.flags.writeable
+    # 8 cut planes and 4 box faces give comb(12, 2) = 66 plane choices.
     again, again_facets, again_area = region.convex_hull(maximum_candidates=66)
     np.testing.assert_array_equal(again, vertices)
     np.testing.assert_array_equal(again_facets, facets)
@@ -616,49 +362,18 @@ def test_repeated_hull_reconstruction_keeps_the_work_limit_and_returns_read_only
 def test_anchor_witnesses_keep_the_cuts_of_the_check_with_less_solver_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The anchor of a new cut can prove it needed, so the check solves smaller programs.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Wraps the solver to count its constraint rows, and restores it after the test.
-
-    Returns
-    -------
-    None
-        Assertions compare the retained cuts and the solver rows of both settings of
-        ``extended_update_proof_reuse``.
-
-    Notes
-    -----
-    The added cut cuts off one octagon vertex. Its anchor lies on its own plane and inside
-    every octagon cut, so the anchor is a witness of the added cut. The cut excludes the
-    witnesses of its two neighbor cuts, so those two cuts still enter a program. Without the
-    option, the added cut enters the programs too.
-
-    Regression: Prevents the anchor witnesses from changing the retained cuts, and prevents the
-    option from losing the anchor candidates.
-    """
+    """Anchor witnesses keep the checked cuts and reduce the solver rows of the check."""
     domain = Box([0.0, 0.0], [1.0, 1.0])
     angle = np.pi / 8
     outward = np.array([np.cos(angle), np.sin(angle)])
+    # The added cut removes one octagon vertex. Its anchor lies inside every octagon cut, so
+    # it is a witness. The cut excludes the witnesses of its two neighbors, which stay checked.
     added = PlanarCut(0.5 + 0.31 * outward, -outward, np.ones(2))
     rows: list[int] = []
     solver = linprog
 
     def counted(*args: object, **kwargs: object) -> object:
-        """Record the constraint rows of one solver call and solve it.
-
-        Parameters
-        ----------
-        *args, **kwargs : object
-            Solver inputs, passed on unchanged.
-
-        Returns
-        -------
-        object
-            The result of :func:`scipy.optimize.linprog`.
-        """
+        """Record the constraint rows of one solver call and solve it."""
         constraints = kwargs.get("A_ub")
         rows.append(0 if constraints is None else int(constraints.shape[0]))
         return solver(*args, **kwargs)
@@ -684,34 +399,14 @@ def test_anchor_witnesses_keep_the_cuts_of_the_check_with_less_solver_work(
 def test_coordinate_optima_survive_a_chain_of_unread_updates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Keep the stored coordinate optima through updates whose sampling box nobody read.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Replaces the solver with a function that fails, and restores it after the test.
-
-    Returns
-    -------
-    None
-        Assertions compare the box after the chain with the box of the reference policy.
-
-    Notes
-    -----
-    Two updates add cuts that keep the whole domain, so they exclude no stored optimum. With
-    ``extended_update_proof_reuse``, the second update keeps the optima of the first box
-    although the first update never computed its own box, so the box after the chain needs no
-    linear program. The reference policy solves the box again and gets the same bounds.
-
-    Regression: Prevents a chain of unread updates from losing the stored optima under the
-    option, and prevents the reused optima from changing the box.
-    """
+    """Stored coordinate optima survive a chain of unread updates and give the reference box."""
     domain = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
     cuts = (
         PlanarCut([0.6, 0.6, 0.3], [0.1, -0.1, 0.6], np.ones(3)),
         PlanarCut([0.6, 0.3, 0.6], [0.1, -0.5, 0.4], np.ones(3)),
         PlanarCut([0.4, 0.6, 0.5], [1.3, 0.9, -0.7], np.ones(3)),
     )
+    # Both added cuts keep the whole domain, so they exclude no stored optimum.
     harmless = (
         PlanarCut([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], np.ones(3)),
         PlanarCut([-1.0, -1.0, -1.0], [1.0, 2.0, 1.0], np.ones(3)),
@@ -726,18 +421,7 @@ def test_coordinate_optima_survive_a_chain_of_unread_updates(
         if reuse:
 
             def no_solve(*args: object, **kwargs: object) -> None:
-                """Fail if the box after the chain solves a linear program.
-
-                Parameters
-                ----------
-                *args, **kwargs : object
-                    Solver inputs; unused.
-
-                Returns
-                -------
-                None
-                    This function always raises.
-                """
+                """Fail if the box after the chain solves a linear program."""
                 raise AssertionError("optima that satisfy the chain cuts need no solve")
 
             monkeypatch.setattr("scipy.optimize.linprog", no_solve)
@@ -746,25 +430,7 @@ def test_coordinate_optima_survive_a_chain_of_unread_updates(
 
 
 def test_deficits_equal_the_per_pair_sums_in_coordinate_order_bit_for_bit() -> None:
-    """Each deficit equals its own pair formula, evaluated term by term in coordinate order.
-
-    Returns
-    -------
-    None
-        Assertions compare the vectorized deficits with a scalar reference, bit for bit.
-
-    Notes
-    -----
-    The documented deficit of a row ``x`` and a cut with anchor ``a`` and direction ``w`` is
-    ``sum((a - x) * w) - K * eps * sum(|a - x| * |w|)``, with both sums added in coordinate
-    order from zero. Python floats use the same double-precision operations, so a scalar loop
-    gives the exact bits. The rows include equal coordinates (zero differences), signed zeros,
-    products that underflow to subnormal numbers, and large finite products.
-
-    Regression: Prevents a change of the deficit arithmetic, such as a reused work array or a
-    matrix product with another summation order, from changing a deficit bit and with it a
-    membership label or an exact proposal mask.
-    """
+    """Vectorized deficits equal the per-pair formula, summed in coordinate order, bit for bit."""
     rng = np.random.default_rng(29)
     dimension = 5
     # Anchor scale s and direction scale 1 / s: tiny differences meet tiny directions, so their
@@ -786,6 +452,8 @@ def test_deficits_equal_the_per_pair_sums_in_coordinate_order_bit_for_bit() -> N
             -0.0 * np.ones(dimension),
         )
     )
+    # Deficit: sum((a - x) * w) - K * eps * sum(|a - x| * |w|), summed in coordinate order.
+    # Python floats use the same double-precision operations, so this loop gives exact bits.
     factor = planar_rounding_factor(dimension) * np.finfo(float).eps
     expected = np.empty((rows.shape[0], len(cuts)))
     for row_index, row in enumerate(rows):
@@ -803,22 +471,7 @@ def test_deficits_equal_the_per_pair_sums_in_coordinate_order_bit_for_bit() -> N
 
 
 def test_cut_direction_is_the_checked_quotient_as_one_read_only_array() -> None:
-    """Return the scaled direction as one read-only array, also after pickling.
-
-    Returns
-    -------
-    None
-        Assertions check the values, the read-only flag, and the equality rules of the cut.
-
-    Notes
-    -----
-    The direction of a cut is ``inward_normal / normalization``. Construction checks this
-    quotient and keeps it, so every access returns the same array, and no caller can change the
-    half-space through it. Equality reads the three constructor fields only.
-
-    Regression: Prevents a direction that differs from the quotient after construction or
-    pickling, and a writable direction that a caller could change in place.
-    """
+    """A cut direction is one read-only normal / normalization array, also after pickling."""
     cut = PlanarCut([0.5, 0.5], [1.0, 2.0], [2.0, 8.0])
     np.testing.assert_array_equal(cut.direction, np.array([0.5, 0.25]))
     assert cut.direction is cut.direction
@@ -833,39 +486,21 @@ def test_cut_direction_is_the_checked_quotient_as_one_read_only_array() -> None:
 
 
 def test_witness_rule_drops_an_older_unwitnessed_cut_that_still_bounds_the_region() -> None:
-    """Remove an older cut without a projected witness, although it bounds the region.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        Assertions compare the exact proof, the witness rule, and the region of the kept cut.
-
-    Notes
-    -----
-    The domain is the unit square. The older cut ``x >= 1/4`` and the current cut
-    ``y >= 1/4`` both bound the region, so the exact proof keeps both. The only evidence row
-    ``(0.1, 0.1)`` projects onto ``x = 1/4`` at ``(0.25, 0.1)``, which the current cut
-    excludes. The witness rule therefore finds no witness for the older cut and removes it
-    without proof. The current cut has no other kept cut to test against, so it stays with
-    no witness. The region of the kept cut accepts ``(0.1, 0.5)``, which the older cut
-    excluded. The region validates and normalizes the rule name, and its default stays exact.
-
-    Regression: Prevents the opt-in rule from changing the exact default, and keeps its
-    documented loss of a bounding cut visible.
-    """
+    """The opt-in witness rule removes an older unwitnessed cut that still bounds the region."""
     domain = Box([0.0, 0.0], [1.0, 1.0])
     older = PlanarCut([0.25, 0.5], [1.0, 0.0], [1.0, 1.0])
     current = PlanarCut([0.5, 0.25], [0.0, 1.0], [1.0, 1.0])
+    # Cuts x >= 1/4 and y >= 1/4 both bound the region, so the exact proof keeps both.
     exact_cuts, _ = prune_planar_cuts((older, current), domain)
     assert exact_cuts == (older, current)
+    # The row (0.1, 0.1) projects onto x = 1/4 at (0.25, 0.1), which the current cut excludes.
     kept, witnesses = prune_planar_cuts_by_witness(
         (older, current), domain, [[0.1, 0.1]], (False, True)
     )
     assert kept == (current,)
     assert witnesses == (None,)
     region = PlanarRegion(domain, cuts=kept, sampling_bounds=domain)
+    # The removed older cut excluded (0.1, 0.5).
     assert region.contains([[0.1, 0.5]]).tolist() == [True]
     assert PlanarRegion(domain).redundancy_rule == "exact"
     assert PlanarRegion(domain, redundancy_rule="Witness").redundancy_rule == "witness"
@@ -876,26 +511,7 @@ def test_witness_rule_drops_an_older_unwitnessed_cut_that_still_bounds_the_regio
 
 
 def test_witness_rule_keeps_new_cuts_and_finds_projected_witnesses() -> None:
-    """Keep every new cut, and keep an older cut whose projected row is a witness.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        Assertions compare the kept cuts and their witnesses.
-
-    Notes
-    -----
-    The fixture is the one of
-    ``test_witness_rule_drops_an_older_unwitnessed_cut_that_still_bounds_the_region``. With both
-    cuts marked new, no evidence row is a witness, but both cuts stay without a witness. With
-    the row ``(0.1, 0.5)``, its projection ``(0.25, 0.5)`` onto ``x = 1/4`` satisfies the
-    current cut and lies on the plane, so it is the witness of the older cut.
-
-    Regression: Prevents the witness rule from removing a new cut, and prevents the
-    projection from missing on-plane witnesses.
-    """
+    """The witness rule keeps every new cut and finds on-plane projected witnesses."""
     domain = Box([0.0, 0.0], [1.0, 1.0])
     older = PlanarCut([0.25, 0.5], [1.0, 0.0], [1.0, 1.0])
     current = PlanarCut([0.5, 0.25], [0.0, 1.0], [1.0, 1.0])
@@ -904,6 +520,7 @@ def test_witness_rule_keeps_new_cuts_and_finds_projected_witnesses() -> None:
     )
     assert kept == (older, current)
     assert witnesses == (None, None)
+    # The row (0.1, 0.5) projects onto x = 1/4 at (0.25, 0.5), inside the current cut.
     kept, witnesses = prune_planar_cuts_by_witness(
         (older, current), domain, [[0.1, 0.5]], (False, True)
     )
@@ -927,43 +544,15 @@ def test_witness_source_anchors_removes_bounding_cuts_that_evidence_witnesses_ke
     kept_anchors: list[list[float]],
     probe_inside: bool,
 ) -> None:
-    """Change only the witness rows, so the anchors alone can lose bounding cuts.
-
-    Parameters
-    ----------
-    redundancy_rule : str
-        Detailed-check rule of the region.
-    witness_source : str
-        Witness rows of the region. The exact rule reads no projected row.
-    kept_anchors : list of list of float
-        Expected anchors of the cuts after the update, in cut order.
-    probe_inside : bool
-        Expected membership of ``(0.05, 0.95)`` after the update.
-
-    Returns
-    -------
-    None
-        Assertions compare the kept cuts, the probe, and the function-level witnesses.
-
-    Notes
-    -----
-    The region on the unit square has the older cuts ``x >= 0.2`` and ``y >= 0.2`` and the
-    stored rows ``(0.3, 0.9)`` and ``(0.9, 0.3)``. The update adds ``x + y >= 0.9``. Both older
-    cuts bound the region on the faces ``x = 0.2, y >= 0.7`` and ``y = 0.2, x >= 0.7``, so
-    the exact rule keeps all three. The stored rows project onto these faces at
-    ``(0.2, 0.9)`` and ``(0.9, 0.2)``, so the ``"evidence"`` rows witness both older cuts. The
-    anchors ``(0.2, 0.5)``, ``(0.5, 0.2)``, and ``(0.45, 0.45)`` project onto each older plane
-    at points that the other older cut or the new cut excludes. The ``"anchors"`` rows
-    therefore remove both older cuts, and the region then accepts ``(0.05, 0.95)``, which
-    ``x >= 0.2`` excluded. The anchor ``(0.2, 0.5)`` projects onto the new plane at
-    ``(0.3, 0.6)``, its witness under the ``"evidence"`` rows.
-
-    Regression: Prevents the source option from changing anything but the witness rows.
-    """
+    """The witness source changes only the witness rows; anchors alone can drop bounding cuts."""
     domain = Box([0.0, 0.0], [1.0, 1.0])
     first = PlanarCut([0.2, 0.5], [1.0, 0.0], [1.0, 1.0])
     second = PlanarCut([0.5, 0.2], [0.0, 1.0], [1.0, 1.0])
     new = PlanarCut([0.45, 0.45], [1.0, 1.0], [1.0, 1.0])
+    # Both older cuts bound the region, so the exact rule keeps all three cuts. The stored
+    # rows project onto the older planes at (0.2, 0.9) and (0.9, 0.2), so they witness them.
+    # Each anchor projects onto an older plane where another cut excludes it, so the anchors
+    # rows remove both older cuts and admit (0.05, 0.95), which x >= 0.2 excluded.
     stored = np.array([[0.3, 0.9], [0.9, 0.3]])
     region = PlanarRegion(
         domain,
@@ -981,6 +570,7 @@ def test_witness_source_anchors_removes_bounding_cuts_that_evidence_witnesses_ke
             (first, second, new), domain, rows, (False, False, True)
         )
         np.testing.assert_array_equal(np.stack([cut.anchor for cut in kept]), kept_anchors)
+        # The anchor (0.2, 0.5) projects onto the new plane at (0.3, 0.6).
         expected = [None] if witness_source == "anchors" else [[0.2, 0.9], [0.9, 0.2], [0.3, 0.6]]
         for witness, point in zip(witnesses, expected, strict=True):
             if point is None:
@@ -991,35 +581,17 @@ def test_witness_source_anchors_removes_bounding_cuts_that_evidence_witnesses_ke
 
 
 def test_witness_rule_removal_discards_stale_sampling_box_optima() -> None:
-    """Solve the sampling box again after the witness rule removes a cut without proof.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        Assertions compare the kept cuts and the sampling boxes of both witness sources.
-
-    Notes
-    -----
-    The region on the unit square has the older cuts ``x >= 0.2`` and ``y - x >= 0.5`` and the
-    stored row ``(0.3, 0.9)``. The second cut is not axis-aligned, so its sampling box
-    ``[0.2, 0.5] x [0.7, 1]`` comes from linear programs, whose optima the region stores. The
-    update adds ``2 x + y >= 1``, which does not cut the old region, so every stored optimum
-    satisfies it. With the ``"anchors"`` rows no projected anchor is a witness of an older
-    cut, so both older cuts leave and the region of the new cut alone, with sampling box
-    ``[0, 1]^2``, remains. Reusing the stored optima would return the old box. With the
-    ``"evidence"`` rows, the stored row projects onto both older planes inside the other cuts,
-    so all cuts and the old box stay. The region validates and normalizes the source name.
-
-    Regression: Prevents a witness-rule removal from reusing stale coordinate-bound optima.
-    """
+    """A witness-rule removal discards stale sampling-box optima and solves the box again."""
     domain = Box([0.0, 0.0], [1.0, 1.0])
     first = PlanarCut([0.2, 0.5], [1.0, 0.0], [1.0, 1.0])
+    # The oblique cut y - x >= 0.5 makes the box [0.2, 0.5] x [0.7, 1] come from linear programs.
     oblique = PlanarCut([0.1, 0.6], [-1.0, 1.0], [1.0, 1.0])
+    # The new cut 2 x + y >= 1 holds at every stored optimum, so reuse would keep the old box.
     new = PlanarCut([0.3, 0.4], [2.0, 1.0], [1.0, 1.0])
     old_box = np.array([[0.2, 0.7], [0.5, 1.0]])
     for witness_source, kept_cuts, box in (
+        # No anchor witnesses an older cut, so only the new cut stays and the box is the domain.
+        # The stored row witnesses both older cuts, so all cuts and the old box stay.
         ("anchors", (new,), domain.as_array()),
         ("evidence", (first, oblique, new), old_box),
     ):

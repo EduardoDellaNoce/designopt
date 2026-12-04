@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test batch metric comparison plots and their file exports.
-
-Comparison plots draw each case's metric history. Sensitivity plots draw a final metric against
-one numeric option that changes between cases. Exports write files below the requested folder
-only.
-"""
+"""Test batch metric comparison plots, sensitivity plots, and their file exports."""
 
 from __future__ import annotations
 
@@ -40,24 +35,7 @@ from designoptpy.sso.batch_plotting import (
 def _sampled_metrics(
     final_measure: float | None = None,
 ) -> dict[str, tuple[OptimizationPhase, ...] | FloatArray | IntArray | float | None]:
-    """Build one sampled geometry with a distinct optional returned measure.
-
-    Parameters
-    ----------
-    final_measure : float | None
-        Returned final geometric measure, or None when final geometry evidence is unavailable.
-        Default: None.
-
-    Returns
-    -------
-    dict
-        One sampled geometry with a distinct optional returned measure.
-
-    Notes
-    -----
-    The last sampled measure is 20, distinct from the optional returned final measure. This
-    separates normalization stages.
-    """
+    """Build one sampled history whose last measure, 20, differs from the returned measure."""
     return dict(
         phase=(OptimizationPhase.EXPLORATION,),
         evaluations=np.array([2]),
@@ -73,21 +51,7 @@ def _sampled_metrics(
 
 
 def _metric_fixture() -> tuple[tuple[BatchCase, ...], BoxRunMetrics, ComponentRunMetrics]:
-    """Provide unequal controlled batch histories for coordinate assertions.
-
-    No inputs.
-
-    Returns
-    -------
-    tuple[tuple[BatchCase, ...], BoxRunMetrics, ComponentRunMetrics]
-        Two named batch cases with growth options 0.1 and 0.2, followed by distinct
-        two-iteration box and component metric records.
-
-    Notes
-    -----
-    Unequal box/component histories and growth options give independently calculable comparison
-    and sensitivity coordinates.
-    """
+    """Provide two cases with growth 0.1 and 0.2 and unequal box and component histories."""
 
     phase = (OptimizationPhase.EXPLORATION, OptimizationPhase.CONSOLIDATION)
     integer = np.array([4, 5], dtype=int)
@@ -129,27 +93,7 @@ def _metric_fixture() -> tuple[tuple[BatchCase, ...], BoxRunMetrics, ComponentRu
 
 
 def _assert_plot_series(figures: tuple[Figure, ...], x: ArrayLike, y: ArrayLike) -> None:
-    """Require a public line containing the independently expected coordinates.
-
-    Parameters
-    ----------
-    figures : tuple[Figure, ...]
-        Figures whose public line data will be inspected.
-    x : array-like
-        Expected horizontal coordinates of one publicly plotted line.
-    y : array-like
-        Expected vertical coordinates of that same line.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Both coordinate shapes must match before the 1e-12 absolute-tolerance comparison. Any public
-    line may supply the expected series.
-    """
+    """Require one drawn line with the expected coordinates, within 1e-12."""
     expected_x, expected_y = np.asarray(x), np.asarray(y)
     assert any(
         np.asarray(line.get_xdata()).shape == expected_x.shape
@@ -163,22 +107,7 @@ def _assert_plot_series(figures: tuple[Figure, ...], x: ArrayLike, y: ArrayLike)
 
 
 def test_batch_metric_plots_cover_comparisons_and_sensitivities() -> None:
-    """Box comparison and growth sensitivity plots consume unequal metric values.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Comparison lines retain each run's measure and purity over the evaluations; sensitivity
-    lines pair numeric options with final sampled measures.
-
-    Regression: Keep distinct box histories and correct sensitivity coordinates.
-    """
+    """Box comparison and growth sensitivity plots draw each run's own metric values."""
     cases, box, _ = _metric_fixture()
     variant = replace(box, measure_before_trim=np.array([2.0, 3.0]))
     figures = plot_batch_box_metrics(cases, (box, variant))
@@ -189,22 +118,9 @@ def test_batch_metric_plots_cover_comparisons_and_sensitivities() -> None:
 
 
 def test_component_batch_comparison_and_sensitivity_values() -> None:
-    """Component plots normalize both unequal runs against the sampled box.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Component measures divide by the last sampled box measure 1.5 in this controlled fixture.
-
-    Regression: Preserve component batch normalization and unequal sensitivity values.
-    """
+    """Component batch plots normalize unequal runs by the last sampled box measure."""
     cases, box, component = _metric_fixture()
+    # The component measures divide by the last sampled box measure, 1.5.
     variant = replace(component, measure_before_trim=np.array([2.4, 3.4]))
     figures = plot_batch_component_metrics(cases, (component, variant), box_result=box)
     _assert_plot_series(figures, [4, 9], [0.8, 17 / 15])
@@ -213,22 +129,7 @@ def test_component_batch_comparison_and_sensitivity_values() -> None:
 
 
 def test_box_component_comparison_retains_each_history() -> None:
-    """Cross-family comparison retains raw and box-normalized measures.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each optimizer family keeps its own measure and purity series on the selected horizontal
-    axis.
-
-    Regression: Prevent cross-family plots from mixing raw and normalized metric histories.
-    """
+    """The box-versus-component comparison keeps each family's raw and normalized history."""
     _, box, component = _metric_fixture()
     figures = plot_sso_comparison_box_component_metrics((box,), (component,))
     _assert_plot_series(figures, [1, 2], [1.0, 1.5])
@@ -240,23 +141,7 @@ def test_box_component_comparison_retains_each_history() -> None:
 
 
 def test_heterogeneous_options_select_all_and_individual_numeric_sensitivity() -> None:
-    """Unrelated extra fields appear in all-case sensitivity but exclude individual comparisons.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The all-case sensitivity uses the three cases with a numeric gain. The individual comparison
-    uses only the cases that differ from the reference in gain alone. The single-run views do
-    not take part in the selection, so the test skips them.
-
-    Regression: Prevent unrelated option fields from entering individual-option comparisons.
-    """
+    """Extra option fields keep a run in all-case sensitivity but out of the one-option view."""
     cases = (
         BatchCase("base", "", {"gain": 1}),
         BatchCase("change", "base", {"gain": 2}),
@@ -284,24 +169,7 @@ def test_heterogeneous_options_select_all_and_individual_numeric_sensitivity() -
 
 
 def test_cross_run_views_alone_open_no_pyplot_figure() -> None:
-    """Without the single-run views, a batch plot returns only unmanaged figures.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each single-run view set adds about ten pyplot figures, so a large batch shown without
-    saving would fill the pyplot figure list. ``plot_families=("comparison", "sensitivity")``
-    must still return the cross-run figures, and pyplot must register none of them.
-
-    Regression: Prevent the cross-run-only mode from opening pyplot figures or returning
-    nothing.
-    """
+    """Cross-run views alone return figures and register no pyplot figure."""
     cases, box, _ = _metric_fixture()
     before = set(plt.get_fignums())
     figures = plot_batch_box_metrics(cases, (box, box), plot_families=("comparison", "sensitivity"))
@@ -310,22 +178,7 @@ def test_cross_run_views_alone_open_no_pyplot_figure() -> None:
 
 
 def test_batch_without_a_single_reference_still_plots() -> None:
-    """A batch with no reference case, or with two, draws its cross-run views.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The final-value view draws a dotted line for a box run or for exactly one reference run.
-    Without either, it must still draw the runs.
-
-    Regression: Prevent a crash of the final-value view when no reference line exists.
-    """
+    """A batch with no reference case, or with two, still draws its cross-run views."""
     _, box, _ = _metric_fixture()
     without = (BatchCase("a", "", {}), BatchCase("b", "", {}))
     two = (BatchCase("a", "a", {}), BatchCase("b", "b", {}))
@@ -337,25 +190,11 @@ def test_batch_without_a_single_reference_still_plots() -> None:
 
 
 def test_final_measure_is_an_explicit_denominator() -> None:
-    """A returned measure of 5 differs from the last sampled measure of 20.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The returned measure 5 and sampled measure 20 produce distinct ratios for the same component
-    history.
-
-    Regression: Prevent requested final normalization from using the last sampled measure.
-    """
+    """The final returned box measure, not the last sampled measure, can be the denominator."""
     cases = (BatchCase("base", "", {}),)
     box = BoxRunMetrics(**_sampled_metrics(final_measure=5.0))
     component = ComponentRunMetrics(**_sampled_metrics())
+    # The returned measure 5 gives 20 / 5 = 4; the sampled measure 20 gives 1.
     final = plot_batch_component_metrics(
         cases, (component,), box_result=box, box_measure_stage="final_returned"
     )
@@ -369,21 +208,7 @@ def test_final_measure_is_an_explicit_denominator() -> None:
 
 
 def test_unavailable_final_measure_is_not_inferred_from_last_history() -> None:
-    """Requested final normalization fails explicitly without returned evidence.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Sample history does not certify the geometry of the final returned region.
-
-    Regression: Reject final normalization when no returned final measure exists.
-    """
+    """Final-measure normalization fails when the box returned no final measure."""
     cases = (BatchCase("base", "", {}),)
     with pytest.raises(ValueError, match="unavailable"):
         plot_batch_component_metrics(
@@ -406,30 +231,7 @@ def test_all_exports_stay_in_original_root_including_parent_fixture(
     plotter: Callable[..., tuple[Figure, ...]],
     record: type[BoxRunMetrics] | type[ComponentRunMetrics],
 ) -> None:
-    """Unsafe logical IDs cannot create files beside the requested directory.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for isolated export files; pytest removes it after the test
-        session.
-    plotter : callable
-        Public plotting function selected for this case's geometry or metric family.
-    record : type[BoxRunMetrics] | type[ComponentRunMetrics]
-        Box or component metric record class used to construct the controlled history.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The requested root does not exist yet. The export creates it and its nested folders,
-    including the option-sensitivity exports.
-
-    Regression: Batch identifiers and option names escaping the requested export directory.
-    """
+    """Unsafe case IDs and option names cannot write files outside the export folder."""
     parent = tmp_path / "parent"
     parent.mkdir()
     root = parent / "requested"
@@ -450,23 +252,7 @@ def test_all_exports_stay_in_original_root_including_parent_fixture(
 def _two_iteration_metrics(
     record: type[BoxRunMetrics] | type[ComponentRunMetrics],
 ) -> BoxRunMetrics:
-    """Build two iterations with analytically specified metric histories.
-
-    Parameters
-    ----------
-    record : type[BoxRunMetrics] | type[ComponentRunMetrics]
-        Box or component metric record class used to construct the controlled history.
-
-    Returns
-    -------
-    BoxRunMetrics
-        Two iterations with analytically specified metric histories.
-
-    Notes
-    -----
-    The first iteration explores and the second consolidates. Distinct series make rendering and
-    cleanup paths observable.
-    """
+    """Build one exploration and one consolidation iteration with distinct metric series."""
     return record(
         phase=(OptimizationPhase.EXPLORATION, OptimizationPhase.CONSOLIDATION),
         evaluations=np.array([2, 2]),
@@ -488,27 +274,7 @@ def test_batch_later_render_failure_closes_previous_owned_figures(
     plotter: Callable[..., tuple[Figure, ...]],
     record: type[BoxRunMetrics] | type[ComponentRunMetrics],
 ) -> None:
-    """A later collated render failure also closes successful individual call figures.
-
-    Parameters
-    ----------
-    plotter : callable
-        Public plotting function selected for this case's geometry or metric family.
-    record : type[BoxRunMetrics] | type[ComponentRunMetrics]
-        Box or component metric record class used to construct the controlled history.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Failure cleanup must cover all figures created by the batch while preserving preexisting
-    figures.
-
-    Regression: Close earlier batch figures after later failure while preserving caller figures.
-    """
+    """A failed collated render closes the batch figures and keeps the caller's figures."""
     sentinel, axis = plt.subplots()
     before = set(plt.get_fignums())
     with pytest.raises(ValueError):
@@ -523,41 +289,14 @@ def test_batch_later_render_failure_closes_previous_owned_figures(
 
 
 def _caption_text(figure: Figure) -> str:
-    """Return the caption below the axes of a batch figure.
-
-    Parameters
-    ----------
-    figure : Figure
-        Figure drawn by a batch plotting function.
-
-    Returns
-    -------
-    str
-        Caption text, or an empty string without a caption.
-    """
+    """Return the caption below the axes of a batch figure."""
     return figure.get_supxlabel()
 
 
 def test_clipped_growth_rate_is_marked_in_the_sensitivity_view() -> None:
-    """A requested growth rate that the optimizer clipped is named in the sensitivity view.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The run "high" requests 0.3 but records 0.2 as its first exploration growth rate, the
-    executed rate after clipping. Without the mark, the runs beyond the clip value form an
-    unexplained plateau. A run that executes its requested rate gets no mark.
-
-    Regression: Prevent clipped growth rates from showing as an unexplained plateau, and
-    prevent a clipping mark for runs that were not clipped.
-    """
+    """The sensitivity view marks a clipped growth rate and only a clipped one."""
     _, box, _ = _metric_fixture()
+    # "high" requests 0.3 but its first exploration growth rate, after clipping, is 0.2.
     clipped = replace(box, growth_rate=np.array([0.2, 0.05]))
     cases = (
         BatchCase("base", "base", {"growth_rate": 0.1}),
@@ -575,27 +314,11 @@ def test_clipped_growth_rate_is_marked_in_the_sensitivity_view() -> None:
 
 
 def test_start_peak_stays_visible_above_an_axis_break() -> None:
-    """A start peak far above the settled history is shown in a panel above an axis break.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The run starts at 30, overshoots to 50 in its second iteration, and then stays near 1.
-    The history axis ends below 30 so that the settled history stays readable; the peak
-    panel above the break must still contain both peaks, and the caption gives the largest
-    value.
-
-    Regression: Prevent a limited history axis from hiding a value.
-    """
+    """A start peak far above the settled history stays visible above an axis break."""
     count = 12
     measure = np.ones(count)
     measure[0] = 30.0
+    # The run starts at 30, overshoots to 50, and then stays at 1.
     measure[1] = 50.0
     box = BoxRunMetrics(
         phase=(OptimizationPhase.EXPLORATION,) * count,
@@ -618,27 +341,11 @@ def test_start_peak_stays_visible_above_an_axis_break() -> None:
 
 
 def test_axis_break_caption_rounds_a_peak_near_one_thousand_without_e_notation() -> None:
-    """The axis-break caption writes a peak that rounds to 1000 as a whole number.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The run of :func:`test_start_peak_stays_visible_above_an_axis_break` overshoots to 999.7
-    instead of 50. Three significant digits round 999.7 to 1000, which the ``g`` format
-    writes as ``1.00e+03``. The caption must read "largest 1000".
-
-    Regression: e notation for ``999.5 <= |v| < 1000``, which the old whole-number test of the
-    caption number missed, because it tested the value before rounding (decision P20.1).
-    """
+    """The axis-break caption writes a peak that rounds to 1000 without e notation."""
     count = 12
     measure = np.ones(count)
     measure[0] = 30.0
+    # Three significant digits round 999.7 to 1000, which the g format writes as 1.00e+03.
     measure[1] = 999.7
     box = BoxRunMetrics(
         phase=(OptimizationPhase.EXPLORATION,) * count,
@@ -657,22 +364,7 @@ def test_axis_break_caption_rounds_a_peak_near_one_thousand_without_e_notation()
 
 
 def test_comparison_final_view_names_every_run() -> None:
-    """The box-versus-component comparison ends with one named row per run.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The history views end in one crowded point per run; the final-value view lists the box
-    runs first and then the component runs, with their default labels.
-
-    Regression: Prevent the final-value view from losing a run or its name.
-    """
+    """The box-versus-component final-value view has one named row per run."""
     _, box, component = _metric_fixture()
     figures = plot_sso_comparison_box_component_metrics((box,), (component, component))
     assert len(figures) == 9
@@ -681,28 +373,9 @@ def test_comparison_final_view_names_every_run() -> None:
 
 
 def test_infinite_total_evaluations_keep_the_comparison_views_drawable() -> None:
-    """An infinite total evaluation count leaves the comparison count axes finite.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The box run of :func:`_metric_fixture` ends at an infinite cumulative evaluation count,
-    beside the component run with 9 evaluations. Only finite counts set the evaluation axes:
-    the ``ComparisonFinal`` axis ends at 1.12 times 9, and the
-    ``EvaluationsPurityNormalizedMeasure`` axis counts in units, not in thousands. Without a
-    finite total, the ``ComparisonFinal`` axis keeps the range 0 to 1.
-
-    Regression: ``ValueError("Axis limits cannot be NaN or Inf")`` from ``ComparisonFinal``
-    for an infinite total beside a finite one, and a "(thousands)" unit that an infinite
-    count selects.
-    """
+    """An infinite total evaluation count leaves the comparison evaluation axes finite."""
     _, box, component = _metric_fixture()
+    # Only finite counts set the axes: the final-value axis ends at 1.12 times 9 evaluations.
     unavailable = replace(box, cumulative_evaluations=np.array([4.0, np.inf]))
     figures = plot_sso_comparison_box_component_metrics((unavailable,), (component,))
     assert len(figures) == 9
@@ -713,25 +386,7 @@ def test_infinite_total_evaluations_keep_the_comparison_views_drawable() -> None
 
 
 def test_comparison_of_runs_without_iterations_has_no_figures() -> None:
-    """Runs without a retained iteration give no comparison view, after validation.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The box run of :func:`_metric_fixture` loses its nine per-iteration series, so no run
-    has an iteration to draw. The comparison then returns no figure and no warning. A
-    second box label for one run is still rejected, because validation comes first.
-    ``warnings.catch_warnings`` restores the warning filters after the check.
-
-    Regression: eight empty figures and an "identical low and high xlims" warning for runs
-    without evidence, or validation skipped for such runs (decision P20.2).
-    """
+    """Runs without an iteration give no comparison figure and no warning, after validation."""
     _, box, _ = _metric_fixture()
     empty = replace(
         box,
@@ -754,29 +409,11 @@ def test_comparison_of_runs_without_iterations_has_no_figures() -> None:
 
 
 def test_views_without_information_are_not_drawn(tmp_path: Path) -> None:
-    """A cost view of equal costs and a sensitivity view without an isolated run are omitted.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary export root from pytest.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Both runs have 9 evaluations, so the cost plane would hold one column of points; the
-    final-value view shows the same ranking. The second run changes ``gain`` together with
-    ``other``, so no run shows the effect of ``gain`` alone.
-
-    Regression: Prevent figures that look like results but cannot carry one.
-    """
+    """A cost view of equal costs and a sensitivity view without an isolated run are omitted."""
     _, box, _ = _metric_fixture()
     cases = (
         BatchCase("base", "", {"gain": 1}),
+        # Both runs have 9 evaluations, and "mixed" changes "gain" together with "other".
         BatchCase("mixed", "base", {"gain": 2, "other": 7}),
     )
     plot_batch_box_metrics(
@@ -789,27 +426,11 @@ def test_views_without_information_are_not_drawn(tmp_path: Path) -> None:
 
 
 def test_many_runs_of_both_methods_get_separate_method_panels() -> None:
-    """Box and component runs are drawn in separate panels once more than four runs exist.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Three box runs and two component runs make five histories. The measure view then draws
-    the box histories in its upper panel and the component histories in its lower one, so
-    no axes holds runs of both methods; each panel shows the other method only as an unlabeled
-    grey range band.
-
-    Regression: Prevent many crossing histories of both methods from sharing one panel.
-    """
+    """With more than four runs, box and component histories are drawn in separate panels."""
     _, box, component = _metric_fixture()
     measure_view = plot_sso_comparison_box_component_metrics((box,) * 3, (component,) * 2)[0]
     box_axes, component_axes = measure_view.axes
+    # Three box runs and two component runs make five histories.
     # The labeled lines are the runs; the grey band of the other method is unlabeled.
     box_values = {
         tuple(np.asarray(line.get_ydata(), dtype=float).tolist())
@@ -826,34 +447,15 @@ def test_many_runs_of_both_methods_get_separate_method_panels() -> None:
 
 
 def test_one_column_comparison_views_print_at_column_width() -> None:
-    """One-column comparison views are 3.4 inches wide with 9-point text; other widths fail.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    One column of a two-column paper is about 3.4 inches wide. A one-column view is drawn
-    at that width, so its 9-point tick labels print at 9 points. An unknown print width is
-    rejected.
-
-    A batch of 50 runs gives row names that the full width draws at 6.6 points; at one
-    column no text may fall below 7 points.
-
-    Regression: Prevent a one-column view from keeping the full width, which shrinks its
-    text below the paper text when it is printed in one column, from drawing the row names
-    of a large batch below 7 points, and prevent an unknown width from being ignored.
-    """
+    """One-column views are 3.4 in wide with text of 7 pt or more; other widths fail."""
     _, box, component = _metric_fixture()
+    # One column of a two-column paper is about 3.4 inches wide.
     figures = plot_sso_comparison_box_component_metrics((box,), (component,), column="single")
     for figure in figures:
         assert figure.get_figwidth() == pytest.approx(3.4)
         tick_label = figure.axes[0].yaxis.get_major_ticks()[0].label1
         assert tick_label.get_fontsize() == pytest.approx(9.0)
+    # At full width, the row names of 50 runs are drawn at 6.6 points.
     many = tuple(BatchCase(f"run_{index}", "", {"gain": index}) for index in range(50))
     large = plot_batch_box_metrics(
         many,
@@ -877,42 +479,12 @@ def test_one_column_comparison_views_print_at_column_width() -> None:
 
 
 def _saved_names(folder: Path) -> set[str]:
-    """Return the saved PNG files below a folder as relative POSIX paths.
-
-    Parameters
-    ----------
-    folder : Path
-        Export root of one batch plot call.
-
-    Returns
-    -------
-    set[str]
-        Relative paths such as ``"PerformanceComparisonFinal.png"``.
-    """
+    """Return the PNG files saved below a folder as relative POSIX paths."""
     return {path.relative_to(folder).as_posix() for path in folder.rglob("*.png")}
 
 
 def test_plot_families_select_the_drawn_views(tmp_path: Path) -> None:
-    """Only the selected figure families are drawn, and an unknown family is an error.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary export root from pytest.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Both runs have 9 evaluations, so the comparison family holds the evaluation and the
-    final-value views. The variant changes ``growth`` alone, so the sensitivity family holds
-    one view. The single-run views are pyplot figures, so a selection without them opens none.
-
-    Regression: A family that is drawn when it is not selected.
-    """
+    """Only the selected figure families are drawn, and an unknown family is an error."""
     cases, box, _ = _metric_fixture()
     before = set(plt.get_fignums())
     plot_batch_box_metrics(
@@ -935,23 +507,7 @@ def test_plot_families_select_the_drawn_views(tmp_path: Path) -> None:
 
 
 def test_runs_without_history_are_left_out_and_named() -> None:
-    """A run without retained history draws nothing and is named in the caption.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The run ``empty`` retained no iteration, so its series is unavailable. The comparison
-    views draw the run ``full`` alone: the final-value view has one row, and no legend entry
-    or row names ``empty``. The caption names the left-out run.
-
-    Regression: A ``ValueError`` for a run that kept no history, or a silent omission.
-    """
+    """A run without retained history draws nothing and is named in the caption."""
     _, box, _ = _metric_fixture()
     empty_float = np.array([], dtype=float)
     empty_int = np.array([], dtype=np.int64)
@@ -978,26 +534,10 @@ def test_runs_without_history_are_left_out_and_named() -> None:
 
 
 def test_sensitivity_axis_names_the_value_source() -> None:
-    """The sensitivity axis says whether it shows declared or executed option values.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    ``minimum_purity_reset`` is a field of the box options record, so executed options hold
-    it, and the axis ends with "(executed)". Without executed options and with precomputed
-    metrics, which hold no options, the values are the declared ones. The option
-    ``growth_rate`` is avoided, because the fixture metrics would mark it as clipped.
-
-    Regression: An axis that hides which values it shows.
-    """
+    """The sensitivity axis says whether it shows declared or executed option values."""
     _, box, _ = _metric_fixture()
     cases = (
+        # growth_rate is avoided, because the fixture metrics would mark it as clipped.
         BatchCase("base", "base", {"minimum_purity_reset": 0.1}),
         BatchCase("variant", "base", {"minimum_purity_reset": 0.2}),
     )
@@ -1014,25 +554,7 @@ def test_sensitivity_axis_names_the_value_source() -> None:
 
 
 def test_unavailable_total_evaluations_keep_the_batch_views_drawable() -> None:
-    """Nonfinite total evaluations draw nothing and leave finite evaluation axes.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The series functions mark an infinite or NaN cumulative evaluation count as unavailable,
-    so the plots must draw the run without that count. With one finite run (9 evaluations),
-    the total-evaluation axes of the final-value and sensitivity views end at 1.1 and 1.15
-    times 9. Without a finite total, they keep their default ranges, 0 to 1 and 0 to 1.15.
-
-    Regression: ``ValueError("Axis limits cannot be NaN or Inf")`` from the final-value or
-    sensitivity view for a run whose evaluation count is unavailable.
-    """
+    """Nonfinite total evaluations draw nothing and leave the evaluation axes finite."""
     cases, box, _ = _metric_fixture()
     for value in (np.inf, np.nan):
         unavailable = replace(box, cumulative_evaluations=np.array([value, value]))
@@ -1047,26 +569,10 @@ def test_unavailable_total_evaluations_keep_the_batch_views_drawable() -> None:
 
 
 def test_runs_with_equal_cost_and_measure_are_both_non_dominated() -> None:
-    """Two runs with equal total evaluations and equal last measure are both non-dominated.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A run is dominated when another run has at least its last measure for no more
-    evaluations, one of them strictly. The runs ``a`` and ``b`` tie exactly, so neither
-    dominates the other, and both dominate the five other runs. With more than six runs, the
-    evaluation view keeps an item color and a legend entry "<ID> (non-dominated)" for each
-    non-dominated run.
-
-    Regression: Only the first of two exactly tied runs is shown as non-dominated.
-    """
+    """Two runs with equal total evaluations and last measure are both non-dominated."""
     _, box, _ = _metric_fixture()
+    # a and b tie exactly, so neither dominates the other; both dominate the five others.
+    # With more than six runs, each non-dominated run gets a "<ID> (non-dominated)" entry.
     best = replace(box, measure_before_trim=np.array([1.0, 2.0]))
     dominated = replace(box, cumulative_evaluations=np.array([4, 12]))
     names = ("a", "b", "c", "d", "e", "f", "g")
@@ -1082,27 +588,9 @@ def test_runs_with_equal_cost_and_measure_are_both_non_dominated() -> None:
 
 
 def test_one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() -> None:
-    """A started rate close to, but not at, the requested rate loses its line and gets a mark.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The run ``high`` requests the growth rate 0.3 and starts at ``0.3 * (1 - 1e-7)``. This
-    relative difference lies between the two tolerances used before (``1e-9`` for the
-    clipping marks, ``1e-5`` for the line). One tolerance now decides both: the caption
-    marks the clipped start, and the axis label says "before clipping", which the line rule
-    sets when no line joins a clipped run.
-
-    Regression: A run that is marked as clipped but keeps its line, so the label and the
-    caption disagree.
-    """
+    """One tolerance decides both the clipping mark and the line of a near-clipped rate."""
     _, box, _ = _metric_fixture()
+    # The relative gap 1e-7 lies between 1e-9 and 1e-5, so two tolerances would disagree.
     near = replace(box, growth_rate=np.array([0.3 * (1.0 - 1e-7), 0.05]))
     cases = (
         BatchCase("base", "base", {"growth_rate": 0.1}),
@@ -1114,26 +602,7 @@ def test_one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() 
 
 
 def test_end_labels_keep_case_ids_that_contain_parentheses() -> None:
-    """The end labels of the comparison views name each run by its full case ID.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The case IDs contain ``" ("``, and some end in a role suffix themselves, such as
-    ``variant (reference)`` for a run that is not the reference. The legend labels add the role
-    suffix ``" (reference)"`` to the reference run. Each end label is the full case ID followed
-    by the degree sign, because the last sample purity of :func:`_metric_fixture` is 0.8,
-    below 1.
-
-    Regression: The end labels cut a case ID at its first ``" ("``, or removed a role suffix
-    that belongs to the case ID, so they read ``base`` and ``variant``.
-    """
+    """Comparison end labels keep full case IDs that contain parentheses or role suffixes."""
     _, box, _ = _metric_fixture()
     for reference_id, other_id in (
         ("base (fast)", "variant (slow)"),
@@ -1148,4 +617,5 @@ def test_end_labels_keep_case_ids_that_contain_parentheses() -> None:
         texts = {
             text.get_text() for figure in figures for axes in figure.axes for text in axes.texts
         }
+        # The degree sign marks a last purity below 1; the fixture ends at 0.8.
         assert {reference_id + r"$^{\circ}$", other_id + r"$^{\circ}$"} <= texts

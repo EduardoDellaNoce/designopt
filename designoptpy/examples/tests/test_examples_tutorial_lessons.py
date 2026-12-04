@@ -1,18 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the values that the tutorial lessons and starting recipes return.
-
-Each lesson uses small controlled designs with hand-computed or bounded expected results.
-Stochastic lessons use random samples or choices. Their checks use invariants such as bounds,
-positive widths, and finite values, and an independent sampled purity.
-
-Every call opts out of the default outputs explicitly. Lessons without a figure or a results
-file pass ``results_folder=None`` and write no file. Lessons with a figure or a results file
-record their run in a temporary folder and pass ``show_figures=False`` where they draw: the
-figures are saved there as Portable Network Graphics (PNG) files and closed, ``Results.json``
-holds the settings and numbers of the run, and no window opens.
-"""
+"""Check the values that the tutorial lessons and starting recipes return."""
 
 from __future__ import annotations
 
@@ -44,63 +33,23 @@ PNG_SIGNATURE = b"\x89PNG"
 
 
 def test_mapping_lesson_returns_analytic_distances_and_worked_deficits() -> None:
-    """Verify the distances, the worked deficits, and the evaluator call of the mapping lesson.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Distances from [1,1,1] are sqrt(3) for the origin, zero at the target, and one for
-    [2,1,1]; the result retains one response column.
-
-    For ``2 <= y <= 5`` and scale 3, the deficit ``max((2 - y)/3, (y - 5)/3)`` is 1/3 for
-    ``y = 1``, -1/3 for ``y = 3``, and 1/3 for ``y = 6``. Only the middle row is good. One
-    requirement per row makes each score equal to its deficit. The distance evaluator divides
-    by the limit 5: ``[3, 4, 0]`` has distance 5 and deficit 0 (good, on the limit), and
-    ``[6, 0, 0]`` has distance 6 and deficit 0.2 (bad).
-
-    Regression: the lesson teaching a deficit formula or label rule that the library does
-    not implement, or the mapping changing its distances or response-column shape.
-    """
+    """The mapping lesson returns the analytic distances and the library deficits and labels."""
     lesson = mapping_lesson(results_folder=None)
+    # Distances from [1, 1, 1] of the origin, the target, and [2, 1, 1].
     assert_allclose(lesson.distances, [[np.sqrt(3.0)], [0.0], [1.0]], atol=1e-12)
+    # For 2 <= y <= 5 and scale 3, the deficit max((2 - y)/3, (y - 5)/3) at y = 1, 3, and 6. One
+    # requirement per row makes each score equal to its deficit.
     assert_allclose(lesson.worked_deficits, [[1 / 3], [-1 / 3], [1 / 3]], atol=1e-12)
     assert_array_equal(lesson.worked_labels, [False, True, False])
     assert_allclose(lesson.worked_scores, [1 / 3, -1 / 3, 1 / 3], atol=1e-12)
+    # The distance evaluator divides by the limit 5: [3, 4, 0] lies on the limit, and [6, 0, 0] is
+    # bad.
     assert_allclose(lesson.evaluator_deficits, [[0.0], [0.2]], atol=1e-12)
     assert_array_equal(lesson.evaluator_labels, [True, False])
 
 
 def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_path: Path) -> None:
-    """Both boxes stay in their domains, and the sphere part saves its figures and results.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder that receives the figures and results.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Independent uniform samples in the disk box estimate its purity. The search aims at boxes
-    whose sampled designs are acceptable, so a purity below 0.9 would mean a wrong box. The
-    sphere box must lie in ``[-6, 6] ** 3`` with positive widths. The largest cube in the
-    ball of radius 5 has the half-width ``5 / sqrt(3)`` and the volume
-    ``(10 / sqrt(3)) ** 3 = 192.45008972987532``. Each projection pair holds 300 designs, and
-    every design is good or bad, so the good and bad counts of a pair sum to 300.
-
-    Regression: the sphere part, its figures, or its saved results disappearing, or a wrong
-    analytic cube.
-    """
+    """Both boxes stay in their domains, and the sphere part saves its figures and results."""
     lesson = box_lesson(
         sphere_search_options=BoxSsoOptions(
             number_samples=40,
@@ -117,10 +66,12 @@ def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_pa
     box = lesson.disk.candidate_box
     assert np.all(box.lower >= -1.5) and np.all(box.upper <= 1.5)
     assert np.all(box.upper > box.lower)
+    # Independent uniform samples estimate the purity; below 0.9 would mean a wrong box.
     assert box_purity(box) >= 0.9
     sphere_box = lesson.sphere.candidate_box
     assert np.all(sphere_box.lower >= -6.0) and np.all(sphere_box.upper <= 6.0)
     assert np.all(sphere_box.upper > sphere_box.lower)
+    # The largest cube in the ball of radius 5 has the volume (10 / sqrt(3)) ** 3.
     assert_allclose(lesson.comparisons[1].reference_volume, 192.45008972987532, rtol=1e-15)
     for name in ("figure.png", "sphere_box.png", "sphere_projection.png"):
         (figure_path,) = tmp_path.rglob(name)
@@ -133,36 +84,14 @@ def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_pa
     projection = sphere["projection"]
     assert isinstance(projection, dict)
     assert projection["pairs"] == [[0, 1], [0, 2], [1, 2]]
+    # Every design of a 300-design pair is good or bad.
     assert_array_equal(
         np.asarray(projection["good_counts"]) + np.asarray(projection["bad_counts"]), [300] * 3
     )
 
 
 def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: Path) -> None:
-    """The demonstration finds witnesses only inside the disk, and the boxes stay in bounds.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder that receives the figure and results.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    ``x3 = 0`` minimizes the distance of ``[x1, x2, x3]`` from the origin, so the best
-    deficit of an A-space design is ``(sqrt(x1**2 + x2**2) - 5) / 5``: -1 for ``[0, 0]``,
-    ``(sqrt(18) - 5) / 5 = -0.15147186257614303`` for ``[3, 3]``, and
-    ``(sqrt(40.5) - 5) / 5 = 0.27279220613578553`` for ``[4.5, 4.5]``. Only the first two
-    have a witness. The tolerance 1e-6 allows the witness solver tolerance. The largest
-    square in the A-space disk of radius 5 has the half-width ``5 / sqrt(2)``.
-
-    Regression: a lesson that reports a witness for an infeasible A design, a wrong analytic
-    square, or no figure.
-    """
+    """The demonstration finds witnesses only inside the disk, and the boxes stay in bounds."""
     lesson = compensation_lesson(
         options=compensation_options(number_samples=40, maximum_iterations=3),
         validation_samples=500,
@@ -170,6 +99,8 @@ def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: P
         show_figures=False,
     )
     deficits = lesson.demonstration.performance_deficit[:, 0]
+    # x3 = 0 minimizes the distance, so the best deficit is (sqrt(x1**2 + x2**2) - 5) / 5 for [0,
+    # 0], [3, 3], and [4.5, 4.5]. The tolerance allows the witness solver tolerance.
     assert_allclose(deficits, [-1.0, -0.15147186257614303, 0.27279220613578553], atol=1e-6)
     assert_array_equal(deficits <= 0.0, [True, True, False])
     metadata = lesson.demonstration.metadata
@@ -180,6 +111,7 @@ def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: P
     box = lesson.compensation.candidate_box
     assert box.lower.shape == (2,)
     assert np.all(box.lower >= -6.0) and np.all(box.upper <= 6.0)
+    # The largest square in the A-space disk of radius 5 has the half-width 5 / sqrt(2).
     assert_allclose(lesson.compensation_reference.upper, 5.0 / np.sqrt(2.0), rtol=1e-15)
     (figure_path,) = tmp_path.rglob("a_space_boxes.png")
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
@@ -188,35 +120,15 @@ def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: P
 
 
 def test_requirement_lesson_keeps_omega_labels_and_searches_each_rule(tmp_path: Path) -> None:
-    """The label table is unchanged, and each rule gets a bounded box without a reference.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder that receives the figures and results.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Each controlled design separates performance acceptance from physical feasibility. In
-    row order, good=[true,true,false,false] and feasible=[true,false,true,false]. Omega0
-    accepts good; Omega1 accepts good and feasible. Omega3 accepts good or not feasible.
-    The two-sphere problem has no analytic box, so every comparison must leave its reference
-    and ratio unavailable, and the sampled purity and the useful fraction are fractions.
-
-    Regression: the box search or a rule silently dropped, or a ratio invented for a problem
-    without reference.
-    """
+    """The label table is unchanged, and each rule gets a bounded box without a reference."""
     lesson = requirement_lesson(
         options=requirement_options(number_samples=40, maximum_iterations=2),
         validation_samples=500,
         results_folder=tmp_path,
         show_figures=False,
     )
+    # In row order, good = [T, T, F, F] and feasible = [T, F, T, F]. Omega0 accepts good, Omega1
+    # good and feasible, Omega3 good or not feasible.
     assert_array_equal(lesson.labels["Omega0"][0], [True, True, False, False])
     assert_array_equal(lesson.labels["Omega1"][0], [True, False, False, False])
     assert_array_equal(lesson.labels["Omega3"][0], [True, True, False, True])
@@ -225,6 +137,7 @@ def test_requirement_lesson_keeps_omega_labels_and_searches_each_rule(tmp_path: 
         box = result.candidate_box
         assert np.all(box.lower >= -4.0) and np.all(box.upper <= 4.0)
         row = lesson.comparisons[name]
+        # The two-sphere problem has no analytic box.
         assert row.reference_volume is None and row.volume_ratio is None
         assert row.purity is not None and 0.0 <= row.purity <= 1.0
         assert row.useful_fraction is not None and 0.0 <= row.useful_fraction <= 1.0
@@ -236,28 +149,7 @@ def test_requirement_lesson_keeps_omega_labels_and_searches_each_rule(tmp_path: 
 
 
 def test_component_lesson_finds_a_coupled_product_and_saves_its_views(tmp_path: Path) -> None:
-    """The lesson returns a two-variable and a one-variable region and saves its views.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder that receives the figures and results.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The components are ``[x1, x3]`` and ``x2``, so the first region has two dimensions and
-    the second one. A disk of radius ``r`` times an interval of half-width ``h`` fits in the
-    ball of radius 5 when ``r**2 + h**2 = 25``; the largest volume ``2 * pi * r**2 * h`` has
-    ``h = 5 / sqrt(3)`` and ``r = 5 * sqrt(2/3)``, which gives 302.29989403903636.
-
-    Regression: the lesson falling back to separate one-variable components, a wrong analytic
-    product, or a missing evolution view.
-    """
+    """The lesson returns a two-variable and a one-variable region and saves its views."""
     lesson = component_lesson(
         options=component_options(number_samples=60, maximum_iterations=2),
         validation_samples=500,
@@ -266,11 +158,14 @@ def test_component_lesson_finds_a_coupled_product_and_saves_its_views(tmp_path: 
     )
     regions = lesson.result.candidate_regions
     assert len(regions) == 2
+    # The components are [x1, x3] and x2.
     assert [region.bounds.dimension for region in regions] == [2, 1]
     for region in regions:
         assert np.all(region.bounds.lower >= -6.0) and np.all(region.bounds.upper <= 6.0)
     assert all(measure is not None and measure > 0.0 for measure in lesson.component_measures)
     assert lesson.comparison.reference_volume == PRODUCT_VOLUME
+    # A disk of radius r times an interval of half-width h fits in the ball of radius 5 when r**2 +
+    # h**2 = 25. The volume 2 * pi * r**2 * h is largest at h = 5 / sqrt(3).
     assert_allclose(PRODUCT_VOLUME, 302.29989403903636, rtol=1e-14)
     assert lesson.comparison.purity is not None and 0.0 <= lesson.comparison.purity <= 1.0
     (figure_path,) = tmp_path.rglob("components.png")
@@ -281,28 +176,7 @@ def test_component_lesson_finds_a_coupled_product_and_saves_its_views(tmp_path: 
 
 
 def test_replicate_lesson_repeats_seeded_outcomes_and_saves_results(tmp_path: Path) -> None:
-    """Replicates use the seeds ``seed + i``, repeat exactly, and keep their pairing.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder that receives ``Results.json``.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Replicate ``i`` uses the integer seed ``4 + i``, so a second call with the same settings
-    gives the same outcomes. ``smaller`` samples ``20 // 2 = 10`` designs per iteration. Each
-    configuration has one outcome per replicate, available or missing, so its available and
-    missing counts sum to the replicate count.
-
-    Regression: replicate seeds not reproducible, pairing lost, or unavailable outcomes
-    counted as zero.
-    """
+    """Replicates use the seeds ``seed + i``, repeat exactly, and keep their pairing."""
     settings = {"replicate_count": 3, "maximum_iterations": 2, "number_samples": 20, "seed": 4}
     lesson = replicate_lesson(**settings, results_folder=tmp_path)
     repeated = replicate_lesson(**settings, results_folder=None)
@@ -310,6 +184,7 @@ def test_replicate_lesson_repeats_seeded_outcomes_and_saves_results(tmp_path: Pa
     assert lesson.outcomes == repeated.outcomes
     for statistics in lesson.summary:
         assert statistics.count + statistics.missing == 3
+    # The case "smaller" samples 20 // 2 designs per iteration.
     assert lesson.cases[1].options["number_samples"] == 10
     assert lesson.cases[1].reference_id == "larger"
     (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
@@ -323,26 +198,7 @@ def test_replicate_lesson_repeats_seeded_outcomes_and_saves_results(tmp_path: Pa
 
 
 def test_starting_recipes_bound_work_and_save_the_region_figure(tmp_path: Path) -> None:
-    """The constrained answer is formula-based and the separate region check stays in its box.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the region run folder that receives the figure.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The constrained quadratic minimizes at [0.5,0.5] with objective 0.5. The point recipe
-    writes no file; the region recipe saves its figure into a run folder below ``tmp_path``.
-
-    Regression: recipes losing the constrained optimum, sampling outside their box, or no
-    longer saving the region figure into the run folder.
-    """
+    """The constrained point recipe finds its optimum, and the region recipe stays in its box."""
     point = run_point(results_folder=None)
     assert_allclose(point.point, [0.5, 0.5], atol=1e-5)
     assert_allclose(point.objective_value, 0.5, atol=1e-5)
@@ -360,26 +216,13 @@ def test_starting_recipes_bound_work_and_save_the_region_figure(tmp_path: Path) 
 
 
 def test_budget_limited_recipe_retains_feasible_incumbent_without_convergence() -> None:
-    """One objective row preserves a checked design while exposing budget termination.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The retained point [0.25,0.25] has objective 1.125 and satisfies the sum constraint.
-
-    Regression: budget exits claiming convergence or losing the feasible incumbent.
-    """
+    """A budget exit keeps the feasible incumbent and does not claim convergence."""
     result = run_budget_limited_point(results_folder=None)
     assert result.budget_exhausted and not result.converged and not result.success
     assert result.counts.objective <= 1
     assert result.counts.objective + result.counts.constraints <= 400
     assert np.all((result.point >= 0.0) & (result.point <= 2.0))
     assert np.sum(result.point) <= 1.0 + 1e-6
+    # The retained point satisfies the sum constraint and has objective 1.125.
     assert_allclose(result.point, [0.25, 0.25], atol=1e-12)
     assert_allclose(result.objective_value, 1.125, atol=1e-12)

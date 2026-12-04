@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Protect stored X-Ray evidence, panel selection, and bounded trimming behavior."""
+"""Test stored X-Ray observations: panel selection, freshness, and stored trimming."""
 
 from __future__ import annotations
 
@@ -31,18 +31,14 @@ from designoptpy.sso.xray import (
 
 
 def _stored_domain() -> XRayDomain:
-    """Return four named observations with unequal selective panel counts.
-
-    The function takes no inputs. The domain has three variables, finite design rows, direct
-    performance and physical measures, and a narrow solution box. The last performance row is
-    rejected.
-    """
+    """Return four stored observations whose selective panels hold unequal row counts."""
     return XRayDomain(
         variables=tuple(DesignVariable(name, 0, 1, 0.4, 0.6) for name in ("x", "y", "z")),
         quantities_of_interest=(QuantityOfInterest("mass", upper=1),),
         desired_pairs=((0, 1), (0, 2), (1, 2)),
         sample_data=XRaySampleData(
             np.asarray([[0.1, 0.2, 0.5], [0.8, 0.9, 0.5], [0.9, 0.2, 0.7], [0.1, 0.9, 0.8]]),
+            # The last row has an infinite measure, so the model rejects it.
             np.asarray([[0.5], [2], [0.4], [np.inf]]),
             np.asarray([[0], [0], [1], [0]]),
             ("x", "y", "z"),
@@ -52,7 +48,7 @@ def _stored_domain() -> XRayDomain:
 
 
 def test_stored_panels_keep_input_row_indices_without_sampling() -> None:
-    """Protect panel filtering, empty panels, raw values, and zero evaluator work."""
+    """Stored panels keep source row indices and empty panels without sampling or evaluation."""
     domain = _stored_domain()
 
     def forbidden_sampler(*args: object, **kwargs: object) -> Never:
@@ -79,20 +75,13 @@ def test_stored_panels_keep_input_row_indices_without_sampling() -> None:
 
 
 def test_stored_freshness_follows_the_stored_values_through_the_declared_digest() -> None:
-    """Protect stored-data freshness after the digest moved into the sample record.
-
-    Regression: a freshness check misses a change of the stored observations.
-
-    Notes
-    -----
-    An equal copy of the observations has the same digest, so the projections stay current.
-    One changed measure changes the digest.
-    """
+    """Stored projections stay current for an equal data copy and go stale for a changed one."""
     domain = _stored_domain()
     session = XRaySession(domain)
     session.evaluate_projections(rng=0)
     original = domain.sample_data
     assert original is not None
+    # An equal copy of the observations has the same digest.
     domain.sample_data = replace(original)
     assert session.is_current()
     changed = original.performance_measures.copy()
@@ -104,25 +93,17 @@ def test_stored_freshness_follows_the_stored_values_through_the_declared_digest(
 
 
 def test_stored_freshness_detects_an_edit_made_while_writes_were_enabled() -> None:
-    """Protect stored-data freshness against an edit followed by a restored read-only flag.
-
-    Regression: the cached digest reports changed stored observations as verified matches.
-
-    Notes
-    -----
-    A constructed record refuses to enable writes on its arrays or their views, so its cached
-    digest cannot go stale. A copy restored by ``pickle`` holds ordinary read-only arrays.
-    An edit through such an array, after which the read-only flag returns, must still make
-    the retained projections stale.
-    """
+    """An edit through a restored, briefly writable array makes stored projections stale."""
     domain = _stored_domain()
     session = XRaySession(domain)
     session.evaluate_projections(rng=0)
     original = domain.sample_data
     assert original is not None
+    # A constructed record refuses writes on its arrays and views, so its digest holds.
     for array in (original.performance_measures, original.performance_measures[:, :1]):
         with pytest.raises(ValueError):
             array.setflags(write=True)
+    # A copy restored by pickle holds ordinary read-only arrays that can become writable.
     restored = pickle.loads(pickle.dumps(original))
     domain.sample_data = restored
     assert session.is_current()
@@ -136,17 +117,9 @@ def test_stored_freshness_detects_an_edit_made_while_writes_were_enabled() -> No
 
 
 def test_stored_panels_select_the_rows_of_the_sampled_panel_bounds() -> None:
-    """Protect the stored panel rule: displayed coordinates in the space, others in the box.
-
-    Regression: the one-pass panel selection gives other rows or counts than the bound rule.
-
-    Notes
-    -----
-    Random rows on ``[-0.2, 1.2]`` lie outside the unit design space and outside the
-    solution box ``[0.3, 0.7]`` in zero to four coordinates, so every case of the rule occurs.
-    The expected rows apply the bounds of a sampled panel to each pair directly.
-    """
+    """A stored panel holds the rows inside the design space on its pair and the box elsewhere."""
     generator = np.random.default_rng(5)
+    # Rows leave the design space and the box [0.3, 0.7] in zero to four coordinates.
     designs = generator.uniform(-0.2, 1.2, (400, 4))
     names = ("a", "b", "c", "d")
     domain = XRayDomain.from_sample_data(
@@ -171,22 +144,14 @@ def test_stored_panels_select_the_rows_of_the_sampled_panel_bounds() -> None:
 
 
 def test_stored_default_bounds_use_the_range_or_a_half_width_for_a_constant_column() -> None:
-    """A varying column gets 2 percent per end, and a constant one a half-width.
-
-    No inputs. No return value.
-
-    Notes
-    -----
-    Column one holds only 10, so its half-width is ``max(10, 1) / 2``. A range wider than the
-    largest float must keep finite bounds.
-
-    Regression: Prevents a narrow default interval around a constant column.
-    """
+    """Default bounds add 2 percent per end, or a half-width for a constant column."""
     domain = XRayDomain.from_sample_data(
         XRaySampleData(np.array([[10.0, 0.0], [10.0, 1.0]]), np.array([[0.0], [1.0]]))
     )
+    # Column 0 holds only 10, so its half-width is max(10, 1) / 2.
     assert_allclose(domain.design_space.lower, [5.0, -0.02])
     assert_allclose(domain.design_space.upper, [15.0, 1.02])
+    # A range wider than the largest float must keep finite bounds.
     huge = XRayDomain.from_sample_data(
         XRaySampleData(np.array([[-1e308, 0.0], [1e308, 1.0]]), np.array([[0.0], [1.0]]))
     )

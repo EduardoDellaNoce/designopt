@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test the truss structure figure: sampled trusses, support wall, loads, and legend.
-
-Two movable-node definitions give known geometries: a planar four-bar truss with one movable
-node and a spatial twelve-bar truss with three movable nodes. Invalid inputs must leave the
-caller's axes unchanged.
-"""
+"""Test the truss structure figure: sampled trusses, support wall, loads, and legend."""
 
 from __future__ import annotations
 
@@ -38,15 +33,7 @@ _TWELVE_BAR_INITIAL_DESIGN = [1.0, 0.0, 0.0, 1.0, 0.5, 1.0, 1.0, 1.0, 0.0]
 
 @pytest.fixture
 def figure() -> Iterator[Figure]:
-    """Return a figure with an Agg canvas and clear it after the test.
-
-    No inputs.
-
-    Yields
-    ------
-    Figure
-        Figure with a noninteractive Agg canvas; the fixture clears it after the test.
-    """
+    """Yield a figure with an Agg canvas and clear it after the test."""
     figure = Figure()
     FigureCanvasAgg(figure)
     yield figure
@@ -54,16 +41,7 @@ def figure() -> Iterator[Figure]:
 
 
 def _four_bar() -> TrussApplicationDefinition:
-    """Return a planar four-bar truss whose node 1 is movable and carries the load.
-
-    No inputs.
-
-    Returns
-    -------
-    TrussApplicationDefinition
-        Nodes ``[[0, 0], [NaN, NaN], [1, 1], [0, 1]]``, pinned nodes 0 and 3, the load
-        ``(0, -60000)`` at the movable node 1, and the bars 0-1, 1-2, 2-3, 1-3.
-    """
+    """Return a planar four-bar truss whose movable node 1 carries the load."""
     return TrussApplicationDefinition(
         [[0.0, 0.0], [np.nan, np.nan], [1.0, 1.0], [0.0, 1.0]],
         [[True, True], [False, False], [False, False], [True, True]],
@@ -73,16 +51,7 @@ def _four_bar() -> TrussApplicationDefinition:
 
 
 def _twelve_bar() -> TrussApplicationDefinition:
-    """Return a spatial twelve-bar truss with movable nodes 3, 4, and 5.
-
-    No inputs.
-
-    Returns
-    -------
-    TrussApplicationDefinition
-        Pinned nodes 0 to 2 at x = 0, three movable nodes, and the load ``(0, 0, -60000)`` at
-        the tip node 6 at ``(2, 0.5, 0.5)``.
-    """
+    """Return a spatial twelve-bar truss with movable nodes 3 to 5 and a loaded tip."""
     return TrussApplicationDefinition(
         [
             [0.0, 0.0, 0.0],
@@ -113,28 +82,9 @@ def _twelve_bar() -> TrussApplicationDefinition:
 
 
 def test_wall_spans_supported_nodes_with_a_margin(figure: Figure) -> None:
-    """Verify that the wall covers the supported nodes plus the default margin.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure with an Agg canvas.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two supported nodes at y = 0 and y = 1 have the range 1, so the 2-D margin of 10 % gives
-    [-0.1, 1.1]. The twelve-bar supports span y and z in [0, 1], so the 3-D margin of 50 %
-    gives [-0.5, 1.5] on both axes. A single supported node has no range; the largest
-    coordinate span of all nodes (2, in x) replaces it, so y = 0.5 gives [0.3, 0.7]. These are
-    cases 1 to 3 of the reference vector file ``G284-wall-extent.json``.
-
-    Regression: Prevent walls that miss the supports or collapse to a point.
-    """
+    """The support wall covers the supported nodes plus the default margin."""
+    # Cases 1 to 3 of the reference vector file G284-wall-extent.json.
+    # Supports at y = 0 and y = 1 span 1, so the 2-D margin of 10 % gives [-0.1, 1.1].
     axes = figure.add_subplot(1, 3, 1)
     line = plot_truss_wall(
         axes, [[0.0, 0.0], [0.0, 1.0], [1.0, 0.5]], supported=[True, True, False]
@@ -149,11 +99,13 @@ def test_wall_spans_supported_nodes_with_a_margin(figure: Figure) -> None:
     surface = plot_truss_wall(spatial, geometry, supported=np.arange(7) < 3)
     assert isinstance(surface, Poly3DCollection)
     # The wall alone sets the data limits of fresh axes: x = 0, y and z in [-0.5, 1.5].
+    # The supports span [0, 1] in y and z, and the 3-D margin is 50 %.
     spatial_axes = cast(Axes3D, spatial)
     assert_allclose(spatial_axes.xy_dataLim.intervalx, [0.0, 0.0])
     assert_allclose(spatial_axes.xy_dataLim.intervaly, [-0.5, 1.5])
     assert_allclose(spatial_axes.zz_dataLim.intervalx, [-0.5, 1.5])
 
+    # One support has no range; the largest node span (2, in x) replaces it: 0.5 +/- 0.2.
     single = plot_truss_wall(
         figure.add_subplot(1, 3, 3),
         [[0.0, 0.5], [2.0, 0.5], [2.0, 1.5]],
@@ -163,32 +115,10 @@ def test_wall_spans_supported_nodes_with_a_margin(figure: Figure) -> None:
 
 
 def test_structure_draws_layers_wall_loads_and_named_legend(figure: Figure) -> None:
-    """Verify the layers, the magnified displacement, the load position, and the legend.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure with an Agg canvas.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The optimized design moves node 1 to (1.5, 0.8), and node 2 moves by -0.004 in y, so the
-    deformed node 2 lies at (1, 1 - 25 * 0.004) with the default scale 25. The load acts on
-    node 1 at the optimized geometry, the reference geometry. No bar of node 1 lies within
-    15 degrees of the upward shaft, so the arrow pushes: its tail lies one arrow length above
-    the node. The default length is 0.08 times the largest span 1.5 of that geometry.
-
-    Regression: Prevent missing layers, a wrong magnification, or loads at the wrong
-    geometry.
-    """
+    """The structure figure draws its layers, magnified displacement, load, and legend."""
     axes = figure.subplots()
     displacements = np.zeros((4, 2))
-    displacements[2] = (0.0, -0.004)
+    displacements[2] = (0.0, -0.004)  # The default scale 25 magnifies this displacement.
     artists = plot_truss_structure(
         axes,
         _four_bar(),
@@ -212,6 +142,9 @@ def test_structure_draws_layers_wall_loads_and_named_legend(figure: Figure) -> N
     # Bar 1 joins nodes 1 and 2; its end is the deformed node 2.
     assert_allclose(artists.optimized[1].get_segments()[1][1], [1.0, 1.0 - 25.0 * 0.004])
     assert len(artists.loads) == 1
+    # The load acts at the optimized geometry. No bar of node 1 lies within 15 degrees of the
+    # upward shaft, so the arrow pushes: its tail lies one default length, 0.08 times the
+    # largest span 1.5, above node 1.
     path = cast(FancyArrowPatch, artists.loads[0]).get_path()
     assert_allclose(path.vertices[0], [1.5, 0.8 + 0.08 * 1.5])
     # The head stops at the node marker edge, just above node 1.
@@ -221,25 +154,7 @@ def test_structure_draws_layers_wall_loads_and_named_legend(figure: Figure) -> N
 
 
 def test_structure_switches_remove_wall_loads_legend_and_hidden_axes(figure: Figure) -> None:
-    """Verify that each switch of the structure figure removes or adds its group.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure with an Agg canvas.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Without wall, loads, and legend, those groups are empty, and ``show_axes`` keeps the axis
-    lines. ``show_supports`` marks the two pinned nodes 0 and 3 with one marker collection.
-
-    Regression: Prevent switches that do not act.
-    """
+    """Each switch of the structure figure removes or adds its artist group."""
     axes, supported = figure.subplots(1, 2)
     artists = plot_truss_structure(
         axes,
@@ -263,28 +178,7 @@ def test_structure_switches_remove_wall_loads_legend_and_hidden_axes(figure: Fig
 
 
 def test_samples_reconstruct_designs_and_cycle_non_blue_item_colors(figure: Figure) -> None:
-    """Verify the sample geometries, their deformed copies, and the default color cycle.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure with an Agg canvas.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each design fills node 1, so each undeformed sample has the bars of its filled geometry,
-    and each deformed sample adds 25 times its displacements to that geometry. The default
-    colors cycle cyan, yellow, purple: blue belongs to the optimized truss. Zero designs draw
-    nothing.
-
-    Regression: Prevent sample geometry from the wrong fill order or colors that collide
-    with the optimized truss.
-    """
+    """Samples draw their design geometries and cycle the non-blue item colors."""
     axes = figure.subplots()
     definition = _four_bar()
     designs = np.array([[1.2, 0.6], [0.9, 0.4], [1.3, 0.3], [1.1, 0.7]])
@@ -299,6 +193,7 @@ def test_samples_reconstruct_designs_and_cycle_non_blue_item_colors(figure: Figu
         assert_allclose(undeformed.get_segments(), geometries[index][connectivity])
         displaced = geometries[index] + 25.0 * displacements[index]
         assert_allclose(deformed.get_segments(), displaced[connectivity])
+        # Blue belongs to the optimized truss, so samples cycle cyan, yellow, and purple.
         expected = to_hex(ITEM_COLORS[1 + index % 3])
         assert to_hex(undeformed.get_color()[0]) == expected
         assert to_hex(deformed.get_color()[0]) == expected
@@ -309,26 +204,9 @@ def test_samples_reconstruct_designs_and_cycle_non_blue_item_colors(figure: Figu
 
 
 def test_structure_draws_three_dimensional_wall_and_load(figure: Figure) -> None:
-    """Verify the spatial structure figure with its wall rectangle and load arrow.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure with an Agg canvas.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The base geometry has movable nodes, so the initial design selects the drawn truss. Its
-    tip node 6 carries the only load.
-
-    Regression: Prevent failures of the three-dimensional drawing path.
-    """
+    """The 3-D structure figure draws its wall rectangle and load arrow."""
     axes = figure.add_subplot(projection="3d")
+    # The base geometry has movable nodes, so the initial design selects the drawn truss.
     artists = plot_truss_structure(
         axes, _twelve_bar(), initial_design=_TWELVE_BAR_INITIAL_DESIGN, show_legend=True
     )
@@ -351,41 +229,19 @@ def test_structure_draws_three_dimensional_wall_and_load(figure: Figure) -> None
 def test_structure_rejects_invalid_inputs_before_drawing(
     figure: Figure, case: str, error: type[Exception], message: str
 ) -> None:
-    """Verify that invalid inputs raise and leave the caller's axes unchanged.
-
-    Parameters
-    ----------
-    figure : Figure
-        Test-owned Matplotlib figure with an Agg canvas.
-    case : str
-        Name of the invalid input.
-    error : type of Exception
-        Expected exception type.
-    message : str
-        Expected part of the exception message.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The four-bar truss has two movable coordinates, so three values are no design. Its base
-    has NaN coordinates, so without a design nothing can be drawn.
-
-    Regression: Prevent partial drawings after an error.
-    """
+    """Invalid structure inputs raise and leave the caller's axes unchanged."""
     axes: Axes = figure.subplots()
     axes.plot([0.0, 2.0], [0.0, 3.0])
     children = axes.get_children()
     limits = (axes.get_xlim(), axes.get_ylim())
     definition = _four_bar()
     options: dict[str, object] = {"initial_design": [1.0, 0.5]}
+    # The four-bar truss has two movable coordinates, so three values are no design.
     if case == "three-value design":
         options = {"initial_design": [1.0, 0.5, 0.2]}
     elif case == "displacements without truss":
         options["optimized_displacements"] = np.zeros((4, 2))
+    # The base has NaN coordinates, so without a design nothing can be drawn.
     elif case == "no truss":
         options = {}
     elif case == "unknown option":

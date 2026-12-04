@@ -1,11 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check that SSO option records apply the choice-name rule to their enumerated options.
-
-The rule of :mod:`designoptpy.core.choices` folds ASCII letter case and reads ``_`` as ``-``.
-The records convert a text to the enumeration member, the canonical choice.
-"""
+"""Test the choice-name rule in the enumerated options of SSO option records."""
 
 from __future__ import annotations
 
@@ -16,24 +12,7 @@ from designoptpy.sso import BoxSsoOptions, LeannessPolicy, TrimmingPasses
 
 
 def test_box_options_convert_choice_texts_to_canonical_members() -> None:
-    """Text in another letter case or with ``_`` selects the enumeration member.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    ``"FULL"``, ``"OMEGA1"``, and ``"End_Only"`` have the choice keys of ``"full"``,
-    ``"Omega1"``, and ``"end-only"``. A near miss fails with the canonical values, and a
-    value that is not text keeps its ``TypeError``.
-
-    Regression: SSO records compared the text exactly, so a table or a call with another
-    spelling failed although DesignOptRs accepted it.
-    """
+    """Choice texts in any letter case or with ``_`` select the enumeration member."""
     options = BoxSsoOptions(
         trimming_passes="FULL",  # type: ignore[arg-type]
         requirement_space="OMEGA1",  # type: ignore[arg-type]

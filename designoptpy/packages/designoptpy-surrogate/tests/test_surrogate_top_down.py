@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test top-down active learning, its mapping facade, and its candidate strategies.
-
-A coordinate model predicts each response equal to its design coordinate, so limit and
-exploration regions have analytic members. Controlled strategies, samplers, and mappings
-expose selected designs, forwarded options, and retained evaluation results.
-"""
+"""Test top-down active learning, its mapping facade, and its candidate strategies."""
 
 from __future__ import annotations
 
@@ -48,59 +43,21 @@ UNIT_BOX = Box(np.array([0.0]), np.array([1.0]))
 
 
 class CoordinateSurrogate:
-    """Retain observations and predict y = x in every output with unit uncertainty.
-
-    Fit and update retain observations without learning a new prediction function.
-    This isolates workflow updates from model-fitting accuracy.
-    """
+    """Predict y = x with unit deviation, so workflow tests do not depend on fit accuracy."""
 
     def __init__(self) -> None:
-        """Initialize empty retained designs and measures without numerical fitting.
-
-        No inputs beyond the instance.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Start without retained observations."""
         self.design_samples: FloatArray | None = None
         self.measures: FloatArray | None = None
 
     def fit(self, designs: FloatArray, measures: FloatArray) -> CoordinateSurrogate:
-        """Retain the observations without numerical fitting.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-        measures : FloatArray
-            Observed responses aligned with design rows; vectors represent one output.
-
-        Returns
-        -------
-        CoordinateSurrogate
-            This instance after accepting the supplied observations.
-        """
+        """Retain the observations without numerical fitting."""
         self.design_samples = np.asarray(designs, dtype=float).copy()
         self.measures = np.asarray(measures, dtype=float).reshape(self.design_samples.shape[0], -1)
         return self
 
     def update(self, designs: FloatArray, measures: FloatArray) -> CoordinateSurrogate:
-        """Append newly evaluated rows to the retained observations.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-        measures : FloatArray
-            Observed responses aligned with design rows; vectors represent one output.
-
-        Returns
-        -------
-        CoordinateSurrogate
-            Append newly evaluated rows to the retained observations.
-        """
+        """Append newly evaluated rows to the retained observations."""
         assert self.design_samples is not None and self.measures is not None
         return self.fit(
             np.vstack((self.design_samples, designs)),
@@ -108,18 +65,7 @@ class CoordinateSurrogate:
         )
 
     def predict(self, designs: FloatArray) -> Prediction:
-        """Return the first coordinate in each output column and unit deviation.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        Prediction
-            The first coordinate in each output column and unit deviation.
-        """
+        """Return the first coordinate in each output column with unit deviation."""
         columns = 1 if self.measures is None else self.measures.shape[1]
         mean = np.tile(np.asarray(designs, dtype=float)[:, :1], (1, columns))
         return Prediction(mean, np.ones_like(mean))
@@ -129,108 +75,32 @@ class RecordingMapping:
     """Return performance x and feasibility 1 - x, and retain each evaluation batch."""
 
     def __init__(self) -> None:
-        """Initialize an empty list of physically evaluated design batches.
-
-        No inputs beyond the instance.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Start with no recorded evaluation batches."""
         self.calls: list[FloatArray] = []
 
     def __call__(self, designs: FloatArray) -> MappingResult:
-        """Record designs and return performance x, feasibility 1 - x, and coordinate metadata.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        MappingResult
-            Record designs and return performance x, feasibility 1 - x, and coordinate metadata.
-        """
+        """Record the designs; return performance x, feasibility 1 - x, and design metadata."""
         samples = np.asarray(designs, dtype=float)
         self.calls.append(samples.copy())
         return MappingResult(samples[:, :1], 1.0 - samples[:, :1], {"designs": samples.tolist()})
 
 
 def response(designs: FloatArray) -> FloatArray:
-    """Evaluate the controlled analytic response y = x for every proposed row.
-
-    Parameters
-    ----------
-    designs : FloatArray
-        Design coordinates with one row per sample and one column per coordinate.
-
-    Returns
-    -------
-    FloatArray
-        ``designs[:, :1]``.
-    """
+    """Return the analytic response y = x for every design row."""
     return designs[:, :1]
 
 
 def forbidden(*args: object, **kwargs: object) -> Never:
-    """Fail if a collaborator is invoked after a required boundary rejection.
-
-    Parameters
-    ----------
-    *args : object
-        Positional collaborator arguments accepted by the deliberate rejection sentinel.
-    **kwargs : object
-        Keyword collaborator arguments accepted by the deliberate rejection sentinel.
-
-    Returns
-    -------
-    Never
-        Does not return. Raises AssertionError when invoked.
-
-    Raises
-    ------
-    AssertionError
-        The deliberate failure occurs whenever this callback is invoked.
-    """
+    """Fail if a collaborator runs after a required rejection."""
     raise AssertionError("unexpected collaborator work")
 
 
 def test_top_down_orchestrates_injected_limit_and_exploration_strategies() -> None:
-    """Both injected strategies select controlled boundary and exploration designs.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent injected limit and exploration strategies from losing their selection mode
-    or measured responses.
-    """
+    """Injected strategies keep their limit or exploration mode and the measured responses."""
     candidates = np.array([[-0.75], [-0.5], [0.5], [0.75]])
 
     def sampler(design_space: Box, number_candidates: int, rng: np.random.Generator) -> FloatArray:
-        """Copy the controlled candidate pool without random sampling.
-
-        Parameters
-        ----------
-        design_space : Box
-            Finite closed design bounds with matching lower and upper coordinate widths.
-        number_candidates : int
-            Requested positive candidate count.
-        rng : np.random.Generator
-            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-
-        Returns
-        -------
-        FloatArray
-            ``candidates.copy()``.
-        """
+        """Return a copy of the controlled candidate pool."""
         return candidates.copy()
 
     def optimizer(
@@ -239,99 +109,31 @@ def test_top_down_orchestrates_injected_limit_and_exploration_strategies() -> No
         starts: FloatArray,
         rng: np.random.Generator,
     ) -> FloatArray:
-        """Copy supplied starts without changing their acquisition ranking.
-
-        Parameters
-        ----------
-        acquisition : Callable[[FloatArray], FloatArray]
-            Callback that returns one acquisition score per design row.
-        design_space : Box
-            Finite closed design bounds with matching lower and upper coordinate widths.
-        starts : FloatArray
-            Finite real coordinate matrix containing one optimizer start per row.
-        rng : np.random.Generator
-            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-
-        Returns
-        -------
-        FloatArray
-            ``starts.copy()``.
-        """
+        """Return the starts unchanged."""
         return starts.copy()
 
     class RegionalSurrogate(GaussianProcessSurrogate):
         """Use formula-based response regions and increasing controlled uncertainty."""
 
         def predict(self, designs: FloatArray) -> Prediction:  # type: ignore[override]
-            """Keep the boundary at half a unit and prefer outer exploration points.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                Keep the boundary at half a unit and prefer outer exploration points.
-            """
+            """Predict x**2, so the limit 0.25 lies at |x| = 0.5; deviation rises with |x|."""
             return Prediction(designs**2, 0.2 + np.abs(designs))
 
         def predict_latent(self, designs: FloatArray) -> Prediction:
-            """Give acquisition queries the same controlled uncertainty.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                Give acquisition queries the same controlled uncertainty.
-            """
+            """Return the same controlled prediction to acquisition queries."""
             return self.predict(designs)
 
         def predict_latent_selected(
             self, designs: FloatArray, measure_index: MeasureSelection
         ) -> Prediction:
-            """Give single-output acquisition queries the same controlled uncertainty.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Design coordinates with one row per sample and one column per coordinate.
-            measure_index : MeasureSelection
-                Zero-based output selection with the rules of ``select_prediction``.
-
-            Returns
-            -------
-            Prediction
-                The selected columns of :meth:`predict`.
-            """
+            """Return the selected columns of the controlled prediction."""
             return select_prediction(self.predict(designs), measure_index)
 
         def predict_selected(
             self, designs: FloatArray, measure_index: MeasureSelection
         ) -> Prediction:
-            """Give the mean-only region checks the selected formula-based responses.
-
-            The overridden ``predict`` has no ``measure_index`` keyword, so this subclass
-            also overrides ``predict_selected``. The inherited ``predict_mean`` then reads
-            the same overridden responses.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Design coordinates with one row per sample and one column per coordinate.
-            measure_index : MeasureSelection
-                Zero-based output selection with the rules of ``select_prediction``.
-
-            Returns
-            -------
-            Prediction
-                The selected columns of :meth:`predict`.
-            """
+            """Return the selected columns of the overridden prediction."""
+            # The overridden predict takes no measure_index, so mean-only region checks need this.
             return select_prediction(self.predict(designs), measure_index)
 
     result: TopDownActiveLearningResult = train_top_down(
@@ -372,37 +174,11 @@ def test_top_down_orchestrates_injected_limit_and_exploration_strategies() -> No
 
 
 def test_top_down_matches_individual_limit_and_supplemental_exploration_cadence() -> None:
-    """Split limits and exploration cover every requested response region.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent regional cadence from omitting split-limit or supplemental exterior
-    requests.
-    """
+    """Split limits and supplemental exploration request every response region in one round."""
     requests: list[CandidateRequest] = []
 
     def strategy(request: CandidateRequest) -> CandidateSelection:
-        """Record the regional request and return its controlled boundary or exterior design.
-
-        Parameters
-        ----------
-        request : CandidateRequest
-            Candidate request containing the model, bounds, response region, generator, and
-            eligibility controls.
-
-        Returns
-        -------
-        CandidateSelection
-            ``CandidateSelection(np.array([[value]]), np.array([1.0]))``, using the controlled
-            values described above.
-        """
+        """Record the request and return a fixed design for its region."""
         requests.append(request)
         if request.mode is CandidateMode.LIMIT:
             value = 0.75 if request.region_lower is None else 0.25
@@ -452,40 +228,11 @@ def test_top_down_matches_individual_limit_and_supplemental_exploration_cadence(
 
 
 def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
-    """With limit sampling off and exploration every third round, only rounds 3 and 6 run.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Rounds 1, 2, 4, 5, and 7 request no proposal. They make no record, so the run completes its
-    iterations. Round 6 is the last round that requests proposals, so it keeps the final checkpoint.
-
-    Regression: Prevent unscheduled rounds from producing work records or displacing the final
-    scheduled checkpoint.
-    """
+    """Unscheduled rounds make no record and do not take the final checkpoint."""
     designs = iter([0.1, 0.3, 0.6, 0.9])
 
     def explore(request: CandidateRequest) -> CandidateSelection:
-        """Return the next novel design for each of the two exploration requests.
-
-        Parameters
-        ----------
-        request : CandidateRequest
-            Candidate request containing the model, bounds, response region, generator, and
-            eligibility controls.
-
-        Returns
-        -------
-        CandidateSelection
-            ``CandidateSelection(np.array([[next(designs)]]))``, using the controlled values
-            described above.
-        """
+        """Return the next novel design for each exploration request."""
         return CandidateSelection(np.array([[next(designs)]]))
 
     result = train_top_down(
@@ -500,6 +247,7 @@ def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
         exploration_strategy=explore,
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=10),
     )
+    # Rounds 1, 2, 4, 5, and 7 request nothing. Round 6 is the last scheduled round.
     assert [record.iteration for record in result.iterations] == [3, 6]
     assert result.stop_reason == "iterations-completed"
     assert result.completed_rounds == 2
@@ -512,44 +260,12 @@ def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
 def test_top_down_stops_after_an_empty_requested_round_only_on_request(
     stop_without_progress: bool,
 ) -> None:
-    """An empty requested round ends the run only with ``stop_without_progress=True``.
-
-    Parameters
-    ----------
-    stop_without_progress : bool
-        Stop option of the run under test.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Exploration runs every second round, so rounds 1, 3, and 5 request nothing. Round 2
-    evaluates two novel designs, round 4 proposes the same two designs again, and round 6
-    proposes two novel designs. The default reaches round 6. The option stops after the
-    record of round 4 with ``no-novel-designs``. The unscheduled rounds never stop the run,
-    and the final checkpoint stays at the last update, round 2.
-
-    Regression: Prevent the option from ignoring an empty requested round, from stopping at
-    an unscheduled round, or from changing the default continuation.
-    """
+    """Only stop_without_progress=True ends the run at an empty requested round."""
+    # Exploration runs in rounds 2, 4, and 6. Round 4 repeats the designs of round 2.
     proposals = {2: [0.1, 0.2], 4: [0.1, 0.2], 6: [0.8, 0.9]}
 
     def explore(request: CandidateRequest) -> CandidateSelection:
-        """Return the next scripted design of the requested round.
-
-        Parameters
-        ----------
-        request : CandidateRequest
-            Candidate request; only its round number selects the design.
-
-        Returns
-        -------
-        CandidateSelection
-            One scripted design of that round.
-        """
+        """Return the next scripted design of the requested round."""
         return CandidateSelection(np.array([[proposals[request.iteration].pop(0)]]))
 
     result = train_top_down(
@@ -575,6 +291,7 @@ def test_top_down_stops_after_an_empty_requested_round_only_on_request(
         assert result.evaluated_rows == 5
         assert result.completed_rounds == 2
     assert result.iterations[1].selected_designs.shape == (0, 1)
+    # The final checkpoint stays at the last model update.
     assert result.final_checkpoint is not None
     assert result.final_checkpoint.iteration == (2 if stop_without_progress else 6)
     assert result.effective_options is not None
@@ -589,48 +306,12 @@ def test_top_down_counts_requested_rounds_also_without_a_trace(
     retain_trace: bool,
     stop_without_progress: bool,
 ) -> None:
-    """Every round that calls a strategy counts, with or without a retained trace.
-
-    Parameters
-    ----------
-    retain_trace : bool
-        Trace option of the run under test.
-    stop_without_progress : bool
-        Stop option of the run under test.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Exploration runs every second round, so rounds 1, 3, and 5 call no strategy. Each
-    exploration round requests the interval and the upper exterior of the limit 0.5,
-    so it pops two scripted designs. Rounds 2 and 6 find novel designs, and round 4
-    proposes the known designs again. Without the stop, rounds 2, 4, and 6 call the
-    strategy and rounds 2 and 6 update the model. With the stop, the run ends after
-    round 4, so two rounds requested proposals and one updated the model. A run
-    without a trace keeps no records, so only the counters show the requests.
-
-    Regression: Prevent the counter from skipping empty requested rounds, from counting
-    the rounds that the cadences skip, or from depending on trace retention.
-    """
+    """Every round that calls a strategy counts, with or without a retained trace."""
+    # Rounds 2, 4, and 6 call the strategy. Round 4 repeats known designs and updates nothing.
     proposals = {2: [0.1, 0.2], 4: [0.1, 0.2], 6: [0.8, 0.9]}
 
     def explore(request: CandidateRequest) -> CandidateSelection:
-        """Return the next scripted design of the requested round.
-
-        Parameters
-        ----------
-        request : CandidateRequest
-            Candidate request; only its round number selects the design.
-
-        Returns
-        -------
-        CandidateSelection
-            One scripted design of that round.
-        """
+        """Return the next scripted design of the requested round."""
         return CandidateSelection(np.array([[proposals[request.iteration].pop(0)]]))
 
     result = train_top_down(
@@ -646,6 +327,7 @@ def test_top_down_counts_requested_rounds_also_without_a_trace(
         stop_without_progress=stop_without_progress,
         retain_trace=retain_trace,
     )
+    # A stop after round 4 leaves two requested rounds and one model update.
     assert (result.proposal_rounds, result.completed_rounds) == (
         (2, 1) if stop_without_progress else (3, 2)
     )
@@ -656,39 +338,10 @@ def test_top_down_counts_requested_rounds_also_without_a_trace(
 
 
 def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
-    """A mapping that returns +Inf for one new design trains on the other rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The response is 1 + 2x, except +Inf at the rejected design 0.6. The round evaluates 0.3 and 0.6.
-    The linear model update leaves the rejected row out, so the training data hold 0, 1, and 0.3.
-    The round record and the ledger keep the rejected design with its raw +Inf response. The fit
-    drops that row.
-
-    Regression: Prevent rejected new designs from entering regression fits or disappearing from
-    raw records and the ledger.
-    """
+    """A rejected +Inf design stays in the round record and the ledger but not in the fit."""
 
     def measure(designs: FloatArray) -> FloatArray:
-        """Return 1 + 2x, or +Inf for the rejected design 0.6.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        FloatArray
-            ``np.where(np.isclose(designs[:, :1], 0.6), np.inf, 1.0 + 2.0 * designs[:, :1])``.
-        """
+        """Return 1 + 2x, or +Inf for the rejected design 0.6."""
         return np.where(np.isclose(designs[:, :1], 0.6), np.inf, 1.0 + 2.0 * designs[:, :1])
 
     result = train_top_down(
@@ -704,6 +357,7 @@ def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
     record = result.iterations[0]
     assert_allclose(record.selected_designs, [[0.3], [0.6]], atol=1e-12)
     assert_allclose(record.selected_measures, [[1.6], [np.inf]], atol=1e-12)
+    # The fit drops the rejected design 0.6. The record and the ledger keep it.
     assert_allclose(result.design_samples, [[0.0], [1.0], [0.3]], atol=1e-12)
     assert_allclose(result.measures, [[1.0], [3.0], [1.6]], atol=1e-12)
     assert_allclose(result.evaluation_ledger, [[0.0], [1.0], [0.3], [0.6]], atol=1e-12)
@@ -713,26 +367,14 @@ def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
 def _inverse_nearest_limit_distance(
     measures: FloatArray, lower: FloatArray, upper: FloatArray
 ) -> FloatArray:
-    """Weight each row by ``1 / (1 + d)``, where ``d`` is its distance to the nearest limit.
-
-    Parameters
-    ----------
-    measures : FloatArray
-        Selected measures of the fit rows, shape ``(n_rows, 1)``.
-    lower, upper : FloatArray
-        Normalized limit vectors of length 1; a missing limit is signed infinity.
-
-    Returns
-    -------
-    FloatArray
-        One weight per row. ``np.minimum`` propagates NaN, so a rejected row with an
-        infinite measure and an infinite limit gets the weight NaN (``inf - inf``).
-    """
+    """Weight each row by 1 / (1 + d), with d the distance to the nearest limit."""
+    # A rejected row gives inf - inf, so its weight is not a number (NaN).
     with np.errstate(invalid="ignore"):
         distance = np.minimum(np.abs(measures - lower), np.abs(measures - upper))
     return 1.0 / (1.0 + distance[:, 0])
 
 
+# The expected weights and predictions at 0, 0.25, 0.5, 0.75, 1 are the G136 reference vector.
 @pytest.mark.parametrize(
     ("upper_limit", "rejected_from", "expected"),
     [
@@ -778,55 +420,15 @@ def test_training_weight_function_weights_the_initial_fit_and_each_update(
     rejected_from: float,
     expected: dict[str, list[float]],
 ) -> None:
-    """The weight rule sets the weights of the initial fit and of the refit after a round.
-
-    Parameters
-    ----------
-    upper_limit : float | None
-        Upper limit of the case; None leaves the upper side unrestricted (``+inf``).
-    rejected_from : float
-        Designs at or above this coordinate return ``+inf`` (a rejected design).
-    expected : dict[str, list[float]]
-        Stored weights and predictions at ``0, 0.25, 0.5, 0.75, 1`` of the model before
-        the update and of the final model. The values are the G136 reference vector.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The measure is ``x**2``. A line model cannot follow it, so weights change the fit.
-    The initial rows are ``0, 0.5, 1``, the lower limit is 0.1, and the weight is
-    ``1 / (1 + d)`` with ``d`` the distance to the nearest limit. With the upper limit
-    0.5, the measures ``0, 0.25, 1`` have the distances ``0.1, 0.15, 0.5``. The round
-    adds the design 0.45 with the measure 0.2025 at the distance 0.1025, and the refit
-    weights all four rows in fit order. In the second case, the design 1 is rejected.
-    Its weight is ``inf - inf``, NaN, which the trainer sets to zero, and the fit keeps
-    the two other rows. The weighted case-1 line differs from the unweighted line of
-    the same four rows by about 0.011 at ``x = 0``.
-
-    Regression: Prevent the weight function from being skipped at the initial fit or an
-    update, from receiving the rows in another order than the fit, or a NaN weight of a
-    rejected design from breaking the fit.
-    """
+    """The weight rule weights the initial fit and each refit, in fit row order."""
 
     def measure(designs: FloatArray) -> FloatArray:
-        """Return ``x**2``, or ``+inf`` for a design at or above ``rejected_from``.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample.
-
-        Returns
-        -------
-        FloatArray
-            One selected measure per design.
-        """
+        """Return x**2, or +inf for a design at or above rejected_from."""
         return np.where(designs[:, :1] < rejected_from, designs[:, :1] ** 2, np.inf)
 
+    # A line cannot follow x**2, so the weights change the fit. With the limits 0.1 and 0.5,
+    # the rows 0, 0.5, 1 have the distances 0.1, 0.15, 0.5. The added row 0.45 has 0.1025.
+    # In the rejected case, the NaN weight of the design 1 becomes zero.
     result = train_top_down(
         lambda: PolynomialSurrogate(degree=1),
         measure,
@@ -850,6 +452,7 @@ def test_training_weight_function_weights_the_initial_fit_and_each_update(
     assert_allclose(result.model.sample_weight, expected["final_weights"], rtol=0, atol=1e-15)
     final = result.model.predict(query).mean[:, 0]
     assert_allclose(final, expected["final_predictions"], rtol=1e-12, atol=1e-12)
+    # The weighted line differs from the unweighted line by about 0.011 at x = 0.
     if upper_limit is not None:
         unweighted = PolynomialSurrogate(degree=1).fit(result.design_samples, result.measures)
         assert abs(final[0] - unweighted.predict(query[:1]).mean[0, 0]) > 1e-3
@@ -859,45 +462,11 @@ def test_training_weight_function_weights_the_initial_fit_and_each_update(
 def test_training_weight_function_requires_a_weighted_model_before_evaluation(
     route: str,
 ) -> None:
-    """A model whose ``fit`` takes no ``sample_weight`` fails before any evaluation.
-
-    Parameters
-    ----------
-    route : str
-        ``"factory"`` creates a ``GaussianProcessSurrogate``. ``"resumed"`` passes a
-        fitted ``CoordinateSurrogate`` as ``initial_model``. ``"mapping"`` runs
-        ``train_top_down_mapping`` with the default ``model_type``, whose Gaussian-process
-        model takes no weights.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The trainer checks a resumed model at entry and a new model after its creation and
-    before the initial evaluation, so the counting measure function or mapping is never
-    called.
-
-    Regression: Prevent an unsupported model from spending expensive evaluations before
-    it fails.
-    """
+    """A model whose fit takes no sample_weight fails before any evaluation."""
     calls: list[FloatArray] = []
 
     def measure(designs: FloatArray) -> FloatArray:
-        """Record the designs and return ``y = x``.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample.
-
-        Returns
-        -------
-        FloatArray
-            ``designs[:, :1]``.
-        """
+        """Record the designs and return y = x."""
         calls.append(designs)
         return designs[:, :1]
 
@@ -907,6 +476,7 @@ def test_training_weight_function_requires_a_weighted_model_before_evaluation(
         if route == "resumed"
         else None
     )
+    # The default mapping model is a Gaussian process, which takes no weights.
     with pytest.raises(TypeError, match="sample_weight"):
         if route == "mapping":
             train_top_down_mapping(
@@ -934,21 +504,8 @@ def test_training_weight_function_requires_a_weighted_model_before_evaluation(
 
 
 def test_training_weight_function_rejects_a_wrong_weight_count() -> None:
-    """A weight vector that does not hold one weight per fit row raises ``ValueError``.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The initial fit has three rows, and the function returns two weights.
-
-    Regression: Prevent a misaligned weight vector from reaching the model silently.
-    """
+    """A weight vector without one weight per fit row raises ValueError."""
+    # The initial fit has three rows, and the weight function returns two weights.
     with pytest.raises(ValueError, match="one weight per fit row"):
         train_top_down(
             lambda: PolynomialSurrogate(degree=1),
@@ -964,27 +521,7 @@ def test_training_weight_function_rejects_a_wrong_weight_count() -> None:
 def test_top_down_records_skipped_rounds_and_round_stage_times(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The run records its initial fit, a skipped round, and one timed requesting round.
-
-    Parameters
-    ----------
-    caplog : pytest.LogCaptureFixture
-        Pytest fixture that captures emitted logging records and restores its logging changes.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The run evaluates the one initial design and fits. With limit sampling off and exploration
-    every second round, round 1 requests nothing and is skipped with a WARNING record. Round 2
-    evaluates the novel design 0.25, so one round completes. A stage time depends on the
-    machine, so the pattern ``seconds`` checks only its number form.
-
-    Regression: Prevent lost round progress, lost stage times, or a lost skip warning.
-    """
+    """The log records the initial fit, a skipped-round warning, and timed round stages."""
     caplog.set_level(logging.INFO, logger="designoptpy.surrogate.top_down")
     train_top_down(
         CoordinateSurrogate,
@@ -998,6 +535,7 @@ def test_top_down_records_skipped_rounds_and_round_stage_times(
         exploration_strategy=lambda request: CandidateSelection(np.array([[0.25]])),
     )
     records = [r for r in caplog.records if r.name == "designoptpy.surrogate.top_down"]
+    # Stage times depend on the machine, so only their number form is checked.
     seconds = r"[0-9.e+-]+"
     expected = [
         (
@@ -1021,19 +559,7 @@ def test_top_down_records_skipped_rounds_and_round_stage_times(
 
 
 def test_top_down_rejects_custom_outside_candidates_before_evaluation() -> None:
-    """Invalid extension output cannot reach the costly mapping callback.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent custom exterior candidates from reaching costly physical evaluation.
-    """
+    """Custom candidates outside the design space fail before the mapping runs."""
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
     with pytest.raises(ValueError, match="candidate strategy"):
         train_top_down(
@@ -1049,21 +575,7 @@ def test_top_down_rejects_custom_outside_candidates_before_evaluation() -> None:
 
 
 def test_top_down_rejects_nan_cadence() -> None:
-    """not a number (NaN) cannot silently disable a selection cadence.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Cadence is the interval between the indicated kinds of training rounds.
-
-    Regression: Prevent NaN cadence from silently disabling candidate requests.
-    """
+    """A NaN cadence fails instead of silently disabling candidate requests."""
     with pytest.raises(ValueError, match="cadence"):
         train_top_down(
             LinearSurrogate,
@@ -1075,19 +587,7 @@ def test_top_down_rejects_nan_cadence() -> None:
 
 
 def test_top_down_can_skip_repeated_evaluations_and_report_them() -> None:
-    """Exact duplicate proposals can be skipped explicitly without evaluator calls.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent known proposals from being evaluated when repeat suppression is requested.
-    """
+    """With repeat suppression, a known proposal is skipped, counted, and not evaluated."""
     x = np.array([[0.0], [1.0]])
     result = train_top_down(
         LinearSurrogate,
@@ -1105,74 +605,23 @@ def test_top_down_can_skip_repeated_evaluations_and_report_them() -> None:
 
 
 def test_custom_strategy_sees_latent_acquisition_uncertainty() -> None:
-    """A custom strategy that calls request.model.predict receives latent uncertainty.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The model adds noise variance 0.5**2 - 0.1**2 = 0.24 only to response uncertainty, so latent
-    deviation 0.1 identifies the acquisition quantity.
-
-    Regression: Prevent custom strategies from receiving noisy response uncertainty instead of
-    latent acquisition uncertainty.
-    """
+    """A custom strategy that calls request.model.predict receives the latent uncertainty."""
 
     class LatentAwareModel(CoordinateSurrogate):
         """Predict y = x with latent deviation 0.1 and response deviation 0.5."""
 
         def predict(self, designs: FloatArray) -> Prediction:
-            """Return the response deviation, which includes observation noise.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                The response deviation, which includes observation noise.
-            """
+            """Return the response deviation 0.5, which includes observation noise."""
             return Prediction(designs[:, :1], np.full_like(designs[:, :1], 0.5), "response")
 
         def predict_latent(self, designs: FloatArray) -> Prediction:
-            """Return the latent deviation, which excludes observation noise.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                The latent deviation, which excludes observation noise.
-            """
+            """Return the latent deviation 0.1, which excludes observation noise."""
             return Prediction(designs[:, :1], np.full_like(designs[:, :1], 0.1), "latent")
 
     seen: list[tuple[Prediction, FloatArray | None]] = []
 
     def strategy(request: CandidateRequest) -> CandidateSelection:
-        """Record the strategy view of the model, then propose one novel design.
-
-        Parameters
-        ----------
-        request : CandidateRequest
-            Candidate request containing the model, bounds, response region, generator, and
-            eligibility controls.
-
-        Returns
-        -------
-        CandidateSelection
-            ``CandidateSelection(np.array([[0.5]]), np.ones(1))``, using the controlled values
-            described above.
-        """
+        """Record the prediction that the strategy sees, then propose x = 0.5."""
         seen.append(
             (request.model.predict(np.array([[0.25], [0.75]])), request.model.design_samples)
         )
@@ -1189,6 +638,7 @@ def test_custom_strategy_sees_latent_acquisition_uncertainty() -> None:
         limit_strategy=strategy,
     )
     prediction, designs = seen[0]
+    # The deviation 0.1 is latent. The response deviation 0.5 would include noise.
     assert prediction.uncertainty_kind == "latent"
     assert_allclose(prediction.standard_deviation, [[0.1], [0.1]], atol=1e-12)
     assert_allclose(prediction.mean, [[0.25], [0.75]], atol=1e-12)
@@ -1201,25 +651,7 @@ def test_builtin_strategy_ranks_novel_rows_before_truncation(
     strategy_type: type[LimitCandidateStrategy] | type[ExplorationCandidateStrategy],
     refine_to_known: bool,
 ) -> None:
-    """Known winners and known refinements cannot hide an available novel design.
-
-    Parameters
-    ----------
-    strategy_type : type[LimitCandidateStrategy] | type[ExplorationCandidateStrategy]
-        Case value: ``LimitCandidateStrategy``, ``ExplorationCandidateStrategy``.
-    refine_to_known : bool
-        Case value: ``False``, ``True``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent known pool winners or refinements from hiding a lower-ranked novel
-    candidate.
-    """
+    """Known pool winners or known refinements cannot hide a lower-ranked novel design."""
     strategy = strategy_type(
         number_candidates=2,
         sampler=lambda *_: np.array([[0.5], [0.25]]),
@@ -1241,20 +673,7 @@ def test_builtin_strategy_ranks_novel_rows_before_truncation(
 
 
 def test_candidate_pool_duplicates_do_not_hide_another_novel_row() -> None:
-    """A two-design selection contains two distinct novel coordinates before evaluation.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent duplicate pool entries from consuming slots intended for distinct novel
-    designs.
-    """
+    """Duplicate pool entries do not take the slot of a second distinct novel design."""
     strategy = LimitCandidateStrategy(
         number_candidates=3,
         number_selected=2,
@@ -1273,20 +692,7 @@ def test_candidate_pool_duplicates_do_not_hide_another_novel_row() -> None:
 
 
 def test_standalone_candidate_request_keeps_repeat_selection_default() -> None:
-    """A standalone request permits repeats, so the known best limit candidate remains.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent standalone candidate requests from unexpectedly suppressing repeated
-    selections.
-    """
+    """A standalone request permits repeats, so the known best limit candidate remains."""
     request = CandidateRequest(
         CoordinateSurrogate().fit(np.array([[0.5]]), np.array([[0.5]])),
         Box([0], [1]),
@@ -1304,40 +710,13 @@ def test_standalone_candidate_request_keeps_repeat_selection_default() -> None:
 
 
 def test_limit_strategy_selected_output_preserves_named_latent_uncertainty() -> None:
-    """A latent-uncertainty margin ranks x = 0.25 above x = 0.75 for the limit 0.5.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    With factor 1, the deviations 1 - x give the margins 0.75 - 0.25 = 0.5 and 0.25 - 0.25 = 0. The
-    acquisition requires the latent uncertainty name.
-
-    Regression: Prevent selected-output acquisition from losing its named latent deviation and
-    reversing rankings.
-    """
+    """Selected-output limit acquisition keeps the named latent deviation and its ranking."""
 
     class DecreasingUncertainty(CoordinateSurrogate):
         """Return the first coordinate as mean and one minus it as latent deviation."""
 
         def predict(self, designs: FloatArray) -> Prediction:
-            """Return mean x and latent deviation 1 - x.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                Mean x and latent deviation 1 - x.
-            """
+            """Return mean x and latent deviation 1 - x."""
             return Prediction(designs[:, :1], 1.0 - designs[:, :1], "latent")
 
     strategy = LimitCandidateStrategy(
@@ -1360,24 +739,12 @@ def test_limit_strategy_selected_output_preserves_named_latent_uncertainty() -> 
             measure_index=0,
         )
     )
+    # The deviation 1 - x with factor 1 gives the margins 0.5 at x = 0.25 and 0 at x = 0.75.
     assert_allclose(result.designs, [[0.25]], atol=1e-12)
 
 
 def test_direct_candidate_strategies_request_latent_gp_acquisition_quantity() -> None:
-    """Exploration scores equal the latent Gaussian process (GP) deviations of the candidates.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent direct candidate strategies from using response rather than latent
-    Gaussian-process uncertainty.
-    """
+    """Direct strategies score candidates by latent, not response, Gaussian-process deviation."""
     model = GaussianProcessSurrogate(
         kernel_candidates=None,
         basis_candidates=None,
@@ -1415,20 +782,7 @@ def test_direct_candidate_strategies_request_latent_gp_acquisition_quantity() ->
 
 
 def test_point_exploration_selects_the_requested_response_region() -> None:
-    """Distance-based exploration selects 0.1 inside [0, 0.4], rather than 0.9.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent point-model exploration from choosing candidates outside an available
-    requested region.
-    """
+    """Point-model exploration selects 0.1 inside the region [0, 0.4], not 0.9 outside it."""
     model = LinearSurrogate().fit(np.array([[0.0], [0.2]]), np.array([[0.0], [0.2]]))
     request = CandidateRequest(
         model,
@@ -1449,44 +803,16 @@ def test_point_exploration_selects_the_requested_response_region() -> None:
 
 
 def test_point_model_exploration_selects_analytic_maximin_design_from_large_pools() -> None:
-    """Point-model exploration selects the analytic maximum nearest-observation distance.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    All retained observations lie at the origin in a unit box. Candidate distance therefore equals
-    its first coordinate and reaches one at [1, 0].
-
-    Regression: Prevent large-pool point exploration from losing the analytic maximum
-    nearest-observation distance.
-    """
+    """Large-pool point exploration selects the design farthest from all observations."""
 
     class PointSurrogate(CoordinateSurrogate):
-        """Reuse coordinate means without uncertainty to test rejection of uncertainty-only
-        strategies.
-        """
+        """Predict coordinate means without a standard deviation."""
 
         def predict(self, designs: FloatArray) -> Prediction:
-            """Return the coordinate prediction without a standard-deviation capability.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                The coordinate prediction without a standard-deviation capability.
-            """
+            """Return the coordinate means without a standard deviation."""
             return Prediction(super().predict(designs).mean, None)
 
+    # All observations lie at the origin, so a candidate distance is its first coordinate.
     candidate_count = 1_100
     candidates = np.column_stack(
         (np.linspace(0.0, 1.0, candidate_count), np.zeros(candidate_count))
@@ -1514,40 +840,13 @@ def test_point_model_exploration_selects_analytic_maximin_design_from_large_pool
 def test_exploration_prefers_regional_members_across_sampled_and_refined_pools(
     refined: float,
 ) -> None:
-    """A separate optimizer batch cannot trigger fallback when a novel regional member exists.
-
-    Parameters
-    ----------
-    refined : float
-        Case value: ``0.25``, ``0.9``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent refined exterior pools from triggering fallback while the sampled pool has a
-    novel regional member.
-    """
+    """A refined exterior batch cannot cause fallback while a novel regional member exists."""
 
     class IncreasingUncertainty(CoordinateSurrogate):
         """Give larger coordinates greater uncertainty while keeping mean y = x."""
 
         def predict(self, designs: FloatArray) -> Prediction:
-            """Return the analytic response and deviation x.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                The analytic response and deviation x.
-            """
+            """Return mean x and deviation x."""
             return Prediction(designs[:, :1], designs[:, :1])
 
     candidates = np.array([[0.25], [0.75]]) if refined > 0.5 else np.array([[0.6], [0.75]])
@@ -1578,22 +877,7 @@ def test_exploration_prefers_regional_members_across_sampled_and_refined_pools(
 
 @pytest.mark.parametrize("count", [1, 3])
 def test_top_down_initializer_requires_requested_rows(count: int) -> None:
-    """Too few and too many initial rows fail before expensive evaluation.
-
-    Parameters
-    ----------
-    count : int
-        Case value: ``1``, ``3``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent incorrect initial sample counts from reaching physical evaluation.
-    """
+    """An initial sampler with too few or too many rows fails before evaluation."""
     with pytest.raises(ValueError, match="sampling"):
         train_top_down_mapping(
             forbidden,
@@ -1618,31 +902,8 @@ def test_top_down_mapping_rejects_model_type_near_misses(
     model_type: str | int,
     error: type[Exception],
 ) -> None:
-    """A model type that names neither ``"gaussian"`` nor ``"point-prediction"`` fails before work.
-
-    Parameters
-    ----------
-    model_type : str | int
-        Case value: a short form, a form without the hyphen, a form with a space, or an
-        integer.
-    error : type[Exception]
-        Expected exception: ``ValueError`` for a string, ``TypeError`` for another type.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The name check runs after the control checks and before the initial sampling, so a
-    wrong name calls neither the initial sampler nor the mapping. The choice-name rule folds
-    ASCII letter case and reads ``_`` as ``-``, which DesignOptRs applies too; it removes and
-    trims nothing, so these near misses name no model type.
-
-    Regression: Prevent an alias from being accepted, so that a name that DesignOptRs rejects
-    runs in DesignOptPy.
-    """
+    """A near miss of a model type name fails before sampling, as in DesignOptRs."""
+    # The name rule folds ASCII case and reads _ as -, but it removes and trims nothing.
     mapping = RecordingMapping()
     with pytest.raises(error, match="model_type"):
         train_top_down_mapping(
@@ -1657,30 +918,12 @@ def test_top_down_mapping_rejects_model_type_near_misses(
     assert mapping.calls == []
 
 
+# Each value breaks one rule: a count is not Boolean, is an integer, and is not negative.
 @pytest.mark.parametrize("value", [True, 1.5, -1])
 def test_top_down_iterations_are_rejected_before_initial_sampling(
     value: bool | float | int,
 ) -> None:
-    """The mapping facade rejects an invalid iteration count before sampling or evaluation.
-
-    Parameters
-    ----------
-    value : bool | float | int
-        Case value: ``True``, ``1.5``, ``-1``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each value checks one rule: a Boolean is not a count, a count must be an integer, and a count
-    cannot be negative.
-
-    Regression: Prevent invalid mapping-workflow iteration counts from reaching sampling or
-    evaluation.
-    """
+    """An invalid iteration count fails before sampling or evaluation."""
     with pytest.raises(ValueError, match="iterations"):
         train_top_down_mapping(
             forbidden,
@@ -1692,22 +935,7 @@ def test_top_down_iterations_are_rejected_before_initial_sampling(
 
 
 def test_point_mapping_retains_default_count_and_paired_initial_evidence() -> None:
-    """Effective controls expose the default pool and only actually evaluated rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    One design variable gives min(1_000_000, floor(53_687_091 / 11)) = 1_000_000.
-
-    Regression: Prevent point workflows from changing the default pool count or retaining
-    unevaluated initialization rows.
-    """
+    """Point workflows keep the default pool count and only the evaluated initial rows."""
     result = train_top_down_mapping(
         lambda x: x,
         [0.0],
@@ -1718,25 +946,14 @@ def test_point_mapping_retains_default_count_and_paired_initial_evidence() -> No
         iterations=0,
         initial_sampling_function=lambda box, count, rng: np.array([[0.25], [0.25], [0.75]]),
     )
+    # One design variable gives min(1_000_000, floor(53_687_091 / 11)) = 1_000_000.
     assert result.effective_options.candidate_count == 1_000_000
     assert_allclose(result.initial_designs, [[0.25], [0.75]], atol=1e-12)
     assert_allclose(result.initial_performance, [[0.25], [0.75]], atol=1e-12)
 
 
 def test_point_mapping_route_option_overrides_the_point_candidate_count() -> None:
-    """A sampler setting in the route options takes precedence over point_candidate_count.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent common point-candidate counts from overriding explicit route sampler counts.
-    """
+    """A route sampler count takes precedence over point_candidate_count."""
     result = train_top_down_mapping(
         lambda x: x,
         [0.0],
@@ -1776,30 +993,7 @@ def test_top_down_mapping_reads_output_groups_by_design_row(
     performance: list[list[float]],
     feasibility_columns: int | None,
 ) -> None:
-    """An empty group has zero columns, and a vector for one design is one row.
-
-    Parameters
-    ----------
-    mapping : Callable[[FloatArray], tuple[FloatArray, list[float] | None]]
-        Physical response callback accepting a sample-major design matrix. The pytest parameter
-        table defines the paired case values.
-    designs : list[list[float]]
-        Case value: ``[[0.25], [0.75]]``, ``[[0.25]]``.
-    performance : list[list[float]]
-        Case value: ``[[0.25], [0.75]]``, ``[[0.25, 0.75]]``.
-    feasibility_columns : int | None
-        Case value: ``0``, ``None``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent mapping vectors and empty groups from losing sample-major output
-    interpretation.
-    """
+    """An empty output group has zero columns, and a vector for one design is one row."""
     result = train_top_down_mapping(
         mapping,
         np.array([0.0]),
@@ -1821,20 +1015,7 @@ def test_top_down_mapping_reads_output_groups_by_design_row(
 
 
 def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping() -> None:
-    """The mapping workflow initializes observations and forwards callback options.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent mapping initialization from losing selected measures, option precedence, or
-    trace metadata.
-    """
+    """The mapping workflow keeps the selected measures, option precedence, and trace metadata."""
     mapping = RecordingMapping()
     model_options_seen: list[Mapping[str, object]] = []
     sampler_options_seen: list[Mapping[str, object]] = []
@@ -1842,44 +1023,14 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
     limit_requests: list[tuple[int, object, object]] = []
 
     def model_factory(**options: int) -> CoordinateSurrogate:
-        """Record constructor options and return an unfitted first-coordinate surrogate.
-
-        Parameters
-        ----------
-        **options : int
-            Keyword settings forwarded to the controlled model or optimizer; defaults are described
-            above.
-
-        Returns
-        -------
-        CoordinateSurrogate
-            First-coordinate predictor with the retained observations.
-        """
+        """Record the constructor options and return a coordinate surrogate."""
         model_options_seen.append(options)
         return CoordinateSurrogate()
 
     def initial_sampler(
         box: Box, count: int, rng: np.random.Generator, *, marker: int
     ) -> FloatArray:
-        """Record the marker, count, and bounds, then return repeated designs at x = 0.4.
-
-        Parameters
-        ----------
-        box : Box
-            Finite closed design bounds with matching lower and upper coordinate widths.
-        count : int
-            Requested number of rows; positive unless the case explicitly checks an empty or invalid
-            count.
-        rng : np.random.Generator
-            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-        marker : int
-            Integer marker recorded with the initialization sample request.
-
-        Returns
-        -------
-        FloatArray
-            ``np.full((count, 1), 0.4)``.
-        """
+        """Record the marker, count, and bounds, then return designs at x = 0.4."""
         initial_requests.append((marker, count, box.as_array()))
         return np.full((count, 1), 0.4)
 
@@ -1896,37 +1047,7 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
         common_token: int,
         limit_token: int,
     ) -> FloatArray:
-        """Record the requested limits and option tokens, then propose the midpoint x = 0.5.
-
-        Parameters
-        ----------
-        model : CoordinateSurrogate
-            Controlled fitted or unfitted model required by the behavior described above.
-        design_space : Box
-            Finite closed design bounds with matching lower and upper coordinate widths.
-        measure_index : int
-            Zero-based output index, ordered index vector, or Boolean output mask; the test states
-            supported forms.
-        lower_limit : float | None
-            Optional lower response limit of the requested region.
-        upper_limit : float | None
-            Optional upper response limit of the requested region.
-        rng : np.random.Generator | None
-            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-        evaluation_ledger : FloatArray | None
-            Optional matrix of previously evaluated design coordinates.
-        allow_repeated_evaluations : bool
-            Whether known design coordinates remain eligible for new evaluations.
-        common_token : int
-            Integer marker recorded to verify forwarding of this callback's configured option.
-        limit_token : int
-            Integer marker recorded to verify forwarding of this callback's configured option.
-
-        Returns
-        -------
-        FloatArray
-            ``np.array([[0.5]])``.
-        """
+        """Record the limits and option tokens, then propose x = 0.5."""
         limit_requests.append((measure_index, lower_limit, upper_limit))
         sampler_options_seen.append({"common_token": common_token, "limit_token": limit_token})
         return np.array([[0.5]])
@@ -1974,45 +1095,17 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
 
 
 def test_point_prediction_route_with_its_default_model_fits_the_limit_contour() -> None:
-    """The response x**2 + y**2 equals the upper limit 0.5 on the circle of radius sqrt(0.5).
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The route uses its default model, a cascade-forward network with 10 hidden units, and its
-    default 10 initial designs and 30 rounds. The test pins 1000 candidates per route, the pool
-    with which the tolerance was calibrated, so it stays fast. The default pool of one million
-    candidates resolves the boundary more finely but costs more. With these settings, the contour
-    error of seeds 0 to 5 stays below 0.04 at both the minimum and the locked dependency versions. A
-    smaller network or fewer rounds missed the tolerance for some seeds at the minimum versions. The
-    tolerance is 10% of the limit band width.
-
-    Regression: Prevent the default point model from failing to resolve the learned quadratic
-    limit contour.
-    """
+    """The default point model fits the limit contour x**2 + y**2 = 0.5."""
 
     def circle_response(designs: FloatArray) -> FloatArray:
-        """Return x**2 + y**2 as one response per two-dimensional design row.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        FloatArray
-            ``(designs[:, 0] ** 2 + designs[:, 1] ** 2)[:, None]``, using the controlled values
-            described above.
-        """
+        """Return x**2 + y**2 for each two-dimensional design row."""
         return (designs[:, 0] ** 2 + designs[:, 1] ** 2)[:, None]
 
+    # The default model is a cascade-forward network with 10 hidden units, and the route
+    # defaults to 10 initial designs and 30 rounds. The test pins 1000 candidates, the pool
+    # of the tolerance calibration, to stay fast. Seeds 0 to 5 keep the contour error below
+    # 0.04 at the minimum and locked dependency versions. A smaller network or fewer rounds
+    # failed some seeds. The tolerance is 10% of the limit band width.
     result = train_top_down_mapping(
         circle_response,
         np.array([-1.0, -1.0]),
@@ -2030,19 +1123,7 @@ def test_point_prediction_route_with_its_default_model_fits_the_limit_contour() 
 
 
 def test_top_down_mapping_resumes_an_initial_model_without_evaluation() -> None:
-    """A fitted initial model bypasses initial sampling and evaluation.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent resumed mapping workflows from repeating initialization measurements.
-    """
+    """A fitted initial model skips initial sampling and evaluation."""
     mapping = RecordingMapping()
     resumed = train_top_down_mapping(
         mapping,
@@ -2065,22 +1146,7 @@ def test_top_down_mapping_resumes_an_initial_model_without_evaluation() -> None:
 def test_top_down_mapping_rejects_sampling_options_that_repeat_workflow_keywords(
     keyword: str,
 ) -> None:
-    """A sampling option cannot silently replace a value that the workflow passes.
-
-    Parameters
-    ----------
-    keyword : str
-        Case value: ``'rng'``, ``'evaluation_ledger'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent callback option mappings from replacing workflow-owned keywords silently.
-    """
+    """A sampling option cannot silently replace a keyword that the workflow passes."""
     with pytest.raises(TypeError, match=keyword):
         train_top_down_mapping(
             RecordingMapping(),
@@ -2099,20 +1165,7 @@ def test_top_down_mapping_rejects_sampling_options_that_repeat_workflow_keywords
 
 
 def test_top_down_mapping_records_an_empty_sampling_round() -> None:
-    """A sampler that proposes no designs leaves only the initial evaluation.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent an empty regional sampling round from adding physical evaluations or
-    observations.
-    """
+    """A sampler that proposes no designs adds no evaluations or observations."""
     mapping = RecordingMapping()
     empty = train_top_down_mapping(
         mapping,
@@ -2135,20 +1188,7 @@ def test_top_down_mapping_records_an_empty_sampling_round() -> None:
 
 
 def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
-    """Repeated regional proposals retain one evaluation per distinct design.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent overlapping regional batches from evaluating duplicate designs or
-    misaligning mapping measures.
-    """
+    """Overlapping regional batches evaluate each distinct design once, aligned with its measure."""
     mapping = RecordingMapping()
 
     def limit_sampler(
@@ -2162,33 +1202,7 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
         evaluation_ledger: FloatArray | None,
         allow_repeated_evaluations: bool,
     ) -> FloatArray:
-        """Return overlapping upper- or lower-limit proposals, including repeated x = 0.75 rows.
-
-        Parameters
-        ----------
-        model : CoordinateSurrogate
-            Controlled fitted or unfitted model required by the behavior described above.
-        design_space : Box
-            Finite closed design bounds with matching lower and upper coordinate widths.
-        measure_index : int
-            Zero-based output index, ordered index vector, or Boolean output mask; the test states
-            supported forms.
-        lower_limit : float | None
-            Optional lower response limit of the requested region.
-        upper_limit : float | None
-            Optional upper response limit of the requested region.
-        rng : np.random.Generator | None
-            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-        evaluation_ledger : FloatArray | None
-            Optional matrix of previously evaluated design coordinates.
-        allow_repeated_evaluations : bool
-            Whether known design coordinates remain eligible for new evaluations.
-
-        Returns
-        -------
-        FloatArray
-            ``np.array([[0.25], [0.5]])``.
-        """
+        """Return overlapping limit proposals, with x = 0.75 repeated."""
         if lower_limit is None:
             return np.array([[0.75], [0.5], [0.75]])
         return np.array([[0.25], [0.5]])
@@ -2204,33 +1218,7 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
         evaluation_ledger: FloatArray | None,
         allow_repeated_evaluations: bool,
     ) -> FloatArray:
-        """Return overlapping interval or exterior proposals to expose cross-batch duplication.
-
-        Parameters
-        ----------
-        model : CoordinateSurrogate
-            Controlled fitted or unfitted model required by the behavior described above.
-        design_space : Box
-            Finite closed design bounds with matching lower and upper coordinate widths.
-        measure_index : int
-            Zero-based output index, ordered index vector, or Boolean output mask; the test states
-            supported forms.
-        lower_limit : float | None
-            Optional lower response limit of the requested region.
-        upper_limit : float | None
-            Optional upper response limit of the requested region.
-        rng : np.random.Generator | None
-            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-        evaluation_ledger : FloatArray | None
-            Optional matrix of previously evaluated design coordinates.
-        allow_repeated_evaluations : bool
-            Whether known design coordinates remain eligible for new evaluations.
-
-        Returns
-        -------
-        FloatArray
-            ``np.array([[0.5], [0.6]])``.
-        """
+        """Return overlapping interval or exterior proposals."""
         if lower_limit is None:
             return np.array([[0.9], [0.6]])
         if upper_limit is None:
@@ -2269,26 +1257,10 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
 
 
 def test_top_down_mapping_records_regional_fallback_without_acquisition() -> None:
-    """An unreachable exploration region records its fallback and no acquisition value.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The coordinate model predicts y = x. The training designs 0.2 and 0.6, grown by 0.1 of the unit
-    width, bound the candidate pool to [0.1, 0.7]. The interval [0, 1] holds every candidate. No
-    candidate predicts y > 1 or y < 0, so both exterior requests fall back to the candidate nearest
-    their region. The random sampler ranks by distance and computes no acquisition value, so the
-    round stores not a number (NaN) for every evaluated design.
-
-    Regression: Prevent regional fallback from inventing acquisition values or misreporting
-    membership evidence.
-    """
+    """An unreachable exploration region records its fallback and no acquisition value."""
+    # The designs 0.2 and 0.6, grown by 0.1, bound the pool to [0.1, 0.7]. With y = x, no
+    # candidate meets y > 1 or y < 0, so both exterior requests fall back. The random
+    # sampler ranks by distance, so each acquisition value is NaN.
     result = train_top_down_mapping(
         RecordingMapping(),
         np.array([0.0]),
@@ -2318,27 +1290,11 @@ def test_top_down_mapping_records_regional_fallback_without_acquisition() -> Non
 
 
 def test_top_down_mapping_passes_the_ledger_to_a_wrapped_maintained_sampler() -> None:
-    """A partial-wrapped random limit sampler still removes the known design 0.4.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The pool holds the known design 0.4 and the novel design 0.6. For the limits [0, 0.45], their
-    boundary distances divided by the span 0.45 are 0.11 and 0.33. Neither meets the maximum cutoff
-    0.1, so the sampler keeps the candidate nearest the boundary. Without the evaluation ledger that
-    is the known design, and the round would evaluate nothing. With the ledger the sampler removes
-    0.4 first and selects 0.6.
-
-    Regression: Prevent wrapped maintained samplers from losing the evaluation ledger and
-    reselecting known designs.
-    """
+    """A partial-wrapped limit sampler receives the ledger and skips the known design 0.4."""
     mapping = RecordingMapping()
+    # For the limits [0, 0.45], 0.4 and 0.6 have relative boundary distances 0.11 and 0.33.
+    # Neither meets the cutoff 0.1, so the sampler keeps the nearest one. Only the ledger
+    # removes the known design 0.4 first, so the sampler selects 0.6.
     result = train_top_down_mapping(
         mapping,
         np.array([0.0]),

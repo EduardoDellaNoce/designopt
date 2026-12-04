@@ -3,8 +3,7 @@
 
 """Check the pre-release stage runner, its private storage, its report, and its verdict.
 
-Controlled stage executors replace the external checkers, so these tests examine the stage
-order, the report, and the archive verdict without building packages.
+Controlled stage executors replace the external checkers, so no test builds packages.
 """
 
 from __future__ import annotations
@@ -33,24 +32,7 @@ Executor = checks.StageExecutor
 
 @pytest.mark.parametrize("lane", ("tests", "local-quality", "pre-release"))
 def test_default_run_folder_uses_hidden_output_root(tmp_path: Path, lane: str) -> None:
-    """Select a dated folder below .artifacts for each local check lane.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Controlled workspace root. The test creates no output folder.
-    lane : str
-        Local check lane whose default run folder is requested.
-
-    Returns
-    -------
-    None
-        Assertions report whether the default uses the renamed output folder.
-
-    Notes
-    -----
-    Regression: local check defaults recreating the old artifacts folder.
-    """
+    """The default run folder of each local check lane is a dated folder below ``.artifacts``."""
     folder = checks.dated_artifact_root(lane, tmp_path)
     assert folder.parent == tmp_path / ".artifacts"
     assert folder.name.endswith(f"_{lane}")
@@ -62,23 +44,9 @@ def _executor(return_codes: dict[str, int] | None = None, *, archives: bool = Tr
     Parameters
     ----------
     return_codes : dict[str, int] | None, optional
-        Optional map from stage identifier to exit status; omitted stages default to zero.
+        Exit status by stage identifier; an omitted stage returns zero.
     archives : bool, optional
-        Whether the controlled artifact stage writes one wheel and one source archive per
-        distribution.
-
-    Returns
-    -------
-    Executor
-        A callable that accepts the StageExecutor inputs and returns a StageResult.
-
-    Notes
-    -----
-    The ``artifacts`` stage also writes one wheel and one source archive per workspace
-    distribution, as the Nox package session does.
-
-    Archive filenames follow current workspace versions; the bytes are controlled evidence
-    rather than installable packages.
+        Whether the ``artifacts`` stage writes a placeholder wheel and sdist per distribution.
     """
 
     def execute(
@@ -89,34 +57,7 @@ def _executor(return_codes: dict[str, int] | None = None, *, archives: bool = Tr
         timeout_seconds: int,
         log_file: Path,
     ) -> checks.StageResult:
-        """Write a controlled stage log and return the selected outcome.
-
-        Parameters
-        ----------
-        name : str
-            Stage display name retained in the controlled result.
-        command : tuple[str, ...]
-            Requested stage command tokens; controlled executors accept them without
-            launching a checker.
-        environment : dict[str, str]
-            Child environment containing the runner's private-storage and artifact bindings.
-        timeout_seconds : int
-            Positive stage or job deadline in seconds; controlled executors accept it
-            without waiting.
-        log_file : Path
-            Destination of the current stage's evidence log.
-
-        Returns
-        -------
-        checks.StageResult
-            The requested stage identity, zero elapsed time, controlled exit status, and log
-            location.
-
-        Notes
-        -----
-        The artifact stage optionally writes one wheel and one source archive per discovered
-        distribution.
-        """
+        """Write a controlled stage log, optionally write archives, and return the status."""
         stage_id = log_file.stem
         log_file.parent.mkdir(parents=True, exist_ok=True)
         log_file.write_text(f"{stage_id} output\n", encoding="utf-8")
@@ -146,73 +87,24 @@ type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValu
 
 
 def _report(root: Path) -> dict[str, JsonValue]:
-    """Read the saved pre-release report as JSON data.
-
-    Parameters
-    ----------
-    root : Path
-        Controlled temporary root used to create or read the fixture files.
-
-    Returns
-    -------
-    dict[str, JsonValue]
-        The decoded report mapping, including nested stage and terminal-failure records.
-
-    Notes
-    -----
-    The report is produced by the tested runner; this helper performs no verdict
-    calculation.
-    """
+    """Read the saved pre-release report as JSON data."""
     return json.loads((root / "pre-release-report.json").read_text(encoding="utf-8"))
 
 
 def test_passing_stages_with_a_complete_archive_set_pass_the_package_checks(
     tmp_path: Path,
 ) -> None:
-    """Pass package checks when every stage and archive pair is complete.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Package success and interpreter-support qualification are separate verdicts.
-
-    Regression: complete package evidence failing or claiming unrun support qualification.
-    """
+    """Passing stages and complete archives pass the package checks, not support qualification."""
     assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=_executor()) == 0
     report = _report(tmp_path)
     assert report["package_checks_passed"] is True
+    # Package checks do not run the interpreter-support qualification.
     assert report["support_qualified"] is False
     assert set(report["archives"]) == {path.name for path in (tmp_path / "distributions").iterdir()}
 
 
 def test_missing_archives_fail_the_package_checks(tmp_path: Path) -> None:
-    """Fail package checks when stage success has no archive evidence.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A zero exit status cannot replace the wheel and source archives being qualified.
-
-    Regression: successful stage statuses qualifying missing package archives.
-    """
+    """Passing stages without archives fail the package checks."""
     executor = _executor(archives=False)
     assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=executor) == 1
     assert _report(tmp_path)["package_checks_passed"] is False
@@ -221,53 +113,13 @@ def test_missing_archives_fail_the_package_checks(tmp_path: Path) -> None:
 def _storage_with_failed_cleanup(
     root: Path,
 ) -> Callable[[Path | None], AbstractContextManager[Path]]:
-    """Return a replacement for the private execution storage whose removal always fails.
-
-    Parameters
-    ----------
-    root : Path
-        Controlled temporary root used to create or read the fixture files.
-
-    Returns
-    -------
-    Callable[[Path | None], AbstractContextManager[Path]]
-        A callable taking an optional parent and yielding the controlled root through a
-        context manager.
-
-    Notes
-    -----
-    The removal fails after success and after an exception, as a real cleanup runs on every
-    exit path.
-
-    The injected cleanup error occurs on normal exit and during exception propagation.
-    """
+    """Return a private execution storage whose removal fails on every exit path."""
 
     @contextmanager
     def storage(
         parent: Path | None = None, **_options: Mapping[str, str] | bool | None
     ) -> Iterator[Path]:
-        """Yield a controlled private root and fail on every exit.
-
-        Parameters
-        ----------
-        parent : Path | None, optional
-            Optional storage-parent argument; this injected helper uses its captured root
-            instead.
-        **_options : Mapping[str, str] | bool | None
-            Ignored keyword options accepted to preserve the injected callback's public
-            calling contract.
-
-        Yields
-        ------
-        Path
-            The newly created controlled storage root. Cleanup always raises
-            PermissionError.
-
-        Notes
-        -----
-        The fixture leaves the temporary root to pytest cleanup so a simulated removal
-        failure remains observable.
-        """
+        """Create and yield the controlled root, then raise ``PermissionError`` on exit."""
         root.mkdir()
         try:
             yield root
@@ -280,30 +132,7 @@ def _storage_with_failed_cleanup(
 def test_cleanup_failure_cannot_leave_a_passed_package_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Every stage passes, but removing the private execution folder fails afterward.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    monkeypatch : pytest.MonkeyPatch
-        Pytest patch fixture that restores each changed attribute or environment variable
-        after the test.
-    capsys : pytest.CaptureFixture[str]
-        Pytest text-capture fixture used to inspect the command's standard output and error.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The final report and the success message come only after that removal, so the report
-    records the failure and cannot pass.
-
-    Regression: cleanup failure leaving a passing report or success message.
-    """
+    """A cleanup failure after passing stages gives a failed report and no success message."""
 
     storage = _storage_with_failed_cleanup(tmp_path / "execution")
     monkeypatch.setattr(checks, "qualification_storage", storage)
@@ -320,52 +149,12 @@ def test_cleanup_failure_cannot_leave_a_passed_package_report(
 def test_cleanup_failure_after_an_interrupted_stage_records_both_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A stage raises, and then removing the private execution folder also fails.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    monkeypatch : pytest.MonkeyPatch
-        Pytest patch fixture that restores each changed attribute or environment variable
-        after the test.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The final report keeps the stage error, records the cleanup failure, and cannot pass.
-
-    Regression: cleanup errors erasing the interrupted stage's failure evidence.
-    """
+    """A cleanup failure after a stage error keeps the stage error in the failed report."""
 
     def interrupted(
         *_arguments: str | tuple[str, ...] | dict[str, str], **_options: int | Path
     ) -> checks.StageResult:
-        """Raise the controlled stage failure before any work completes.
-
-        Parameters
-        ----------
-        *_arguments : str | tuple[str, ...] | dict[str, str]
-            Ignored positional executor inputs: stage name, command tokens, and child
-            environment.
-        **_options : int | Path
-            Ignored keyword options accepted to preserve the injected callback's public
-            calling contract.
-
-        Returns
-        -------
-        checks.StageResult
-            No result is returned; RuntimeError always interrupts the stage.
-
-        Notes
-        -----
-        Ignored executor inputs preserve the public injection interface without running
-        external checkers.
-        """
+        """Raise the controlled stage failure."""
         raise RuntimeError("controlled stage failure")
 
     storage = _storage_with_failed_cleanup(tmp_path / "execution")
@@ -381,24 +170,7 @@ def test_cleanup_failure_after_an_interrupted_stage_records_both_failures(
 
 
 def test_failed_stage_stops_the_run_and_keeps_its_log(tmp_path: Path) -> None:
-    """Stop at a failed stage and retain its output and final status.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The lock stage returns three; metadata passes and later archive work remains unrun.
-
-    Regression: later stages running after failure or losing the failing stage's log.
-    """
+    """A failed stage stops the run, keeps its log, and leaves later stages not run."""
     executor = _executor({"lock": 3})
     assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=executor) == 3
     report = _report(tmp_path)
@@ -412,24 +184,7 @@ def test_failed_stage_stops_the_run_and_keeps_its_log(tmp_path: Path) -> None:
 
 
 def test_run_with_every_stage_skipped_is_a_diagnostic_that_cannot_pass(tmp_path: Path) -> None:
-    """Record an all-skipped run without claiming qualification.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Skipping every stage provides no execution evidence, even when the command returns zero.
-
-    Regression: empty diagnostic runs being reported as successful package checks.
-    """
+    """A run with every stage skipped is a diagnostic that does not pass the package checks."""
     arguments = ["--artifact-root", str(tmp_path)]
     for definition in checks.stage_commands(tmp_path):
         arguments.extend(("--skip-stage", definition.name))
@@ -442,24 +197,7 @@ def test_run_with_every_stage_skipped_is_a_diagnostic_that_cannot_pass(tmp_path:
 
 
 def test_unknown_stage_name_writes_a_report_that_cannot_pass(tmp_path: Path) -> None:
-    """Reject an unknown stage selection and record unrun stages.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    An invalid request returns status two before stage execution.
-
-    Regression: invalid stage names producing a passing qualification report.
-    """
+    """An unknown stage name returns status 2 and writes a report that does not pass."""
     arguments = ["--artifact-root", str(tmp_path), "--skip-stage", "not-a-stage"]
     assert checks.main(arguments, stage_executor=_executor()) == 2
     report = _report(tmp_path)
@@ -468,25 +206,7 @@ def test_unknown_stage_name_writes_a_report_that_cannot_pass(tmp_path: Path) -> 
 
 
 def test_artifact_folder_with_an_earlier_report_is_refused(tmp_path: Path) -> None:
-    """An earlier report stays unchanged, and no stage runs, so it cannot mix with this run.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    An earlier report identifies a different run. Reusing its directory would mix
-    independent qualification evidence.
-
-    Regression: a new qualification run overwriting or mixing an earlier report.
-    """
+    """A run refuses a folder with an earlier report, keeps that report, and runs no stage."""
     earlier = '{"package_checks_passed": true}\n'
     (tmp_path / "pre-release-report.json").write_text(earlier, encoding="utf-8")
     assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=_executor()) == 2
@@ -501,54 +221,12 @@ def test_artifact_folder_with_an_earlier_report_is_refused(tmp_path: Path) -> No
 def test_interrupted_stage_is_recorded_before_the_exception_propagates(
     tmp_path: Path, failure: type[BaseException], status: str
 ) -> None:
-    """Record cancellation or infrastructure failure before raising it.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    failure : type[BaseException]
-        Exception class injected into the stage: KeyboardInterrupt or RuntimeError.
-    status : str
-        Expected report status for the selected interruption class.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Keyboard interruption is cancellation; an ordinary executor error is an infrastructure
-    failure.
-
-    Regression: stage interruption escaping without a final failure record.
-    """
+    """An interrupted stage is recorded as cancelled or infrastructure-failed before it raises."""
 
     def interrupted(
         *_arguments: str | tuple[str, ...] | dict[str, str], **_options: int | Path
     ) -> checks.StageResult:
-        """Raise the enclosing test's selected interruption.
-
-        Parameters
-        ----------
-        *_arguments : str | tuple[str, ...] | dict[str, str]
-            Ignored positional executor inputs: stage name, command tokens, and child
-            environment.
-        **_options : int | Path
-            Ignored keyword options accepted to preserve the injected callback's public
-            calling contract.
-
-        Returns
-        -------
-        checks.StageResult
-            No result is returned; the captured failure class always raises.
-
-        Notes
-        -----
-        The chosen exception distinguishes cancellation from ordinary infrastructure
-        failure.
-        """
+        """Raise the test's selected interruption."""
         raise failure("controlled interruption")
 
     with pytest.raises(failure):
@@ -562,26 +240,7 @@ def test_interrupted_stage_is_recorded_before_the_exception_propagates(
 def test_stage_deadline_returns_124_and_keeps_the_output_on_console_and_in_log(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Retain streamed output when a stage exceeds its deadline.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    capsys : pytest.CaptureFixture[str]
-        Pytest text-capture fixture used to inspect the command's standard output and error.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The command prints before blocking; status 124 identifies the deadline exit.
-
-    Regression: timed-out stages losing output or returning a success status.
-    """
+    """A stage past its deadline returns 124 and keeps its output on the console and in the log."""
     command = (
         sys.executable,
         "-c",
@@ -598,46 +257,13 @@ def test_stage_deadline_returns_124_and_keeps_the_output_on_console_and_in_log(
 
 
 def test_stage_whose_output_cannot_be_logged_is_an_infrastructure_failure(tmp_path: Path) -> None:
-    """The command succeeds, but its output cannot be saved, so the stage cannot pass.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The log is the evidence of a stage. The controlled log opens on a device where each
-    write fails, as on a full disk.
-
-    Regression: a successful command qualifying without a writable evidence log.
-    """
+    """A stage whose log write fails is an infrastructure failure, even if the command passes."""
 
     class FullDevice(io.BytesIO):
         """Accept the opening of a stage log, then reject each write."""
 
         def write(self, data: Buffer, /) -> int:
-            """Reject a binary log write as a full device would.
-
-            Parameters
-            ----------
-            data : Buffer
-                Binary buffer offered to the simulated full-device log stream.
-
-            Returns
-            -------
-            int
-                No byte count is returned; every write raises OSError with ENOSPC.
-
-            Notes
-            -----
-            The failure happens during output copying after the command has started.
-            """
+            """Reject a binary log write with ``ENOSPC``, as a full device does."""
             raise OSError(errno.ENOSPC, "controlled full device")
 
     class LogOnFullDevice(Path):
@@ -651,33 +277,7 @@ def test_stage_whose_output_cannot_be_logged_is_an_infrastructure_failure(tmp_pa
             errors: str | None = None,
             newline: str | None = None,
         ) -> IO[bytes] | IO[str]:
-            """Open a failing device for binary writes and ordinary files otherwise.
-
-            Parameters
-            ----------
-            mode : str, optional
-                File-open mode; wb selects the simulated full-device stream.
-            buffering : int, optional
-                Ordinary Path.open buffering option, forwarded outside wb mode; -1 uses the
-                platform default.
-            encoding : str | None, optional
-                Optional text encoding forwarded for ordinary file modes.
-            errors : str | None, optional
-                Optional text-encoding error policy forwarded for ordinary file modes.
-            newline : str | None, optional
-                Optional newline policy forwarded for ordinary text modes.
-
-            Returns
-            -------
-            IO[bytes] | IO[str]
-                A FullDevice stream in wb mode, or the ordinary Path.open stream for other
-                modes.
-
-            Notes
-            -----
-            Opening succeeds so the test isolates log-write failure rather than log-creation
-            failure.
-            """
+            """Open a ``FullDevice`` for ``wb`` mode and an ordinary file for other modes."""
             if mode == "wb":
                 return FullDevice()
             return super().open(mode, buffering, encoding, errors, newline)
@@ -689,6 +289,7 @@ def test_stage_whose_output_cannot_be_logged_is_an_infrastructure_failure(tmp_pa
         timeout_seconds=60,
         log_file=LogOnFullDevice(tmp_path / "logs" / "unsaved.log"),
     )
+    # The log is the evidence of a stage, so a passing command without it cannot pass.
     assert result.status == "infrastructure_failed"
     assert result.return_code == 0
     assert result.error is not None
@@ -696,24 +297,7 @@ def test_stage_whose_output_cannot_be_logged_is_an_infrastructure_failure(tmp_pa
 
 
 def test_command_that_cannot_start_returns_127(tmp_path: Path) -> None:
-    """Report status 127 when a command cannot start.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Startup failure has no child exit status; 127 identifies the missing command.
-
-    Regression: a missing executable being reported as a successful stage.
-    """
+    """A command that cannot start fails the stage with status 127."""
     result = checks.run_stage(
         "Missing command",
         ("designoptpy-command-that-does-not-exist",),
@@ -728,58 +312,13 @@ def test_command_that_cannot_start_returns_127(tmp_path: Path) -> None:
 def test_process_cleanup_timeout_is_an_infrastructure_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cleanup deadline is an ``OSError`` subclass, but it must not read as exit status 127.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    monkeypatch : pytest.MonkeyPatch
-        Pytest patch fixture that restores each changed attribute or environment variable
-        after the test.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The command started successfully, so a later TimeoutError cannot mean that its
-    executable was missing.
-
-    Regression: process-cleanup timeouts being mislabeled as missing executables.
-    """
+    """A process cleanup timeout is an infrastructure failure, not missing-command status 127."""
 
     @contextmanager
     def cleanup_times_out(
         command: Sequence[str], *, cwd: Path, env: Mapping[str, str], stdout: int | None = None
     ) -> Iterator[subprocess.Popen[bytes]]:
-        """Yield a real owned process and inject a timeout after its cleanup.
-
-        Parameters
-        ----------
-        command : Sequence[str]
-            Requested stage command tokens; controlled executors accept them without
-            launching a checker.
-        cwd : Path
-            Working directory for the real controlled subprocess.
-        env : Mapping[str, str]
-            Environment mapping passed to the real controlled subprocess.
-        stdout : int | None, optional
-            Optional subprocess output redirection, such as PIPE; None inherits the parent's
-            stream.
-
-        Yields
-        ------
-        subprocess.Popen[bytes]
-            The owned subprocess, with bytes output when stdout is piped.
-
-        Notes
-        -----
-        The real context first removes the process tree; the injected TimeoutError then
-        simulates cleanup infrastructure failure.
-        """
+        """Yield a real owned process, then raise ``TimeoutError`` after its cleanup."""
         with owned_process(command, cwd=cwd, env=env, stdout=stdout) as process:
             yield process
         raise TimeoutError("controlled cleanup deadline")
@@ -792,30 +331,13 @@ def test_process_cleanup_timeout_is_an_infrastructure_failure(
         timeout_seconds=60,
         log_file=tmp_path / "logs" / "clean.log",
     )
+    # The command started, so the later TimeoutError cannot mean a missing executable.
     assert result.status == "infrastructure_failed"
     assert result.return_code is None
 
 
 def test_stages_run_with_private_storage_outside_the_artifact_folder(tmp_path: Path) -> None:
-    """Keep private stage storage outside retained evidence and remove it.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    All temporary-directory variables identify one private folder under the requested
-    scratch parent.
-
-    Regression: temporary build storage leaking into retained artifacts or surviving qualification.
-    """
+    """Stages use one private temporary folder outside the artifact folder, removed afterward."""
     artifacts = tmp_path / "reports" / "deep" / "candidate"
     scratch = Path(
         os.environ.get("DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())
@@ -831,34 +353,7 @@ def test_stages_run_with_private_storage_outside_the_artifact_folder(tmp_path: P
         timeout_seconds: int,
         log_file: Path,
     ) -> checks.StageResult:
-        """Check the stage's private-storage bindings before executing its controlled outcome.
-
-        Parameters
-        ----------
-        name : str
-            Stage display name retained in the controlled result.
-        command : tuple[str, ...]
-            Requested stage command tokens; controlled executors accept them without
-            launching a checker.
-        environment : dict[str, str]
-            Child environment containing the runner's private-storage and artifact bindings.
-        timeout_seconds : int
-            Positive stage or job deadline in seconds; controlled executors accept it
-            without waiting.
-        log_file : Path
-            Destination of the current stage's evidence log.
-
-        Returns
-        -------
-        checks.StageResult
-            The controlled executor's StageResult after verifying the temporary-directory
-            environment.
-
-        Notes
-        -----
-        TEMP, TMP, and TMPDIR must identify one private folder under the captured scratch
-        parent.
-        """
+        """Check that TEMP, TMP, and TMPDIR name one private folder, then run the stage."""
         temporary = Path(environment["TEMP"])
         observed["root"] = temporary.parent
         assert temporary.is_dir()
@@ -875,21 +370,7 @@ def test_stages_run_with_private_storage_outside_the_artifact_folder(tmp_path: P
 
 
 def test_package_verdict_requires_every_required_stage_and_a_complete_archive_set() -> None:
-    """Require complete stage and archive evidence for a package verdict.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Independent projects need matching archive pairs, and each required stage must pass.
-
-    Regression: partial stages, missing archives, or diagnostic mode qualifying a package.
-    """
+    """The package verdict needs every required stage, complete archive pairs, and release mode."""
     passed = [
         checks.StageResult(
             name=definition.name,
@@ -917,25 +398,7 @@ def test_package_verdict_requires_every_required_stage_and_a_complete_archive_se
 
 
 def test_qualification_environment_removes_ambient_redirectors(tmp_path: Path) -> None:
-    """Remove ambient Python, pytest, and package-manager redirects.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The qualified interpreter owns VIRTUAL_ENV; user site packages and redirectors cannot
-    alter the candidate.
-
-    Regression: ambient environment settings changing qualification imports or test selection.
-    """
+    """The qualification environment removes ambient Python, pytest, and uv redirects."""
     redirected = tmp_path / "redirected"
     environment = checks.qualification_environment(
         tmp_path / "evidence",
@@ -954,24 +417,7 @@ def test_qualification_environment_removes_ambient_redirectors(tmp_path: Path) -
 
 
 def test_execution_storage_is_exclusive_and_preserves_sibling_runs(tmp_path: Path) -> None:
-    """Allocate distinct temporary roots and preserve neighboring evidence.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Nested allocations share a parent but own disjoint folders and independent cleanup.
-
-    Regression: one qualification run deleting another run's storage.
-    """
+    """Nested storage allocations get distinct folders and do not remove sibling folders."""
     sibling = tmp_path / "sibling"
     sibling.mkdir()
     sentinel = sibling / "retained.txt"
@@ -989,25 +435,7 @@ def test_execution_storage_is_exclusive_and_preserves_sibling_runs(tmp_path: Pat
 
 
 def test_execution_storage_is_removed_after_cancellation(tmp_path: Path) -> None:
-    """Remove private storage after keyboard cancellation.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Context-manager cleanup runs while the interruption propagates and preserves the parent
-    folder.
-
-    Regression: cancelled qualification retaining partial build storage.
-    """
+    """Private storage is removed after a keyboard interruption, and its parent stays."""
     with (
         pytest.raises(KeyboardInterrupt),
         checks.qualification_storage(tmp_path, windows=False) as root,
@@ -1019,25 +447,7 @@ def test_execution_storage_is_removed_after_cancellation(tmp_path: Path) -> None
 
 
 def test_nested_execution_storage_uses_the_bound_short_parent(tmp_path: Path) -> None:
-    """Allocate nested storage beside the enclosing execution root.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The explicit environment binding identifies the short parent rather than the outer run
-    folder.
-
-    Regression: nested qualification growing paths inside an enclosing temporary root.
-    """
+    """Nested storage uses the bound storage parent, not a folder inside the outer run."""
     with checks.qualification_storage(tmp_path, windows=False) as outer:
         environment = checks.qualification_environment(
             tmp_path / "evidence",
@@ -1051,24 +461,7 @@ def test_nested_execution_storage_uses_the_bound_short_parent(tmp_path: Path) ->
 
 
 def test_standalone_child_environment_discards_ambient_storage_binding(tmp_path: Path) -> None:
-    """Drop an inherited storage binding for a standalone child environment.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Only an explicitly bound execution root may propagate its storage parent.
-
-    Regression: standalone qualification trusting an ambient scratch-directory redirect.
-    """
+    """A standalone child environment drops an inherited storage-parent binding."""
     environment = checks.qualification_environment(
         tmp_path / "evidence",
         {
@@ -1080,24 +473,7 @@ def test_standalone_child_environment_discards_ambient_storage_binding(tmp_path:
 
 
 def test_explicit_execution_parent_overrides_an_enclosing_binding(tmp_path: Path) -> None:
-    """Honor an explicit storage parent over inherited configuration.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    An explicit argument has precedence over inherited environment settings.
-
-    Regression: an enclosing qualification binding overriding the requested storage parent.
-    """
+    """An explicit storage parent takes precedence over an enclosing binding."""
     requested = tmp_path / "requested"
     environment = {
         "DESIGNOPTPY_QUALIFICATION": "1",
@@ -1109,24 +485,7 @@ def test_explicit_execution_parent_overrides_an_enclosing_binding(tmp_path: Path
 
 
 def test_unbound_storage_redirector_does_not_control_default_parent(tmp_path: Path) -> None:
-    """Ignore a storage-parent redirect without a qualification binding.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A redirect alone provides no trusted enclosing execution context.
-
-    Regression: unqualified environment variables choosing private execution storage.
-    """
+    """A storage-parent variable without a qualification binding does not select the parent."""
     ambient_parent = tmp_path / "ambient"
     environment = {"DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT": str(ambient_parent)}
     with checks.qualification_storage(source=environment, windows=False) as root:
@@ -1135,25 +494,8 @@ def test_unbound_storage_redirector_does_not_control_default_parent(tmp_path: Pa
 
 
 def test_windows_execution_storage_rejects_an_excessively_long_parent(tmp_path: Path) -> None:
-    """Reject a Windows execution parent that exceeds the path budget.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The storage check reserves room for nested build paths and removes any attempted run
-    folder.
-
-    Regression: deep Windows scratch roots failing later during package operations.
-    """
+    """Windows storage rejects a too-long parent and leaves no run folder."""
+    # The storage check reserves path length for the nested build paths below the parent.
     parent = tmp_path / ("long-parent-" * 8)
     with (
         pytest.raises(checks.ExecutionPathError, match="environment-root"),
@@ -1164,22 +506,7 @@ def test_windows_execution_storage_rejects_an_excessively_long_parent(tmp_path: 
 
 
 def _metadata_workspace(root: Path) -> Path:
-    """Write the required release metadata files of a controlled umbrella workspace.
-
-    Parameters
-    ----------
-    root : Path
-        Controlled temporary root used to create or read the fixture files.
-
-    Returns
-    -------
-    Path
-        The root path after its project metadata and required release files are created.
-
-    Notes
-    -----
-    The umbrella has canonical version 3.0.0 and each required license file.
-    """
+    """Write a controlled ``designoptpy`` 3.0.0 project with each required metadata file."""
     root.mkdir(parents=True, exist_ok=True)
     (root / "pyproject.toml").write_text(
         '[project]\nname = "designoptpy"\nversion = "3.0.0"\n', encoding="utf-8"
@@ -1190,24 +517,7 @@ def _metadata_workspace(root: Path) -> Path:
 
 
 def test_metadata_check_accepts_independent_distribution_versions(tmp_path: Path) -> None:
-    """Accept different canonical versions in separate distributions.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Each project owns its version.
-
-    Regression: release metadata requiring unrelated projects to share one version.
-    """
+    """The metadata check accepts different versions in separate distributions."""
     root = _metadata_workspace(tmp_path)
     application = root / "apps" / "designoptpy-xray"
     application.mkdir(parents=True)
@@ -1217,32 +527,12 @@ def test_metadata_check_accepts_independent_distribution_versions(tmp_path: Path
     assert checks.release_metadata_errors(root) == []
 
 
+# The version parser normalizes "1.0-rc1" to "1.0rc1", so the first spelling is not canonical.
 @pytest.mark.parametrize(("version", "valid"), [("1.0.0", True), ("1.0-rc1", False)])
 def test_metadata_check_requires_canonical_versions(
     tmp_path: Path, version: str, valid: bool
 ) -> None:
-    """Require canonical version spelling in release metadata.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    version : str
-        Canonical or noncanonical project-version spelling from the parameterized case.
-    valid : bool
-        Whether the supplied version spelling is expected to pass metadata checks.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The version parser normalizes 1.0-rc1, so that original spelling is not canonical.
-
-    Regression: noncanonical release versions passing metadata qualification.
-    """
+    """The metadata check rejects a noncanonical version spelling."""
     root = _metadata_workspace(tmp_path)
     (root / "pyproject.toml").write_text(
         f'[project]\nname = "designoptpy"\nversion = "{version}"\n', encoding="utf-8"

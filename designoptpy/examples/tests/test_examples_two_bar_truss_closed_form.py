@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the closed-form two-bar tube truss against reference rows and the stiffness solver.
-
-The four reference rows use a steel upper bar, an aluminium lower bar, a 1000 N tip force,
-and a 1 m tip distance. The cases are also the reference vector
-``G288-two-bar-closed-form.json`` of the plan.
-"""
+"""Check the closed-form two-bar tube truss against reference rows and the stiffness solver."""
 
 from __future__ import annotations
 
@@ -27,6 +22,8 @@ from examples.application_examples.two_bar_truss_closed_form import (
 _DESIGNS = [
     [0.01, 0.1, 1.0, 0.02, 0.1, 1.5],
     [0.003, 0.06, 1.2, 0.004, 0.08, 1.4],
+    # Row C is the hand check: solid bars at 45 degrees carry 1000/sqrt(2) N each, upper in tension
+    # and lower in compression. Row A has a horizontal upper bar and row D a horizontal lower bar.
     [0.05, 0.1, math.sqrt(2.0), 0.05, 0.1, math.sqrt(2.0)],
     [0.002, 0.05, 1.25, 0.002, 0.05, 1.0],
 ]
@@ -64,20 +61,7 @@ _OUTPUTS = [
 
 
 def _evaluate(designs: object, *, force: float = 1000.0) -> np.ndarray:
-    """Evaluate designs with the reference materials and tip distance.
-
-    Parameters
-    ----------
-    designs : array_like
-        Design rows ``[t0, D0, L0, t1, D1, L1]`` in metres.
-    force : float, default=1000
-        Tip force in newtons.
-
-    Returns
-    -------
-    ndarray of shape (n, 29)
-        Closed-form outputs.
-    """
+    """Evaluate ``[t0, D0, L0, t1, D1, L1]`` rows in metres with the reference materials."""
     result = two_bar_tube_truss(
         designs, upper_material=STEEL, lower_material=ALUMINIUM, force=force, tip_distance=1.0
     )
@@ -87,50 +71,18 @@ def _evaluate(designs: object, *, force: float = 1000.0) -> np.ndarray:
 
 
 def test_closed_form_two_bar_truss_matches_the_reference_rows() -> None:
-    """Verify the 29 outputs of the four reference rows and the empty batch.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Row A has a horizontal upper bar and row D a horizontal lower bar. Row C is the hand
-    check: two solid bars at 45 degrees give ``s0 = s1 = 1/sqrt(2)``, so each bar carries
-    ``1000/sqrt(2)`` N, the upper bar in tension and the lower bar in compression.
-
-    Regression: swapped unit forces, a sign error in the compression force, or a wrong
-    compliance.
-    """
+    """The 29 outputs of the four reference rows and the empty batch match their references."""
     assert_allclose(_evaluate(_DESIGNS), _OUTPUTS, rtol=1e-12, atol=1e-15)
     assert _evaluate(np.empty((0, 6))).shape == (0, 29)
 
 
 def test_closed_form_two_bar_truss_agrees_with_the_stiffness_solver() -> None:
-    """Verify the axial forces and the vertical tip displacement with the stiffness solver.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The truss is statically determinate, so the solver must find the closed-form forces. The
-    solver coordinates point upward, so its vertical tip displacement is ``-u``. The supports
-    sit at the support heights that the closed form derives from the bar lengths.
-
-    Regression: a wrong support height derivation from the lengths.
-    """
+    """The closed-form axial forces and tip displacement match the stiffness solver."""
     columns = {name: index for index, name in enumerate(TWO_BAR_TRUSS_COLUMNS)}
     outputs = _evaluate(_DESIGNS[:2])
     for design, row in zip(_DESIGNS[:2], outputs, strict=True):
         length_0, length_1 = design[2], design[5]
+        # The supports sit at the heights that the closed form derives from the bar lengths.
         height_0 = math.sqrt(length_0**2 - 1.0)
         height_1 = math.sqrt(length_1**2 - 1.0)
         solver = analyze_truss(
@@ -148,6 +100,7 @@ def test_closed_form_two_bar_truss_agrees_with_the_stiffness_solver() -> None:
             row[[columns["axial_force[0]"], columns["axial_force[1]"]]],
             rtol=1e-9,
         )
+        # The solver coordinates point upward, so its vertical tip displacement is -u.
         assert_allclose(solver.displacements[2, 1], -row[columns["tip_displacement"]], rtol=1e-9)
 
 
@@ -156,6 +109,7 @@ def test_closed_form_two_bar_truss_agrees_with_the_stiffness_solver() -> None:
     [
         ([0.06, 0.1, 1.2, 0.004, 0.08, 1.4], 1000.0, "half the outer diameter"),
         ([0.003, 0.06, 0.9, 0.004, 0.08, 1.4], 1000.0, "at least tip_distance"),
+        # Two horizontal bars have no vertical stiffness.
         ([0.003, 0.06, 1.0, 0.004, 0.08, 1.0], 1000.0, "horizontal"),
         ([0.0, 0.06, 1.2, 0.004, 0.08, 1.4], 1000.0, "must be positive"),
         ([0.003, 0.06, 1.2, 0.004, 0.08, 1.4], -1000.0, "force must be positive"),
@@ -166,29 +120,6 @@ def test_closed_form_two_bar_truss_agrees_with_the_stiffness_solver() -> None:
 def test_closed_form_two_bar_truss_rejects_impossible_geometry(
     design: list[float], force: float, message: str
 ) -> None:
-    """Verify that impossible geometry and invalid physical inputs raise ValueError.
-
-    Parameters
-    ----------
-    design : list[float]
-        Case value: one design row ``[t0, D0, L0, t1, D1, L1]`` in metres.
-    force : float
-        Case value: tip force in newtons.
-    message : str
-        Case value: a part of the expected error message.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The cases are a wall thicker than half the diameter, a bar shorter than the tip distance,
-    two horizontal bars (no vertical stiffness), a zero wall thickness, a negative force, and
-    a NaN length.
-
-    Regression: a silent result for a wall thicker than the radius or two horizontal bars.
-    """
+    """Impossible geometry and invalid physical inputs raise ``ValueError``."""
     with pytest.raises(ValueError, match=message):
         _evaluate([design], force=force)

@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test component trimming, leanness trimming, and trimming-choice criteria.
-
-Component trimming removes requested sample rows by cutting one component region at a time.
-Leanness trimming removes unsupported geometry and keeps every protected kept row. Selection
-criteria rank the proposed cuts.
-"""
+"""Test component trimming, leanness trimming, and the rules that rank cuts and passes."""
 
 from __future__ import annotations
 
@@ -58,24 +53,16 @@ _UNIT_LAYOUT = ComponentLayout((np.array([0]),), 1)
 
 
 def test_local_exclusion_count_ignores_rows_already_outside_the_component() -> None:
-    """A component gets no credit for an excluded row that it already excludes.
-
-    No inputs. No return value.
-
-    Notes
-    -----
-    Both components can remove the first row from the product, and only the second row is
-    viable. The third row lies outside the second component's interval [0.2, 1] from the start.
-    Both proposals therefore remove the same rows, so the tie keeps the first component.
-
-    Regression: Prevents the default ranking from trimming the component with the stale credit.
-    """
+    """A component gets no ranking credit for an excluded row that it already excludes."""
     layout = ComponentLayout((np.array([0]), np.array([1])), 2)
     bounds = Box([0], [1])
     regions = (
         PlanarRegion(bounds).initialize_from_box(bounds),
         PlanarRegion(bounds).initialize_from_box(Box([0.2], [1])),
     )
+    # Both components can remove row 0, and only row 1 is viable. Row 2 already lies outside the
+    # second interval [0.2, 1], so both proposals remove the same rows and the tie keeps the first
+    # component.
     result = trim_components(
         np.array([[0.4, 0.4], [0.8, 0.8], [0.9, 0.1]]),
         np.array([False, True, False]),
@@ -89,19 +76,7 @@ def test_local_exclusion_count_ignores_rows_already_outside_the_component() -> N
 
 @pytest.mark.parametrize("pass_cap", [None, 3, 8])
 def test_anchored_replay_preserves_complete_pass_choices(pass_cap: int | None) -> None:
-    """Keep the regions and cut history of independent anchored passes.
-
-    Parameters
-    ----------
-    pass_cap : int or None
-        Stop after this many passes, or search every anchor and order.
-
-    Returns
-    -------
-    None
-        Assertions protect the selected geometry, anchor coverage, and retained cut
-        consequences when an anchored pass reuses an unanchored prefix.
-    """
+    """Anchored passes that reuse an unanchored prefix keep the regions and cut history."""
     samples = np.random.default_rng(21).uniform(0, 1, (15, 2))
     viable = np.arange(15) < 5
     excluded = np.flatnonzero(~viable)
@@ -145,33 +120,8 @@ def test_anchored_replay_preserves_complete_pass_choices(pass_cap: int | None) -
 
 @pytest.mark.parametrize("passes", [TrimmingPasses.SINGLE, TrimmingPasses.FULL])
 def test_builtin_cut_ranking_selects_the_cuts_of_the_ranking_loop(passes: TrimmingPasses) -> None:
-    """The built-in cut ranking of exact masks selects the cuts that a wrapped ranking selects.
-
-    Parameters
-    ----------
-    passes : TrimmingPasses
-        SINGLE runs unanchored passes only. FULL adds one anchored pass per viable row.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The 50 seeded rows take grid values in two 2-D planar components, so many proposals remove
-    the same numbers of rows and their rankings tie. With the built-in ``preserve_viable_cut_cost``,
-    the search selects each offer from the count matrix of all proposals. A wrapper of the same
-    function makes the search rank every proposal in a loop. Both must keep the first tied
-    proposal and treat the anchor the same way, so every pass ends with the same cuts and
-    counts, and the selected cut history is equal. A pass chooser that delegates to the
-    built-in rule records each pass. With SINGLE passes the work counters are equal too. FULL
-    passes of the built-in ranking also resume anchored passes from the unanchored ones, so
-    they count less work.
-
-    Regression: A count-matrix selection that breaks a tie or an anchor relaxation in another
-    way than the ranking loop.
-    """
+    """The count-matrix cut ranking selects the same cuts, ties, and anchors as a ranking loop."""
+    # Grid values make many proposals remove equal row counts, so rankings tie.
     rows = np.random.default_rng(0).choice(np.linspace(0.05, 0.95, 5), (50, 4))
     # The viable set is not a product of component sets, so some passes must give up viable
     # rows, and the anchored passes of FULL end in other states than the unanchored ones.
@@ -183,18 +133,7 @@ def test_builtin_cut_ranking_selects_the_cuts_of_the_ranking_loop(passes: Trimmi
     layout = ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4)
 
     def cut_bits(cut: object) -> bytes | None:
-        """Return the exact bits of a planar cut, or None for no cut.
-
-        Parameters
-        ----------
-        cut : object
-            Planar cut or None.
-
-        Returns
-        -------
-        bytes or None
-            Anchor bytes followed by inward-normal bytes.
-        """
+        """Return the exact bits of a planar cut, or None for no cut."""
         if cut is None:
             return None
         assert isinstance(cut, PlanarCut)
@@ -203,37 +142,13 @@ def test_builtin_cut_ranking_selects_the_cuts_of_the_ranking_loop(passes: Trimmi
     def recorded_trim(
         cut_cost: Callable[[CutDiagnostics], tuple[float, ...]],
     ) -> tuple[ComponentTrimResult, list[tuple[object, ...]]]:
-        """Trim the grid rows and record the outcome of every pass.
-
-        Parameters
-        ----------
-        cut_cost : callable
-            Cut ranking of the search.
-
-        Returns
-        -------
-        tuple[ComponentTrimResult, list[tuple[object, ...]]]
-            Search result, and the cuts and final counts of each pass in chooser-call order.
-        """
+        """Trim the grid rows and record the cuts and final counts of every pass."""
         passes_seen: list[tuple[object, ...]] = []
 
         def recording_choice(
             incumbent: ComponentTrimResult | None, candidate: ComponentTrimResult
         ) -> bool:
-            """Record the candidate pass and apply the built-in pass chooser.
-
-            Parameters
-            ----------
-            incumbent : ComponentTrimResult or None
-                Best pass so far.
-            candidate : ComponentTrimResult
-                Pass just completed.
-
-            Returns
-            -------
-            bool
-                The decision of :func:`choose_component_trim_result`.
-            """
+            """Record the candidate pass, then apply the built-in pass chooser."""
             passes_seen.append(
                 (
                     tuple(cut_bits(cut) for cut in candidate.cuts),
@@ -257,6 +172,7 @@ def test_builtin_cut_ranking_selects_the_cuts_of_the_ranking_loop(passes: Trimmi
         return result, passes_seen
 
     selected, selected_passes = recorded_trim(preserve_viable_cut_cost)
+    # A wrapper of the same function makes the search rank every proposal in a loop.
     looped, looped_passes = recorded_trim(lambda diagnostic: preserve_viable_cut_cost(diagnostic))
     assert len(selected_passes) > 2
     assert selected_passes == looped_passes
@@ -269,6 +185,8 @@ def test_builtin_cut_ranking_selects_the_cuts_of_the_ranking_loop(passes: Trimmi
         for item in looped.diagnostics
     ]
     assert selected.residual_exclusions == looped.residual_exclusions
+    # FULL passes of the built-in ranking resume anchored passes from the unanchored ones, so they
+    # count less work.
     if passes is TrimmingPasses.SINGLE:
         assert selected.candidates_proposed == looped.candidates_proposed
         assert selected.candidates_completed == looped.candidates_completed
@@ -277,28 +195,7 @@ def test_builtin_cut_ranking_selects_the_cuts_of_the_ranking_loop(passes: Trimmi
 def _inside(
     regions: tuple[CandidateRegion, ...], layout: ComponentLayout, points: FloatArray
 ) -> BoolArray:
-    """Return the mask of samples inside every trimmed component.
-
-    Parameters
-    ----------
-    regions : tuple[CandidateRegion, ...]
-        Candidate component regions in layout order.
-    layout : ComponentLayout
-        Component-to-global coordinate mapping and complete design dimension.
-    points : ndarray of float
-        Controlled design rows in global coordinate order.
-
-    Returns
-    -------
-    ndarray of bool
-        Boolean vector with one entry per point, true only where every component accepts its
-        local coordinates.
-
-    Notes
-    -----
-    A global design lies inside the product region only when each component accepts its
-    projected local coordinates.
-    """
+    """Return the mask of samples inside every component region of the product."""
     inside = np.ones(points.shape[0], dtype=bool)
     for region, indices in zip(regions, layout.indices, strict=True):
         inside &= region.classify(points[:, indices]).is_inside  # type: ignore[attr-defined]
@@ -306,66 +203,17 @@ def _inside(
 
 
 def _trim_box_order(order: ArrayLike) -> BoxTrimResult:
-    """Trim a two-row box sample with the supplied removal order.
-
-    Parameters
-    ----------
-    order : array-like
-        Deliberately invalid removal-order entries supplied to the two-row box fixture.
-
-    Returns
-    -------
-    BoxTrimResult
-        Trim a two-row box sample with the supplied removal order.
-
-    Notes
-    -----
-    The lower row 0.2 is kept and row 0.8 is removable. The deliberately invalid order must fail
-    before trimming.
-    """
+    """Trim a kept row 0.2 and a removable row 0.8 by box with the given order."""
     return trim_box([[0.2], [0.8]], [True, False], order, Box([0], [1]))
 
 
 def _trim_components_order(order: ArrayLike) -> ComponentTrimResult:
-    """Trim a two-row component sample with the supplied removal order.
-
-    Parameters
-    ----------
-    order : array-like
-        Deliberately invalid removal-order entries supplied to the two-row component fixture.
-
-    Returns
-    -------
-    ComponentTrimResult
-        Component regions, their measures, and selected cut descriptions, with only the work
-        facts explicitly supplied by this callback.
-
-    Notes
-    -----
-    The planar unit-interval fixture has a kept lower row and a rejected upper row. Invalid
-    order entries must fail before indexing.
-    """
+    """Trim a kept row 0.2 and a removable row 0.8 by component with the given order."""
     return trim_components([[0.2], [0.8]], [True, False], order, (_UNIT_REGION,), _UNIT_LAYOUT)
 
 
 def _leanness_order(order: ArrayLike) -> tuple[CandidateRegion, ...]:
-    """Apply component leanness to a two-row sample with the supplied removal order.
-
-    Parameters
-    ----------
-    order : array-like
-        Deliberately invalid removal-order entries supplied to the two-row leanness fixture.
-
-    Returns
-    -------
-    tuple[CandidateRegion, ...]
-        Apply component leanness to a two-row sample with the supplied removal order.
-
-    Notes
-    -----
-    The two rows have valid indices zero and one. Leanness must reject invalid order types and
-    values before indexing.
-    """
+    """Apply leanness to a kept row 0.2 and a removable row 0.8 with the given order."""
     return component_trimming_leanness(
         [[0.2], [0.8]], [True, False], order, _UNIT_LAYOUT, (_UNIT_REGION,)
     )
@@ -379,48 +227,13 @@ def test_trimming_rejects_removal_indices_that_cannot_address_a_sample(
     ],
     order: ArrayLike,
 ) -> None:
-    """Fractional, floating, Boolean, and outside indices cannot select a different row.
-
-    Parameters
-    ----------
-    operation : callable
-        Box trimming, component trimming, or component leanness wrapper used for index
-        validation.
-    order : array-like
-        Invalid removal entries: fractional, floating, Boolean, negative, or outside the two-row
-        range.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two samples have the valid zero-based indices zero and one only.
-
-    Regression: Reject fractional, floating, boolean, negative, and out-of-range removal indices.
-    """
+    """Fractional, floating, Boolean, negative, and out-of-range removal indices are rejected."""
     with pytest.raises(ValueError, match="order"):
         operation(order)
 
 
 def test_invalid_empty_order_inputs_do_not_bypass_validation() -> None:
-    """No-work requests still enforce finite samples and binary masks.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    No requested cuts does not make invalid sample evidence safe to ingest.
-
-    Regression: Prevent empty removal orders from bypassing finite-sample or binary-mask checks.
-    """
+    """An empty removal order still rejects nonfinite samples and nonbinary masks."""
     layout = ComponentLayout(([0],), 1)
     region = PlanarRegion(Box([0], [1]))
     with pytest.raises(ValueError, match="finite"):
@@ -430,28 +243,11 @@ def test_invalid_empty_order_inputs_do_not_bypass_validation() -> None:
 
 
 def test_noop_component_trimming_measures_the_refreshed_uninitialized_region() -> None:
-    """A no-op trim reports the measure of the refreshed region, not zero.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The region has no evidence and no envelope, so its measure is unavailable (``None``). Before
-    the search, trimming refreshes the region with the supplied rows. An update of an
-    uninitialized region generates it from these rows, with the box [0.25, 0.75] of its inside
-    rows as the envelope (candidate-regions:CR03). The
-    refresh keeps both rows inside, so trimming accepts it. Without cuts, the measure is the
-    exact envelope length 0.5.
-
-    Regression: No-op trimming reporting zero or stale measure after evidence initializes a region.
-    """
+    """A no-op trim reports the measure of the refreshed region, not zero or a stale value."""
     region = PlanarRegion(Box([0], [1]))
     assert region.measure is None
+    # The refresh generates the uninitialized region from its inside rows, so its envelope is
+    # [0.25, 0.75] (candidate-regions:CR03), with exact length 0.5.
     result = trim_components(
         [[0.25], [0.75]],
         [True, True],
@@ -464,21 +260,7 @@ def test_noop_component_trimming_measures_the_refreshed_uninitialized_region() -
 
 
 def test_omitted_cut_history_keeps_the_generated_diagnostic_count() -> None:
-    """Trimming keeps its useful geometry and count summary when history is not retained.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Generating diagnostics and retaining their full history are independent options.
-
-    Regression: Disabled cut-history retention erasing diagnostic counts or useful geometry.
-    """
+    """Disabled cut-history retention keeps the diagnostic count and the trimmed geometry."""
     result = trim_components(
         [[0.2], [0.6], [0.8]],
         [True, False, False],
@@ -495,21 +277,7 @@ def test_omitted_cut_history_keeps_the_generated_diagnostic_count() -> None:
 
 
 def test_trimming_reports_step_times_that_fit_in_the_call() -> None:
-    """The propose, rank, and apply times are nonnegative and sum to at most the call time.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Propose, rank, and apply are separate measured portions of one elapsed call.
-
-    Regression: Trim-stage timings being negative, absent, or longer than the enclosing operation.
-    """
+    """The propose, rank, and apply times are nonnegative and sum to at most the call time."""
     start = perf_counter()
     result = trim_components(
         [[0.2], [0.6], [0.8]],
@@ -528,21 +296,7 @@ def test_trimming_reports_step_times_that_fit_in_the_call() -> None:
 
 
 def test_component_chooser_uses_final_counts_independently_of_cut_history() -> None:
-    """Repeated overlapping diagnostics cannot outweigh the best final population.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Pass selection uses final counts, so history length cannot add artificial retained evidence.
-
-    Regression: Repeated overlapping diagnostics outweighing the final retained population.
-    """
+    """The pass chooser ranks final counts, so a longer cut history cannot outweigh them."""
     region = (PlanarRegion(Box([0], [1])),)
     diagnostic = CutDiagnostics(0, None, 2, 0, 1, 2, (1.0, 1.0))
     incumbent = ComponentTrimResult(
@@ -579,24 +333,7 @@ def test_component_chooser_uses_final_counts_independently_of_cut_history() -> N
 
 
 def test_pass_chooser_default_ranks_residual_exclusions_before_nonexcluded_rows() -> None:
-    """The default chooser uses three criteria, also through ``optimal_choice=None``.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Both passes keep two viable rows. The candidate leaves no excluded row inside but keeps one
-    nonexcluded row fewer, so the second criterion, NumberInsideExclude, prefers it. The
-    two-criterion rule without that count would keep the incumbent. Batch options pass the same
-    chooser, so a batch run selects the same pass as the default run.
-
-    Regression: Rank residual exclusions before extra nonexcluded rows in default and batch choice.
-    """
+    """Default and batch pass choice rank residual exclusions before extra nonexcluded rows."""
     region = (PlanarRegion(Box([0], [1])),)
     incumbent = ComponentTrimResult(
         region,
@@ -614,6 +351,9 @@ def test_pass_chooser_default_ranks_residual_exclusions_before_nonexcluded_rows(
         final_viable_inside=2,
         final_nonexcluded_inside=2,
     )
+    # Both passes keep two viable rows. The candidate leaves no excluded row inside but keeps one
+    # nonexcluded row fewer, so NumberInsideExclude prefers it. Without that criterion, the rule
+    # keeps the incumbent.
     assert choose_component_trim_result(incumbent, candidate)
     assert choose_component_trim_result(
         incumbent,
@@ -630,6 +370,7 @@ def test_pass_chooser_default_ranks_residual_exclusions_before_nonexcluded_rows(
         (PlanarRegion(Box([0], [1])),),
         ComponentLayout(([0],), 1),
     )
+    # Batch options pass the same chooser, so a batch run selects the same pass.
     batch_options = sso_stochastic_options("component", {}, optimal_choice_options={})
     assert isinstance(batch_options, ComponentSsoOptions)
     default = trim_components(*arguments)
@@ -643,27 +384,13 @@ def test_pass_chooser_default_ranks_residual_exclusions_before_nonexcluded_rows(
 
 
 def test_volume_inside_viable_ranks_retained_viable_evidence() -> None:
-    """``VolumeInsideViable`` prefers spread viable evidence to a large region with one row.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The estimate multiplies the bounding-box volume of the retained viable rows by the fraction
-    of rows inside that box that are viable. The viable rows 0.2 and 0.6 with the nonviable row
-    0.4 between them give 0.4 * 2 / 3. One viable row gives a box of zero width, so a large
-    region with one viable row ranks below a small region with two.
-
-    Regression: Viable-volume ranking substituting region volume or accepting missing evidence.
-    """
+    """``VolumeInsideViable`` prefers spread viable rows to a large region with one viable row."""
     region = (PlanarRegion(Box([0], [1])),)
     no_cut = trim_components([[0.2], [0.4], [0.6]], [True, False, True], [], region, _UNIT_LAYOUT)
+    # Box length 0.4 of the viable rows 0.2 and 0.6, times the viable fraction 2/3 of the rows in
+    # that box.
     assert no_cut.viable_volume == pytest.approx(0.4 * 2 / 3, abs=1e-12)
+    # One viable row spans a box of zero width, so its viable volume is zero.
     large_single = ComponentTrimResult(
         region,
         np.array([1.0]),
@@ -692,25 +419,11 @@ def test_volume_inside_viable_ranks_retained_viable_evidence() -> None:
 
 
 def test_anchored_pass_removes_the_rejected_row_when_every_cut_violates_the_anchor() -> None:
-    """The anchor is relaxed when no cut that excludes the rejected row can keep it.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The center-reference planar proposal is the only cut for the rejected row 0.3. It points
-    toward the centroid of the viable rows, so it also removes the viable anchor 0.1. The
-    anchored pass of 0.1 uses this cut instead of keeping 0.3. A strict anchor rule would keep
-    0.3 inside and win the pass choice with three viable rows.
-
-    Regression: Prevent an impossible anchor constraint from keeping a removable rejected row.
-    """
+    """The anchor is relaxed when no cut can remove the rejected row and keep the anchor."""
     samples = np.array([[0.1], [0.3], [0.7], [0.9]])
+    # The center-reference proposal is the only cut for the rejected row 0.3. It points toward the
+    # viable centroid, so it also removes the viable anchor 0.1. A strict anchor rule would keep 0.3
+    # and win the pass choice with three viable rows.
     region = PlanarRegion(
         Box([0.0], [1.0]), trimming_options=PlanarTrimmingOptions(reference_designs="center")
     )
@@ -729,32 +442,15 @@ def test_anchored_pass_removes_the_rejected_row_when_every_cut_violates_the_anch
 
 
 def test_component_residual_indices_match_the_count() -> None:
-    """The residual rows are the requested exclusions inside the product, one per count.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two one-variable planar components hold the rows ``(0.2, 0.5)``, ``(0.8, 0.5)``,
-    ``(0.5, 0.5)``, ``(0.5, 0.5)``, and ``(0.9, 0.9)``. Rows 2 and 4 are requested exclusions.
-    Rejected row 2 lies between the viable rows 0 and 1 in the first coordinate, shares the
-    second coordinate with them, and coincides with viable row 3. Membership includes the
-    boundary, so no cut can exclude row 2 and keep row 3, and row 2 stays inside. Row 4 can
-    leave. The residual rows are therefore the rows inside the product that the order lists.
-
-    Regression: callers cannot find which rejected rows remain inside a component product.
-    """
+    """The residual exclusion indices are the requested rows still inside the product."""
     layout = ComponentLayout((np.array([0]), np.array([1])), 2)
     bounds = Box(np.zeros(1), np.ones(1))
     regions = (
         PlanarRegion(bounds).initialize_from_box(bounds),
         PlanarRegion(bounds).initialize_from_box(bounds),
     )
+    # Rejected row 2 coincides with viable row 3 and lies between viable rows 0 and 1. Membership
+    # includes the boundary, so no cut can remove row 2. Row 4 can leave.
     samples = np.array([[0.2, 0.5], [0.8, 0.5], [0.5, 0.5], [0.5, 0.5], [0.9, 0.9]])
     order = np.array([2, 4])
     result = trim_components(
@@ -776,25 +472,11 @@ def test_component_residual_indices_match_the_count() -> None:
 
 
 def test_every_pass_counts_the_rows_of_all_removal_orders_as_excluded() -> None:
-    """Passes whose orders list different rows are ranked on the union of those rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The order [2] keeps rows 0 and 1. The order [4] keeps rows 0, 1, and 2. Both keep the two
-    viable rows, so NumberInsideExclude decides: the excluded rows are {2, 4}, and only the
-    first pass removes row 2. A pass that counted only its own order's rows would see no
-    exclusion inside either pass and keep row 2 for its extra nonexcluded row.
-
-    Regression: Prevent pass ranking from counting only the exclusions in its own removal order.
-    """
+    """Pass ranking counts the rows of all removal orders as excluded, not only its own."""
     samples = [[0.1], [0.3], [0.4], [0.8], [0.9]]
+    # The orders [2] and [4] both keep viable rows 0 and 1. Only order [2] also removes row 2, so
+    # NumberInsideExclude over the union {2, 4} prefers it. Counting only its own rows, each pass
+    # would see no exclusion inside and keep row 2 as an extra nonexcluded row.
     result = trim_components(
         samples,
         [True, True, False, False, False],
@@ -810,39 +492,11 @@ def test_every_pass_counts_the_rows_of_all_removal_orders_as_excluded() -> None:
 
 
 def test_cut_diagnostics_call_a_measuring_function_once_on_first_read() -> None:
-    """A ranking that reads no measure leaves the function uncalled.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The first measure-property read evaluates the shared source once; later reads reuse both
-    returned measures.
-
-    Regression: Eager or repeated geometric measurement when diagnostics need only cached values.
-    """
+    """Cut diagnostics call a measuring function once, on the first measure read."""
     calls: list[None] = []
 
     def measures() -> tuple[float, float]:
-        """Return a component measure and a product measure.
-
-        No inputs.
-
-        Returns
-        -------
-        tuple[float, float]
-            Component measure 0.25 and full-product measure 0.5, in that order.
-
-        Notes
-        -----
-        The first measure-property read evaluates the shared source once; later reads reuse both
-        returned measures.
-        """
+        """Count the call and return the component measure 0.25 and the product measure 0.5."""
         calls.append(None)
         return (0.25, 0.5)
 
@@ -855,22 +509,7 @@ def test_cut_diagnostics_call_a_measuring_function_once_on_first_read() -> None:
 
 
 def test_component_trim_result_survives_pickle_round_trip() -> None:
-    """A restored trim result is the public class and keeps its regions and counts.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Serialization must retain result evidence without turning incomplete search into complete
-    search.
-
-    Regression: Keep trim geometry, class, cut absence, and completion counts through pickle.
-    """
+    """A pickled trim result keeps its class, geometry, cuts, and incomplete-search counts."""
     region = BoundingBoxRegion(Box([0], [1]), Box([0.2], [0.8]))
     result = ComponentTrimResult(
         (region,),
@@ -893,25 +532,7 @@ def test_component_trim_result_survives_pickle_round_trip() -> None:
 
 
 def test_returned_cut_history_of_a_multipass_search_holds_measured_values() -> None:
-    """The returned cut history holds finite measures and survives a pickle round trip.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two planar components trim 40 seeded rows in FULL mode, so the search runs several
-    passes. A retained cut record measures its cut on first read during the search. The
-    search must read the history of the selected pass before it returns, so every returned
-    record holds values and a pickle round trip keeps them.
-
-    Regression: A returned cut record that still holds a measuring function, which a pickle
-    round trip cannot store.
-    """
+    """Returned cut records hold finite measured values that survive a pickle round trip."""
     rng = np.random.default_rng(4)
     samples = rng.uniform(0.0, 1.0, (40, 2))
     viable = np.linalg.norm(samples - 0.5, axis=1) <= 0.35
@@ -922,6 +543,8 @@ def test_returned_cut_history_of_a_multipass_search_holds_measured_values() -> N
     result = trim_components(samples, viable, order, regions, layout, passes=TrimmingPasses.FULL)
     assert result.passes_completed is not None and result.passes_completed > 2
     assert result.diagnostics
+    # A cut record measures on first read, so the search must read the selected history before it
+    # returns.
     for diagnostic in result.diagnostics:
         assert not callable(diagnostic.measures)
         assert not callable(diagnostic.viable_volume_source)
@@ -936,24 +559,7 @@ def test_returned_cut_history_of_a_multipass_search_holds_measured_values() -> N
 
 
 def test_trim_without_region_measures_returns_the_same_trim_with_nan_measures() -> None:
-    """A trim that skips its region measures returns the same trim and states no measure.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two planar components trim 40 seeded rows. ``measure_regions=False`` only skips the
-    measures of the returned regions, so the cuts, the counts, and the memberships are those of
-    the measured trim, and every component measure is NaN.
-
-    Regression: A trim without measures that changes its regions, or that reports a measure it
-    did not compute.
-    """
+    """A trim with ``measure_regions=False`` gives the same trim and NaN component measures."""
     rng = np.random.default_rng(4)
     samples = rng.uniform(0.0, 1.0, (40, 2))
     viable = np.linalg.norm(samples - 0.5, axis=1) <= 0.35
@@ -985,22 +591,7 @@ def test_trim_without_region_measures_returns_the_same_trim_with_nan_measures() 
 
 
 def test_component_cut_strategies_are_injectable_and_diagnosed() -> None:
-    """Apply injected cut and component ranking, then inspect the chosen component geometry.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A later-component preference selects component one; only its geometry should exclude the
-    rejected row.
-
-    Regression: Custom cut/component ranking being bypassed or applied to the wrong component.
-    """
+    """Injected cut and component rankings decide which component is cut."""
     samples = np.array([[0.0, 0.0], [0.2, 0.2], [1.0, 0.8]])
     viable = np.array([True, True, False])
     regions = (
@@ -1012,48 +603,16 @@ def test_component_cut_strategies_are_injectable_and_diagnosed() -> None:
     choice_calls: list[CutDiagnostics] = []
 
     def cut_cost(diagnostic: CutDiagnostics) -> tuple[float, ...]:
-        """Record the cut diagnostic and rank exclusions removed before component measure.
-
-        Parameters
-        ----------
-        diagnostic : CutDiagnostics
-            Cut diagnostics containing observed population counts and lazily computed measures.
-
-        Returns
-        -------
-        tuple[float, ...]
-            Tuple (excluded_removed, component_measure), compared in that order with larger
-            entries preferred.
-
-        Notes
-        -----
-        A later-component preference selects component one; only its geometry should exclude the
-        rejected row.
-        """
+        """Record the diagnostic; rank by exclusions removed, then by component measure."""
         cost_calls.append(diagnostic)
         return (float(diagnostic.excluded_removed), diagnostic.component_measure)
 
     def prefer_later_component(diagnostic: CutDiagnostics) -> tuple[float, ...]:
-        """Record the diagnostic and rank a later component index higher.
-
-        Parameters
-        ----------
-        diagnostic : CutDiagnostics
-            Cut diagnostics containing observed population counts and lazily computed measures.
-
-        Returns
-        -------
-        tuple[float, ...]
-            One-entry tuple containing the component index; a larger index ranks higher.
-
-        Notes
-        -----
-        A later-component preference selects component one; only its geometry should exclude the
-        rejected row.
-        """
+        """Record the diagnostic and rank a later component index higher."""
         choice_calls.append(diagnostic)
         return (float(diagnostic.component_index),)
 
+    # Preferring the later component selects component 1, so only its geometry removes row 2.
     result = trim_components(
         samples,
         viable,
@@ -1078,21 +637,7 @@ def test_component_cut_strategies_are_injectable_and_diagnosed() -> None:
 
 
 def test_region_owned_proposals_and_optimal_pass_selection_are_used() -> None:
-    """A configured selector distinguishes two valid complete pass geometries.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two valid cut geometries differ at 0.65, giving the selector an observable choice.
-
-    Regression: The coordinator replacing region-owned proposals or ignoring a custom pass selector.
-    """
+    """Region-owned proposals and a custom pass selector decide the returned geometry."""
 
     class FixedCutRegion(PlanarRegion):
         """Return one of two known boundaries according to the rejected row."""
@@ -1100,34 +645,14 @@ def test_region_owned_proposals_and_optimal_pass_selection_are_used() -> None:
         def propose_trimming(
             self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
         ) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
-            """Keep literal anchors and exclude both requested outer rows.
-
-            Parameters
-            ----------
-            samples : array-like
-                Finite real design matrix with one row per sample and one column per coordinate.
-            remove_index : int
-                Zero-based index of the sample row that the proposal should remove.
-            is_keep : array-like
-                Boolean mask of sample rows that the proposed trim should protect. Ignored by
-                this controlled callback.
-
-            Returns
-            -------
-            tuple[ndarray of bool, tuple[PlanarCut, ...]]
-                Boolean removal matrix with one column per proposal, and the matching ordered
-                geometry payloads. Zero columns means no proposals.
-
-            Notes
-            -----
-            Two valid cut geometries differ at 0.65, giving the selector an observable choice.
-            """
+            """Propose boundary 0.6 for row 2, else 0.7, and remove the larger rows."""
             del is_keep
             boundary = 0.6 if remove_index == 2 else 0.7
             points = np.asarray(samples)
             cut = PlanarCut([boundary], [-1.0], [1.0])
             return (points[:, 0] > boundary)[:, None], (cut,)
 
+    # The two cut geometries differ at 0.65, so the selector choice is observable there.
     for retain_large in (False, True):
 
         def optimal(
@@ -1136,28 +661,7 @@ def test_region_owned_proposals_and_optimal_pass_selection_are_used() -> None:
             *,
             prefer_large: bool = retain_large,
         ) -> bool:
-            """Select the requested side of the literal 0.65 witness.
-
-            Parameters
-            ----------
-            incumbent : ComponentTrimResult | None
-                Best complete pass so far, or None before the first candidate.
-            candidate : ComponentTrimResult
-                Proposed complete pass result whose membership at 0.65 determines the selection.
-            prefer_large : bool
-                Whether the custom selector prefers geometry that retains the witness 0.65.
-                Default: retain_large.
-
-            Returns
-            -------
-            bool
-                True for the first candidate, or when candidate membership at 0.65 equals
-                prefer_large.
-
-            Notes
-            -----
-            Two valid cut geometries differ at 0.65, giving the selector an observable choice.
-            """
+            """Accept a pass whose membership at 0.65 matches ``prefer_large``."""
             contains = bool(candidate.regions[0].classify([[0.65]]).is_inside[0])
             return incumbent is None or contains == prefer_large
 
@@ -1179,23 +683,9 @@ def test_region_owned_proposals_and_optimal_pass_selection_are_used() -> None:
 
 
 def test_nonkeep_slack_evidence_can_prevent_target_removal() -> None:
-    """The target itself limits slack when every retained-side row is considered.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Including the target in retained-side slack can place the boundary at that target's
-    inclusive coordinate.
-
-    Regression: A cut claiming removal when nonkeep slack evidence leaves its target inside.
-    """
+    """Nonkeep slack evidence can put the boundary at the target, which then stays inside."""
     points = np.array([[0.2], [0.4], [0.8]])
+    # With nonkeep rows in the slack, the target's own inclusive coordinate limits the boundary.
     region = PlanarRegion(
         Box([0.0], [1.0]),
         trimming_options=PlanarTrimmingOptions(consider_only_keep_in_slack=False, tolerance=0.0),
@@ -1216,25 +706,7 @@ def test_nonkeep_slack_evidence_can_prevent_target_removal() -> None:
 def test_slack_one_does_not_commit_a_cut_that_keeps_its_target(
     region_type: type[PlanarRegion] | type[CornerRemovalRegion],
 ) -> None:
-    """Inclusive geometry at the rejected anchor leaves the exclusion unresolved.
-
-    Parameters
-    ----------
-    region_type : type[PlanarRegion] | type[CornerRemovalRegion]
-        Built-in region class selected to exercise its specific trimming semantics.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    An inclusive boundary through the rejected anchor still contains it and cannot count as an
-    exclusion.
-
-    Regression: Full-slack planar or corner cuts being committed as successful removals.
-    """
+    """A full-slack planar or corner cut through the target is not committed as a removal."""
     options = (
         PlanarTrimmingOptions(trimming_slack=1.0)
         if region_type is PlanarRegion
@@ -1242,6 +714,7 @@ def test_slack_one_does_not_commit_a_cut_that_keeps_its_target(
     )
     region = region_type(Box([0.0], [1.0]), trimming_options=options)  # type: ignore[arg-type]
     points = np.array([[0.2], [0.4], [0.8]])
+    # Slack 1 puts the inclusive boundary through the rejected row, which stays inside.
     result = trim_components(
         points,
         [True, True, False],
@@ -1272,147 +745,37 @@ class _IntervalRegion:
 
     @property
     def sampling_box(self) -> Box:
-        """Return the active interval used by samplers.
-
-        No explicit arguments.
-
-        Returns
-        -------
-        Box
-            The active interval used by samplers.
-
-        Notes
-        -----
-        The active interval starts at the domain's lower endpoint and ends at the stored upper
-        limit.
-        """
+        """Return the active interval used by samplers."""
         return Box(self.bounds.lower, [self.upper])
 
     @property
     def measure(self) -> float:
-        """Return the interval length.
-
-        No explicit arguments.
-
-        Returns
-        -------
-        float
-            The interval length.
-
-        Notes
-        -----
-        One-dimensional measure is upper minus lower. Fixtures keep the endpoint inside a
-        positive-width domain.
-        """
+        """Return the interval length."""
         return float(self.upper - self.bounds.lower[0])
 
     @property
     def definition(self) -> None:
-        """Declare that this analytic interval requires no sample evidence.
-
-        No explicit arguments.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        This exact analytical interval has no sample-backed definition, so absence is reported
-        as None.
-        """
+        """Return None: this analytic interval has no sample-backed definition."""
         return None
 
     def classify(self, samples: ArrayLike) -> RegionClassification:
-        """Classify one-dimensional sample rows against the retained interval.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        RegionClassification
-            One Boolean membership label and one signed guidance score per input row.
-
-        Notes
-        -----
-        Membership is inclusive at both endpoints. The score x - upper guides upper-face cuts
-        within the declared domain.
-        """
+        """Classify rows against the inclusive interval, with score ``x - upper``."""
         points = np.asarray(samples, dtype=float)
         inside = (points[:, 0] >= self.bounds.lower[0]) & (points[:, 0] <= self.upper)
         return RegionClassification(inside, points[:, 0] - self.upper)
 
     def expanded(self, growth_rate: float) -> _IntervalRegion:
-        """Return a newly enlarged interval constrained by its domain.
-
-        Parameters
-        ----------
-        growth_rate : float
-            Finite nonnegative increase of the active interval's upper endpoint.
-
-        Returns
-        -------
-        _IntervalRegion
-            A newly enlarged interval constrained by its domain.
-
-        Notes
-        -----
-        Only the upper face moves. Clipping to the domain preserves the candidate's declared
-        bounds.
-        """
+        """Return the interval with its upper endpoint grown and clipped to the domain."""
         return replace(self, upper=min(self.bounds.upper[0], self.upper + growth_rate))
 
     def initialize_from_box(self, initial_box: Box) -> _IntervalRegion:
-        """Return an interval initialized at the supplied upper seed endpoint.
-
-        Parameters
-        ----------
-        initial_box : Box
-            Validated seed box in the component's local coordinate order.
-
-        Returns
-        -------
-        _IntervalRegion
-            An interval initialized at the supplied upper seed endpoint.
-
-        Notes
-        -----
-        The controlled fixture retains its domain lower endpoint and takes only the seed's upper
-        endpoint.
-        """
+        """Return the interval with the upper endpoint of the seed box."""
         return replace(self, upper=float(initial_box.upper[0]))
 
     def propose_trimming(
         self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
     ) -> tuple[BoolArray, tuple[_UpperLimit, ...]]:
-        """Offer the configured upper limits, in order, for a currently inside target row.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite real design matrix with one row per sample and one column per coordinate.
-        remove_index : int
-            Zero-based index of the sample row that the proposal should remove. Ignored by this
-            controlled callback.
-        is_keep : array-like
-            Boolean mask of sample rows that the proposed trim should protect. Ignored by this
-            controlled callback.
-
-        Returns
-        -------
-        tuple[ndarray of bool, tuple[_UpperLimit, ...]]
-            Boolean removal matrix with one column per proposal, and the matching ordered
-            geometry payloads. Zero columns means no proposals.
-
-        Notes
-        -----
-        Each proposal removes rows above one configured limit. Parallel mask columns and
-        payloads preserve declared proposal order.
-        """
+        """Propose one cut per configured limit, removing the rows above it."""
         del remove_index, is_keep
         points = np.asarray(samples, dtype=float)
         information = tuple(_UpperLimit(limit) for limit in self.limits)
@@ -1426,77 +789,17 @@ class _IntervalRegion:
         *,
         trial: bool = False,
     ) -> _IntervalRegion:
-        """Apply custom proposal descriptions without changing either the best result so far or
-        trials.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite real design matrix with one row per sample and one column per coordinate.
-            Ignored by this controlled callback.
-        is_inside : array-like
-            Boolean labels of sample membership in the current region. Ignored by this
-            controlled callback.
-        information : Sequence[_UpperLimit]
-            Region-owned proposal descriptions; an empty sequence requests evidence refresh
-            without a cut.
-        trial : bool
-            Whether the workflow requests an independent trial rather than a committed update.
-            Default: False. Ignored by this controlled callback.
-
-        Returns
-        -------
-        _IntervalRegion
-            Apply custom proposal descriptions without changing either the best result so far or
-            trials.
-
-        Notes
-        -----
-        Only _UpperLimit descriptions constrain the endpoint. Dataclass replacement keeps the
-        source and earlier trials independent.
-        """
+        """Return a copy with the upper endpoint lowered to the smallest limit."""
         del samples, is_inside, trial
         limits = [cut.upper for cut in information if isinstance(cut, _UpperLimit)]
         return replace(self, upper=min([self.upper, *limits]))
 
     def _normalized_upper(self) -> float:
-        """Return the upper endpoint in domain-width units.
-
-        No explicit arguments.
-
-        Returns
-        -------
-        float
-            The upper endpoint in domain-width units.
-
-        Notes
-        -----
-        Subtracting the domain lower endpoint and dividing by its positive width gives a
-        dimensionless endpoint.
-        """
+        """Return the upper endpoint in domain-width units."""
         return float((self.upper - self.bounds.lower[0]) / self.bounds.lengths[0])
 
     def geometry_change(self, current: RegionQuery, *, policy: GeometryWorkPolicy) -> float:
-        """Return the analytic normalized displacement of the upper endpoint.
-
-        Parameters
-        ----------
-        current : RegionQuery
-            Comparison region with the same declared domain as this interval.
-        policy : GeometryWorkPolicy
-            Geometric work policy accepted by the interface; exact endpoint comparison requires
-            no bounded geometry search. Ignored by this controlled callback.
-
-        Returns
-        -------
-        float
-            The analytic normalized displacement of the upper endpoint.
-
-        Notes
-        -----
-        Equal domains permit exact absolute endpoint displacement in domain-width units. Other
-        region types or domains raise ValueError.
-        """
+        """Return the normalized endpoint displacement; raise ValueError for another domain."""
         if not isinstance(current, _IntervalRegion) or not np.array_equal(
             self.bounds.as_array(), current.bounds.as_array()
         ):
@@ -1505,26 +808,7 @@ class _IntervalRegion:
         return abs(self._normalized_upper() - current._normalized_upper())
 
     def is_geometry_subset_of(self, container: RegionQuery, *, policy: GeometryWorkPolicy) -> bool:
-        """Prove interval containment from its analytic endpoint ordering.
-
-        Parameters
-        ----------
-        container : RegionQuery
-            Candidate region against which interval containment will be checked.
-        policy : GeometryWorkPolicy
-            Geometric work policy accepted by the interface; exact endpoint ordering requires no
-            bounded geometry search. Ignored by this controlled callback.
-
-        Returns
-        -------
-        bool
-            Prove interval containment from its analytic endpoint ordering.
-
-        Notes
-        -----
-        For matching lower endpoints and domains, upper-endpoint ordering proves containment.
-        Unknown types or domains return False.
-        """
+        """Return whether the endpoint is at most that of an interval on the same domain."""
         if not isinstance(container, _IntervalRegion) or not np.array_equal(
             self.bounds.as_array(), container.bounds.as_array()
         ):
@@ -1540,29 +824,7 @@ class _BelowTargetInterval(_IntervalRegion):
     def propose_trimming(
         self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
     ) -> tuple[BoolArray, tuple[_UpperLimit, ...]]:
-        """Offer one limit that removes the target and every larger row.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite real design matrix with one row per sample and one column per coordinate.
-        remove_index : int
-            Zero-based index of the sample row that the proposal should remove.
-        is_keep : array-like
-            Boolean mask of sample rows that the proposed trim should protect. Ignored by this
-            controlled callback.
-
-        Returns
-        -------
-        tuple[ndarray of bool, tuple[_UpperLimit, ...]]
-            Boolean removal matrix with one column per proposal, and the matching ordered
-            geometry payloads. Zero columns means no proposals.
-
-        Notes
-        -----
-        An upper face 0.05 below the target excludes that target and all larger coordinates
-        under inclusive membership.
-        """
+        """Propose one limit 0.05 below the target, which removes the target and larger rows."""
         del is_keep
         points = np.asarray(samples, dtype=float)
         limit = _UpperLimit(float(points[remove_index, 0]) - 0.05)
@@ -1571,10 +833,7 @@ class _BelowTargetInterval(_IntervalRegion):
 
 @dataclass(frozen=True)
 class _ReportedTrialInterval(_IntervalRegion):
-    """Return a controlled shortcut claim for the rows 0.2, 0.6, and 0.8.
-
-    A limit of 0.45 keeps only 0.2. The lying shortcut also claims to keep 0.6.
-    """
+    """Interval whose ``trial_membership`` returns a controlled false or malformed claim."""
 
     report_kind: str = "lying"
 
@@ -1587,6 +846,8 @@ class _ReportedTrialInterval(_IntervalRegion):
             return np.array([1, 1, 0])
         if self.report_kind == "column":
             return np.array([[True], [True], [False]])
+        # For rows 0.2, 0.6, 0.8 and limit 0.45, the applied region keeps only 0.2. This false claim
+        # also keeps 0.6.
         return np.array([True, True, False])
 
 
@@ -1594,10 +855,7 @@ class _ReportedTrialInterval(_IntervalRegion):
 def test_selected_exact_trial_membership_must_match_the_full_apply(
     retain_diagnostics: bool,
 ) -> None:
-    """Rank two claimed viable rows, then reject an applied region keeping only one.
-
-    The exact shortcut promise applies with and without retained diagnostic history.
-    """
+    """A trial membership claim that the full apply contradicts raises, with or without history."""
     ranked_viable: list[int] = []
 
     def record_ranking(diagnostic: CutDiagnostics) -> tuple[float, ...]:
@@ -1664,22 +922,7 @@ def test_builtin_box_exact_trial_membership_keeps_the_full_apply_result(
 
 
 def test_exact_proposal_mask_that_disagrees_with_the_applied_region_raises() -> None:
-    """A mask that removes a row which the applied region keeps raises an error.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    The proposal labels the row at 0.6 outside. The applied region includes this boundary row.
-
-    Regression: Prevents a false exact-mask claim from producing a trim whose ranking counts
-    do not describe the returned region.
-    """
+    """A proposal mask that removes a row the applied region keeps raises ValueError."""
 
     class BoundaryInterval(_IntervalRegion):
         """Use proposal masks with a boundary convention different from full apply."""
@@ -1701,6 +944,7 @@ def test_exact_proposal_mask_that_disagrees_with_the_applied_region_raises() -> 
             """Fail if this unused shortcut receives a provider query."""
             raise AssertionError("the exact proposal-mask path must not query trial_membership")
 
+    # The mask labels the boundary row 0.6 outside, but the applied region includes it.
     points = np.array([[0.2], [0.6], [0.8]])
     with pytest.raises(ValueError, match="proposal masks"):
         trim_components(
@@ -1714,23 +958,8 @@ def test_exact_proposal_mask_that_disagrees_with_the_applied_region_raises() -> 
 
 
 def test_one_trim_adds_one_to_the_redundancy_count() -> None:
-    """A trim with several accepted cuts updates each region once, also over several passes.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Three rejected rows lie on different sides of the kept center row, so one pass accepts more
-    than one cut. Both score orders run, and every anchor can add a pass.
-
-    Regression: Prevents one update per selected cut, which moved the redundancy cadence and ran
-    detailed proofs for passes that the search discards.
-    """
+    """A trim that accepts several cuts adds one to the redundancy count of the region."""
+    # Rejected rows lie on different sides of the kept center row, so one pass accepts several cuts.
     points = np.array([[0.5, 0.5], [0.05, 0.5], [0.95, 0.5], [0.5, 0.05], [0.5, 0.45]])
     is_viable = [True, False, False, False, True]
     order = [[1, 3], [2, 2], [3, 1]]
@@ -1746,21 +975,8 @@ def test_one_trim_adds_one_to_the_redundancy_count() -> None:
 
 
 def test_exact_cut_tie_keeps_the_first_proposal() -> None:
-    """Limits 0.7 and 0.45 both remove 0.8 and keep 0.2, so every count ties.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The first proposal, 0.7, wins although 0.45 has the smaller endpoint.
-
-    Regression: Prevent equal component-cut rankings from replacing the first proposal.
-    """
+    """An exact cut-ranking tie keeps the first proposal."""
+    # Limits 0.7 and 0.45 both remove 0.8 and keep 0.2, so every count ties. 0.7 is first.
     result = trim_components(
         np.array([[0.2], [0.8]]),
         [True, False],
@@ -1773,23 +989,10 @@ def test_exact_cut_tie_keeps_the_first_proposal() -> None:
 
 
 def test_exact_component_tie_keeps_the_first_component() -> None:
-    """Each component removes only the target row, so both component rankings tie.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Component 0 owns variable 1. It wins although component 1 would keep the smaller normalized
-    endpoint of the first variable.
-
-    Regression: Prevent exact component ties from being broken by unrelated coordinate order.
-    """
+    """An exact component-ranking tie keeps the first component, not the smaller endpoint."""
     bounds = Box([0.0], [1.0])
+    # Each component removes only the target row. Component 0 owns variable 1 and wins, although
+    # component 1 would keep the smaller endpoint of variable 0.
     result = trim_components(
         np.array([[0.2, 0.2], [0.8, 0.8]]),
         [True, False],
@@ -1802,24 +1005,10 @@ def test_exact_component_tie_keeps_the_first_component() -> None:
 
 
 def test_exact_pass_tie_keeps_the_first_pass() -> None:
-    """Both orders keep the viable row and remove both rejected rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Order (2, 1) first removes (0.9, 0.3) with component 1 at 0.3 - 0.05 = 0.25. Order (1, 2)
-    first removes (0.3, 0.9) with component 0 at 0.25. The pass rankings tie, so the first pass
-    wins although the second has the smaller endpoint of the first variable.
-
-    Regression: Prevent equal component-pass rankings from replacing the first removal order.
-    """
+    """An exact pass-ranking tie keeps the first removal order."""
     bounds = Box([0.0], [1.0])
+    # Order (2, 1) cuts component 1 at 0.3 - 0.05 = 0.25. Order (1, 2) cuts component 0 at 0.25.
+    # Both passes keep the viable row and remove both rejected rows.
     result = trim_components(
         np.array([[0.2, 0.2], [0.3, 0.9], [0.9, 0.3]]),
         [True, False, False],
@@ -1835,24 +1024,10 @@ def test_exact_pass_tie_keeps_the_first_pass() -> None:
 
 
 def test_custom_payload_trials_remain_independent_and_rank_by_observed_retention() -> None:
-    """Select the custom cut retaining the most rows and preserve the input region.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Limits 0.45 and 0.7 both remove 0.8. The latter also retains 0.6, so it wins the retention
-    criterion.
-
-    Regression: Custom trial cuts mutating their source or ignoring retained nonexcluded rows.
-    """
+    """Custom trial cuts leave the source region unchanged and rank by retained rows."""
     points = np.array([[0.2], [0.6], [0.8]])
     region = _IntervalRegion(Box([0.0], [1.0]))
+    # Limits 0.45 and 0.7 both remove 0.8. Only 0.7 also keeps 0.6.
     result = trim_components(
         points,
         [True, False, False],
@@ -1870,25 +1045,7 @@ def test_custom_payload_trials_remain_independent_and_rank_by_observed_retention
 def test_mixed_builtin_components_apply_the_selected_objects_geometry(
     selected_component: int,
 ) -> None:
-    """Every supported region can win one shared coordinator's component selection.
-
-    Parameters
-    ----------
-    selected_component : int
-        Zero-based selected component index, from zero through three.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each selected component owns its proposal and update; unselected components keep their
-    original memberships.
-
-    Regression: Prevent mixed-region coordination from applying another region type's geometry.
-    """
+    """Each built-in region type applies its own geometry when it wins component selection."""
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     regions = (
         PlanarRegion(bounds, trimming_options=PlanarTrimmingOptions(trimming_slack=0.1)),
@@ -1924,22 +1081,7 @@ def test_mixed_builtin_components_apply_the_selected_objects_geometry(
 
 
 def test_component_ranking_uses_the_refreshed_peer_region_measure() -> None:
-    """A newly fitted hull peer contributes its actual span to product selection.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Refreshing the hull supplies span 0.6, making the box-cut product 0.12 smaller than the
-    hull-cut product 0.2.
-
-    Regression: Prevent cut ranking from using unavailable or stale peer measures.
-    """
+    """Component ranking uses the measure of a refreshed peer region, not a stale one."""
     bounds = Box([0.0], [1.0])
     box = BoundingBoxRegion(bounds).initialize_from_box(bounds)
     hull = ConvexHullRegion(bounds)
@@ -1953,7 +1095,8 @@ def test_component_ranking_uses_the_refreshed_peer_region_measure() -> None:
         passes=TrimmingPasses.SINGLE,
         component_choice=lambda diagnostic: (-diagnostic.total_measure,),
     )
-    # Cutting the box gives product .2*.6=.12; cutting the hull gives 1*.2=.2.
+    # The refreshed hull spans 0.6. Cutting the box gives product .2*.6=.12; cutting the hull
+    # gives 1*.2=.2.
     np.testing.assert_array_equal(
         result.regions[0].classify(points[:, [0]]).is_inside, [True, True, False]
     )
@@ -1967,25 +1110,7 @@ def test_component_ranking_uses_the_refreshed_peer_region_measure() -> None:
 
 @pytest.mark.parametrize("custom_cost", [False, True])
 def test_unavailable_component_preserves_complete_product_viability(custom_cost: bool) -> None:
-    """The literal three-component case keeps three viable product designs.
-
-    Parameters
-    ----------
-    custom_cost : bool
-        Whether to rank cuts with the explicit viability/exclusion callback rather than the
-        default.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A product design remains inside only when every component retains its local row.
-
-    Regression: Local cut ranking treating component viability as complete-design viability.
-    """
+    """Cut ranking keeps the viable product designs, not only viable component rows."""
     domain = Box([-3], [4])
     trimming_options = PlanarTrimmingOptions(reference_designs="center", normalize_variables=False)
     regions = (
@@ -2023,22 +1148,7 @@ def test_unavailable_component_preserves_complete_product_viability(custom_cost:
 
 
 def test_bounded_trim_search_reports_incompleteness() -> None:
-    """A pass cap is explicit and residual requested exclusions stay visible.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A hard pass cap limits explored alternatives without proving that every requested row can be
-    removed.
-
-    Regression: Prevent a pass-limited trim from claiming full search or hiding residual exclusions.
-    """
+    """A pass-limited trim reports an incomplete search and its residual exclusions."""
 
     class NoProposalRegion(PlanarRegion):
         """Model a region whose excluded point has no admissible geometric update."""
@@ -2046,30 +1156,7 @@ def test_bounded_trim_search_reports_incompleteness() -> None:
         def propose_trimming(
             self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
         ) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
-            """Return no proposals while preserving one removal-mask row per sample.
-
-            Parameters
-            ----------
-            samples : array-like
-                Finite real design matrix with one row per sample and one column per coordinate.
-            remove_index : int
-                Zero-based index of the sample row that the proposal should remove. Ignored by
-                this controlled callback.
-            is_keep : array-like
-                Boolean mask of sample rows that the proposed trim should protect. Ignored by
-                this controlled callback.
-
-            Returns
-            -------
-            tuple[ndarray of bool, tuple[PlanarCut, ...]]
-                Boolean removal matrix with one column per proposal, and the matching ordered
-                geometry payloads. Zero columns means no proposals.
-
-            Notes
-            -----
-            A hard pass cap limits explored alternatives without proving that every requested
-            row can be removed.
-            """
+            """Return no proposals, with one removal-mask row per sample."""
             del remove_index, is_keep
             return np.empty((len(np.asarray(samples)), 0), dtype=bool), ()
 
@@ -2093,25 +1180,7 @@ def test_bounded_trim_search_reports_incompleteness() -> None:
 
 
 def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
-    """Construct full proposal bounds with controlled definition evidence.
-
-    Parameters
-    ----------
-    box : Box
-        Box that defines the coordinate bounds of the requested samples.
-    cuts : tuple[PlanarCut, ...]
-        Already applied planar half-space cuts to attach to the controlled region. Default: ().
-
-    Returns
-    -------
-    PlanarRegion
-        Construct full proposal bounds with controlled definition evidence.
-
-    Notes
-    -----
-    Box endpoints are retained as inside evidence so proposal bounds exist before controlled
-    unavailable trial work.
-    """
+    """Return a planar region whose definition holds the box endpoints as inside rows."""
     return PlanarRegion(
         box,
         cuts=cuts,
@@ -2131,58 +1200,19 @@ class _UnavailableTrialRegion(PlanarRegion):
         *,
         trial: bool = False,
     ) -> PlanarRegion:
-        """Refresh evidence normally, but reject a requested trial's geometry.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite real design matrix with one row per sample and one column per coordinate.
-        is_inside : array-like
-            Boolean labels of sample membership in the current region.
-        information : Sequence[PlanarCut]
-            Region-owned proposal descriptions; an empty sequence requests evidence refresh
-            without a cut.
-        trial : bool
-            Whether the workflow requests an independent trial rather than a committed update.
-            Default: False.
-
-        Returns
-        -------
-        PlanarRegion
-            Refresh evidence normally, but reject a requested trial's geometry.
-
-        Notes
-        -----
-        An empty payload refreshes evidence normally. A nonempty payload deliberately raises
-        TrimmingGeometryUnavailableError.
-        """
+        """Refresh evidence normally, but raise TrimmingGeometryUnavailableError for a cut."""
         if information:
             raise TrimmingGeometryUnavailableError("controlled individual trial geometry")
         return super().apply_trimming(samples, is_inside, information, trial=trial)
 
 
 def test_unavailable_individual_trials_do_not_certify_complete_trim_or_leanness() -> None:
-    """Available peer cuts survive, but omitted trial geometry remains explicit.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Component trimming reports incomplete evidence. The planar region ranks from its mask, so its
-    update first runs for the selected pass. That update is unavailable, so the region stays
-    unchanged and the row stays inside. The tuple-only leanness interface cannot
-    return that evidence, so it raises instead of returning geometry as complete.
-
-    Regression: Prevent unavailable trial geometry from being reported as a complete trim.
-    """
+    """Unavailable trial geometry makes the trim incomplete and makes leanness raise."""
     points = np.array([[0.2, 0.2], [0.8, 0.8]])
     regions = (_UnavailableTrialRegion(Box([0.0], [1.0])), BoundingBoxRegion(Box([0.0], [1.0])))
     layout = ComponentLayout(([0], [1]), 2)
+    # The planar region ranks from its mask, so its unavailable update runs only for the selected
+    # pass, and the row stays inside.
     trimmed = trim_components(
         points, [True, False], [1], regions, layout, passes=TrimmingPasses.SINGLE
     )
@@ -2191,34 +1221,16 @@ def test_unavailable_individual_trials_do_not_certify_complete_trim_or_leanness(
     assert any(
         not item.complete and item.change is None for item in trimmed.trimming_geometry_evidence
     )
+    # The tuple-only leanness interface cannot return incomplete evidence, so it raises.
     with pytest.raises(TrimmingGeometryUnavailableError):
         component_trimming_leanness(points, [True, False], [1], layout, regions)
 
 
 def test_rank_deficient_hull_trials_are_rejected_without_an_incomplete_trim_or_leanness() -> None:
-    """A hull trial that keeps fewer than three rows in two coordinates is rejected and counted.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A box component on the first coordinate and a 2-D hull component share four rows. Only the
-    first row is viable, and the second row is the rejected target. Each hull proposal that
-    removes the target also removes one more row, so its trial keeps two rows. Two rows span a
-    segment in two coordinates, a region with zero measure that a hull cannot represent. The
-    trim rejects both hull trials, counts them, and records no unavailable geometry. The box
-    cut removes the target, so the search is complete. Leanness rejects the same proposals and
-    returns its regions.
-
-    Regression: The rank-deficient trials were recorded as ``arithmetic-unavailable``, so the
-    trim reported an incomplete search, component SSO ended ``geometry-unavailable``, and
-    ``component_trimming_leanness`` raised ``TrimmingGeometryUnavailableError``.
-    """
+    """Rank-deficient hull trials are rejected and counted, not reported as unavailable."""
+    # Only row 0 is viable, and row 1 is the target. Each hull proposal that removes the target also
+    # removes one more row, so its trial keeps two rows: a segment of zero measure. The box cut
+    # removes the target, so the search is complete.
     hull_rows = np.array([[0.5, 0.5], [0.9, 0.9], [0.1, 0.9], [0.9, 0.1]])
     points = np.column_stack(([0.2, 1.0, 0.3, 0.4], hull_rows))
     viable = np.array([True, False, False, False])
@@ -2249,56 +1261,18 @@ class _FailingTrialHull(ConvexHullRegion):
         *,
         trial: bool = False,
     ) -> ConvexHullRegion:
-        """Refresh evidence normally, but fail every trial that applies a proposal.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite local rows with one column per coordinate.
-        is_inside : array-like
-            Boolean labels of sample membership after the proposal.
-        information : Sequence[object]
-            Proposal descriptions; an empty sequence requests evidence refresh.
-        trial : bool
-            Whether the workflow requests a trial copy. Default: False.
-
-        Returns
-        -------
-        ConvexHullRegion
-            The refreshed hull for an empty ``information``.
-
-        Raises
-        ------
-        TrimmingGeometryUnavailableError
-            For a nonempty ``information``. The parent class of the rank-deficient error
-            stands for a fit failure on evidence that passes the rank test.
-        """
+        """Refresh evidence normally, but raise the parent unavailable error for a cut."""
         if information:
+            # The parent class of the rank-deficient error stands for a fit failure on full-rank
+            # evidence.
             raise TrimmingGeometryUnavailableError("controlled full-rank fit failure")
         return super().apply_trimming(samples, is_inside, information, trial=trial)
 
 
 def test_hull_trial_failure_on_full_rank_evidence_stays_unavailable() -> None:
-    """A hull trial that fails on evidence of full rank still makes the search incomplete.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The rows match those of
-    :func:`test_rank_deficient_hull_trials_are_rejected_without_an_incomplete_trim_or_leanness`,
-    with one more viable row, so each hull trial keeps three rows that span the plane. The
-    controlled hull fails these trials with the parent error class, as a Qhull or consistency
-    failure does. The box cut still removes the target, but the search reports the failure.
-
-    Regression: The rejection of rank-deficient trials caught every trimming error of a trial,
-    so a real fit failure was counted as rank-deficient and the search reported complete.
-    """
+    """A hull trial that fails on full-rank evidence still makes the search incomplete."""
+    # The rows of the rank-deficient hull test plus one viable row, so each hull trial keeps three
+    # rows that span the plane.
     hull_rows = np.array([[0.5, 0.5], [0.9, 0.9], [0.1, 0.9], [0.9, 0.1], [0.6, 0.4]])
     points = np.column_stack(([0.2, 1.0, 0.3, 0.4, 0.1], hull_rows))
     viable = np.array([True, False, False, False, True])
@@ -2321,29 +1295,7 @@ def test_hull_trial_failure_on_full_rank_evidence_stays_unavailable() -> None:
 def test_single_pass_in_one_order_runs_each_distinct_hull_trial_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A single pass in one removal order reuses the membership of a repeated hull trial.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Wraps ``ConvexHullRegion.apply_trimming`` with a recorder and restores it after the
-        test.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Thirty seeded rows in four coordinates are trimmed by two 2-D hull components in one
-    removal order. Several proposals of the pass retain the same labels of one region, so
-    their trials repeat. The recorder keys each trial fit (``trial=True``) by the region object
-    and the labels. Each key must occur once.
-
-    Regression: Prevents single passes in one removal order from running a repeated hull trial
-    again, without the membership cache of the other pass modes.
-    """
+    """A single pass in one removal order runs each distinct hull trial fit once."""
     calls: list[tuple[int, bytes]] = []
     original = ConvexHullRegion.apply_trimming
 
@@ -2355,31 +1307,13 @@ def test_single_pass_in_one_order_runs_each_distinct_hull_trial_once(
         *,
         trial: bool = False,
     ) -> ConvexHullRegion:
-        """Record the region and the labels of one trial fit, then run the update.
-
-        Parameters
-        ----------
-        self : ConvexHullRegion
-            Region of the update.
-        samples : array_like, shape (n_samples, 2)
-            Update rows in component coordinates.
-        is_inside : array_like, shape (n_samples,)
-            Update labels.
-        information : sequence of object
-            Proposal descriptions, passed on unchanged.
-        trial : bool, default=False
-            True for a trial fit, which the recorder records.
-
-        Returns
-        -------
-        ConvexHullRegion
-            The result of the original method.
-        """
+        """Record the region and labels of each trial fit, then run the original update."""
         if trial:
             calls.append((id(self), np.asarray(is_inside, dtype=bool).tobytes()))
         return original(self, samples, is_inside, information, trial=trial)
 
     monkeypatch.setattr(ConvexHullRegion, "apply_trimming", recorded)
+    # Several proposals of the pass retain the same labels of one region, so trials repeat.
     rng = np.random.default_rng(1)
     samples = rng.uniform(-1.0, 1.0, (30, 4))
     viable = np.sum(samples**2, axis=1) <= 1.5
@@ -2399,36 +1333,11 @@ def test_single_pass_in_one_order_runs_each_distinct_hull_trial_once(
 def test_numerically_flat_hull_trial_is_rejected_also_with_trial_shortcuts(
     fast_trial_membership: bool,
 ) -> None:
-    """A hull trial that fails the rank test by rounding is rejected, with or without shortcuts.
-
-    Parameters
-    ----------
-    fast_trial_membership : bool
-        False uses the default hull, which runs every full trial. True enables the shortcuts.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The hull rows are ``a`` repeated 100 times, ``b``, ``c``, and the removed row ``d``. The kept
-    rows form a triangle of height 2.2e-15, with a smallest singular value of about 2e-15. The
-    rank tolerance of :func:`numpy.linalg.matrix_rank` is the row count times the spacing of the
-    largest singular value. The full trial first checks the 102 kept rows, with a tolerance of
-    about 1e-14, so its rank test fails and the trial is rank-deficient. The trim rejects it and
-    counts it. The box component removes ``d`` with the same counts, so it performs the cut, the
-    hull keeps every row, and the search is complete.
-
-    The single-fit shortcut fits the three unique kept rows, whose tolerance is about 3e-16. Its
-    own rank test passes, but it also applies the rank test of the full trial to the 102 rows.
-    That test fails, so the shortcut gives no membership, and the full trial rejects the trial.
-
-    Regression: The rank-deficient trial was recorded as ``arithmetic-unavailable``. With the
-    shortcuts, the single-fit shortcut gave a membership to the trial that the full trial
-    rejects.
-    """
+    """A hull trial that is rank-deficient by rounding is rejected, also with trial shortcuts."""
+    # The kept hull rows a (100 times), b, and c form a triangle of height 2.2e-15. The rank
+    # tolerance of numpy.linalg.matrix_rank scales with the row count, so the rank test of the full
+    # trial on 102 rows (tolerance about 1e-14) fails. The single-fit shortcut fits the three unique
+    # rows (tolerance about 3e-16) but also applies the full rank test, so it gives no membership.
     repeated = 100
     a, b, c, d = [0.2, 0.5], [0.8, 0.5], [0.5, 0.5 + 2.2e-15], [0.9, 0.9]
     hull_rows = np.array([a] * repeated + [b, c, d])
@@ -2440,6 +1349,7 @@ def test_numerically_flat_hull_trial_is_rejected_also_with_trial_shortcuts(
     assert hull.fast_trial_membership is False
     hull = replace(hull, fast_trial_membership=fast_trial_membership)
     layout = ComponentLayout((np.array([0]), np.array([1, 2])), 3)
+    # The box component removes d with the same counts, so it performs the cut.
     trimmed = trim_components(
         points, viable, [repeated + 2], (box, hull), layout, passes=TrimmingPasses.SINGLE
     )
@@ -2453,32 +1363,7 @@ def test_numerically_flat_hull_trial_is_rejected_also_with_trial_shortcuts(
 
 @pytest.mark.parametrize("fast_trial_membership", [False, True])
 def test_hull_trial_without_a_measure_keeps_its_membership(fast_trial_membership: bool) -> None:
-    """A hull trial whose physical volume underflows ranks by its membership, without a measure.
-
-    Parameters
-    ----------
-    fast_trial_membership : bool
-        False uses the default hull, which runs every full trial. True enables the shortcuts.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The hull lies on ``[0, 1e-155]**2`` and normalizes its variables. Its trial keeps three
-    closely spaced rows and removes the row at the far corner. Its physical facet coefficients
-    stay finite (about 1e155), but the positive physical triangle area, about 5e-327, underflows
-    to zero. The trial fit therefore keeps its facets and membership, and its measure is
-    ``None``. The search ranks the trial from that membership, so the trial is not dropped. The
-    box component also excludes the row, so it wins, and the search is complete with either
-    setting. With the hull as the only component, the hull cut is selected, and the trim raises
-    ``GeometryUnavailableError``: the returned region has no measure to report.
-
-    Regression: An underflowing volume made the whole trial fit unavailable, so a valid
-    membership was dropped and the search reported incomplete geometry.
-    """
+    """A hull trial whose physical volume underflows ranks by its membership, without a measure."""
     width = 1e-155
     corners = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]) * width
     bounds = Box(np.zeros(2), np.full(2, width))
@@ -2492,6 +1377,8 @@ def test_hull_trial_without_a_measure_keeps_its_membership(fast_trial_membership
     spacing = 1e-8
     local = np.array([[0.2, 0.2], [0.2 + spacing, 0.2], [0.2, 0.2 + spacing], [1.0, 1.0]]) * width
     labels = np.array([True, True, True, False])
+    # The physical facet coefficients stay finite (about 1e155), but the physical triangle area,
+    # about 5e-327, underflows to zero.
     trial = hull.apply_trimming(local, labels, (), trial=True)
     assert trial.measure is None
     assert np.array_equal(trial.classify(local).is_inside, labels)
@@ -2505,6 +1392,7 @@ def test_hull_trial_without_a_measure_keeps_its_membership(fast_trial_membership
     assert trimmed.search_complete is True
     assert trimmed.residual_exclusions == 0
     assert trimmed.trimming_geometry_evidence == ()
+    # As the only component, the hull is cut, and the returned region has no measure.
     with pytest.raises(GeometryUnavailableError) as caught:
         trim_components(
             local,
@@ -2527,28 +1415,7 @@ class _UnavailableStatusRegion(PlanarRegion):
     def propose_trimming(
         self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
     ) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
-        """Report the selected cause at the proposal stage, or produce normal cuts.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite real design matrix with one row per sample and one column per coordinate.
-        remove_index : int
-            Zero-based index of the sample row that the proposal should remove.
-        is_keep : array-like
-            Boolean mask of sample rows that the proposed trim should protect.
-
-        Returns
-        -------
-        tuple[ndarray of bool, tuple[PlanarCut, ...]]
-            Boolean removal matrix with one column per proposal, and the matching ordered
-            geometry payloads. Zero columns means no proposals.
-
-        Notes
-        -----
-        Only the selected proposal stage raises the configured geometry status; other calls use
-        the normal planar proposal algorithm.
-        """
+        """Raise the configured status at the proposal stage, or propose normal planar cuts."""
         if self.unavailable_stage == "proposal":
             raise GeometryUnavailableError("controlled proposal", status=self.unavailable_status)
         return PlanarRegion.propose_trimming(self, samples, remove_index, is_keep)
@@ -2561,31 +1428,7 @@ class _UnavailableStatusRegion(PlanarRegion):
         *,
         trial: bool = False,
     ) -> PlanarRegion:
-        """Refresh normally, and report the selected cause for an individual trial.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite real design matrix with one row per sample and one column per coordinate.
-        is_inside : array-like
-            Boolean labels of sample membership in the current region.
-        information : Sequence[PlanarCut]
-            Region-owned proposal descriptions; an empty sequence requests evidence refresh
-            without a cut.
-        trial : bool
-            Whether the workflow requests an independent trial rather than a committed update.
-            Default: False.
-
-        Returns
-        -------
-        PlanarRegion
-            Refresh normally, and report the selected cause for an individual trial.
-
-        Notes
-        -----
-        Only a nonempty trial payload at the selected trial stage raises. Empty evidence refresh
-        remains available.
-        """
+        """Raise the configured status for a trial cut at the trial stage, or update normally."""
         if information and self.unavailable_stage == "trial":
             raise GeometryUnavailableError("controlled trial", status=self.unavailable_status)
         return PlanarRegion.apply_trimming(self, samples, is_inside, information, trial=trial)
@@ -2596,26 +1439,7 @@ class _UnavailableStatusRegion(PlanarRegion):
 def test_distinct_unavailable_causes_survive_trim_and_leanness_collection(
     stage: str, resource_first: bool
 ) -> None:
-    """Both resource and arithmetic causes survive either order; repeated causes appear once.
-
-    Parameters
-    ----------
-    stage : str
-        Operation stage where the controlled failure is injected.
-    resource_first : bool
-        Whether resource unavailability is encountered before arithmetic unavailability.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The tuple-only leanness interface reports any unavailable cause by raising.
-
-    Regression: Retain distinct unavailable causes once each, regardless of discovery order.
-    """
+    """Each distinct unavailable cause is reported once, in either discovery order."""
     statuses = ("work-limit", "arithmetic-unavailable")
     if not resource_first:
         statuses = statuses[::-1]
@@ -2639,6 +1463,7 @@ def test_distinct_unavailable_causes_survive_trim_and_leanness_collection(
     assert all(
         item.change is None and not item.complete for item in trimmed.trimming_geometry_evidence
     )
+    # The tuple-only leanness interface reports any unavailable cause by raising.
     with pytest.raises(TrimmingGeometryUnavailableError):
         component_trimming_leanness(points, [True, False], [1], layout, regions)
 
@@ -2648,26 +1473,7 @@ def test_distinct_unavailable_causes_survive_trim_and_leanness_collection(
 def test_no_exclusion_refresh_keeps_box_endpoints_and_retains_new_evidence(
     initialize: bool, lean: bool
 ) -> None:
-    """An untouched box ingests evaluated rows without losing its original envelope.
-
-    Parameters
-    ----------
-    initialize : bool
-        Whether the source box has explicit endpoint evidence from initialization.
-    lean : bool
-        Whether to run leanness rather than the main component trimmer.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    An untouched candidate retains its envelope while adding evaluated membership evidence.
-
-    Regression: Prevent no-cut evidence refresh from shrinking a box to interior sample bounds.
-    """
+    """A no-cut refresh keeps the box envelope and adds the evaluated rows as evidence."""
     bounds = Box([0.0], [1.0])
     source = (
         BoundingBoxRegion(bounds).initialize_from_box(bounds)
@@ -2699,21 +1505,7 @@ def test_no_exclusion_refresh_keeps_box_endpoints_and_retains_new_evidence(
 
 
 def test_untouched_grown_box_keeps_growth_when_evidence_is_interior() -> None:
-    """Growth contributes envelope evidence that survives a later no-cut refresh.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Growth contributes endpoint evidence that remains valid during a later no-cut refresh.
-
-    Regression: Prevent interior-only evidence refresh from undoing previously accepted box growth.
-    """
+    """A no-cut refresh with interior rows keeps an earlier box growth."""
     bounds = Box([0.0], [1.0])
     source = BoundingBoxRegion(bounds).initialize_from_box(Box([0.2], [0.8]))
     grown = source.expanded(0.2)
@@ -2731,25 +1523,11 @@ def test_untouched_grown_box_keeps_growth_when_evidence_is_interior() -> None:
 
 
 def test_untouched_refresh_keeps_an_underfit_hull_and_updates_its_box_peer() -> None:
-    """Insufficient fresh hull evidence leaves that seed available to later growth.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two collinear points cannot initialize a full two-dimensional hull, while the box peer can
-    ingest its rows.
-
-    Regression: Insufficient hull evidence losing the seed or blocking another component's refresh.
-    """
+    """A no-cut refresh keeps an underfit hull seed and still refreshes its box peer."""
     bounds = Box([0.0], [1.0])
     box = BoundingBoxRegion(bounds).initialize_from_box(bounds)
     hull = ConvexHullRegion(Box([0.0, 0.0], [1.0, 1.0]))
+    # Two collinear rows cannot fit a two-dimensional hull.
     samples = np.array([[0.25, 0.25, 0.25], [0.75, 0.75, 0.75]])
     result = trim_components(
         samples,
@@ -2779,51 +1557,13 @@ class _NoProposalRegion(PlanarRegion):
     def propose_trimming(
         self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
     ) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
-        """Return no candidates with one removal-mask row per supplied sample.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite real design matrix with one row per sample and one column per coordinate.
-        remove_index : int
-            Zero-based index of the sample row that the proposal should remove. Ignored by this
-            controlled callback.
-        is_keep : array-like
-            Boolean mask of sample rows that the proposed trim should protect. Ignored by this
-            controlled callback.
-
-        Returns
-        -------
-        tuple[ndarray of bool, tuple[PlanarCut, ...]]
-            Boolean removal matrix with one column per proposal, and the matching ordered
-            geometry payloads. Zero columns means no proposals.
-
-        Notes
-        -----
-        A zero-column Boolean mask represents no available proposals while retaining one row per
-        supplied sample.
-        """
+        """Return no proposals, with one removal-mask row per sample."""
         del remove_index, is_keep
         return np.empty((len(np.asarray(samples)), 0), dtype=bool), ()
 
 
 def test_no_proposal_result_still_retains_evaluated_component_evidence() -> None:
-    """Unresolved exclusions preserve geometry while updating its evidence record.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Unresolved exclusions preserve geometry while evidence ingestion records completed
-    evaluations.
-
-    Regression: An empty proposal set discarding observed rows or mutating the source region.
-    """
+    """A component with no proposals keeps its geometry and records the evaluated rows."""
     source = _NoProposalRegion(Box([0.0], [1.0]))
     samples = np.array([[0.1], [0.4], [0.8]])
     result = trim_components(
@@ -2849,54 +1589,13 @@ class _MembershipChangingRefreshRegion(PlanarRegion):
         *,
         trial: bool = False,
     ) -> PlanarRegion:
-        """Return geometry that drops a previously inside row.
-
-        Parameters
-        ----------
-        samples : array-like
-            Finite real design matrix with one row per sample and one column per coordinate.
-            Ignored by this controlled callback.
-        is_inside : array-like
-            Boolean labels of sample membership in the current region. Ignored by this
-            controlled callback.
-        information : Sequence[PlanarCut]
-            Region-owned proposal descriptions; an empty sequence requests evidence refresh
-            without a cut. Ignored by this controlled callback.
-        trial : bool
-            Whether the workflow requests an independent trial rather than a committed update.
-            Default: False. Ignored by this controlled callback.
-
-        Returns
-        -------
-        PlanarRegion
-            Geometry that drops a previously inside row.
-
-        Notes
-        -----
-        The deliberately invalid refresh narrows the interval to [0.6, 1], exposing a
-        coordinator that accepts changed observed membership.
-        """
+        """Return the interval [0.6, 1], which drops a previously inside row."""
         del samples, is_inside, information, trial
         return self.initialize_from_box(Box([0.6], [1.0]))
 
 
 def test_untouched_refresh_rejects_changes_to_observed_membership() -> None:
-    """An evidence refresh cannot alter the membership of rows that no trim removed.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Evidence refresh may update records but cannot silently change observed membership without
-    an accepted cut.
-
-    Regression: Prevent a no-cut refresh from dropping a previously inside sample.
-    """
+    """A no-cut refresh cannot change the membership of rows that no cut removed."""
     source = _MembershipChangingRefreshRegion(Box([0.0], [1.0]))
     result = trim_components([[0.2], [0.8]], [True, True], [], (source,), _UNIT_LAYOUT)
     refreshed = result.regions[0]
@@ -2908,24 +1607,7 @@ def test_untouched_refresh_rejects_changes_to_observed_membership() -> None:
 def test_combined_sample_backed_leanness_preserves_global_kept_designs(
     region_type: type[BoundingBoxRegion] | type[ConvexHullRegion],
 ) -> None:
-    """Combined refitting retains a kept triangle while excluding upper-corner rows.
-
-    Parameters
-    ----------
-    region_type : type[BoundingBoxRegion] | type[ConvexHullRegion]
-        Built-in region class selected to exercise its specific trimming semantics.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The kept triangle must survive while upper-corner rejections leave the candidate.
-
-    Regression: Prevent combined box or hull refits from removing globally protected designs.
-    """
+    """Box and hull leanness keeps the kept triangle and removes the upper-corner rows."""
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     region = region_type(bounds).initialize_from_box(bounds)
     points = np.array([[0.2, 0.2], [0.2, 0.4], [0.4, 0.2], [0.9, 0.9], [0.55, 0.55]])
@@ -2941,22 +1623,7 @@ def test_combined_sample_backed_leanness_preserves_global_kept_designs(
 
 
 def test_no_safe_cut_applies_no_trimming() -> None:
-    """Retain all observed designs and ingest evidence when no kept-safe cut exists.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Every half-space excluding the interior rejection would also exclude one required endpoint
-    row.
-
-    Regression: Prevent leanness from removing protected rows when a rejection lies between them.
-    """
+    """Leanness keeps every row and records evidence when no cut is safe for kept rows."""
 
     # The rejected sample sits between the two kept samples, so every
     # half-space that removes it also removes one of them.
@@ -2991,21 +1658,7 @@ def test_no_safe_cut_applies_no_trimming() -> None:
 
 
 def test_kept_samples_survive_while_removable_samples_are_trimmed() -> None:
-    """Remove only the rejected samples that admit a kept-sample-safe cut.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The exterior row admits a kept-safe cut; the row enclosed by kept points does not.
-
-    Regression: Leanness removing unsafe interior rows or retaining safe exterior rejections.
-    """
+    """Leanness removes only the rejected rows that a cut safe for kept rows can remove."""
 
     # Row 3 lies beyond every kept sample and can be cut away; row 2 is
     # again enclosed by kept samples and must therefore survive.
@@ -3024,22 +1677,7 @@ def test_kept_samples_survive_while_removable_samples_are_trimmed() -> None:
 
 
 def test_kept_samples_survive_across_multiple_components() -> None:
-    """Preserve kept samples when every component may propose its own cut.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Product membership is the conjunction of component memberships, so every kept local row must
-    survive.
-
-    Regression: Prevent independent component cuts from removing a globally kept design.
-    """
+    """Leanness over several components keeps every globally kept design."""
 
     layout = ComponentLayout((np.array([0]), np.array([1])), 2)
     regions = (_UNIT_REGION, PlanarRegion(Box(np.zeros(1), np.ones(1))))
@@ -3058,23 +1696,8 @@ def test_kept_samples_survive_across_multiple_components() -> None:
 
 
 def test_default_planar_trimming_keeps_viable_rows_and_reports_the_applied_region() -> None:
-    """Trim the rows of a 7 x 7 grid on [-1, 1]^2 outside the disc of radius 0.6.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A default two-variable planar component ranks cuts on trial copies and applies each selected
-    cut again. Every viable row must stay inside, the residual count must match the rejected
-    rows still inside, and the last cut diagnostic must measure the returned region.
-
-    Regression: Keep viable rows and match final planar diagnostics to the applied geometry.
-    """
+    """Default planar trimming keeps viable rows, and its last diagnostic measures the result."""
+    # A 7 x 7 grid on [-1, 1]^2. The viable rows lie in the disc of radius 0.6.
     bounds = Box([-1.0, -1.0], [1.0, 1.0])
     unit = np.stack(np.meshgrid(*[np.linspace(0.0, 1.0, 7)] * 2), axis=-1).reshape(-1, 2)
     points = bounds.interpolate(unit)
@@ -3092,28 +1715,15 @@ def test_default_planar_trimming_keeps_viable_rows_and_reports_the_applied_regio
     assert np.all(inside[viable])
     assert result.residual_exclusions == np.count_nonzero(inside & ~viable)
     assert result.residual_exclusions < np.count_nonzero(~viable)
+    # Cuts are ranked on trial copies and applied again, so the last diagnostic must measure the
+    # returned region.
     assert result.diagnostics[-1].component_measure == pytest.approx(
         result.component_measure[0], rel=1e-12
     )
 
 
 def test_empty_order_retains_observed_geometry_and_ingests_evidence() -> None:
-    """Refresh evidence without removing observed rows or changing the source region.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A no-cut result records the observed rows while preserving their memberships and the
-    original immutable candidate.
-
-    Regression: Empty-order leanness skipping evidence ingestion or changing the source region.
-    """
+    """Empty-order leanness keeps geometry, records evidence, and leaves the source unchanged."""
 
     points = np.array([[0.2], [0.8]])
     trimmed = component_trimming_leanness(
@@ -3147,29 +1757,7 @@ def test_empty_order_retains_observed_geometry_and_ingests_evidence() -> None:
 def test_planar_leanness_gives_the_same_regions_from_masks_and_from_full_trials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Leanness decided by exact proposal masks gives the same planar regions as full trials.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Fixture that hides the exact proposal masks of planar regions for one run and restores
-        them afterwards.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A planar region has exact proposal masks, so leanness reads each mask instead of building a
-    trial region for each proposal. Hiding the masks makes leanness build a full update for
-    every proposal, with the redundancy proof at every update (cadence one). Both runs must
-    keep the same cuts, bit for bit, and the same membership.
-
-    Regression: a mask-based leanness that selects other cuts, or leaves another redundancy
-    state, than one full trial per proposal.
-    """
+    """Mask-based planar leanness gives the same cuts and membership as full trials."""
     rng = np.random.default_rng(11)
     points = rng.uniform(0.0, 1.0, size=(60, 2))
     is_keep = np.linalg.norm(points - 0.5, axis=1) <= 0.3
@@ -3178,6 +1766,7 @@ def test_planar_leanness_gives_the_same_regions_from_masks_and_from_full_trials(
     order = np.flatnonzero(~is_keep)
     layout = ComponentLayout((np.array([0, 1]),), 2)
     cheap = component_trimming_leanness(points, is_keep, order, layout, (region,))
+    # Without masks, leanness builds a full update, with a redundancy proof, per proposal.
     monkeypatch.setattr(PlanarRegion, "exact_proposal_masks", property(lambda self: False))
     full = component_trimming_leanness(points, is_keep, order, layout, (region,))
     monkeypatch.undo()

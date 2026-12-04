@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Protect the relabel of retained X-Ray samples after a limit or activation edit."""
+"""Test the relabel of retained X-Ray samples after a limit or activation edit."""
 
 from __future__ import annotations
 
@@ -17,42 +17,20 @@ from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain,
 
 
 class _OwnLimits:
-    """Return deficits directly, so the evaluator owns its limits.
-
-    The deficit of each row is its first coordinate minus 0.5.
-    """
+    """Return the deficit ``x - 0.5`` directly, so the evaluator owns its limit."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return one performance deficit column and no physical column.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray, shape (n_samples, 2)
-            Finite design rows.
-
-        Returns
-        -------
-        DesignEvaluation
-            Deficits ``x - 0.5`` and an empty physical deficit matrix.
-        """
+        """Return one performance deficit column and no physical column."""
         return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
 
 
 def _domain(evaluator: object, model_rows: list[int]) -> XRayDomain:
-    """Build a two-variable domain whose measure is the first coordinate.
+    """Build a two-variable domain with the quantity ``q <= 0.5`` and 50 samples per pair.
 
     Parameters
     ----------
     evaluator : object
-        Evaluator, or ``None`` for a raw-measure function that counts its rows in
-        ``model_rows``.
-    model_rows : list[int]
-        One-entry list that the raw-measure function increases by its row count.
-
-    Returns
-    -------
-    XRayDomain
-        Domain with the quantity ``q`` (upper limit 0.5) and 50 samples per pair.
+        Evaluator, or ``None`` for a first-coordinate measure that counts rows in ``model_rows``.
     """
 
     def measure(samples: np.ndarray) -> np.ndarray:
@@ -69,17 +47,7 @@ def _domain(evaluator: object, model_rows: list[int]) -> XRayDomain:
 
 
 def test_relabel_after_a_limit_edit_matches_a_new_evaluation_of_the_same_rows() -> None:
-    """Convert the retained measures with the new limit and label them without a model call.
-
-    Returns
-    -------
-    None
-        Assertions protect the zero model rows, the deficits and labels of the new limit, the
-        retained samples and model-run provenance, and the current freshness status.
-
-    Regression: a relabel that keeps the old deficits, calls the model, or reports its labels
-    as a new model run.
-    """
+    """A limit relabel matches a new evaluation of the retained rows without a model call."""
     model_rows = [0]
     domain = _domain(None, model_rows)
     session = XRaySession(domain)
@@ -107,22 +75,7 @@ def test_relabel_after_a_limit_edit_matches_a_new_evaluation_of_the_same_rows() 
 
 @pytest.mark.parametrize("edit", ["activation", "owned limit", "box bound"])
 def test_relabel_accepts_only_limit_and_activation_edits(edit: str) -> None:
-    """Relabel after an activation edit; refuse an owned-limit edit and a bound edit.
-
-    Parameters
-    ----------
-    edit : str
-        ``"activation"`` turns the quantity off. ``"owned limit"`` changes the limit of an
-        evaluator that returns its own deficits. ``"box bound"`` moves a solution-box bound.
-
-    Returns
-    -------
-    None
-        Assertions protect the accepted labels-only relabel and the two refusals.
-
-    Regression: a relabel whose deficits ignore a limit that only the model applies, or one
-    that keeps samples drawn for other bounds.
-    """
+    """Relabel accepts an activation edit and refuses an owned-limit edit and a bound edit."""
     domain = _domain(_OwnLimits(), [0])
     session = XRaySession(domain)
     session.evaluate_projections(rng=1)
@@ -134,8 +87,10 @@ def test_relabel_accepts_only_limit_and_activation_edits(edit: str) -> None:
         assert np.all(result.projections[0].is_good)
         return
     if edit == "owned limit":
+        # The evaluator applies its own limit, so a relabel cannot convert its deficits.
         domain.set_quantities_of_interest([replace(quantity, upper=0.3)])
     else:
+        # The retained samples were drawn for the old bounds.
         domain.set_design_variables(
             [replace(domain.variables[0], box_upper=0.7), domain.variables[1]]
         )
@@ -144,18 +99,7 @@ def test_relabel_accepts_only_limit_and_activation_edits(edit: str) -> None:
 
 
 def test_activation_relabel_after_a_limit_relabel_keeps_the_limit_scope() -> None:
-    """Keep the scope ``"labels_and_limits"`` when a later relabel changes only the activation.
-
-    Returns
-    -------
-    None
-        Assertions protect the scope of the second relabel, its session record, the retained
-        deficits of the new limit, and the named model run.
-
-    Regression: an activation-only relabel of a limit relabel that reports the scope
-    ``"labels"``, which states that the deficits come from the model run, although they come
-    from the conversion with the edited limit.
-    """
+    """An activation relabel after a limit relabel keeps the scope ``"labels_and_limits"``."""
     domain = _domain(None, [0])
     session = XRaySession(domain)
     first = session.compute_projections(rng=1)
@@ -167,6 +111,8 @@ def test_activation_relabel_after_a_limit_relabel_keeps_the_limit_scope() -> Non
 
     third = session.compute_relabeled_projections(rng=3)
 
+    # The scope ``"labels"`` would state that the deficits come from the model run, but they
+    # come from the conversion with the edited limit.
     assert third.relabel is not None and third.relabel.scope == "labels_and_limits"
     assert third.relabel.model_configuration == first.producing_configuration
     assert_array_equal(

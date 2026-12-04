@@ -1,14 +1,11 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check genetic algorithm, differential evolution, and particle swarm optimization.
+"""Check population methods: genetic algorithm, differential evolution, particle swarm, CMA-ES.
 
-Literal populations expose fitness, parent selection, crossover, mutation, and survivor decisions.
-Explicit random number generators reproduce runs without changing shared random state.
-Every evaluated and retained population stays in the box and keeps declared integer coordinates.
-Callback arguments and zero variation rates must keep operator inputs and evaluated work.
-
+CMA-ES is the covariance matrix adaptation evolution strategy.
 Here, feasible means that the configured optimization constraints are satisfied.
+
 """
 
 from __future__ import annotations
@@ -66,19 +63,7 @@ from designoptpy.point.workflow_logging import ObjectiveLog
 
 
 def _unit_interval_problem() -> OptimizationProblem:
-    """Return a bounded scalar minimization problem with known ordering.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    OptimizationProblem
-        Bound-only problem for x**2, starting at 0.5 in [0, 1].
-
-    Notes
-    -----
-    On [0, 1], x**2 orders the nonnegative candidate coordinates and minimizes at zero.
-    """
+    """Return min x**2 on [0, 1] from the start 0.5."""
 
     return OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
@@ -94,56 +79,14 @@ def _fixed_sampler(
     _generator: Generator,
     _options: Mapping[str, object],
 ) -> FloatArray:
-    """Return a fixed population for operator input and output tests.
-
-    Parameters
-    ----------
-    _problem_value : OptimizationProblem
-        Required problem callback argument; the fixed sampler does not use it.
-    size : int
-        Requested number of sample rows; the fixed population provides at most four.
-    _generator : Generator
-        Required random number generator argument; this deterministic callback does not draw
-        from it.
-    _options : Mapping[str, object]
-        Required sampler options mapping; the fixed fixture does not use it.
-
-    Returns
-    -------
-    FloatArray
-        Numerical result ``population[:size].copy()``.
-
-    Notes
-    -----
-    The four literal scalar rows stay inside [0, 1]. Slicing returns a copy and draws no
-    random values.
-    """
+    """Return the first ``size`` rows of four fixed designs in [0, 1]."""
 
     population = np.array([[0.1], [0.9], [0.2], [0.8]])
     return population[:size].copy()
 
 
 def _fixed_selection(fitness: FloatArray, _generator: Generator) -> NDArray[np.int64]:
-    """Pair adjacent members of a four-member population.
-
-    Parameters
-    ----------
-    fitness : FloatArray
-        One selection weight per population member; the deterministic fixture requires four.
-    _generator : Generator
-        Required random number generator argument; this deterministic callback does not draw
-        from it.
-
-    Returns
-    -------
-    NDArray[np.int64]
-        Numerical result ``np.array([[0, 1], [2, 3]], dtype=np.int64)``.
-
-    Notes
-    -----
-    The fixture requires exactly four weights and pairs indices (0, 1) and (2, 3),
-    independently of fitness.
-    """
+    """Pair members (0, 1) and (2, 3) of a four-member population, ignoring fitness."""
 
     if fitness.shape != (4,):
         raise AssertionError("the deterministic selection expects four fitness values")
@@ -151,46 +94,13 @@ def _fixed_selection(fitness: FloatArray, _generator: Generator) -> NDArray[np.i
 
 
 def _never_converged(_state: PopulationState) -> bool:
-    """Keep a test optimizer running until its iteration budget is exhausted.
-
-    Parameters
-    ----------
-    _state : PopulationState
-        Required population-state argument; this criterion always returns false.
-
-    Returns
-    -------
-    bool
-        False, so only the iteration budget terminates the controlled run.
-
-    Notes
-    -----
-    A constant false predicate isolates budget termination from any numerical convergence
-    rule.
-    """
+    """Return False, so only the iteration budget ends the run."""
 
     return False
 
 
 def _shifted_bowl(initial: ArrayLike = ((-1.5, 1.5),)) -> OptimizationProblem:
-    """Return a simple bounded two-dimensional bowl.
-
-    Parameters
-    ----------
-    initial : ArrayLike, optional
-        Finite two-coordinate design vector or sample-major design matrix. The default
-        contains one row, (-1.5, 1.5).
-
-    Returns
-    -------
-    OptimizationProblem
-        Bound-only squared-distance problem centered at (0.25, -0.5), with the supplied
-        initial designs and bounds [-2, 2]**2.
-
-    Notes
-    -----
-    The squared-distance objective has its unique minimum at (0.25, -0.5) inside [-2, 2]**2.
-    """
+    """Return the squared distance to (0.25, -0.5) on [-2, 2]**2 from the given start rows."""
 
     center = np.array([0.25, -0.5])
     return OptimizationProblem.from_bounds(
@@ -206,27 +116,7 @@ def _bounded_problem(
     objective: Callable[[FloatArray], FloatArray] | None = None,
     constraints: NonlinearConstraints | None = None,
 ) -> OptimizationProblem:
-    """Create a controlled one-dimensional local or population problem.
-
-    Parameters
-    ----------
-    objective : Callable[[FloatArray], FloatArray] | None, optional
-        Vectorized objective accepting shape (n_samples, 1) and returning one value per
-        row. None selects x**2. The factory stores this callback without evaluating it.
-    constraints : NonlinearConstraints | None, optional
-        Optional nonlinear constraint provider; None adds no nonlinear constraints.
-
-    Returns
-    -------
-    OptimizationProblem
-        Scalar problem starting at zero in [-2, 2], with the selected objective and
-        optional nonlinear constraints.
-
-    Notes
-    -----
-    The scalar fixture uses [-2, 2] and start zero. Its default objective x**2 minimizes at
-    zero.
-    """
+    """Return a scalar problem on [-2, 2] from the start 0, with objective x**2 by default."""
     return OptimizationProblem.from_bounds(
         objective or (lambda points: points[:, 0] ** 2),
         [[0.0]],
@@ -237,29 +127,12 @@ def _bounded_problem(
 
 
 def test_fitness_transforms_apply_reciprocals_and_normalized_exponents() -> None:
-    """Inverse fitness uses reciprocals scaled by the smallest objective, min(f) / f, without
-    overflow for tiny objectives. Normalized fitness applies the requested exponent, gives
-    barrier-rejected positive infinity zero weight, and gives equal weights at exponent
-    zero.
+    """Fitness transforms apply the exponent, avoid overflow, and give +inf zero weight."""
 
-    Regression: Fitness transforms must not overflow reciprocals or assign weight to barrier-
-    rejected designs.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Inverse fitness uses min(f)/f. Normalized fitness measures relative improvement within
-    the finite objective range.
-    """
-
+    # Inverse fitness is min(f) / f.
     assert_allclose(inverse_fitness(np.array([2.0, 4.0, 1.0])), [0.5, 0.25, 1.0])
     assert_allclose(inverse_fitness(np.array([1e-310, 2e-310])), [1.0, 0.5])
+    # Normalized fitness is (max(f) - f) / (max(f) - min(f)) over the finite objectives.
     assert_allclose(
         normalized_fitness(np.array([2.0, 4.0, 1.0])),
         [2.0 / 3.0, 0.0, 1.0],
@@ -279,72 +152,19 @@ def test_fitness_transforms_apply_reciprocals_and_normalized_exponents() -> None
 
 @pytest.mark.parametrize("values", [[0.0, 1e-300, 2e-300], [-1e308, 0.0, 1e308]])
 def test_fitness_preserves_ranking_across_objective_units(values: list[float]) -> None:
-    """Finite objectives retain strict ordering without overflow or unit floors.
-
-    Regression: Changing objective units must not collapse fitness ranking.
-
-    Parameters
-    ----------
-    values : list[float]
-        Three finite objectives in increasing order with equal adjacent gaps, at tiny
-        or near-maximum float64 scales.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Scaling before range arithmetic preserves the relative positions of the three ordered
-    objective values.
-    """
+    """Normalized fitness keeps the ranking of tiny and near-maximum objectives."""
     np.testing.assert_allclose(normalized_fitness(values), [1.0, 0.5, 0.0], atol=1e-12)
 
 
 @pytest.mark.parametrize("exponent", [-1.0, np.inf])
 def test_fitness_rejects_invalid_pressure(exponent: float) -> None:
-    """Selection pressure is finite and nonnegative.
-
-    Regression: Negative or infinite selection pressure must fail validation.
-
-    Parameters
-    ----------
-    exponent : float
-        Invalid selection-pressure exponent: minus one or positive infinity. Cases:
-        ``-1.0``, ``np.inf``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The exponent must be finite and nonnegative to preserve the intended fitness ordering.
-    """
+    """Normalized fitness rejects a negative or infinite exponent."""
     with pytest.raises(ValueError, match="exponent"):
         normalized_fitness([0, 1], exponent=exponent)
 
 
 def test_crossover_operators_preserve_parent_sum_bounds_and_exchange_values() -> None:
-    """Arithmetic, heuristic, and variable exchange retain their defining invariants.
-
-    Regression: Crossover must preserve its interpolation, extrapolation, and coordinate-exchange
-    invariants.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Complementary arithmetic weights preserve parent sums; exchange selects parent
-    coordinates; heuristic children follow the fitter-parent ray.
-    """
+    """Arithmetic, heuristic, and exchange crossover keep their defining invariants."""
 
     parent_one = np.array([[1.0, 2.0], [4.0, 5.0], [7.0, 8.0]])
     parent_two = np.array([[10.0, 20.0], [40.0, 50.0], [70.0, 80.0]])
@@ -358,11 +178,14 @@ def test_crossover_operators_preserve_parent_sum_bounds_and_exchange_values() ->
         fitness_one=fitness_one,
         fitness_two=fitness_two,
     )
+    # Complementary arithmetic weights preserve each parent-pair sum.
     assert_allclose(arithmetic_one + arithmetic_two, parent_one + parent_two)
     for child in (arithmetic_one, arithmetic_two):
         assert np.all(child >= np.minimum(parent_one, parent_two))
         assert np.all(child <= np.maximum(parent_one, parent_two))
 
+    # The fitter parent has the higher fitness; the tie in row 2 takes parent two.
+    # The second heuristic child lies on the ray from the worse parent to the fitter one.
     expected_better = np.vstack((parent_two[0], parent_one[1], parent_two[2]))
     expected_worse = np.vstack((parent_one[0], parent_two[1], parent_one[2]))
     heuristic_one, heuristic_two = heuristic_crossover(
@@ -385,6 +208,7 @@ def test_crossover_operators_preserve_parent_sum_bounds_and_exchange_values() ->
         fitness_one=fitness_one,
         fitness_two=fitness_two,
     )
+    # Exchange only swaps coordinates, so each child coordinate comes from a parent.
     for child in (exchange_one, exchange_two):
         assert np.all(
             np.isclose(child, parent_one, rtol=0.0, atol=1e-12)
@@ -394,21 +218,7 @@ def test_crossover_operators_preserve_parent_sum_bounds_and_exchange_values() ->
 
 
 def test_heuristic_crossover_preserves_fitter_parent_and_extrapolates() -> None:
-    """Paired matrices retain the fitter copy and extrapolate away from the other parent.
-
-    Regression: Heuristic crossover must retain the fitter parent and reject unpaired input shapes.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The second child extrapolates from the fitter parent away from the less fit parent.
-    """
+    """Heuristic crossover keeps the fitter parent, extrapolates, and rejects unpaired shapes."""
     first, second = heuristic_crossover(
         np.array([[1.0, 2.0]]),
         np.array([[0.0, 0.0]]),
@@ -417,6 +227,7 @@ def test_heuristic_crossover_preserves_fitter_parent_and_extrapolates() -> None:
         fitness_two=np.array([1.0]),
     )
     np.testing.assert_allclose(first, [[1.0, 2.0]], atol=1e-12)
+    # The second child extrapolates from the fitter parent away from the other parent.
     assert np.all(second >= first)
     assert np.all(second <= [[2.0, 4.0]])
     with pytest.raises(ValueError, match="paired matrices"):
@@ -430,29 +241,14 @@ def test_heuristic_crossover_preserves_fitter_parent_and_extrapolates() -> None:
 
 
 def test_mutations_and_selection_respect_bounds_and_parent_distinctness() -> None:
-    """Mutations remain within bounds. Roulette selection uses distinct parents within each
-    pair.
-
-    Regression: Mutation must remain bounded and selection must not pair a parent with itself.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Boundary mutation changes one coordinate to an endpoint; roulette selection draws the
-    second parent from remaining indices.
-    """
+    """Mutations stay in bounds, and roulette selection never pairs a parent with itself."""
 
     parents = np.array([[1.0, 12.0], [3.0, 14.0], [5.0, 16.0]])
     lower = np.array([0.0, 10.0])
     upper = np.array([9.0, 20.0])
     uniform = uniform_mutation(parents, lower, upper, default_rng(21))
     assert np.all(uniform >= lower) and np.all(uniform <= upper)
+    # Boundary mutation moves exactly one coordinate of each row to a bound.
     boundary = boundary_mutation(parents, lower, upper, default_rng(22))
     changed = ~np.isclose(boundary, parents, rtol=0.0, atol=1e-12)
     assert_array_equal(np.sum(changed, axis=1), np.ones(3, dtype=np.int64))
@@ -477,22 +273,7 @@ def test_mutations_and_selection_respect_bounds_and_parent_distinctness() -> Non
 
 
 def test_selection_rejects_invalid_fitness_and_couple_counts() -> None:
-    """Nonvectors, NaN or infinite values, negatives, zero totals, and bad counts fail.
-
-    Regression: Malformed fitness vectors and couple counts must not reach parent sampling.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Probabilities require real finite nonnegative weights with positive total; distinct
-    pairs require at least two available parents.
-    """
+    """Roulette selection rejects malformed fitness vectors and couple counts."""
 
     invalid_fitness = (
         np.array([[1.0, 2.0], [3.0, 4.0]]),
@@ -504,6 +285,7 @@ def test_selection_rejects_invalid_fitness_and_couple_counts() -> None:
     for values in invalid_fitness:
         with pytest.raises(ValueError):
             roulette_wheel_selection(values, default_rng(25))
+    # A distinct pair needs at least two parents.
     with pytest.raises(ValueError):
         roulette_wheel_selection(np.array([1.0]), default_rng(26), number_of_couples=1)
     for count in (-1, np.nan, np.inf, 1.0 + 1.0j):
@@ -516,21 +298,7 @@ def test_selection_rejects_invalid_fitness_and_couple_counts() -> None:
 
 
 def test_explicit_generators_reproduce_roulette_selection() -> None:
-    """Equal independent generators reproduce the same parent draws.
-
-    Regression: Equal independent random generators must reproduce roulette parent pairs.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Each random number generator (RNG) owns its state, so no shared random state changes.
-    """
+    """Equal independent generators reproduce the same roulette parent pairs."""
 
     fitness = np.array([1.0, 2.0, 3.0, 4.0])
     first = roulette_wheel_selection(fitness, default_rng(53), number_of_couples=6)
@@ -552,28 +320,7 @@ def test_recorded_initial_rng_state_replays_a_seeded_population_run(
     solver: Callable[..., OptimizationResult],
     controls: type[PopulationOptions],
 ) -> None:
-    """A generator restored from the recorded initial state returns the same design.
-
-    Regression: Recorded initial random state must reproduce the optimization run.
-
-    Parameters
-    ----------
-    solver : Callable[..., OptimizationResult]
-        Optimization callable supplied by the case, or a controlled solver callback.
-    controls : type[PopulationOptions]
-        Options-record class for the selected population method.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The result copies the bit-generator state before the first random draw. A new generator
-    of the recorded type with that state draws the same numbers, so the replayed run returns
-    the same design and objective.
-    """
+    """A generator rebuilt from the recorded initial state replays the same run."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sum((points - 0.25) ** 2, axis=1),
         initial_design=np.empty((0, 2)),
@@ -583,6 +330,7 @@ def test_recorded_initial_rng_state_replays_a_seeded_population_run(
     seeded = solver(problem, options=controls(population_size=8, max_iterations=10, rng=11))
     state = seeded.initial_rng_state
     assert state is not None
+    # The state is copied before the first draw, so a fresh generator replays the run.
     bit_generator = getattr(np.random, state["bit_generator"])()
     bit_generator.state = dict(state)
     replay = solver(
@@ -596,77 +344,29 @@ def test_recorded_initial_rng_state_replays_a_seeded_population_run(
 
 @pytest.mark.parametrize("scale", [1e-300, 1.0, 1e308])
 def test_roulette_preserves_weight_ratios_and_distinct_parents(scale: float) -> None:
-    """Weights in ratio 2:2:1 give first-parent probability 0.4 and distinct second parents.
-
-    Regression: Extreme weight scales must not change roulette probabilities or parent distinctness.
-
-    Parameters
-    ----------
-    scale : float
-        Positive common multiplier for the finite roulette weights (1, 1, 0.5).
-        Cases: ``1e-300``, ``1.0``, ``1e+308``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The weights have ratio 2:2:1, so the first-parent probability for index zero is 0.4.
-    """
+    """Extreme weight scales keep roulette probabilities and distinct parents."""
     pairs = roulette_wheel_selection(
         scale * np.array([1.0, 1.0, 0.5]), np.random.default_rng(42), number_of_couples=4000
     )
     assert np.all(pairs[:, 0] != pairs[:, 1])
     assert np.all((pairs >= 0) & (pairs <= 2))
+    # Weights 1 : 1 : 0.5 give index zero the first-parent probability 1 / 2.5 = 0.4.
     assert np.mean(pairs[:, 0] == 0) == pytest.approx(0.4, abs=0.03)
 
 
 def test_roulette_large_single_positive_weight_keeps_uniform_other_parent_fallback() -> None:
-    """One positive weight selects the first parent and permits distinct zero-weight partners.
-
-    Regression: A single positive roulette weight must still permit distinct zero-weight partners.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    After selecting the sole weighted parent, uniform selection over the remaining two
-    indices gives probability one-half each.
-    """
+    """A single positive weight still gets distinct zero-weight partners, chosen uniformly."""
     pairs = roulette_wheel_selection(
         np.array([1e308, 0.0, 0.0]), np.random.default_rng(21), number_of_couples=4000
     )
     assert np.all(pairs[:, 0] == 0)
     assert set(pairs[:, 1]) <= {1, 2}
+    # The partner is uniform over the two remaining indices.
     assert np.mean(pairs[:, 1] == 1) == pytest.approx(0.5, abs=0.03)
 
 
 def test_default_crossover_preserves_the_fitter_parent() -> None:
-    """The optimizer defaults to fitness-aware heuristic crossover.
-
-    Regression: Default crossover must retain fitter-parent values and reuse their evaluations.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Heuristic crossover retains the fitter parent. The other child follows the parent-
-    difference direction. The fitter-parent copies repeat current rows exactly, so they
-    reuse the known values: four initial rows plus the two extrapolated children are
-    evaluated.
-    """
+    """Default heuristic crossover keeps fitter parents and reuses their objective values."""
 
     result = genetic_algorithm(
         _unit_interval_problem(),
@@ -691,50 +391,18 @@ def test_default_crossover_preserves_the_fitter_parent() -> None:
     assert iteration.crossover_factors.shape == (2,)
     assert iteration.mutation_factors.shape == (4,)
     assert iteration.survivor_is_new.shape == (4,)
+    # Fitter-parent copies repeat current rows, so only 4 initial rows + 2 children run.
     assert_array_equal(iteration.evaluation_is_reused, [True, False, True, False])
     assert result.counts.objective == 6
 
 
 def test_callback_option_mappings_bind_all_four_operator_payloads() -> None:
-    """Fitness, selection, crossover, and mutation receive separate keyword arguments.
-
-    Regression: Operator option mappings must not cross-wire payloads or lose parent fitness arrays.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Each callback owns its keyword payload; crossover receives the fitness entries of the
-    selected parent rows.
-    """
+    """Each operator callback receives its own options and the selected parents' fitness."""
 
     observed: dict[str, float | int | FloatArray] = {}
 
     def fitness_callback(values: FloatArray, *, exponent: float) -> FloatArray:
-        """Record the supplied exponent and compute normalized population fitness.
-
-        Parameters
-        ----------
-        values : FloatArray
-            Numerical values consumed by the callback or supplied by the parametrized case.
-        exponent : float
-            Fitness exponent supplied through the callback's dedicated options mapping.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``normalized_fitness(values, exponent=exponent)``.
-
-        Notes
-        -----
-        The captured observation dictionary exposes the routed payload independently of the
-        optimization result.
-        """
+        """Record the exponent and return normalized fitness."""
         observed["fitness"] = exponent
         return normalized_fitness(values, exponent=exponent)
 
@@ -744,27 +412,7 @@ def test_callback_option_mappings_bind_all_four_operator_payloads() -> None:
         *,
         pairs: int,
     ) -> NDArray[np.int64]:
-        """Record the requested pair count and return adjacent parent pairs.
-
-        Parameters
-        ----------
-        fitness : FloatArray
-            One selection weight per population member; the deterministic fixture requires four.
-        _generator : Generator
-            Required random number generator argument; this deterministic callback does not draw
-            from it.
-        pairs : int
-            Requested number of the fixture's two adjacent parent pairs.
-
-        Returns
-        -------
-        NDArray[np.int64]
-            Numerical result ``np.array([[0, 1], [2, 3]], dtype=np.int64)[:pairs]``.
-
-        Notes
-        -----
-        The fixture requires four fitness entries; at most the two literal pairs are returned.
-        """
+        """Record the pair count and return the two adjacent pairs."""
         observed["selection"] = pairs
         assert fitness.shape == (4,)
         return np.array([[0, 1], [2, 3]], dtype=np.int64)[:pairs]
@@ -778,34 +426,7 @@ def test_callback_option_mappings_bind_all_four_operator_payloads() -> None:
         fitness_two: FloatArray,
         blend: float,
     ) -> tuple[FloatArray, FloatArray]:
-        """Record parent fitness and return complementary blends of paired parents.
-
-        Parameters
-        ----------
-        parent_one : FloatArray
-            First sample-major parent matrix, paired row by row with parent_two.
-        parent_two : FloatArray
-            Second sample-major parent matrix with the same shape as parent_one.
-        _generator : Generator
-            Required random number generator argument; this deterministic callback does not draw
-            from it.
-        fitness_one : FloatArray
-            First-parent fitness vector copied into the captured observation dictionary.
-        fitness_two : FloatArray
-            Second-parent fitness vector copied into the captured observation dictionary.
-        blend : float
-            Interpolation weight applied to the first parent of each complementary child pair.
-
-        Returns
-        -------
-        tuple[FloatArray, FloatArray]
-            Numerical result ``(blend * parent_one + (1.0 - blend) * parent_two, blend *
-            parent_two + (1.0 - blend) * parent_one)``.
-
-        Notes
-        -----
-        Complementary weights preserve each parent-pair sum and expose the routed blend factor.
-        """
+        """Record parent fitness and return complementary blends of the parents."""
         observed["crossover"] = blend
         observed["fitness_one"] = fitness_one.copy()
         observed["fitness_two"] = fitness_two.copy()
@@ -822,34 +443,7 @@ def test_callback_option_mappings_bind_all_four_operator_payloads() -> None:
         *,
         replacement: float,
     ) -> FloatArray:
-        """Record the replacement payload and fill every parent coordinate with that value.
-
-        Parameters
-        ----------
-        parents : FloatArray
-            Sample-major parent designs whose shape defines the mutation output.
-        _lower : FloatArray
-            Required lower design bounds; this controlled replacement callback does not use
-            them.
-        _upper : FloatArray
-            Required upper design bounds; this controlled replacement callback does not use
-            them.
-        _generator : Generator
-            Required random number generator argument; this deterministic callback does not draw
-            from it.
-        replacement : float
-            Finite coordinate value used for every mutated parent entry.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``np.full_like(parents, replacement)``.
-
-        Notes
-        -----
-        The returned array keeps the parent shape; this controlled mutation does not draw random
-        values.
-        """
+        """Record the replacement value and return it for every coordinate."""
         observed["mutation"] = replacement
         return np.full_like(parents, replacement)
 
@@ -877,6 +471,7 @@ def test_callback_option_mappings_bind_all_four_operator_payloads() -> None:
     assert observed["selection"] == 2
     assert observed["crossover"] == pytest.approx(0.25, abs=1e-12)
     assert observed["mutation"] == pytest.approx(0.4, abs=1e-12)
+    # The selection callback pairs rows (0, 1) and (2, 3).
     expected_fitness = normalized_fitness(result.initial_population_objectives, exponent=2.0)
     assert_allclose(observed["fitness_one"], expected_fitness[[0, 2]], atol=1e-12)
     assert_allclose(observed["fitness_two"], expected_fitness[[1, 3]], atol=1e-12)
@@ -884,23 +479,7 @@ def test_callback_option_mappings_bind_all_four_operator_payloads() -> None:
 
 
 def test_custom_crossover_with_the_documented_signature_sets_offspring() -> None:
-    """A crossover callback that ignores parent fitness still accepts the fitness keywords.
-
-    Regression: Custom crossover callbacks must receive fitness keywords and supply the recorded
-    offspring.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The two constant child arrays determine the four recorded offspring regardless of parent
-    values.
-    """
+    """A custom crossover that ignores the fitness keywords supplies the recorded offspring."""
 
     observed = False
 
@@ -912,32 +491,7 @@ def test_custom_crossover_with_the_documented_signature_sets_offspring() -> None
         fitness_one: FloatArray,
         fitness_two: FloatArray,
     ) -> tuple[FloatArray, FloatArray]:
-        """Return constant child populations and record that the crossover callback ran.
-
-        Parameters
-        ----------
-        parent_one : FloatArray
-            First sample-major parent matrix, paired row by row with parent_two.
-        parent_two : FloatArray
-            Second sample-major parent matrix with the same shape as parent_one.
-        _generator : Generator
-            Required random number generator argument; this deterministic callback does not draw
-            from it.
-        fitness_one : FloatArray
-            Fitness entries paired with the first parent matrix; accepted even when unused.
-        fitness_two : FloatArray
-            Fitness entries paired with the second parent matrix; accepted even when unused.
-
-        Returns
-        -------
-        tuple[FloatArray, FloatArray]
-            Numerical result ``(np.full_like(parent_one, 0.3), np.full_like(parent_two, 0.4))``.
-
-        Notes
-        -----
-        The first and second child arrays contain 0.3 and 0.4 and preserve their respective
-        parent shapes.
-        """
+        """Record the call and return children filled with 0.3 and 0.4."""
         nonlocal observed
         observed = True
         return np.full_like(parent_one, 0.3), np.full_like(parent_two, 0.4)
@@ -961,21 +515,7 @@ def test_custom_crossover_with_the_documented_signature_sets_offspring() -> None
 
 
 def test_callback_option_payloads_require_string_keyed_mappings() -> None:
-    """Reject invalid callback argument containers before starting optimization.
-
-    Regression: Invalid callback option containers must fail before optimization.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Keyword arguments require mappings with string keys.
-    """
+    """Callback options that are not string-keyed mappings fail before optimization."""
 
     with pytest.raises(TypeError):
         genetic_algorithm(_unit_interval_problem(), fitness_options=42)  # type: ignore[arg-type]
@@ -987,41 +527,12 @@ def test_callback_option_payloads_require_string_keyed_mappings() -> None:
 
 
 def test_zero_variation_rates_skip_empty_objective_evaluations() -> None:
-    """An unchanged population is not sent through the objective again.
-
-    Regression: Zero variation rates must not trigger empty or redundant objective evaluations.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Without crossover or mutation, stored population objective values remain valid.
-    """
+    """Zero variation rates send no empty or repeated batches to the objective."""
 
     calls: list[int] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Count nonempty callback batches and return the first coordinate squared.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major numerical design rows with the width required by the controlled model.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``points[:, 0] ** 2``.
-
-        Notes
-        -----
-        Empty batches raise because unchanged populations require no additional objective work.
-        """
+        """Reject empty batches, record the batch size, and return x**2."""
         if points.shape[0] == 0:
             raise AssertionError("the objective must not receive empty batches")
         calls.append(points.shape[0])
@@ -1047,6 +558,7 @@ def test_zero_variation_rates_skip_empty_objective_evaluations() -> None:
     )
     assert calls
     assert all(count > 0 for count in calls)
+    # Without variation, only the four initial rows need objective values.
     assert sum(calls) == 4
     assert result.counts.objective == sum(calls)
     for iteration in result.history:
@@ -1056,25 +568,11 @@ def test_zero_variation_rates_skip_empty_objective_evaluations() -> None:
 
 
 def test_genetic_algorithm_accepts_large_injected_fitness_weights() -> None:
-    """An injected fitness conversion can supply valid weights outside the default unit range.
-
-    Regression: Injected finite fitness weights above one must remain valid selection weights.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Roulette probabilities depend on relative nonnegative weights, so a finite common
-    magnitude need not lie in [0, 1].
-    """
+    """Injected finite fitness weights above one remain valid roulette weights."""
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2, [[0.0], [0.25], [0.5], [1.0]], [0.0], [1.0]
     )
+    # Roulette uses relative weights, so a finite common weight need not lie in [0, 1].
     result = genetic_algorithm(
         problem,
         options=GeneticAlgorithmOptions(
@@ -1101,25 +599,7 @@ def test_genetic_algorithm_accepts_large_injected_fitness_weights() -> None:
 def test_genetic_selection_rejects_invalid_parent_pairs(
     selection: FloatArray | NDArray[np.int64],
 ) -> None:
-    """Reject parent indices that require truncation, wrapping, or implicit repetition.
-
-    Regression: Invalid parent indices must not be truncated, wrapped, or broadcast.
-
-    Parameters
-    ----------
-    selection : FloatArray | NDArray[np.int64]
-        Intentionally malformed index array supplied to the parent-selection boundary.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Parent pairs require a two-column integer index matrix within the current population
-    range.
-    """
+    """Parent indices that need truncation, wrapping, or broadcasting are rejected."""
     problem = replace(_bounded_problem(), initial_design=np.array([[0.0], [0.5], [1.0], [1.5]]))
     with pytest.raises(ValueError, match="selection_function"):
         genetic_algorithm(
@@ -1131,26 +611,7 @@ def test_genetic_selection_rejects_invalid_parent_pairs(
 
 @pytest.mark.parametrize("kind", ["fitness", "crossover", "mutation"])
 def test_genetic_variation_rejects_singleton_broadcast(kind: str) -> None:
-    """Each requested parent or mutation row must have its own finite output.
-
-    Regression: Singleton operator outputs must not broadcast across requested population rows.
-
-    Parameters
-    ----------
-    kind : str
-        Extension callback whose output contract the parametrized case exercises. Cases:
-        ``'fitness'``, ``'crossover'``, ``'mutation'``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Each fitness, crossover, or mutation output must describe every requested member
-    explicitly.
-    """
+    """Singleton operator outputs are not broadcast across the requested rows."""
     problem = replace(_bounded_problem(), initial_design=np.array([[0.0], [0.5], [1.0], [1.5]]))
     kwargs = {"selection_function": lambda fitness, generator: np.array([[0, 1], [2, 3]])}
     if kind == "fitness":
@@ -1171,22 +632,7 @@ def test_genetic_variation_rejects_singleton_broadcast(kind: str) -> None:
 
 
 def test_empty_genetic_extension_batches_preserve_population() -> None:
-    """Empty parent selection and mutation batches preserve the population.
-
-    Regression: Empty extension batches must preserve the existing population.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    No selected parents and no mutations create no candidate that can replace a current
-    member.
-    """
+    """Empty selection and mutation batches leave the population unchanged."""
     initial = np.array([[0.0], [0.5], [1.0], [1.5]])
     result = genetic_algorithm(
         replace(_bounded_problem(), initial_design=initial),
@@ -1204,28 +650,7 @@ def test_genetic_extensions_reject_wrong_width_extra_rows_and_nonfinite_values(
     kind: str,
     invalid_kind: str,
 ) -> None:
-    """Exact requested output shape and finite values are mandatory for variation.
-
-    Regression: Wrong-width, extra-row, or nonfinite variation output must fail before replacement.
-
-    Parameters
-    ----------
-    kind : str
-        Extension callback whose output contract the parametrized case exercises. Cases:
-        ``'crossover'``, ``'mutation'``.
-    invalid_kind : str
-        Malformed-output category: wrong width, extra rows, or nonfinite values. Cases:
-        ``'wrong_width'``, ``'extra_rows'``, ``'nonfinite'``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Variation must return exactly the requested sample-major shape with finite coordinates.
-    """
+    """Wrong-width, extra-row, or nonfinite variation output fails before replacement."""
     problem = replace(_bounded_problem(), initial_design=np.array([[0.0], [0.5], [1.0], [1.5]]))
     rows = 2 if kind == "crossover" else 4
     invalid = np.ones((rows, 2)) if invalid_kind == "wrong_width" else np.ones((rows + 1, 1))
@@ -1252,23 +677,9 @@ def test_genetic_extensions_reject_wrong_width_extra_rows_and_nonfinite_values(
 
 
 def test_population_infeasibility_diagnostic_reports_the_termination_cause() -> None:
-    """Failed final feasibility is reported separately from generation completion.
-
-    Regression: Final infeasibility must remain distinct from generation convergence.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    An always-positive constraint violates every candidate even when a supplied convergence
-    callback returns true. Under ``"scalar-merit"`` every selection excess is zero, so the
-    callback stops the run, and the final check then finds the returned design infeasible.
-    """
+    """A final infeasible design reports INFEASIBLE, not convergence."""
+    # The constraint fails everywhere. Scalar-merit selection sees zero excess, so the
+    # callback stops the run, and the final check finds the design infeasible.
     result = genetic_algorithm(
         _bounded_problem(
             constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0]))
@@ -1287,23 +698,7 @@ def test_population_infeasibility_diagnostic_reports_the_termination_cause() -> 
 
 
 def test_genetic_survivor_updates_keep_bounded_populations_and_paired_objectives() -> None:
-    """Two generations exercise survivor replacement and preserve consistent population
-    history.
-
-    Regression: Genetic survivor replacement must not detach objective values from their designs.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Returned populations stay within bounds and retain the quadratic objective for each
-    design.
-    """
+    """Genetic survivor replacement keeps bounded designs paired with their objective values."""
 
     result = genetic_algorithm(
         _shifted_bowl(),
@@ -1339,22 +734,7 @@ def test_genetic_survivor_updates_keep_bounded_populations_and_paired_objectives
 
 
 def test_population_history_retains_bounded_designs_and_paired_objectives() -> None:
-    """Keep population history with the quadratic objective attached to each design.
-
-    Regression: Differential and swarm histories must keep bounded designs paired with their
-    objective values.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The sum of squared distances to the target supplies an independent analytic reference.
-    """
+    """Differential and swarm histories keep bounded designs paired with their objectives."""
 
     results = (
         differential_evolution(
@@ -1382,23 +762,7 @@ def test_population_history_retains_bounded_designs_and_paired_objectives() -> N
 
 
 def test_population_families_improve_or_retain_initial_best() -> None:
-    """differential evolution (DE) and particle swarm optimization (PSO) remain bounded and
-    preserve monotone best-so-far behavior.
-
-    Regression: Population replacement must not lose the best-so-far objective or paired final
-    values.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    An incumbent stores the best observed merit even when other population members move.
-    """
+    """Differential evolution and particle swarm never lose the best-so-far objective."""
 
     de_result = differential_evolution(
         _shifted_bowl(),
@@ -1452,27 +816,7 @@ def test_population_families_improve_or_retain_initial_best() -> None:
 def test_population_methods_reach_the_sphere_minimum(
     solver: Callable[..., OptimizationResult], controls: type[PopulationOptions]
 ) -> None:
-    """A seeded search finds the minimum (0.25, -0.5) of the shifted sphere on [-2, 2]**2.
-
-    Regression: Seeded population methods must approach the sphere minimum from generated starts.
-
-    Parameters
-    ----------
-    solver : Callable[..., OptimizationResult]
-        Optimization callable supplied by the case, or a controlled solver callback.
-    controls : type[PopulationOptions]
-        Options-record class for the selected population method.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The start population is random, so the analytic minimum is not a supplied row. The
-    tolerance is generous: a population search approaches the minimum only stochastically.
-    """
+    """Seeded population methods reach the shifted-sphere minimum from a random start."""
     center = np.array([0.25, -0.5])
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum((points - center) ** 2, axis=1),
@@ -1482,52 +826,18 @@ def test_population_methods_reach_the_sphere_minimum(
     )
     options = controls(population_size=20, max_iterations=200, rng=default_rng(1))
     result = solver(problem, options=options)
+    # The start is random, and the search converges only stochastically: use a loose tolerance.
     assert_allclose(result.point, center, atol=5e-2)
     assert result.objective_value < 2.5e-3
 
 
 @pytest.mark.parametrize("logged", [False, True])
 def test_genetic_algorithm_keeps_declared_integer_coordinates(logged: bool) -> None:
-    """Initial, random, crossover, and mutation candidates stay integral on both routes.
-
-    Regression: Logging must not drop integer-variable declarations during population evaluation.
-
-    Parameters
-    ----------
-    logged : bool
-        Run through solve with evaluation logging when true; otherwise call the method
-        directly. Cases: ``False``, ``True``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The logged route evaluates a copy of the problem, which must keep the integer
-    declaration.
-    """
+    """Genetic algorithm candidates keep integer coordinates, also on the logged route."""
     observed: list[FloatArray] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Retain every evaluated candidate before computing its analytic loss.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major numerical design rows with the width required by the controlled model.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``(points[:, 0] - 2.0) ** 2 + points[:, 1] ** 2``.
-
-        Notes
-        -----
-        Finite two-coordinate rows minimize at (2, 0). Retaining copies exposes every evaluated
-        integer coordinate without aliasing later updates.
-        """
+        """Record each evaluated batch and return the squared distance to (2, 0)."""
         observed.append(points.copy())
         return (points[:, 0] - 2.0) ** 2 + points[:, 1] ** 2
 
@@ -1538,6 +848,7 @@ def test_genetic_algorithm_keeps_declared_integer_coordinates(logged: bool) -> N
         np.array([4.0, 1.0]),
         integer_variables=np.array([0]),
     )
+    # The logged route evaluates a copy of the problem, which must keep the integer declaration.
     if logged:
         result = solve(
             problem,
@@ -1579,30 +890,7 @@ def test_population_sampler_fills_only_missing_rows_and_preserves_seeds(
     controls: type[LocalOptions | PopulationOptions | SamplingOptions],
     seed_count: int,
 ) -> None:
-    """Custom generated rows supplement empty, partial, and complete starts.
-
-    Regression: Custom sampling must request only missing rows and retain every supplied seed.
-
-    Parameters
-    ----------
-    solver : Callable[..., OptimizationResult]
-        Optimization callable supplied by the case, or a controlled solver callback.
-    controls : type[LocalOptions | PopulationOptions | SamplingOptions]
-        Options-record class for the selected population method.
-    seed_count : int
-        Number of retained seed rows, selected from zero, one, and four. Cases: ``0``,
-        ``1``, ``4``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A complete seed population needs no sampler; partial starts need exactly population_size
-    minus seed_count new rows.
-    """
+    """Custom sampling requests only the missing rows and keeps every supplied seed."""
     initial = np.array([[0.0], [0.25], [0.5], [0.75]])[:seed_count].copy()
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, initial, Bounds([0.0], [4.0]))
     requested = []
@@ -1613,29 +901,7 @@ def test_population_sampler_fills_only_missing_rows_and_preserves_seeds(
         generator: Generator,
         options: Mapping[str, object],
     ) -> FloatArray:
-        """Supply the requested missing population at an inferior feasible point.
-
-        Parameters
-        ----------
-        problem : OptimizationProblem
-            Problem supplied by the optimizer; this fixed sampler does not inspect it.
-        count : int
-            Requested number of sample or velocity rows to return.
-        generator : Generator
-            Random number generator supplied by the optimizer; unused by this sampler.
-        options : Mapping[str, object]
-            Sampling options mapping supplied by the optimizer; unused by this sampler.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``np.full((count, 1), 3.0)``.
-
-        Notes
-        -----
-        Each missing scalar member is the feasible point three with objective nine, worse than
-        every supplied seed.
-        """
+        """Record the request and return rows at x = 3, worse than every seed."""
         requested.append(count)
         return np.full((count, 1), 3.0)
 
@@ -1643,6 +909,7 @@ def test_population_sampler_fills_only_missing_rows_and_preserves_seeds(
         problem, options=controls(max_iterations=0, population_size=4), sampling_function=sampler
     )
     assert requested == ([] if seed_count == 4 else [4 - seed_count])
+    # Generated rows at x = 3 have objective 9; any seed is better.
     assert result.objective_value == pytest.approx(0.0 if seed_count else 9.0, abs=1e-9)
     assert np.all(problem.bounds.contains(result.initial_population))
     np.testing.assert_allclose(
@@ -1656,22 +923,7 @@ def test_population_sampler_fills_only_missing_rows_and_preserves_seeds(
 
 
 def test_population_sampler_and_convergence_callbacks_receive_payloads() -> None:
-    """differential evolution (DE) exposes fixed sampling and convergence extension points.
-
-    Regression: Sampling and convergence callbacks must receive their own configured payloads.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The fixed sampler fills missing seeds; the convergence callback stops after its first
-    observed generation.
-    """
+    """Sampling and convergence callbacks receive their own configured payloads."""
 
     sample_payloads = []
     convergence_payloads = []
@@ -1682,55 +934,13 @@ def test_population_sampler_and_convergence_callbacks_receive_payloads() -> None
         _generator: Generator,
         payload: Mapping[str, str],
     ) -> FloatArray:
-        """Record the sampling payload and return equally spaced bounded scalar designs.
-
-        Parameters
-        ----------
-        problem : OptimizationProblem
-            Scalar problem whose lower and upper bounds define the sampling grid.
-        size : int
-            Nonnegative number of equally spaced scalar design rows to return.
-        _generator : Generator
-            Required random number generator argument; this deterministic callback does not draw
-            from it.
-        payload : Mapping[str, str]
-            Sampling options mapping retained in the local observation log.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``values.reshape(-1, 1)``.
-
-        Notes
-        -----
-        The fixed grid spans the supplied bounds and supplies only missing population members.
-        """
+        """Record the payload and return an even grid over the bounds."""
         sample_payloads.append(payload)
         values = np.linspace(problem.bounds.lower[0], problem.bounds.upper[0], size)
         return values.reshape(-1, 1)
 
     def convergence(state: PopulationState, *, limit: int) -> bool:
-        """Record the generation and configured limit, then request convergence.
-
-        Parameters
-        ----------
-        state : PopulationState
-            Read-only current and previous population evidence supplied after one completed
-            generation.
-        limit : int
-            Configured convergence payload retained in the observation log; it does not
-            control this callback's constant true result.
-
-        Returns
-        -------
-        bool
-            True, requesting convergence after recording the current generation and payload.
-
-        Notes
-        -----
-        The constant true result makes payload delivery observable after the first completed
-        generation.
-        """
+        """Record the generation and payload, then request convergence."""
         convergence_payloads.append((state.iteration, limit))
         return True
 
@@ -1757,48 +967,17 @@ def test_population_sampler_and_convergence_callbacks_receive_payloads() -> None
     assert all(payload == {"phase": "initial"} for payload in sample_payloads)
     assert convergence_payloads
     assert all(iteration == 1 and limit == 1 for iteration, limit in convergence_payloads)
+    # The seed 0.5 and a three-point grid on [-1, 1] form the initial population.
     assert_allclose(np.sort(result.initial_population[:, 0]), [-1.0, 0.0, 0.5, 1.0], atol=1e-12)
 
 
 def test_custom_convergence_criterion_reads_population_state_and_stops_the_run() -> None:
-    """A criterion receives read-only generation state and its true result stops the run.
-
-    Regression: Convergence callbacks must receive aligned read-only generation state and stop on
-    their requested generation.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Each state pairs current and previous populations, objectives, and incumbent evidence.
-    """
+    """A convergence criterion gets aligned read-only generation state and stops the run."""
 
     states: list[PopulationState] = []
 
     def stop_at_second_generation(state: PopulationState) -> bool:
-        """Retain each observed population state and stop at generation two.
-
-        Parameters
-        ----------
-        state : PopulationState
-            Read-only current and previous population evidence supplied after one completed
-            generation.
-
-        Returns
-        -------
-        bool
-            True only at generation two; the captured state list also gains the supplied state.
-
-        Notes
-        -----
-        The captured states expose aligned current and previous generation evidence without
-        mutating the optimizer.
-        """
+        """Record each state and stop at generation two."""
         states.append(state)
         return state.iteration == 2
 
@@ -1843,23 +1022,7 @@ def test_custom_convergence_criterion_reads_population_state_and_stops_the_run()
 
 
 def test_population_convergence_distinguishes_stable_and_varying_objectives() -> None:
-    """Population and optimum convergence predicates reject a materially varying state.
-
-    Regression: Convergence predicates must distinguish small objective changes from material
-    variation.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The objective-range predicate measures spread; the best-change predicate compares
-    successive incumbent values.
-    """
+    """Convergence predicates accept small objective changes and reject material variation."""
 
     state = PopulationState(
         iteration=2,
@@ -1887,20 +1050,7 @@ _REALMAX = float(np.finfo(np.float64).max)
 
 
 def _one_member_state(previous_best: float | None, current_best: float) -> PopulationState:
-    """Build the generation state of a one-member population.
-
-    Parameters
-    ----------
-    previous_best : float | None
-        Best objective of the previous generation, or None when no previous best exists.
-    current_best : float
-        Best objective of the current generation.
-
-    Returns
-    -------
-    PopulationState
-        State whose previous fields are None when ``previous_best`` is None.
-    """
+    """Return the state of a one-member population; None means no previous best."""
     has_previous = previous_best is not None
     return PopulationState(
         iteration=1,
@@ -1922,9 +1072,11 @@ def _one_member_state(previous_best: float | None, current_best: float) -> Popul
     [
         (None, 1.0, 1e-6, 2.0, False),
         (1.0, 1.0 + 5e-7, 1e-6, 0.0, True),
+        # The change 0.05 exceeds 1e-6 but lies within 1e-3 * 100 = 0.1.
         (100.0, 99.95, 1e-6, 0.0, False),
         (100.0, 99.95, 0.0, 1e-3, True),
         (100.0, 99.0, 0.0, 1e-3, False),
+        # Opposite best objectives at the float64 limit have the scaled change 2.
         (-_REALMAX, _REALMAX, 0.0, 2.0, True),
         (-_REALMAX, _REALMAX, 0.0, 1.1, False),
     ],
@@ -1936,35 +1088,7 @@ def test_best_objective_change_applies_a_relative_tolerance(
     relative_tolerance: float,
     expected: bool,
 ) -> None:
-    """The best-objective criterion adds the relative allowance and validates it first.
-
-    Parameters
-    ----------
-    previous_best : float | None
-        Previous best objective; None means that no previous best exists.
-    current_best : float
-        Current best objective.
-    tolerance, relative_tolerance : float
-        Absolute and relative tolerances of the case.
-    expected : bool
-        Decision of ``|f - f_prev| <= tolerance + relative_tolerance * max(|f|, |f_prev|)``,
-        False without a previous best.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The change ``0.05`` of ``100`` and ``99.95`` exceeds the absolute ``1e-6`` but lies within
-    ``1e-3 * 100 = 0.1``. Opposite best objectives at the float64 limit have the scaled change
-    ``2``, which passes a relative tolerance of two and fails ``1.1``. Each invalid relative
-    tolerance raises also without a previous best, so it fails in the first generation.
-
-    Regression: the relative term is ignored, an invalid tolerance passes silently, or the
-    default stops being absolute.
-    """
+    """The best-change criterion applies the relative tolerance and validates it first."""
     state = _one_member_state(previous_best, current_best)
     decision = best_objective_change(
         state, tolerance=tolerance, relative_tolerance=relative_tolerance
@@ -1972,52 +1096,19 @@ def test_best_objective_change_applies_a_relative_tolerance(
     assert decision is expected
     if relative_tolerance == 0.0:
         assert best_objective_change(state, tolerance=tolerance) is expected
+    # An invalid relative tolerance raises also without a previous best.
     for invalid in (-1.0, np.nan, np.inf):
         with pytest.raises(ValueError, match="relative_tolerance must be finite and nonnegative"):
             best_objective_change(state, tolerance=tolerance, relative_tolerance=invalid)
 
 
 def test_de_zero_crossover_varies_one_forced_coordinate_and_reproduces_trace() -> None:
-    """Crossover constant zero still takes the forced coordinate of each trial from its donor.
-
-    Regression: Zero differential crossover must still use one donor coordinate and exclude the
-    target from donors.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    DE/rand/1/bin forces one donor coordinate per trial, so a trial differs from its target
-    in at most that coordinate. The donor rows of a target exclude the target. Only trials
-    that differ from their target are evaluated, and an explicit generator reproduces the
-    run.
-    """
+    """Differential crossover rate zero still takes one forced donor coordinate per trial."""
 
     calls: list[int] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Count evaluated rows and return each design's squared Euclidean norm.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major numerical design rows with the width required by the controlled model.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``np.sum(points ** 2, axis=1)``.
-
-        Notes
-        -----
-        The captured batch sizes independently measure objective work, including only changed
-        trial rows.
-        """
+        """Record the batch size and return the squared norm."""
         calls.append(points.shape[0])
         return np.sum(points**2, axis=1)
 
@@ -2043,6 +1134,7 @@ def test_de_zero_crossover_varies_one_forced_coordinate_and_reproduces_trace() -
         assert row not in donors
         assert len(set(donors)) == 3
     assert all(count > 0 for count in calls)
+    # Only trials that differ from their target are evaluated.
     assert sum(calls) == 4 + int(np.count_nonzero(np.any(changed, axis=1)))
     assert first.counts.objective == sum(calls)
     second = differential_evolution(problem, options=options)
@@ -2050,24 +1142,10 @@ def test_de_zero_crossover_varies_one_forced_coordinate_and_reproduces_trace() -
 
 
 def test_particle_swarm_velocity_shapes_are_fractions_of_the_design_width() -> None:
-    """Scalar, vector, and two-row velocity fractions limit displacements in design units.
+    """Swarm velocity fractions limit displacements in design units; invalid limits fail."""
 
-    Regression: Swarm velocity fractions must convert to design units and reject invalid limits.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The design width is four, so a fraction r limits each displacement to 4 * r. Clipping at
-    a bound only shortens a displacement toward zero. Negative symmetric fractions are
-    rejected.
-    """
-
+    # The box [-2, 2] has width 4, so a fraction r limits a displacement to 4 * r.
+    # Clipping at a bound only shortens a displacement.
     width = 4.0
     for value in (
         0.2,
@@ -2102,28 +1180,13 @@ def test_particle_swarm_velocity_shapes_are_fractions_of_the_design_width() -> N
 
 
 def test_particle_swarm_bound_absorbs_only_the_crossed_coordinate() -> None:
-    """A particle pushed out of the box stops at the bound in that coordinate only.
-
-    Regression: Crossing one swarm bound must not erase velocity in another coordinate.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    With inertia one and no attraction, the velocity keeps its initial value. The fraction
-    limits make the first velocity coordinate point out of the lower bound and the second
-    point inward. The lower bound absorbs the first coordinate (zero displacement), while
-    the second coordinate keeps moving by its velocity in every update.
-    """
+    """Crossing one swarm bound stops the displacement of that coordinate only."""
 
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 1], np.array([[-2.0, 0.0]]), np.full(2, -2.0), np.full(2, 2.0)
     )
+    # Inertia one without attraction keeps the initial velocity. The limits point the first
+    # coordinate out of the lower bound, which absorbs it, and the second inward.
     result = particle_swarm(
         problem,
         options=ParticleSwarmOptions(
@@ -2146,55 +1209,13 @@ def test_particle_swarm_bound_absorbs_only_the_crossed_coordinate() -> None:
 
 
 def test_particle_swarm_velocity_sampler_sets_the_initial_velocities() -> None:
-    """A custom velocity sampler replaces the uniform initial draw of the velocities.
-
-    Regression: Custom velocity sampling must receive design-unit limits and reject out-of-box
-    velocities.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The ``velocity_sampling_function`` option supplies the sampler. The sampler returns zero
-    velocities. With inertia one and no attraction, the velocity keeps its initial value, so
-    no particle moves in the first update. The sampler receives the velocity box ``[lower;
-    upper]`` in design units (the width 4 times the fraction 0.2), the particle count, and
-    its options. A sampled velocity outside the limits raises ValueError.
-    """
+    """A custom velocity sampler sets initial velocities and gets limits in design units."""
     received: list[tuple[FloatArray, int, Mapping[str, object]]] = []
 
     def zero_velocities(
         box: FloatArray, count: int, rng: Generator, options: Mapping[str, object]
     ) -> FloatArray:
-        """Record the request and return zero initial velocities.
-
-        Parameters
-        ----------
-        box : FloatArray
-            Two-row lower and upper velocity limits expressed in physical design units.
-        count : int
-            Requested number of sample or velocity rows to return.
-        rng : Generator
-            NumPy random number generator supplied by the optimizer; the controlled callback
-            does not draw from it.
-        options : Mapping[str, object]
-            Velocity-sampling payload copied into the captured request log.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``np.zeros((count, box.shape[1]))``.
-
-        Notes
-        -----
-        Zero lies inside the supplied symmetric velocity box. With unit inertia and no
-        attraction, these initial velocities imply no first movement.
-        """
+        """Record the request and return zero velocities."""
         received.append((box.copy(), count, dict(options)))
         return np.zeros((count, box.shape[1]))
 
@@ -2214,11 +1235,13 @@ def test_particle_swarm_velocity_sampler_sets_the_initial_velocities() -> None:
         velocity_sampling_options={"label": "zero"},
     )
     (box, count, payload) = received[0]
+    # The limits are the width 4 times the default fraction 0.2, in design units.
     assert_allclose(box, [[-0.8, -0.8], [0.8, 0.8]], atol=1e-12)
     assert count == 3
     assert payload == {"label": "zero"}
     first = result.history[0]
     assert isinstance(first, ParticleSwarmIteration)
+    # Inertia one without attraction keeps the zero velocities, so no particle moves.
     assert_allclose(first.velocities, np.zeros((3, 2)), atol=0.0)
     assert_allclose(first.population, problem.initial_design, atol=0.0)
     with pytest.raises(ValueError, match="velocity limits"):
@@ -2230,25 +1253,9 @@ def test_particle_swarm_velocity_sampler_sets_the_initial_velocities() -> None:
 
 
 def test_one_member_population_converges_on_best_objective_change() -> None:
-    """A one-member population has no objective spread, so its default test is the best change.
+    """A one-member population does not converge from its zero objective spread."""
 
-    Regression: A one-member population must not converge merely because its objective spread is
-    zero.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A mutation that moves the member by -0.1 improves the objective in every generation.
-    The run therefore continues to its iteration limit. It does not claim convergence
-    after one generation.
-    """
-
+    # The mutation moves the member by -0.1 and improves the objective in every generation.
     problem = OptimizationProblem.from_bounds(lambda points: points[:, 0], [[0.9]], [0.0], [1.0])
     result = genetic_algorithm(
         problem,
@@ -2263,24 +1270,9 @@ def test_one_member_population_converges_on_best_objective_change() -> None:
 
 
 def test_genetic_algorithm_reports_no_finite_candidate_for_a_rejected_population() -> None:
-    """A barrier that rejects every member leaves no finite selection weight.
+    """A population that the barrier rejects entirely stops with NO_FINITE_CANDIDATE."""
 
-    Regression: An entirely barrier-rejected population must stop without trying to select finite
-    parents.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The violated inequality gives every logarithmic-barrier merit positive infinity, so the
-    run stops before its first generation with NO_FINITE_CANDIDATE instead of raising.
-    """
-
+    # The violated inequality gives every barrier merit +inf, so no finite weight exists.
     problem = _bounded_problem(
         constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0]))
     )
@@ -2303,29 +1295,11 @@ def test_genetic_algorithm_reports_no_finite_candidate_for_a_rejected_population
 
 
 def test_genetic_algorithm_age_replacement_to_an_infinite_population_keeps_the_incumbent() -> None:
-    """A population that age replacement makes infinite stops with NO_FINITE_CANDIDATE.
-
-    Regression: Age-forced infinite replacements must not erase a previously finite incumbent.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Both initial members lie inside the barrier domain x < 0.3 and have finite merits.
-    Mutation moves both to x=1, where the logarithmic barrier is infinite. The age limit
-    zero forces both replacements. The next generation has no finite selection weight, so
-    the run stops after one generation. The iteration limit did not end it, and the finite
-    incumbent x=0 is returned.
-    """
+    """Age-forced infinite replacements stop the run but keep the finite incumbent."""
 
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
-        [[0.0], [0.1]],
+        [[0.0], [0.1]],  # Both lie inside the barrier domain x < 0.3.
         [-2.0],
         [2.0],
         constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 0.3),
@@ -2337,6 +1311,8 @@ def test_genetic_algorithm_age_replacement_to_an_infinite_population_keeps_the_i
             max_iterations=5,
             crossover_rate=0.0,
             mutation_rate=1.0,
+            # Mutation moves both members to x = 1, where the barrier is infinite, and the
+            # age limit 0 forces both replacements: the next generation has no finite weight.
             maximum_population_age=0,
             rng=5,
             constraint_selection="scalar-merit",
@@ -2350,36 +1326,20 @@ def test_genetic_algorithm_age_replacement_to_an_infinite_population_keeps_the_i
     assert not result.success
     assert result.n_iterations == 1
     assert_allclose(result.point, [0.0])
+    # The finite incumbent x = 0 has the merit 0 - ln(0.3).
     assert result.objective_value == pytest.approx(-np.log(0.3))
     assert result.feasible is True
     assert np.all(np.isposinf(result.final_population_objectives))
 
 
 def test_default_population_criterion_receives_convergence_options() -> None:
-    """Without a convergence_function, convergence_options configure the default criterion.
-
-    Regression: Default population convergence must consume its configured options and reject
-    unknown names.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The default criterion receives the convergence options too. The objective
-    range of this bounded population is at most 4, so the tolerance 100 stops the run after
-    the first generation. An option name that the default criterion does not know raises
-    TypeError.
-    """
+    """Without a convergence_function, convergence_options configure the default criterion."""
 
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2, [[-1.0], [1.5]], [-2.0], [2.0]
     )
     options = GeneticAlgorithmOptions(population_size=2, max_iterations=5, rng=3)
+    # The objective range on [-2, 2] is at most 4, so tolerance 100 stops after one generation.
     result = genetic_algorithm(problem, options=options, convergence_options={"tolerance": 100.0})
     assert result.status is OptimizationStatus.CONVERGED
     assert result.n_iterations == 1
@@ -2388,13 +1348,7 @@ def test_default_population_criterion_receives_convergence_options() -> None:
 
 
 def _feasible_first_problem() -> OptimizationProblem:
-    """Return min x**2 on [-1, 1] subject to x >= 0.5, whose optimum is x = 0.5.
-
-    Returns
-    -------
-    OptimizationProblem
-        One-variable problem whose unconstrained minimum x = 0 is infeasible.
-    """
+    """Return min x**2 on [-1, 1] subject to x >= 0.5, whose optimum is x = 0.5."""
     return OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
         [[0.0]],
@@ -2416,25 +1370,7 @@ def _feasible_first_problem() -> OptimizationProblem:
 def test_feasible_first_selection_returns_the_constrained_optimum_and_scalar_merit_does_not(
     method: Callable[..., OptimizationResult], controls: Callable[..., object]
 ) -> None:
-    """Each method solves the stated constrained problem by default, without a penalty factor.
-
-    Parameters
-    ----------
-    method : Callable[..., OptimizationResult]
-        Population method under test.
-    controls : Callable[..., object]
-        Options constructor of ``method``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Regression: Selection that compares only the scalar objective returns the infeasible
-    unconstrained minimum x = 0 of a directly constrained problem.
-    """
+    """Feasible-first selection finds the constrained optimum, and scalar merit does not."""
     problem = _feasible_first_problem()
     selected = method(problem, options=controls(rng=3, max_iterations=60))
     scalar = method(problem, options=controls(rng=3, constraint_selection="scalar-merit"))
@@ -2444,20 +1380,7 @@ def test_feasible_first_selection_returns_the_constrained_optimum_and_scalar_mer
 
 
 def test_infeasible_population_does_not_converge_on_objective_agreement() -> None:
-    """A constant objective with an unsatisfiable constraint stops at the iteration limit.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Every objective is equal, so the objective range is zero in the first generation. The
-    default criterion must still not claim convergence.
-
-    Regression: Objective agreement among infeasible designs stopped the run as a convergence.
-    """
+    """Objective agreement among infeasible designs does not stop the run as converged."""
     problem = OptimizationProblem.from_bounds(
         lambda points: np.zeros(points.shape[0]),
         [[0.0]],
@@ -2465,6 +1388,7 @@ def test_infeasible_population_does_not_converge_on_objective_agreement() -> Non
         [1.0],
         constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0])),
     )
+    # Every objective is equal, so the objective range is zero in the first generation.
     result = differential_evolution(
         problem, options=DifferentialEvolutionOptions(population_size=4, max_iterations=3, rng=1)
     )
@@ -2484,30 +1408,7 @@ def test_infeasible_population_does_not_converge_on_objective_agreement() -> Non
 def test_supplied_criterion_cannot_stop_an_infeasible_population(
     method: Callable[..., OptimizationResult], controls: Callable[..., object]
 ) -> None:
-    """Under feasible-first, a criterion that always passes does not stop an infeasible run.
-
-    Parameters
-    ----------
-    method : Callable[..., OptimizationResult]
-        Population method under test.
-    controls : Callable[..., object]
-        Options constructor of ``method``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The constraint ``1 <= 0`` fails for every design, so every member stays infeasible. The
-    supplied criterion returns true in every generation, but its decision cannot count while a
-    member is infeasible. The iteration limit therefore ends the run, and the status names that
-    limit.
-
-    Regression: A supplied criterion stopped an infeasible population, and the run reported
-    INFEASIBLE instead of the iteration limit that the default criterion gives.
-    """
+    """Under feasible-first, an always-true criterion cannot stop an infeasible population."""
     problem = OptimizationProblem.from_bounds(
         lambda points: np.zeros(points.shape[0]),
         [[0.0]],
@@ -2515,6 +1416,7 @@ def test_supplied_criterion_cannot_stop_an_infeasible_population(
         [1.0],
         constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0])),
     )
+    # The constraint 1 <= 0 fails everywhere, so only the iteration limit can end the run.
     result = method(
         problem,
         options=controls(population_size=4, max_iterations=3, rng=1),
@@ -2527,17 +1429,7 @@ def test_supplied_criterion_cannot_stop_an_infeasible_population(
 
 
 def test_feasible_first_rejects_a_merit_term_that_it_would_not_read() -> None:
-    """A penalty term is accepted only by the scalar-merit mode.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Regression: A penalty option was silently ignored by a mode that never reads the merit.
-    """
+    """Only scalar-merit selection accepts a penalty term, because only it reads the merit."""
     evaluation = EvaluationOptions(penalty_constant=1.0)
     with pytest.raises(ValueError, match="scalar-merit"):
         DifferentialEvolutionOptions(evaluation=evaluation)
@@ -2557,25 +1449,7 @@ def test_feasible_first_rejects_a_merit_term_that_it_would_not_read() -> None:
 def test_fixed_box_stops_at_initialization_with_success(
     method: Callable[..., OptimizationResult], controls: Callable[..., object]
 ) -> None:
-    """A box with one design runs no generation, also with an iteration limit of zero.
-
-    Parameters
-    ----------
-    method : Callable[..., OptimizationResult]
-        Population method under test.
-    controls : Callable[..., object]
-        Options constructor of ``method``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Regression: A fixed box ran one generation, and an iteration limit of zero reported
-    MAX_ITERATIONS, although no generation can change the design.
-    """
+    """A one-design box runs no generation and converges, also with an iteration limit of 0."""
     problem = OptimizationProblem.from_bounds(lambda points: points[:, 0], [[1.0]], [1.0], [1.0])
     for limit in (5, 0):
         result = method(problem, options=controls(population_size=4, max_iterations=limit, rng=2))
@@ -2596,34 +1470,13 @@ def test_fixed_box_stops_at_initialization_with_success(
 def test_fixed_box_without_a_finite_merit_finds_no_candidate(
     method: Callable[..., OptimizationResult], controls: Callable[..., object]
 ) -> None:
-    """A fixed box whose only design has an infinite merit reports NO_FINITE_CANDIDATE.
-
-    Parameters
-    ----------
-    method : Callable[..., OptimizationResult]
-        Population method under test, CMA-ES included.
-    controls : Callable[..., object]
-        Options constructor of ``method``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The bounds [0, 0] leave one design, with objective 1. With the inequality residual 0
-    the design is feasible, but the logarithmic barrier rejects the boundary, so its merit
-    is positive infinity. With the residual -0.5 the merit ``1 + ln 2`` is finite, and the
-    run converges.
-
-    Regression: CMA-ES reported CONVERGED with ``success`` True for a fixed box without a
-    finite merit, while the other population methods reported NO_FINITE_CANDIDATE.
-    """
+    """A fixed box whose only design has an infinite merit reports NO_FINITE_CANDIDATE."""
     evaluation = EvaluationOptions(penalty_constant=1.0, inequality_barrier=logarithmic_barrier)
     options = controls(
         population_size=4, rng=2, constraint_selection="scalar-merit", evaluation=evaluation
     )
+    # Residual 0 is feasible, but the barrier rejects the boundary, so the merit is +inf.
+    # Residual -0.5 gives the finite merit 1 + ln 2.
     for residual, status in (
         (0.0, OptimizationStatus.NO_FINITE_CANDIDATE),
         (-0.5, OptimizationStatus.CONVERGED),
@@ -2645,39 +1498,13 @@ def test_fixed_box_without_a_finite_merit_finds_no_candidate(
 
 
 def test_binomial_crossover_with_zero_rate_takes_only_the_forced_coordinate() -> None:
-    """A draw of exactly zero is not below CR = 0, so only j_rand comes from the donor.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Regression: The test ``draw <= CR`` took a second donor coordinate at CR = 0.
-    """
+    """Crossover rate zero takes only the forced coordinate, also for a zero uniform draw."""
 
     class ZeroDraws(np.random.Generator):
-        """Generator whose uniform ``random`` draws are all zero.
-
-        The other draws of the base class stay unchanged.
-        """
+        """Generator whose uniform ``random`` draws are all zero."""
 
         def random(self, size: object = None, *args: object, **kwargs: object) -> FloatArray:
-            """Return zeros with the requested shape.
-
-            Parameters
-            ----------
-            size : object
-                Requested shape.
-            *args, **kwargs : object
-                Ignored arguments of the base method.
-
-            Returns
-            -------
-            FloatArray
-                Zeros of shape ``size``.
-            """
+            """Return zeros of the requested shape."""
             del args, kwargs
             return np.zeros(size)
 
@@ -2693,26 +1520,12 @@ def test_binomial_crossover_with_zero_rate_takes_only_the_forced_coordinate() ->
             rng=ZeroDraws(np.random.PCG64(4)),
         ),
     )
+    # A zero draw is not below CR = 0, so only the forced coordinate comes from the donor.
     assert np.all(np.sum(result.history[0].recombination_mask, axis=1) == 1)
 
 
 def test_differential_evolution_records_draws_and_mutation_vectors() -> None:
-    """Each DE record keeps the draws and vectors that explain its mutation and crossover.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    A sphere on ``[-2, 2]^3`` with six members runs three generations. For each record, the
-    recombination draws lie in ``[0, 1)``, and the mask is ``draw < CR`` (CR = 0.5) or the
-    forced coordinate. The donors equal the projection of ``base + F * difference`` (F = 0.8)
-    exactly, because the record properties repeat the float operations of the generation.
-
-    Regression: the draws or vectors stop explaining the recorded decisions.
-    """
+    """Differential evolution records keep the draws and vectors that explain each decision."""
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1), np.zeros((0, 3)), [-2.0] * 3, [2.0] * 3
     )
@@ -2729,10 +1542,12 @@ def test_differential_evolution_records_draws_and_mutation_vectors() -> None:
         assert np.all((factors >= 0.0) & (factors < 1.0))
         forced = np.zeros((6, 3), dtype=bool)
         forced[np.arange(6), record.forced_coordinates] = True
+        # The default crossover probability is 0.5.
         assert_array_equal(record.recombination_mask, (factors < 0.5) | forced)
         assert_array_equal(
             record.base_vectors, record.starting_population[record.donor_indices[:, 0]]
         )
+        # The default mutation factor is F = 0.8. Records repeat the float operations exactly.
         assert_array_equal(
             record.donor_vectors,
             problem.project(record.base_vectors + 0.8 * record.difference_vectors),
@@ -2740,24 +1555,7 @@ def test_differential_evolution_records_draws_and_mutation_vectors() -> None:
 
 
 def test_reused_cma_eigendecomposition_keeps_the_search_quality() -> None:
-    """Reusing the floored CMA-ES eigenpairs converges like a fresh decomposition.
-
-    Regression: ``reuse_eigendecomposition`` must sample from the same covariance, so the seeded
-    search reaches the minimum of a scaled quadratic and stops on the same spread tests.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The floored eigenpairs of the update describe the assembled covariance up to rounding, so
-    the offspring differ only at rounding level. The minimum ``(0.3, ..., 0.3)`` of the
-    quadratic lies inside the box, and both runs converge to it.
-    """
+    """Reusing floored CMA-ES eigenpairs reaches the minimum like a fresh decomposition."""
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum((points - 0.3) ** 2 * np.arange(1, 7), axis=1),
         [[0.9] * 6],
@@ -2773,6 +1571,7 @@ def test_reused_cma_eigendecomposition_keeps_the_search_quality() -> None:
         )
         for reuse in (False, True)
     ]
+    # The minimum (0.3, ..., 0.3) lies inside the box, so both runs must reach it.
     for result in results:
         assert result.status is OptimizationStatus.CONVERGED
         assert_allclose(result.point, np.full(6, 0.3), atol=1e-5)
@@ -2793,49 +1592,11 @@ def test_reuse_evaluated_designs_evaluates_each_distinct_design_once(
     controls: type[PopulationOptions],
     candidates: str,
 ) -> None:
-    """The exact-design store keeps a deterministic run and evaluates each design only once.
-
-    Regression: ``reuse_evaluated_designs`` must not change the designs, values, or status of a
-    deterministic run, must send no design twice to the callbacks, and must name an original
-    observation of the same design for every reused row.
-
-    Parameters
-    ----------
-    solver : Callable[..., OptimizationResult]
-        Population method under test. Cases: particle swarm, differential evolution, and the
-        genetic algorithm.
-    controls : type[PopulationOptions]
-        Options class of that method.
-    candidates : str
-        Name of the iteration-record field that holds the evaluated candidate rows.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    All three coordinates are integers in [-3, 3], so the lattice has 343 designs and the
-    projected candidates of 20 generations repeat often. The objective and the constraint
-    are deterministic and row-independent, so a stored observation equals a new one, and the
-    seeded random stream is the same in both runs.
-    """
+    """Design reuse keeps a deterministic run and sends each distinct design only once."""
     evaluated: list[FloatArray] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Record the evaluated rows and return a separable quadratic.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_rows, 3).
-
-        Returns
-        -------
-        FloatArray
-            ``(x0 - 2)**2 + (x1 + 1)**2 + x2**2`` per row, minimum 0 at (2, -1, 0).
-        """
+        """Record the rows and return a separable quadratic with minimum 0 at (2, -1, 0)."""
         evaluated.append(points.copy())
         return (points[:, 0] - 2.0) ** 2 + (points[:, 1] + 1.0) ** 2 + points[:, 2] ** 2
 
@@ -2844,6 +1605,7 @@ def test_reuse_evaluated_designs_evaluates_each_distinct_design_once(
         np.zeros((0, 3)),
         [-3.0, -3.0, -3.0],
         [3.0, 3.0, 3.0],
+        # 343 integer designs make repeats frequent; deterministic callbacks make reuse exact.
         integer_variables=np.array([0, 1, 2]),
         constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 2.5),
     )
@@ -2894,46 +1656,11 @@ def test_skip_infeasible_objectives_evaluates_only_feasible_rows(
     solver: Callable[..., OptimizationResult],
     controls: type[PopulationOptions] | type[CovarianceMatrixAdaptationOptions],
 ) -> None:
-    """The objective skip keeps a tie-free seeded run and calls the objective at feasible rows.
-
-    Regression: ``skip_infeasible_objectives`` must send only feasible designs to the objective,
-    mark every skipped row with an unavailable value and a positive excess, and keep the
-    designs and the status of a run without exact excess ties.
-
-    Parameters
-    ----------
-    solver : Callable[..., OptimizationResult]
-        Population method under test. Cases: particle swarm, differential evolution, the
-        genetic algorithm, and CMA-ES.
-    controls : type[PopulationOptions] | type[CovarianceMatrixAdaptationOptions]
-        Options class of that method.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The feasible set is the disk ``x0**2 + x1**2 <= 1`` inside the box ``[-2, 2]**2``. Random
-    continuous designs have distinct excess values, so feasible-first selection never reads an
-    infeasible objective, and both runs draw the same random numbers.
-    """
+    """Skipping infeasible objectives keeps a tie-free run and evaluates only feasible rows."""
     objective_rows: list[FloatArray] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Record the rows and return the squared distance to (1.5, 1.5).
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_rows, 2).
-
-        Returns
-        -------
-        FloatArray
-            ``(x0 - 1.5)**2 + (x1 - 1.5)**2`` per row.
-        """
+        """Record the rows and return the squared distance to (1.5, 1.5)."""
         objective_rows.append(points.copy())
         return np.sum((points - 1.5) ** 2, axis=1)
 
@@ -2944,6 +1671,8 @@ def test_skip_infeasible_objectives_evaluates_only_feasible_rows(
         [2.0, 2.0],
         constraints=NonlinearConstraints(inequality=lambda points: np.sum(points**2, axis=1) - 1.0),
     )
+    # Random continuous designs have distinct excess values, so feasible-first selection
+    # never reads an infeasible objective, and both runs draw the same numbers.
     options = (
         controls(max_iterations=15, rng=4)
         if controls is CovarianceMatrixAdaptationOptions
@@ -2968,25 +1697,7 @@ def test_skip_infeasible_objectives_evaluates_only_feasible_rows(
 
 
 def test_skip_infeasible_objectives_continues_without_a_feasible_member() -> None:
-    """A population without a feasible member continues, and unsupported combinations fail.
-
-    Regression: with ``skip_infeasible_objectives`` the genetic algorithm must not stop with
-    NO_FINITE_CANDIDATE when every objective is unavailable, and the option must reject the
-    scalar merit, a custom criterion, and a custom fitness function.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The constraint residual is one at every design, so no design is feasible and the objective
-    never runs. Ranking by excess still has weights, so all three generations run, and the
-    incumbent keeps the unavailable value positive infinity.
-    """
+    """Objective skipping continues without a feasible member and rejects unsupported options."""
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
         np.zeros((0, 2)),
@@ -2997,6 +1708,7 @@ def test_skip_infeasible_objectives_continues_without_a_feasible_member() -> Non
     options = GeneticAlgorithmOptions(
         population_size=6, max_iterations=3, rng=2, skip_infeasible_objectives=True
     )
+    # No design is feasible, so the objective never runs; excess ranking still gives weights.
     result = genetic_algorithm(problem, options=options)
     assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert result.n_iterations == 3
@@ -3014,26 +1726,7 @@ def test_skip_infeasible_objectives_continues_without_a_feasible_member() -> Non
 
 
 def test_skip_infeasible_objectives_singleton_range_is_not_met() -> None:
-    """With the objective skip, one evaluated row does not meet the population range criterion.
-
-    Regression: with ``skip_infeasible_objectives`` and ``population_objective_range``, a
-    feasible one-member population must not report CONVERGED from the zero range of one value,
-    because the range of fewer than two evaluated rows is unavailable. Without the skip, the
-    criterion keeps its plain singleton verdict.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The only particle is always feasible and moves by -0.1 per generation, because the inertia
-    is one and the attraction terms are zero. The best objective therefore improves in every
-    generation, so a convergence claim after one generation is false.
-    """
+    """With objective skipping, one evaluated row does not meet the population range criterion."""
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
         [[0.8]],
@@ -3046,18 +1739,7 @@ def test_skip_infeasible_objectives_singleton_range_is_not_met() -> None:
     )
 
     def run(skip: bool) -> OptimizationResult:
-        """Run the one-particle swarm with the range criterion.
-
-        Parameters
-        ----------
-        skip : bool
-            Value of ``skip_infeasible_objectives``.
-
-        Returns
-        -------
-        OptimizationResult
-            Result of ``particle_swarm`` with a constant initial velocity of -0.1.
-        """
+        """Run the one-particle swarm with the range criterion and a -0.1 velocity."""
         return particle_swarm(
             problem,
             options=replace(options, skip_infeasible_objectives=skip),
@@ -3065,6 +1747,8 @@ def test_skip_infeasible_objectives_singleton_range_is_not_met() -> None:
             convergence_function=population_objective_range,
         )
 
+    # The particle improves in every generation, so convergence after one is false.
+    # Without the skip, the range criterion keeps its plain singleton verdict.
     plain = run(False)
     assert plain.status is OptimizationStatus.CONVERGED
     assert plain.n_iterations == 1
@@ -3083,18 +1767,7 @@ _THRESHOLD_METHODS = [
 
 
 def _shifted_sphere_problem(*, constrained: bool) -> OptimizationProblem:
-    """Return ``x0**2 + x1**2`` on ``[-5, 5]**2``, optionally subject to ``1 - x0 <= 0``.
-
-    Parameters
-    ----------
-    constrained : bool
-        True adds the inequality ``1 - x0 <= 0``, whose constrained minimum is 1 at ``(1, 0)``.
-
-    Returns
-    -------
-    OptimizationProblem
-        Problem with an empty start, so each method samples its whole population.
-    """
+    """Return ``x0**2 + x1**2`` on ``[-5, 5]**2``, optionally subject to ``1 - x0 <= 0``."""
     return OptimizationProblem(
         lambda points: points[:, 0] ** 2 + points[:, 1] ** 2,
         np.empty((0, 2)),
@@ -3109,30 +1782,9 @@ def _shifted_sphere_problem(*, constrained: bool) -> OptimizationProblem:
 def test_population_objective_threshold_stops_at_a_feasible_design(
     method: Callable[..., OptimizationResult], controls: Callable[..., PopulationOptions]
 ) -> None:
-    """A feasible best member at or below the threshold stops the run with success.
-
-    Regression: the threshold does not stop the run, or it stops at an infeasible member.
-
-    Parameters
-    ----------
-    method : Callable[..., OptimizationResult]
-        Population method under test.
-    controls : Callable[..., PopulationOptions]
-        Options constructor of ``method``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The constrained minimum is 1 at ``(1, 0)``, so the threshold 1.5 is reachable only by a
-    feasible design. Seed 1 reaches it after a few generations for each method (checked when
-    the test was written), so ``n_iterations`` is below ``max_iterations``. Under
-    ``"scalar-merit"`` without merit terms, the best member is the infeasible low-objective
-    member near the origin, so the test must not stop there.
-    """
+    """A feasible best member at or below the threshold stops the run with success."""
+    # The constrained minimum is 1 at (1, 0), so only a feasible design reaches 1.5.
+    # Seed 1 reaches it within a few generations for each method.
     result = method(
         _shifted_sphere_problem(constrained=True),
         options=controls(rng=1, objective_threshold=1.5),
@@ -3142,6 +1794,7 @@ def test_population_objective_threshold_stops_at_a_feasible_design(
     assert result.feasible is True
     assert result.objective_value <= 1.5
     assert 0 < result.n_iterations < controls().max_iterations
+    # Scalar merit without merit terms selects the infeasible member near the origin.
     scalar = method(
         _shifted_sphere_problem(constrained=True),
         options=controls(rng=1, objective_threshold=1.5, constraint_selection="scalar-merit"),
@@ -3154,28 +1807,8 @@ def test_population_objective_threshold_stops_at_a_feasible_design(
 def test_infinite_objective_threshold_stops_after_initialization(
     method: Callable[..., OptimizationResult], controls: Callable[..., PopulationOptions]
 ) -> None:
-    """A threshold of positive infinity stops at the first feasible best member with a finite merit.
-
-    Regression: the threshold is not tested on the initial population.
-
-    Parameters
-    ----------
-    method : Callable[..., OptimizationResult]
-        Population method under test.
-    controls : Callable[..., PopulationOptions]
-        Options constructor of ``method``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Without constraints every member is feasible and has a finite merit, so the initial best
-    member already reaches ``+inf``. No generation runs, and only the initial population is
-    evaluated.
-    """
+    """A threshold of +inf stops after initialization when a finite feasible merit exists."""
+    # Without constraints, every initial member is feasible and has a finite merit.
     options = controls(rng=1, objective_threshold=np.inf)
     result = method(_shifted_sphere_problem(constrained=False), options=options)
     assert result.status is OptimizationStatus.OBJECTIVE_THRESHOLD
@@ -3185,21 +1818,8 @@ def test_infinite_objective_threshold_stops_after_initialization(
 
 
 def test_population_objective_threshold_rejects_nan() -> None:
-    """A NaN objective threshold is an input error.
-
-    Regression: a NaN threshold is accepted and silently disables the test.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Every comparison with NaN is false, so a NaN threshold could never stop a run.
-    """
+    """A NaN objective threshold is an input error, not a disabled test."""
+    # Every comparison with NaN is false, so a NaN threshold could never stop a run.
     for controls in (DifferentialEvolutionOptions, ParticleSwarmOptions, GeneticAlgorithmOptions):
         with pytest.raises(ValueError, match=r"^objective_threshold must not be NaN\.$"):
             controls(objective_threshold=np.nan)

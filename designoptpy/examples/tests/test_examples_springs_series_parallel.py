@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the series-parallel spring model and the two runs of the six-spring study.
-
-The model values are exact sums of compliances and stiffnesses, so they are compared with a
-tight tolerance. The study runs with small budgets and checks invariants, because its regions
-depend on random draws. The model cases are also the reference vector
-``G297-series-parallel-stiffness.json`` of the plan.
-"""
+"""Check the series-parallel spring model and the two runs of the six-spring study."""
 
 from __future__ import annotations
 
@@ -26,24 +20,11 @@ from examples.application_examples.springs_series_parallel import (
 
 
 def test_series_branches_add_compliance_and_parallel_branches_add_stiffness() -> None:
-    """Verify the total stiffness of the six-spring network and of the three-spring example.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Five equal springs of stiffness 5 in series of three give a branch of ``5/3``, and two
-    parallel branches give ``10/3``. ``[1, 1, 1, 30, 30, 30]`` gives ``1/3 + 10 = 31/3``. In
-    the three-spring example, ``[2, 2, 3]`` with branches ``[[0, 1], [2]]`` gives
-    ``1 + 3 = 4``. The sums run in branch order from zero, so the values hold to rounding.
-
-    Regression: the series and parallel rules swapped.
-    """
+    """Series branches add compliances and parallel branches add stiffnesses."""
+    # Six springs of stiffness 5 form two series branches of 5/3 each, so the total is 10/3.
+    # [1, 1, 1, 30, 30, 30] gives 1/3 + 10 = 31/3. In the three-spring example, [2, 2, 3] with
+    # branches [[0, 1], [2]] gives 1 + 3 = 4. The sums run in branch order from zero, so the
+    # values hold to rounding.
     six = series_parallel_stiffness(
         [[5] * 6, [1, 1, 1, 30, 30, 30], [1, 2, 3, 4, 5, 6], [30] * 6, [1] * 6], SPRING_BRANCHES
     )
@@ -58,6 +39,8 @@ def test_series_branches_add_compliance_and_parallel_branches_add_stiffness() ->
     assert series_parallel_stiffness(np.empty((0, 6)), SPRING_BRANCHES).shape == (0, 1)
 
 
+# A zero stiffness would divide by zero, and a negative spring is not physical. The branches
+# must use every spring column exactly once.
 @pytest.mark.parametrize(
     ("stiffnesses", "branches"),
     [
@@ -74,54 +57,15 @@ def test_series_branches_add_compliance_and_parallel_branches_add_stiffness() ->
 def test_spring_model_rejects_invalid_branches_and_stiffness(
     stiffnesses: list[list[float]], branches: list[list[int]]
 ) -> None:
-    """Verify that a nonpositive or NaN stiffness and a non-partition of branches raise.
-
-    Parameters
-    ----------
-    stiffnesses : list[list[float]]
-        Case value: one row of three spring stiffnesses.
-    branches : list[list[int]]
-        Case value: the spring columns of each branch.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A zero stiffness would divide by zero, and a negative spring is not physical. The
-    branches must use every spring column exactly once.
-
-    Regression: a division by zero passing as a result or a spring counted twice.
-    """
+    """A nonpositive or NaN stiffness, or branches that are not a partition, raise."""
     with pytest.raises(ValueError):
         series_parallel_stiffness(stiffnesses, branches)
 
 
 def test_spring_study_runs_both_geometries_with_the_same_settings(tmp_path: Path) -> None:
-    """Verify the two small runs, their region types, and the input checks before the folder.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary parent folder of a run folder that must not be created.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    With 2 + 1 fixed iterations each run has three iteration records and one region per
-    branch. The first run uses planar trimming regions and the second corner-removal regions.
-    Both start from the good design ``k = 5`` everywhere, so their measures are finite and
-    positive. Invalid counts and evolution indices raise before a run folder exists.
-
-    Regression: a factory applied to the wrong run, a lost iteration limit, or a run folder
-    created before input validation.
-    """
+    """Both study runs keep the iteration limits and region types, and bad inputs make no folder."""
+    # 2 + 1 fixed iterations give three iteration records. Both runs start from the good design
+    # k = 5, so their measures are finite and positive.
     study = run(
         number_samples=30,
         maximum_exploration_iterations=2,

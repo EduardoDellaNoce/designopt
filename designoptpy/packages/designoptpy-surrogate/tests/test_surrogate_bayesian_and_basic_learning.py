@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test Bayesian uncertainty learning and basic acquisition-ranked active learning.
-
-Bayesian learning selects, for each output, the design with the largest predicted
-uncertainty. Basic learning ranks sampled candidates by an acquisition score.
-Controlled models, samplers, and optimizers give analytic selections.
-"""
+"""Test Bayesian uncertainty learning and basic acquisition-ranked active learning."""
 
 from __future__ import annotations
 
@@ -36,66 +31,30 @@ UNIT_BOX = Box(np.array([0.0]), np.array([1.0]))
 
 
 class CoordinateSurrogate:
-    """Retain observations and predict y = x in every output.
-
-    The deviation function receives the designs and the output count. Without it,
-    every deviation is one.
-    """
+    """Retain observations and predict y = x in every output."""
 
     def __init__(
         self, deviation_function: Callable[[FloatArray, int], FloatArray] | None = None
     ) -> None:
-        """Initialize empty retained designs and measures without numerical fitting.
+        """Store the deviation callback without fitting.
 
         Parameters
         ----------
-        deviation_function : Callable[[FloatArray, int], FloatArray] | None, default=None
-            Optional callback returning deviations for designs and the requested output count; None
-            selects unit deviation.
-
-        Returns
-        -------
-        None
-            No return value.
+        deviation_function : Callable[[FloatArray, int], FloatArray] | None
+            Maps designs and the output count to deviations. None gives unit deviations.
         """
         self.deviation_function = deviation_function
         self.design_samples: FloatArray | None = None
         self.measures: FloatArray | None = None
 
     def fit(self, designs: FloatArray, measures: FloatArray) -> CoordinateSurrogate:
-        """Retain the observations without numerical fitting.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-        measures : FloatArray
-            Observed responses aligned with design rows; vectors represent one output.
-
-        Returns
-        -------
-        CoordinateSurrogate
-            This instance after accepting the supplied observations.
-        """
+        """Retain copies of the observations without numerical fitting."""
         self.design_samples = np.asarray(designs, dtype=float).copy()
         self.measures = np.asarray(measures, dtype=float).reshape(self.design_samples.shape[0], -1)
         return self
 
     def update(self, designs: FloatArray, measures: FloatArray) -> CoordinateSurrogate:
-        """Append newly evaluated rows to the retained observations.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-        measures : FloatArray
-            Observed responses aligned with design rows; vectors represent one output.
-
-        Returns
-        -------
-        CoordinateSurrogate
-            Append newly evaluated rows to the retained observations.
-        """
+        """Append newly evaluated rows to the retained observations."""
         assert self.design_samples is not None and self.measures is not None
         return self.fit(
             np.vstack((self.design_samples, designs)),
@@ -103,18 +62,7 @@ class CoordinateSurrogate:
         )
 
     def predict(self, designs: FloatArray) -> Prediction:
-        """Return the first coordinate in each output and the controlled deviation.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        Prediction
-            The first coordinate in each output and the controlled deviation.
-        """
+        """Return the first coordinate in each output and the controlled deviation."""
         columns = 1 if self.measures is None else self.measures.shape[1]
         mean = np.tile(np.asarray(designs, dtype=float)[:, :1], (1, columns))
         if self.deviation_function is None:
@@ -123,40 +71,12 @@ class CoordinateSurrogate:
 
 
 def response(designs: FloatArray) -> FloatArray:
-    """Evaluate the controlled analytic response y = x for every proposed row.
-
-    Parameters
-    ----------
-    designs : FloatArray
-        Design coordinates with one row per sample and one column per coordinate.
-
-    Returns
-    -------
-    FloatArray
-        ``designs[:, :1]``.
-    """
+    """Evaluate the analytic response y = x."""
     return designs[:, :1]
 
 
 def endpoint_sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
-    """Return equally spaced designs that include both box endpoints.
-
-    Parameters
-    ----------
-    box : Box
-        Finite closed design bounds with matching lower and upper coordinate widths.
-    count : int
-        Requested number of rows; positive unless the case explicitly checks an empty or invalid
-        count.
-    rng : np.random.Generator
-        Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-
-    Returns
-    -------
-    FloatArray
-        ``np.linspace(box.lower[0], box.upper[0], count)[:, None]``, using the controlled values
-        described above.
-    """
+    """Return equally spaced designs that include both box endpoints."""
     return np.linspace(box.lower[0], box.upper[0], count)[:, None]
 
 
@@ -166,101 +86,27 @@ def keep_starts(
     starts: FloatArray,
     rng: np.random.Generator,
 ) -> FloatArray:
-    """Return the sampled starts so that ranking alone selects the designs.
-
-    Parameters
-    ----------
-    acquisition : Callable[[FloatArray], FloatArray]
-        Callback that returns one acquisition score per design row.
-    box : Box
-        Finite closed design bounds with matching lower and upper coordinate widths.
-    starts : FloatArray
-        Finite real coordinate matrix containing one optimizer start per row.
-    rng : np.random.Generator
-        Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-
-    Returns
-    -------
-    FloatArray
-        ``starts.copy()``.
-    """
+    """Return the sampled starts so that ranking alone selects the designs."""
     return starts.copy()
 
 
 def forbidden(*args: object, **kwargs: object) -> Never:
-    """Fail if physical evaluation runs after a required boundary rejection.
-
-    Parameters
-    ----------
-    *args : object
-        Positional collaborator arguments accepted by the deliberate rejection sentinel.
-    **kwargs : object
-        Keyword collaborator arguments accepted by the deliberate rejection sentinel.
-
-    Returns
-    -------
-    Never
-        Does not return. Raises AssertionError when invoked.
-
-    Raises
-    ------
-    AssertionError
-        The deliberate failure occurs whenever this callback is invoked.
-    """
+    """Fail if physical evaluation runs after a required boundary rejection."""
     raise AssertionError("unexpected physical evaluation")
 
 
 def test_bayesian_uncertainty_selects_one_optimized_design_per_output() -> None:
-    """Deviations x + 1 and 2 - x select x = 1 for output one and x = 0 for output two.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent per-output uncertainty maxima from collapsing into one shared Bayesian
-    selection.
-    """
+    """Each output gets its own uncertainty maximum: x = 1 for output one, x = 0 for two."""
     calls: list[FloatArray] = []
 
     def mapping(designs: FloatArray) -> MappingResult:
-        """Record physical inputs and return outputs x and 1 - x plus feasibility 1 - x.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        MappingResult
-            Record physical inputs and return outputs x and 1 - x plus feasibility 1 - x.
-        """
+        """Record physical inputs and return outputs x and 1 - x plus feasibility 1 - x."""
         calls.append(designs.copy())
         performance = np.column_stack((designs[:, 0], 1.0 - designs[:, 0]))
         return MappingResult(performance, 1.0 - designs[:, :1], {})
 
     def deviation(samples: FloatArray, columns: int) -> FloatArray:
-        """Return deviations x + 1 and 2 - x for the two controlled outputs.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Finite real sample coordinates, with one row per design.
-        columns : int
-            Requested number of response columns; the controlled two-output fixture always returns
-            two.
-
-        Returns
-        -------
-        FloatArray
-            ``np.column_stack((samples[:, 0] + 1.0, 2.0 - samples[:, 0]))``, using the controlled
-            values described above.
-        """
+        """Return deviations x + 1 and 2 - x for the two outputs."""
         return np.column_stack((samples[:, 0] + 1.0, 2.0 - samples[:, 0]))
 
     result = train_bayesian_uncertainty(
@@ -291,19 +137,7 @@ def test_bayesian_uncertainty_selects_one_optimized_design_per_output() -> None:
 
 
 def test_bayesian_options_reject_a_zero_batch_size() -> None:
-    """A batch must contain at least one candidate start.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent a zero Bayesian trial batch from entering candidate selection.
-    """
+    """A zero Bayesian batch size raises before candidate selection."""
     with pytest.raises(ValueError, match="batch_size"):
         BayesianUncertaintyOptions(batch_size=0)
 
@@ -312,27 +146,8 @@ def test_bayesian_options_reject_a_zero_batch_size() -> None:
 def test_bayesian_ranks_eligible_candidates_before_selecting(
     allow_repeats: bool, expected: float
 ) -> None:
-    """A known maximum does not exclude the next eligible new optimized design.
-
-    Parameters
-    ----------
-    allow_repeats : bool
-        Case value: ``False``, ``True``.
-    expected : float
-        Case value: ``0.75``, ``0.25``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The deviation 1 - x ranks 0.25 above 0.75, and 0.25 is already observed.
-
-    Regression: Prevent known high-scoring candidates from hiding eligible novel Bayesian
-    designs.
-    """
+    """A known best candidate does not hide the next eligible novel design."""
+    # The deviation 1 - x ranks 0.25 above 0.75, and 0.25 is already observed.
     model = CoordinateSurrogate(lambda designs, columns: 1.0 - designs[:, :1]).fit(
         np.array([[0.25]]), np.array([[0.25]])
     )
@@ -350,19 +165,7 @@ def test_bayesian_ranks_eligible_candidates_before_selecting(
 
 
 def test_bayesian_uncertainty_resumes_initial_model_without_mapping_initialization() -> None:
-    """A fitted initial model bypasses initial sampling and evaluation.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent resuming a fitted Bayesian model from repeating initialization evaluations.
-    """
+    """Resuming a fitted model skips initial sampling and evaluation."""
     result = train_bayesian_uncertainty(
         forbidden,
         UNIT_BOX,
@@ -378,26 +181,7 @@ def test_bayesian_uncertainty_resumes_initial_model_without_mapping_initializati
 def test_bayesian_uncertainty_writes_progress_to_its_module_logger(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A resumed run without rounds writes only its completion record to the module logger.
-
-    Parameters
-    ----------
-    caplog : pytest.LogCaptureFixture
-        Pytest fixture that captures emitted logging records and restores its logging changes.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The run resumes a fitted model, so it samples and fits nothing at the start, and it has no
-    round. The only progress record is therefore the INFO completion record with zero rounds.
-
-    Regression: Prevent Bayesian progress from leaving its module logger, from changing severity,
-    or from reporting an initial fit or a round that did not occur.
-    """
+    """A resumed run without rounds logs only its INFO completion record to the module logger."""
     caplog.set_level(logging.INFO, logger="designoptpy.surrogate.active_learning")
     train_bayesian_uncertainty(
         forbidden,
@@ -405,6 +189,7 @@ def test_bayesian_uncertainty_writes_progress_to_its_module_logger(
         iterations=0,
         initial_model=CoordinateSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]])),
     )
+    # The resumed run fits nothing at the start and has no round, so only completion logs.
     records = [r for r in caplog.records if r.name == "designoptpy.surrogate.active_learning"]
     assert [(r.levelno, r.getMessage()) for r in records] == [
         (logging.INFO, "Completed 0 rounds; iterations-completed")
@@ -412,20 +197,7 @@ def test_bayesian_uncertainty_writes_progress_to_its_module_logger(
 
 
 def test_bayesian_rejects_complex_sampler_output_before_evaluation() -> None:
-    """A collaborator cannot silently lose imaginary design coordinates.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent complex sampler coordinates from being silently converted before physical
-    evaluation.
-    """
+    """Complex sampler coordinates raise instead of losing their imaginary part."""
     with pytest.raises(ValueError, match="real numeric"):
         train_bayesian_uncertainty(
             forbidden,
@@ -437,36 +209,10 @@ def test_bayesian_rejects_complex_sampler_output_before_evaluation() -> None:
 
 
 def test_basic_active_learning_is_seeded_and_adds_bounded_samples() -> None:
-    """Seeded learning retains bounded designs and their measured quadratic values.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two iterations add one design each to the three initial designs.
-
-    Regression: Prevent seeded basic learning from changing bounded design choices or their
-    measured quadratic responses.
-    """
+    """Seeded basic learning repeats its bounded designs and keeps their measured values."""
 
     def measure(x: np.ndarray) -> np.ndarray:
-        """Return the squared first coordinate as one response per design row.
-
-        Parameters
-        ----------
-        x : np.ndarray
-            Finite real design matrix, with one row per observation or query.
-
-        Returns
-        -------
-        np.ndarray
-            ``(x[:, 0] ** 2)[:, None]``.
-        """
+        """Return the squared first coordinate as one response per design row."""
         return (x[:, 0] ** 2)[:, None]
 
     first, second = (
@@ -484,6 +230,7 @@ def test_basic_active_learning_is_seeded_and_adds_bounded_samples() -> None:
         )
         for _ in range(2)
     )
+    # Two iterations add one design each to the three initial designs.
     assert first.design_samples.shape == (5, 1)
     assert_allclose(first.design_samples, second.design_samples, rtol=0.0, atol=1e-12)
     assert np.all(first.design_samples >= -1.0)
@@ -493,25 +240,8 @@ def test_basic_active_learning_is_seeded_and_adds_bounded_samples() -> None:
 
 @pytest.mark.parametrize("form", ["writable", "read_only", "prediction_view"])
 def test_basic_learning_accepts_acquisition_buffers_without_mutation(form: str) -> None:
-    """Writable, read-only, and prediction-view scores rank the novel design 0.25.
-
-    Parameters
-    ----------
-    form : str
-        Case value: ``'writable'``, ``'read_only'``, ``'prediction_view'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The known design 0.0 has the higher score in the writable and read-only forms.
-
-    Regression: Prevent acquisition ranking from mutating writable, read-only, or prediction-view
-    score buffers.
-    """
+    """Writable, read-only, and prediction-view scores rank the novel design and stay unchanged."""
+    # The known design 0.0 has the higher score in the writable and read-only forms.
     scores = np.array([10.0, 1.0])
     scores.flags.writeable = form == "writable"
     acquisition = (
@@ -537,19 +267,7 @@ def test_basic_learning_accepts_acquisition_buffers_without_mutation(form: str) 
 
 
 def test_basic_active_learning_rejects_invalid_bounds_before_evaluation() -> None:
-    """Malformed sampling bounds fail before the expensive evaluator is called.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent malformed basic-learning bounds from reaching physical evaluation.
-    """
+    """Malformed sampling bounds raise before the expensive evaluator is called."""
     with pytest.raises(ValueError, match="bounds"):
         train_active(
             LinearSurrogate,
@@ -570,28 +288,9 @@ def test_basic_active_learning_rejects_invalid_bounds_before_evaluation() -> Non
 def test_basic_integer_controls_are_rejected_before_evaluation(
     control: str, value: bool | float | int
 ) -> None:
-    """Invalid required integer settings cannot reach an expensive measurement callback.
-
-    Parameters
-    ----------
-    control : str
-        Case value: ``'iterations'``, ``'candidate_count'``.
-    value : bool | float | int
-        Case value: ``True``, ``1.5``, ``-1``, ``0``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each case checks one rule. A Boolean is not a count, and a count must be an integer. The
-    iteration count may be zero but not negative. The candidate count must be positive.
-
-    Regression: Prevent invalid integer controls from reaching expensive basic-learning
-    measurements.
-    """
+    """Invalid integer controls raise before the expensive evaluator is called."""
+    # A Boolean is not a count, and a count must be an integer.
+    # The iteration count may be zero but not negative; the candidate count must be positive.
     options: dict[str, object] = {"iterations": 1, "candidate_count": 2, control: value}
     with pytest.raises(ValueError, match=control):
         train_active(
@@ -610,30 +309,7 @@ def test_basic_integer_controls_are_rejected_before_evaluation(
 def test_bayesian_trainer_counts_requested_rounds_also_without_a_trace(
     retain_trace: bool,
 ) -> None:
-    """``proposal_rounds`` counts every round that requested proposals, with or without a trace.
-
-    Parameters
-    ----------
-    retain_trace : bool
-        Whether the round records are kept.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The initial designs are the endpoints ``0`` and ``1`` of the unit interval. With repeated
-    evaluations allowed, each of two rounds proposes a design, so both rounds count and both
-    complete. When the sampler returns only the endpoints and the optimizer keeps its starts,
-    round 1 has no novel design: it requested proposals, so it counts, but it completes
-    nothing and stops the run. With ``max_evaluations=2`` the two initial evaluations use the
-    budget, so no round starts.
-
-    Regression: the counter skips the empty round, counts a budget-prevented round, or depends
-    on trace retention.
-    """
+    """``proposal_rounds`` counts every round that requested proposals, also without a trace."""
     settings: dict[str, object] = {
         "number_initial_evaluations": 2,
         "model_factory": CoordinateSurrogate,
@@ -644,10 +320,13 @@ def test_bayesian_trainer_counts_requested_rounds_also_without_a_trace(
         "retain_trace": retain_trace,
         "rng": 5,
     }
+    # The initial designs are the endpoints 0 and 1; with repeats, both rounds propose.
     two_rounds = train_bayesian_uncertainty(
         response, UNIT_BOX, iterations=2, allow_repeated_evaluations=True, **settings
     )
+    # Without repeats, round 1 finds no novel design: it counts but completes nothing.
     empty_round = train_bayesian_uncertainty(response, UNIT_BOX, iterations=2, **settings)
+    # The two initial evaluations use the whole budget, so no round starts.
     no_round = train_bayesian_uncertainty(
         response, UNIT_BOX, iterations=2, max_evaluations=2, **settings
     )
@@ -661,25 +340,8 @@ def test_bayesian_trainer_counts_requested_rounds_also_without_a_trace(
 
 
 def test_uncertainty_optimizer_reports_each_start() -> None:
-    """The SciPy uncertainty optimizer keeps one evidence record per start, in start order.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The acquisition ``1 - (x - 0.7)^2`` has its maximum at ``0.7``. Two starts, ``0.1`` and
-    ``0.9``, run two independent bounded solves. Each record holds the endpoint and the
-    objective of its start, so its row equals the batch row. The combined counts are sums over
-    the starts, and the combined flag is the conjunction of the start flags, so the trial
-    evidence must add up to the combined evidence.
-
-    Regression: per-start evidence lost or misaligned.
-    """
+    """The SciPy uncertainty optimizer keeps aligned per-start evidence that sums to the total."""
+    # Two starts run two independent bounded solves toward the maximum at 0.7.
     result = scipy_uncertainty_optimizer(
         lambda x: 1.0 - (x[:, 0] - 0.7) ** 2,
         UNIT_BOX,
@@ -694,6 +356,7 @@ def test_uncertainty_optimizer_reports_each_start() -> None:
         assert trial.objective is not None
         assert trial.objective[0] == result.objective[row]
         assert trial.trials is None
+    # Combined counts are sums over the starts, and the combined flag is their conjunction.
     assert sum(trial.predictor_rows or 0 for trial in result.trials) == result.predictor_rows
     assert (
         sum(trial.optimizer_iterations or 0 for trial in result.trials)
@@ -706,55 +369,14 @@ def test_uncertainty_optimizer_reports_each_start() -> None:
 
 
 def test_bayesian_trainer_keeps_per_start_evidence_of_every_measure_and_round() -> None:
-    """Every round record keeps the per-start optimizer evidence of every measure.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A two-output mapping with ``batch_size=3`` runs three starts per measure and round, so
-    every selection of both rounds keeps three trial records. A coordinate-only optimizer
-    returns a plain matrix, so it reports no evidence and the selection keeps ``None``.
-
-    Regression: the per-start records are dropped by the trainer, or a coordinate-only
-    optimizer is reported as if it had evidence.
-    """
+    """Round records keep per-start optimizer evidence, and None for a coordinate-only optimizer."""
 
     def mapping(designs: FloatArray) -> MappingResult:
-        """Return the outputs ``x`` and ``1 - x``.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design coordinates with one row per sample.
-
-        Returns
-        -------
-        MappingResult
-            Two performance columns and no physical feasibility measure.
-        """
+        """Return the outputs ``x`` and ``1 - x``."""
         return MappingResult(np.column_stack((designs[:, 0], 1.0 - designs[:, 0])), None, {})
 
     def deviation(samples: FloatArray, columns: int) -> FloatArray:
-        """Return the smooth deviations ``1 + x (1 - x)`` of both outputs.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Finite sample coordinates, with one row per design.
-        columns : int
-            Requested number of response columns.
-
-        Returns
-        -------
-        FloatArray
-            One deviation column per requested output.
-        """
+        """Return the deviation ``1 + x (1 - x)`` for every requested output."""
         values = 1.0 + samples[:, 0] * (1.0 - samples[:, 0])
         return np.repeat(values[:, None], columns, axis=1)
 
@@ -768,6 +390,7 @@ def test_bayesian_trainer_keeps_per_start_evidence_of_every_measure_and_round() 
         "sampling_function": endpoint_sampler,
         "rng": 7,
     }
+    # Two outputs with batch_size=3 run three starts per measure and round.
     result = train_bayesian_uncertainty(mapping, UNIT_BOX, **settings)
     assert len(result.iterations) == 2
     for record in result.iterations:
@@ -776,6 +399,7 @@ def test_bayesian_trainer_keeps_per_start_evidence_of_every_measure_and_round() 
             assert selection.optimizer_result is not None
             assert selection.optimizer_result.trials is not None
             assert len(selection.optimizer_result.trials) == 3
+    # A coordinate-only optimizer returns a plain matrix, so it reports no evidence.
     plain = train_bayesian_uncertainty(mapping, UNIT_BOX, optimizer=keep_starts, **settings)
     assert all(
         selection.optimizer_result is None

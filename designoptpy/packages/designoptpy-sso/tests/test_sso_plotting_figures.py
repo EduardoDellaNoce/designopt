@@ -3,9 +3,7 @@
 
 """Test box, interval, region, metric, and component-evolution figures.
 
-Plot functions draw on supplied axes or create figures that the caller owns. They save figures
-only below a requested folder. A failure closes the figures that the call created and keeps the
-caller's figures.
+Plot functions draw on supplied axes or own their figures; failures close only owned figures.
 """
 
 from __future__ import annotations
@@ -72,24 +70,7 @@ class BatchEvaluator:
     """Evaluate a unit-circle performance deficit."""
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
-        """Return performance deficits and no physical requirements.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance shape (n, 1) containing sum(samples**2) - 1 and physical
-            shape (n, 0).
-
-        Notes
-        -----
-        The performance deficit sum(samples**2) - 1 accepts coordinates whose squared-distance
-        sum is at most one. An empty physical matrix imposes no physical requirement.
-        """
+        """Return sum(samples**2) - 1 as the performance deficit and no physical requirement."""
 
         return DesignEvaluation(
             np.sum(samples**2, axis=1, keepdims=True) - 1.0,
@@ -98,42 +79,14 @@ class BatchEvaluator:
 
 
 def test_custom_linewidth_reaches_one_dimensional_box_artist() -> None:
-    """User line style overrides replace the one-dimensional defaults.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    User style options take precedence on the returned public interval artist.
-
-    Regression: Prevent one-dimensional box defaults from overriding a supplied line width.
-    """
+    """A supplied line width overrides the one-dimensional box default."""
     _, axis = plt.subplots()
     artists = plot_box(axis, Box([0], [1]), linewidth=3)
     assert artists[0].get_linewidth() == pytest.approx(3)
 
 
 def test_one_dimensional_box_preserves_endpoints_and_supplied_height() -> None:
-    """The visible interval runs from two to five at the supplied height three.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Public path coordinates must represent [2, 5] at the requested height 3.
-
-    Regression: Prevent interval rendering from changing endpoints, height, or target axes.
-    """
+    """A one-dimensional box draws [2, 5] at the supplied height 3 on the supplied axes."""
     _figure, axes = plt.subplots()
     artists = plot_box(axes, [[2.0], [5.0]], y_value=3.0, color="red")
     assert artists
@@ -156,21 +109,7 @@ def test_one_dimensional_box_preserves_endpoints_and_supplied_height() -> None:
 
 
 def test_two_dimensional_box_preserves_rectangle_bounds() -> None:
-    """Returned public line or patch paths retain the four rectangle corners.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Patch transforms map unit paths to physical data coordinates before comparing geometry.
-
-    Regression: Prevent rectangle rendering from changing corners, axes, or transparent fill.
-    """
+    """A two-dimensional box keeps its four corners, its axes, and a transparent fill."""
     _figure, axes = plt.subplots()
     artists = plot_box(axes, [[1.0, 2.0], [4.0, 7.0]])
     assert artists
@@ -195,23 +134,7 @@ def test_two_dimensional_box_preserves_rectangle_bounds() -> None:
 
 
 def test_three_dimensional_box_preserves_projected_corners_and_axes_bounds() -> None:
-    """The supplied three-dimensional axes show every projected box corner.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Perspective projection changes displayed coordinates. The test applies the public axes
-    projection to the eight literal corners. It then compares public rendered paths with a
-    tolerance.
-
-    Regression: Three-dimensional box rendering dropping projected corners or clipping its bounds.
-    """
+    """A three-dimensional box draws every projected corner inside the axes limits."""
     figure = plt.figure()
     axes = figure.add_subplot(projection="3d")
     artists = plot_box(axes, [[1.0, 2.0, 3.0], [4.0, 7.0, 9.0]], alpha=0.25)
@@ -241,27 +164,14 @@ def test_three_dimensional_box_preserves_projected_corners_and_axes_bounds() -> 
     corners = np.array(
         [[1, 2, 3], [1, 2, 9], [1, 7, 3], [1, 7, 9], [4, 2, 3], [4, 2, 9], [4, 7, 3], [4, 7, 9]]
     )
+    # Perspective changes the displayed coordinates, so project the literal corners the same way.
     x, y, _ = proj3d.proj_transform(*corners.T, axes.get_proj())
     for point in np.column_stack((x, y)):
         assert np.any(np.linalg.norm(vertices - point, axis=1) < 1e-10)
 
 
 def test_design_interval_plot_applies_supplied_options() -> None:
-    """Intervals show design ranges, corridor lines, values, and variable labels.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Both variable intervals span fractions 0.2 to 0.8 of their respective design domains.
-
-    Regression: Preserve normalized interval coordinates, corridor style, and variable labels.
-    """
+    """Interval plots apply corridor, interval, and label options at normalized positions."""
 
     _figure, axes = plt.subplots()
     artists = plot_intervals(
@@ -276,6 +186,7 @@ def test_design_interval_plot_applies_supplied_options() -> None:
         text_formatting="%.1f",
     )
     assert artists
+    # Both intervals span the fractions 0.2 to 0.8 of their design domains.
     purple_lines = [line for line in axes.lines if line.get_color() == "purple"]
     assert purple_lines
     purple_y_data = [line.get_ydata() for line in purple_lines]
@@ -293,21 +204,7 @@ def test_design_interval_plot_applies_supplied_options() -> None:
 
 
 def test_interval_plot_rejects_geometry_outside_the_domain() -> None:
-    """Intervals outside the supplied design space cannot be normalized as valid geometry.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A normalized design interval must remain inside its declared design-space bounds.
-
-    Regression: Reject intervals that extend beyond the supplied normalization domain.
-    """
+    """Intervals outside the supplied design space raise ValueError."""
     _figure, axes = plt.subplots()
     with pytest.raises(ValueError, match="inside"):
         plot_intervals(
@@ -319,21 +216,7 @@ def test_interval_plot_rejects_geometry_outside_the_domain() -> None:
 
 
 def test_interval_plot_rejects_an_invalid_box_instead_of_drawing_nothing() -> None:
-    """A box array whose lower bound 1 exceeds its upper bound 0 raises ValueError.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Lower bounds above upper bounds describe invalid geometry and must fail before drawing.
-
-    Regression: Prevent reversed interval bounds from silently producing empty graphics.
-    """
+    """Reversed interval bounds raise ValueError instead of drawing nothing."""
     _figure, axes = plt.subplots()
     with pytest.raises(ValueError, match="ordered"):
         plot_intervals(axes, np.array([[1.0, 0.0], [0.0, 1.0]]))
@@ -341,21 +224,7 @@ def test_interval_plot_rejects_an_invalid_box_instead_of_drawing_nothing() -> No
 
 
 def test_interval_plot_rejects_labels_that_do_not_cover_every_variable() -> None:
-    """A two-variable interval plot requires one supplied label for each variable.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    One label per displayed variable keeps the coordinate-to-name mapping unambiguous.
-
-    Regression: Reject incomplete variable-label lists for interval plots.
-    """
+    """Interval plots reject a label list that does not cover every variable."""
     _figure, axes = plt.subplots()
     with pytest.raises(ValueError, match="labels"):
         plot_intervals(
@@ -368,21 +237,7 @@ def test_interval_plot_rejects_labels_that_do_not_cover_every_variable() -> None
 
 
 def test_region_dimension_order_controls_axis_orientation() -> None:
-    """Reversing two coordinates also reverses their displayed spans.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    ``plot_region`` and a direct two-dimensional slice accept the same ``dimensions`` order.
-
-    Regression: Prevent plot helpers from sorting or ignoring the requested coordinate orientation.
-    """
+    """The ``dimensions`` order of region plots controls the axis orientation."""
     region = PlanarRegion(Box([0, 0], [1, 10])).generated([[0, 0], [1, 10]])
     _, axis = plt.subplots()
     plot_region(axis, region, dimensions=(1, 0), step_size=0.25)
@@ -395,81 +250,29 @@ def test_region_dimension_order_controls_axis_orientation() -> None:
 
 
 def _projected_vertices(axes: Axes, artist: Poly3DCollection) -> FloatArray:
-    """Draw the figure and return the displayed two-dimensional vertices of a 3-D collection.
-
-    Parameters
-    ----------
-    axes : Axes
-        Supplied target axes that define the public rendering coordinate transform.
-    artist : Poly3DCollection
-        Three-dimensional surface collection whose projected paths will be read after drawing.
-
-    Returns
-    -------
-    ndarray of float
-        Displayed vertex coordinates of shape (n_vertices, 2), concatenated from the
-        collection's public projected paths.
-
-    Notes
-    -----
-    Matplotlib computes spatial collection paths during drawing. The helper therefore reads
-    public paths only after the canvas has updated.
-    """
+    """Draw the figure and return the displayed 2-D vertices of a 3-D collection."""
+    # Matplotlib computes the projected paths of a 3-D collection only during drawing.
     axes.figure.canvas.draw()
     return np.concatenate([path.vertices for path in artist.get_paths()])
 
 
 def _projected_points(axes: Axes3D, points: FloatArray) -> FloatArray:
-    """Return the displayed two-dimensional position of each point of three-dimensional axes.
-
-    Parameters
-    ----------
-    axes : Axes3D
-        Supplied target axes that define the public rendering coordinate transform.
-    points : ndarray of float
-        Controlled design rows in global coordinate order.
-
-    Returns
-    -------
-    ndarray of float
-        Displayed coordinates of shape (n, 2), aligned with the input three-dimensional point
-        rows.
-
-    Notes
-    -----
-    Perspective projection maps each three-coordinate row to two displayed coordinates using the
-    current camera transform.
-    """
+    """Return the displayed 2-D position of each row of ``points`` for the current camera."""
     projection = cast(Axes3D, axes).get_proj()
     x, y, _ = proj3d.proj_transform(*np.asarray(points, dtype=float).T, projection)
     return np.column_stack((x, y))
 
 
 def test_candidate_plots_support_step_size_and_fixed_variables() -> None:
-    """Render slices of the region x - z >= 0.1 in the unit cube over its plot envelope.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The cut bounds the envelope ``sampling_box`` to x in [0.1, 1] and z in [0, 0.9]. At z = 0.5
-    the region is x >= 0.6; the slices locate that boundary within one grid step. The 3-D
-    surface stays in the envelope and contains the face x = 1. It also reaches within one grid
-    step of the region edge x = 0.1, z = 0.
-
-    Regression: Keep sliced cut boundaries, envelope bounds, and closed spatial surfaces.
-    """
+    """Slices of the cut x - z >= 0.1 locate it within one grid step inside the envelope."""
 
     region = PlanarRegion(
         Box(np.zeros(3), np.ones(3)), cuts=(PlanarCut([0.1, 0, 0], [1, 0, -1], [1, 1, 1]),)
     )
+    # The cut bounds the envelope to x in [0.1, 1] and z in [0, 0.9].
     envelope = region.plot_envelope
     np.testing.assert_allclose(envelope.as_array(), [[0.1, 0, 0], [1, 1, 0.9]], atol=1e-12)
+    # At z = 0.5 the region is x >= 0.6; each slice locates that boundary within one grid step.
     _, axes_1d = plt.subplots()
     for step in (0.25, 0.1):
         one = plot_candidate_space_1d(
@@ -533,29 +336,7 @@ def test_membership_selection_cannot_redirect_candidate_graphics(
     plotter: Callable[..., tuple[Line2D, ...] | QuadContourSet | Poly3DCollection],
     projection: str | None,
 ) -> None:
-    """Draw on the supplied axes even when membership selects another figure.
-
-    Parameters
-    ----------
-    dimension : int
-        Positive integer number of design coordinates.
-    plotter : callable
-        Public plotting function selected for this case's geometry or metric family.
-    projection : str | None
-        Matplotlib axes projection: '3d' for a spatial plot, otherwise None.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Explicit axes references preserve the target after callback side effects. The borrowed axes
-    retain their data and display limits.
-
-    Regression: Prevent membership callback axes changes from redirecting candidate graphics.
-    """
+    """Candidate plots draw on the supplied axes even when membership selects other axes."""
     target = plt.figure()
     target_axes = target.add_subplot(projection=projection)
     borrowed, borrowed_axes = plt.subplots()
@@ -570,24 +351,7 @@ def test_membership_selection_cannot_redirect_candidate_graphics(
         plot_envelope = bounds
 
         def classify(self, samples: FloatArray) -> SimpleNamespace:
-            """Return spherical membership and score after changing the current axes.
-
-            Parameters
-            ----------
-            samples : ndarray of float
-                Finite real design matrix with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            SimpleNamespace
-                One inside label and one guidance score per queried row, exposed as is_inside
-                and score.
-
-            Notes
-            -----
-            Explicit target axes must remain authoritative while the borrowed axes keep their
-            data and limits.
-            """
+            """Return spherical membership after selecting the borrowed axes."""
             plt.sca(borrowed_axes)
             score = np.sum((samples - 0.5) ** 2, axis=1) - 0.16
             return SimpleNamespace(is_inside=score <= 0, score=score)
@@ -616,29 +380,7 @@ def test_all_inside_slice_renders_the_full_interval_square_or_cube(
     plotter: Callable[..., tuple[Line2D, ...] | QuadContourSet | Poly3DCollection],
     projection: str | None,
 ) -> None:
-    """Render the full interval, square, or cube when every label is inside and every score NaN.
-
-    Parameters
-    ----------
-    plot_dimension : int
-        Number of displayed design coordinates.
-    plotter : callable
-        Public slice plotter for the displayed dimension.
-    projection : str | None
-        Use three-dimensional axes for the cube and ordinary axes otherwise.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The labels are authoritative. A NaN score gives no boundary location, so the node gets a
-    tiny score of its label's sign, and the drawn region equals the membership at every node.
-
-    Regression: Prevent unavailable scores from shrinking an entirely inside region.
-    """
+    """All-inside labels with NaN scores draw the full interval, square, or cube."""
     classified_batches = []
 
     class Region:
@@ -648,29 +390,13 @@ def test_all_inside_slice_renders_the_full_interval_square_or_cube(
         plot_envelope = bounds
 
         def classify(self, samples: FloatArray) -> SimpleNamespace:
-            """Check the requested rows and return inside labels with NaN scores.
-
-            Parameters
-            ----------
-            samples : ndarray of float
-                Finite real design matrix with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            SimpleNamespace
-                One inside label and one guidance score per queried row, exposed as is_inside
-                and score.
-
-            Notes
-            -----
-            Boolean membership is authoritative; NaN scores cannot supply a contradictory
-            boundary location.
-            """
+            """Check the requested rows and return inside labels with NaN scores."""
             assert len(samples) > 0
             assert samples.shape[1] == plot_dimension
             assert np.all(np.isfinite(samples))
             assert np.all(self.bounds.classify(samples)[0])
             classified_batches.append(samples.copy())
+            # The labels decide membership; a NaN score gives no boundary location.
             return SimpleNamespace(
                 is_inside=np.ones(len(samples), dtype=bool), score=np.full(len(samples), np.nan)
             )
@@ -734,22 +460,7 @@ def test_all_inside_slice_renders_the_full_interval_square_or_cube(
 
 
 def test_affine_scores_place_the_interval_ends_exactly() -> None:
-    """The score |x - 0.45| - 0.25 gives the interval [0.2, 0.7] at step 0.25, not [0.25, 0.5].
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The score is affine between neighboring grid nodes on each side. The linear zero crossing
-    between the outside node and the inside node is therefore the exact interval end.
-
-    Regression: One-dimensional boundaries snapping to grid nodes instead of score zero crossings.
-    """
+    """Affine scores place the interval ends at the score zero crossings, not at grid nodes."""
     region = AnalyticalRegion(
         Box([0.0], [1.0]),
         lambda points: np.abs(points[:, 0] - 0.45) - 0.25,
@@ -757,26 +468,13 @@ def test_affine_scores_place_the_interval_ends_exactly() -> None:
     )
     _, axes = plt.subplots()
     (line,) = plot_candidate_space_1d(axes, region, step_size=0.25)
+    # The score is affine between neighboring nodes on each side, so its linear zero crossings
+    # 0.2 and 0.7 are exact. Snapping to the grid nodes would give [0.25, 0.5].
     np.testing.assert_allclose(line.get_xdata(), [0.2, 0.7], atol=1e-12)
 
 
 def test_affine_scores_place_the_plane_exactly() -> None:
-    """The score x - 0.2 gives the closed surface of [0, 0.2] x [0, 1] x [0, 1] at step 0.25.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The plane x = 0.2 lies between the grid nodes 0 and 0.25. Two camera views separate the
-    three coordinates of the projected vertices.
-
-    Regression: Prevent three-dimensional affine boundaries from snapping to the sampling grid.
-    """
+    """An affine score places the plane x = 0.2 exactly between 3-D grid nodes."""
     region = AnalyticalRegion(
         Box(np.zeros(3), np.ones(3)),
         lambda points: points[:, 0] - 0.2,
@@ -785,7 +483,9 @@ def test_affine_scores_place_the_plane_exactly() -> None:
     figure = plt.figure()
     axes = figure.add_subplot(projection="3d")
     surface = plot_candidate_space_3d(axes, region, step_size=0.25)
+    # The plane x = 0.2 lies between the grid nodes 0 and 0.25.
     corners = np.array([[x, y, z] for x in (0, 0.2) for y in (0, 1) for z in (0, 1)])
+    # Two camera views separate the three coordinates of the projected vertices.
     for elevation, azimuth in ((20.0, 15.0), (40.0, 110.0)):
         axes.view_init(elev=elevation, azim=azimuth)
         vertices = _projected_vertices(axes, surface)
@@ -797,22 +497,8 @@ def test_affine_scores_place_the_plane_exactly() -> None:
 
 
 def test_analytical_region_plot_envelope_ignores_evidence() -> None:
-    """An always-inside analytical region with evidence in [0.2, 0.8] is drawn over [0, 1].
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Analytical membership remains defined over its domain unless explicit sampling bounds
-    restrict it.
-
-    Regression: Retained evidence shrinking an analytical region's declared plot envelope.
-    """
+    """An analytical region plot envelope ignores evidence and follows only sampling bounds."""
+    # Evidence in [0.2, 0.8] must not shrink the analytical domain [0, 1].
     evidence = RegionDefinition(np.array([[0.2], [0.8]]), np.array([True, True]))
     region = AnalyticalRegion(Box([0.0], [1.0]), consider_sampling_box=False, definition=evidence)
     np.testing.assert_allclose(region.plot_envelope.as_array(), [[0.0], [1.0]], atol=1e-12)
@@ -826,24 +512,8 @@ def test_analytical_region_plot_envelope_ignores_evidence() -> None:
 
 
 def test_evidence_backed_box_plots_over_its_relaxed_evidence_box() -> None:
-    """Inside rows span [0.2, 0.4] x [0.2, 0.4]; the outside row x = 0.9 relaxes the x face.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The relaxed evidence box is [0.2, 0.9] x [0.2, 0.4]. The grid covers it instead of the unit
-    domain, so the same step resolves the region more finely. At step 0.25 the nodes are 0.2,
-    0.375, 0.55, 0.725, and 0.9. The box score is affine between 0.375 and 0.55, so the
-    interpolated upper end is exactly 0.4; the lower end is the envelope end 0.2.
-
-    Regression: Preserve the relaxed evidence envelope and its interpolated box boundary.
-    """
+    """An evidence-backed box plots over its relaxed evidence box and interpolates its face."""
+    # Inside rows span [0.2, 0.4] x [0.2, 0.4]; the outside row x = 0.9 relaxes the x face.
     region = BoundingBoxRegion.fit(
         Box([0.0, 0.0], [1.0, 1.0]),
         np.array([[0.2, 0.2], [0.4, 0.4], [0.9, 0.3]]),
@@ -856,25 +526,13 @@ def test_evidence_backed_box_plots_over_its_relaxed_evidence_box() -> None:
     (line,) = plot_candidate_space_1d(
         axes, region, step_size=0.25, fixed_variables=np.array([np.nan, 0.3])
     )
+    # The grid covers [0.2, 0.9], not the unit domain: nodes 0.2, 0.375, 0.55, 0.725, and 0.9.
+    # The box score is affine between 0.375 and 0.55, so the upper end is exactly 0.4.
     np.testing.assert_allclose(line.get_xdata(), [0.2, 0.4], atol=1e-9)
 
 
 def test_fractional_step_size_queries_equal_segments() -> None:
-    """Step 0.3 gives ceil(1 / 0.3) = 4 equal segments: nodes 0, 0.25, 0.5, 0.75, and 1.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Ceil(1 / 0.3) gives four equal segments, so the nodes are spaced by 0.25.
-
-    Regression: Fractional step requests producing unequal segments or omitting endpoints.
-    """
+    """A fractional step size gives equal segments that include both domain ends."""
     queried: list[np.ndarray] = []
 
     class Region:
@@ -884,23 +542,7 @@ def test_fractional_step_size_queries_equal_segments() -> None:
         plot_envelope = bounds
 
         def classify(self, samples: FloatArray) -> SimpleNamespace:
-            """Record the rows and return inside labels with the score -1.
-
-            Parameters
-            ----------
-            samples : ndarray of float
-                Finite real design matrix with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            SimpleNamespace
-                One inside label and one guidance score per queried row, exposed as is_inside
-                and score.
-
-            Notes
-            -----
-            Ceil(1 / 0.3) gives four equal segments, so the nodes are spaced by 0.25.
-            """
+            """Record the rows and return inside labels with the score -1."""
             queried.append(samples.copy())
             return SimpleNamespace(
                 is_inside=np.ones(len(samples), dtype=bool), score=-np.ones(len(samples))
@@ -908,6 +550,7 @@ def test_fractional_step_size_queries_equal_segments() -> None:
 
     _, axes = plt.subplots()
     plot_candidate_space_1d(axes, Region(), step_size=0.3)
+    # ceil(1 / 0.3) = 4 equal segments, so the nodes are spaced by 0.25.
     np.testing.assert_allclose(np.vstack(queried)[:, 0], [0, 0.25, 0.5, 0.75, 1], atol=1e-12)
 
 
@@ -915,67 +558,23 @@ class _RecordingInsideRegion:
     """Accept every row of the unit domain and record the row count of each query."""
 
     def __init__(self, dimension: int) -> None:
-        """Set the unit domain of ``dimension`` coordinates and an empty query record.
-
-        Parameters
-        ----------
-        dimension : int
-            Positive integer number of design coordinates.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Set the unit domain of ``dimension`` coordinates and an empty query record."""
         self.bounds = Box(np.zeros(dimension), np.ones(dimension))
         self.plot_envelope = self.bounds
         self.query_rows: list[int] = []
 
     def classify(self, samples: FloatArray) -> SimpleNamespace:
-        """Record the row count and return inside labels with the score -1.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        SimpleNamespace
-            One inside label and one guidance score per queried row, exposed as is_inside and
-            score.
-
-        Notes
-        -----
-        Every supplied row is inside with score -1; query row counts expose batching and
-        preflight behavior.
-        """
+        """Record the row count and return inside labels with the score -1."""
         self.query_rows.append(len(samples))
         return SimpleNamespace(
             is_inside=np.ones(len(samples), dtype=bool), score=-np.ones(len(samples))
         )
 
 
+# A step above one does not mean one segment, so 2.0 is also invalid.
 @pytest.mark.parametrize("step_size", [0.0, -0.1, np.nan, 2.0])
 def test_candidate_plot_step_size_must_lie_in_the_unit_interval(step_size: float) -> None:
-    """A step outside (0, 1] raises before any query; a step of 2 is not one segment.
-
-    Parameters
-    ----------
-    step_size : float
-        Deliberately invalid relative grid step: zero, negative, NaN, or greater than one.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A relative step must lie in (0, 1]; values above one do not mean one segment.
-
-    Regression: Reject invalid grid steps before invoking membership.
-    """
+    """A step size outside (0, 1] raises ValueError before any membership query."""
     region = _RecordingInsideRegion(1)
     _, axes = plt.subplots()
     with pytest.raises(ValueError, match="step_size"):
@@ -996,28 +595,8 @@ def test_grid_point_cap_counts_the_queried_nodes_in_every_dimension(
     plotter: Callable[..., tuple[Line2D, ...] | QuadContourSet | Poly3DCollection],
     projection: str | None,
 ) -> None:
-    """Step 0.5 queries 3 nodes per displayed coordinate: 3, 9, or 27 nodes in total.
-
-    Parameters
-    ----------
-    dimension : int
-        Positive integer number of design coordinates.
-    plotter : callable
-        Public plotting function selected for this case's geometry or metric family.
-    projection : str | None
-        Matplotlib axes projection: '3d' for a spatial plot, otherwise None.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A cap equal to that count draws the plot. One node less raises before any query.
-
-    Regression: Prevent grid admission from counting cells instead of queried nodes.
-    """
+    """The grid-point cap counts queried nodes, not cells, in every dimension."""
+    # Step 0.5 queries 3 nodes per displayed coordinate: 3, 9, or 27 in total.
     nodes = 3**dimension
     region = _RecordingInsideRegion(dimension)
     axes = plt.figure().add_subplot(projection=projection)
@@ -1028,30 +607,12 @@ def test_grid_point_cap_counts_the_queried_nodes_in_every_dimension(
     assert sum(region.query_rows) == nodes
 
 
+# Step 0.25 gives 5 nodes: rows [2, 2, 1] under a cap of 2, and one query without a cap.
 @pytest.mark.parametrize(("batch_size", "rows"), [(2, [2, 2, 1]), (None, [5])])
 def test_membership_batch_size_splits_the_grid_queries(
     batch_size: int | None, rows: list[int]
 ) -> None:
-    """Step 0.25 gives 5 nodes; batches of 2 query 2, 2, and 1 rows, and None one query.
-
-    Parameters
-    ----------
-    batch_size : int | None
-        Membership query row cap, or None for one full-grid batch.
-    rows : list[int]
-        Expected number of rows in each membership query.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Five grid nodes split into [2, 2, 1] rows under a two-row cap and one batch without a cap.
-
-    Regression: Preserve query batching without changing the rendered interval.
-    """
+    """``membership_batch_size`` splits the grid queries without changing the interval."""
     region = _RecordingInsideRegion(1)
     _, axes = plt.subplots()
     (line,) = plot_candidate_space_1d(
@@ -1062,29 +623,7 @@ def test_membership_batch_size_splits_the_grid_queries(
 
 
 def _assert_saved_figures(folder: Path, formats: tuple[str, ...] = ("png",)) -> None:
-    """Decode saved raster images and parse vector images from the controlled output folder.
-
-    Parameters
-    ----------
-    folder : Path
-        Existing temporary directory that contains the exported image files.
-    formats : tuple[str, ...]
-        Requested image suffixes; this helper decodes PNG and parses SVG files. Default:
-        ('png',).
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The selected formats must appear. File names, layout, and total figure counts can change.
-    PNG means Portable Network Graphics. SVG means Scalable Vector Graphics.
-
-    Raster data must be finite and nonconstant; SVG needs a valid root with dimensions. Names
-    and total file counts are not prescribed.
-    """
+    """Assert that the folder holds each requested format and only readable PNG and SVG images."""
     files = tuple(folder.iterdir())
     assert set(formats) <= {path.suffix.lstrip(".") for path in files}
     for path in files:
@@ -1102,20 +641,8 @@ def _assert_saved_figures(folder: Path, formats: tuple[str, ...] = ("png",)) -> 
 def _base_fields() -> dict[
     str, tuple[OptimizationPhase, ...] | FloatArray | IntArray | float | None
 ]:
-    """Build the constructor arguments shared by every box metric record.
-
-    No inputs.
-
-    Returns
-    -------
-    dict
-        The constructor arguments shared by every box metric record.
-
-    Notes
-    -----
-    The two literal iterations keep distinct before/after measures, making swapped stages or
-    missing histories visible.
-    """
+    """Return the constructor arguments shared by every two-iteration metric record."""
+    # Distinct before-trim and after-trim measures make swapped stages or missing histories visible.
     return {
         "phase": (OptimizationPhase.EXPLORATION, OptimizationPhase.CONSOLIDATION),
         "evaluations": np.array([10, 10]),
@@ -1130,38 +657,12 @@ def _base_fields() -> dict[
 
 
 def _box_metrics() -> BoxRunMetrics:
-    """Build a two-iteration box metric record with only the core series.
-
-    No inputs.
-
-    Returns
-    -------
-    BoxRunMetrics
-        A two-iteration box metric record with only the core series.
-
-    Notes
-    -----
-    Only common metric fields are supplied; omitted optional histories remain unavailable rather
-    than inferred.
-    """
+    """Return a two-iteration box metric record with only the core series."""
     return BoxRunMetrics(**_base_fields())  # type: ignore[arg-type]
 
 
 def _full_box_metrics() -> BoxRunMetrics:
-    """Build a box metric record with interval, label, measure, and timing series.
-
-    No inputs.
-
-    Returns
-    -------
-    BoxRunMetrics
-        A box metric record with interval, label, measure, and timing series.
-
-    Notes
-    -----
-    The literal normalized spans, counts, and stage times are independent expected plot
-    coordinates, not optimizer estimates.
-    """
+    """Return a box metric record with interval, count, measure, and timing series."""
     return BoxRunMetrics(
         **_base_fields(),  # type: ignore[arg-type]
         index_exploration_start=0,
@@ -1183,20 +684,7 @@ def _full_box_metrics() -> BoxRunMetrics:
 
 
 def _component_metrics() -> ComponentRunMetrics:
-    """Build a two-iteration component metric record with only the core series.
-
-    No inputs.
-
-    Returns
-    -------
-    ComponentRunMetrics
-        A two-iteration component metric record with only the core series.
-
-    Notes
-    -----
-    Component measures and padding ratios extend the shared two-iteration histories with
-    independent component-specific series.
-    """
+    """Return a two-iteration component metric record with only the core series."""
     return ComponentRunMetrics(
         **_base_fields(),  # type: ignore[arg-type]
         generated_padding=np.array([2, 2]),
@@ -1209,20 +697,7 @@ def _component_metrics() -> ComponentRunMetrics:
 
 
 def _full_component_metrics() -> ComponentRunMetrics:
-    """Build a component metric record with component, padding, label, and timing series.
-
-    No inputs.
-
-    Returns
-    -------
-    ComponentRunMetrics
-        A component metric record with component, padding, label, and timing series.
-
-    Notes
-    -----
-    Optional normalized component measures, counts, and stage times provide literal expected
-    plot series.
-    """
+    """Return a component metric record with component, padding, count, and timing series."""
     return ComponentRunMetrics(
         **_base_fields(),  # type: ignore[arg-type]
         index_exploration_end=0,
@@ -1249,28 +724,12 @@ def _full_component_metrics() -> ComponentRunMetrics:
 def _assert_series(
     figures: tuple[Figure, ...], expected: list[float], *, linewidth: float | None = None
 ) -> None:
-    """Require a literal metric series among the publicly exposed plotted lines or bars.
+    """Assert that a figure draws ``expected`` as a line or as the heights of one bar series.
 
     Parameters
     ----------
-    figures : tuple[Figure, ...]
-        Figures whose public line and bar data will be inspected.
-    expected : list[float]
-        Expected one-dimensional vertical metric series to find among the plotted lines, or
-        among the bar heights of one bar series (a stacked bar series has its own heights).
     linewidth : float | None
-        Expected line width for matching lines, or None to check values only. Default: None.
-        A width check requires the series to be drawn as a line.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Shape equality precedes numerical comparison. The absolute tolerance is 1e-12; the plot's
-    number and arrangement of views may change.
+        Required width of the matching lines, or None; a width check accepts only lines.
     """
     matches = [
         line
@@ -1297,22 +756,7 @@ def _assert_series(
 
 
 def test_box_metric_series_are_rendered() -> None:
-    """Every view backed by the core box metric fields becomes its own figure.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each populated core view must draw data (lines, bars, or point collections), and the core
-    series must appear with their original values.
-
-    Regression: Prevent core box measure and purity histories from disappearing from metric figures.
-    """
+    """Core box metric fields each draw data with their original values."""
     figures = plot_box_metrics(_box_metrics())
     assert figures
     _assert_series(figures, [1.2, 1.7])
@@ -1324,51 +768,20 @@ def test_box_metric_series_are_rendered() -> None:
 
 
 def test_sample_count_view_derives_no_missing_good_sample_series() -> None:
-    """Metrics without the acceptable-and-useful counts draw no such count line.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Purity 0.5 and 0.8 of 10 samples would give 5 and 8 acceptable samples. That is not the
-    acceptable-and-useful count, so the view must not derive it from the purity.
-
-    Regression: Prevent purity from being used to fabricate acceptable-and-useful sample counts.
-    """
+    """The sample-count view does not derive acceptable-and-useful counts from purity."""
     figures = plot_box_metrics(_box_metrics())
     labels = {
         text.get_text() for figure in figures for legend in figure.legends for text in legend.texts
     }
+    # Purity 0.5 and 0.8 of 10 samples gives 5 and 8 acceptable samples, which is not the
+    # acceptable-and-useful count, so the view must not derive that count from the purity.
     assert "samples evaluated" in labels
     assert "good samples" not in labels
     assert "acceptable and useful samples" not in labels
 
 
 def test_optional_box_metric_series_are_rendered(tmp_path: Path) -> None:
-    """Populated optional interval, count, and timing fields appear in plotted data.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for isolated export files; pytest removes it after the test
-        session.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Optional retained fields define their own views only when the metric record contains them.
-
-    Regression: Preserve optional interval, count, and timing series in plots and saved images.
-    """
+    """Optional box interval, count, and timing series are drawn and saved."""
     figures = plot_box_metrics(_full_box_metrics(), save_folder=tmp_path)
     _assert_saved_figures(tmp_path)
     assert figures
@@ -1378,27 +791,12 @@ def test_optional_box_metric_series_are_rendered(tmp_path: Path) -> None:
 
 
 def test_single_column_metric_views_are_one_column_wide() -> None:
-    """``column="single"`` sizes every metric view for one column of a paper.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    One column is about 3.4 inches wide, so each figure is that wide and its tick labels
-    are 9 points (12 points at full width). An unknown layout name raises ``ValueError``.
-
-    Regression: Prevent the one-column layout from falling back to the full-width size,
-    which shrinks the text to about 5 points when a full-width figure is printed in one
-    column.
-    """
+    """``column="single"`` sizes every metric view for one paper column."""
     figures = plot_box_metrics(_box_metrics(), column="single")
     try:
         assert figures
+        # One paper column is about 3.4 inches wide. A full-width figure printed in one column
+        # shrinks its 12-point tick labels to about 5 points, so one column uses 9 points.
         for figure in figures:
             assert figure.get_figwidth() == pytest.approx(3.4, abs=1e-9)
             labels = figure.axes[0].get_yticklabels()
@@ -1411,24 +809,7 @@ def test_single_column_metric_views_are_one_column_wide() -> None:
 
 
 def test_growth_view_draws_the_target_purity_of_the_run() -> None:
-    """The purity panel draws the run's own target, and a different caller value is refused.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The run adapts its growth rate toward ``target_accepted_fraction=0.65``. Without a caller
-    value the view draws 0.65; a caller value of 0.8 contradicts the run and raises
-    ``ValueError`` before any figure is drawn.
-
-    Regression: Prevent a hand-passed target that the adaptation never used from making the
-    growth rule look broken (a drawn 0.8 against a run that used 0.7).
-    """
+    """The purity panel draws the run's target and rejects a different caller target."""
     result = optimize_box(
         BatchEvaluator(),
         np.zeros(2),
@@ -1455,29 +836,13 @@ def test_growth_view_draws_the_target_purity_of_the_run() -> None:
     finally:
         for figure in figures:
             plt.close(figure)
+    # The run adapted its growth rate toward 0.65, so a drawn 0.8 would misrepresent the run.
     with pytest.raises(ValueError, match="differs from the target of the run"):
         plot_box_metrics(result, target_accepted_fraction=0.8)
 
 
 def test_box_bounds_view_draws_saved_boxes_as_design_space_positions() -> None:
-    """A run that keeps its boxes draws each bound as a position in the design space.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The design space ``[-2, 2] ** 2`` maps a bound ``b`` to ``(b + 2) / 4``, so 0 is the lower
-    and 1 the upper design-space bound. The expected series come from the saved boxes of the
-    run, not from the drawing code.
-
-    Regression: Prevent the ``IntervalBounds`` view from disappearing, or from drawing raw
-    bounds instead of normalized positions, when a box result keeps its candidate boxes.
-    """
+    """Saved candidate boxes are drawn as normalized positions in the design space."""
     design_space = Box(np.full(2, -2.0), np.full(2, 2.0))
     result = optimize_box(
         BatchEvaluator(),
@@ -1503,25 +868,7 @@ def test_box_bounds_view_draws_saved_boxes_as_design_space_positions() -> None:
 
 
 def test_save_options_write_each_requested_image_format(tmp_path: Path) -> None:
-    """The ``formats`` option writes readable raster and vector images.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for isolated export files; pytest removes it after the test
-        session.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Decoding PNG and parsing SVG checks that the saved files contain usable image data.
-
-    Regression: Prevent requested raster or vector exports from being omitted or unreadable.
-    """
+    """The ``formats`` save option writes readable PNG and SVG images."""
     plot_box_metrics(_box_metrics(), save_folder=tmp_path, save_options={"formats": ("png", "svg")})
     _assert_saved_figures(tmp_path, ("png", "svg"))
 
@@ -1535,30 +882,7 @@ def test_close_after_saving_closes_only_the_created_figures(
     plotter: Callable[..., tuple[Figure, ...]],
     metrics: Callable[[], BoxRunMetrics],
 ) -> None:
-    """Save readable metric images and close only the created figures.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for isolated export files; pytest removes it after the test
-        session.
-    plotter : callable
-        Public plotting function selected for this case's geometry or metric family.
-    metrics : callable
-        Factory for the selected optimizer family's controlled metric record.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Closing follows rendering. The decoded images and borrowed figure therefore remain valid
-    after the owned figures close.
-
-    Regression: Prevent save cleanup from leaking owned figures or closing caller figures.
-    """
+    """``close_after_saving`` closes only the created figures after saving readable images."""
     caller, axis = plt.subplots()
     axis.plot([0, 1], [2, 3])
     figures = plotter(
@@ -1572,39 +896,10 @@ def test_close_after_saving_closes_only_the_created_figures(
 
 
 def test_figure_formatter_is_applied_to_every_figure() -> None:
-    """The formatter applies its supplied style to each returned figure.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Every returned view must pass through the formatting hook before handoff.
-
-    Regression: Prevent metric views from bypassing the supplied figure formatter.
-    """
+    """The figure formatter is applied to every returned metric figure."""
 
     def formatter(figure: Figure) -> None:
-        """Apply an observable style to each figure at the hook boundary.
-
-        Parameters
-        ----------
-        figure : Figure
-            Figure supplied to the formatting hook; the plot invocation owns it.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Every returned view must pass through the formatting hook before handoff.
-        """
+        """Set an observable face color on the figure."""
         figure.set_facecolor("#13579b")
 
     figures = plot_box_metrics(_box_metrics(), figure_formatter=formatter)
@@ -1616,21 +911,7 @@ def test_figure_formatter_is_applied_to_every_figure() -> None:
 
 
 def test_line_options_reach_the_plotted_series() -> None:
-    """``line_options`` still styles every plotted metric series.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Supplied style applies to each core metric series, not only to a figure shell.
-
-    Regression: Prevent line-style options from being lost in individual metric views.
-    """
+    """``line_options`` styles every plotted core metric series."""
     figures = plot_box_metrics(_box_metrics(), line_options={"linewidth": 3.0})
     _assert_series(figures, [1.2, 1.7], linewidth=3.0)
     _assert_series(figures, [1.0, 1.6], linewidth=3.0)
@@ -1638,22 +919,7 @@ def test_line_options_reach_the_plotted_series() -> None:
 
 
 def test_total_measure_view_plots_before_and_after_trimming() -> None:
-    """The measure plot shows before-trim and after-trim values with the phase boundary.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Iteration indices align the before/after histories. The consolidation phase is shaded
-    from the midpoint after the last exploration iteration (1.5) to the end of the axis.
-
-    Regression: Preserve both trim-stage measures and the exploration/consolidation boundary.
-    """
+    """The measure view draws both trim stages and the start of consolidation."""
     figures = plot_box_metrics(_box_metrics())
     plotted = [
         (np.asarray(line.get_xdata(), dtype=float), np.asarray(line.get_ydata(), dtype=float))
@@ -1676,6 +942,7 @@ def test_total_measure_view_plots_before_and_after_trimming() -> None:
         for patch in axis.patches
         if isinstance(patch, Rectangle) and patch.get_label() != "_nolegend_"
     ]
+    # Consolidation shading starts at the midpoint 1.5 after the last exploration iteration.
     assert any(np.isclose(start, 1.5, atol=1e-12) for start in shading_starts)
 
 
@@ -1710,38 +977,15 @@ def test_total_measure_view_plots_before_and_after_trimming() -> None:
 def test_degenerate_metric_histories_still_draw_every_view(
     changes: dict[str, FloatArray | None],
 ) -> None:
-    """Unavailable, constant, or zero histories draw their views instead of failing.
-
-    Parameters
-    ----------
-    changes : dict of str to FloatArray or None
-        Metric fields that replace those of the full two-iteration record: an unavailable
-        last measure, a measure that never changes, a run time of zero, a stage that ran in
-        no iteration (NaN in every row), infinite (unavailable) measure and time values, or a
-        cumulative run time without stage times whose first value is infinite.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Every view still draws data. A NaN stage time means that the stage did not run in that
-    iteration. A stage that ran in no iteration is left out, and the other stages stack, so no
-    view writes a measured-looking zero time for it. A stage series that was not recorded
-    (``None``) keeps the line fallback. Floating-point errors raise inside the call, so an
-    infinite value must not reach any arithmetic.
-
-    Regression: Prevent a NaN final measure, an all-zero run time, an unchanged measure, or an
-    infinite history from raising, and prevent a stage that never ran from being drawn as a
-    measured zero.
-    """
+    """Unavailable, constant, zero, or infinite histories draw every view without errors."""
+    # Floating-point errors raise, so an infinite value must not reach any arithmetic.
     with np.errstate(all="raise"):
         figures = plot_box_metrics(replace(_full_box_metrics(), **changes))  # type: ignore[arg-type]
     assert figures
     for figure in figures:
         assert any(axis.lines or axis.containers or axis.collections for axis in figure.axes)
+    # A stage that ran in no iteration (NaN in every row) is left out, not drawn as a measured
+    # zero time.
     grow_times = changes.get("time_elapsed_grow")
     if grow_times is not None and np.all(np.isnan(grow_times)):
         labels = {
@@ -1751,25 +995,8 @@ def test_degenerate_metric_histories_still_draw_every_view(
 
 
 def test_timing_view_stacks_stages_that_ran() -> None:
-    """A stage that did not run in one iteration still stacks with the other stages.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The record has one exploration and one consolidation iteration. Consolidation does not
-    grow, so its grow time is NaN. That NaN means that the stage did not run, so it stacks as
-    zero seconds: the grow bars are 0.01 and 0.0, and the trim bars 0.03 and 0.04. Both stages
-    together stay below the iteration time of 0.1 s.
-
-    Regression: a stage that did not run in every iteration removes the stacked stage bars
-    of every box run.
-    """
+    """A stage that did not run in one iteration still stacks with the other stage bars."""
+    # Consolidation does not grow, so its grow time is NaN and stacks as zero seconds.
     metrics = replace(_full_box_metrics(), time_elapsed_grow=np.array([0.01, np.nan]))
     figures = plot_box_metrics(metrics)
     _assert_series(figures, [0.01, 0.0])
@@ -1789,25 +1016,9 @@ def test_timing_view_stacks_stages_that_ran() -> None:
 
 
 def test_box_timing_views_draw_the_trimming_order_and_leanness_stages() -> None:
-    """Box timing views draw the recorded trimming-order and leanness times as stages.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each of the two iterations takes 0.1 s: grow 0.03 s, trimming order 0.02 s, trim 0.03 s,
-    and leanness 0.02 s. The stages therefore account for the whole iteration time. Both
-    stages must appear by name, and no time may read "not attributed to a stage". Without
-    the two stages, 0.04 s of each iteration (40 % of the run) would read as unattributed.
-
-    Regression: box runs record trimming-order and leanness times, but the box timing views
-    left them out and reported that time as not attributed to a stage.
-    """
+    """Box timing views draw the trimming-order and leanness stages as attributed time."""
+    # The four stages fill each 0.1 s iteration. Without the trimming-order and leanness stages,
+    # 0.04 s of each iteration would read as not attributed to a stage.
     metrics = replace(
         _full_box_metrics(),
         time_elapsed_grow=np.array([0.03, 0.03]),
@@ -1845,27 +1056,10 @@ def test_box_timing_views_draw_the_trimming_order_and_leanness_stages() -> None:
 
 
 def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_plot_height() -> None:
-    """A full-width cumulative timing view with a long legend keeps its axes high enough.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each of the two iterations takes 0.1 s. Six stages take 2 % or more of the run, three
-    stages take 1 % each and merge into one minor-stages entry, and 25 % of the time is not
-    attributed to a stage. With the consolidation phase, the legend of
-    ``CumulativeTimeElapsed`` holds the total run time and nine stage entries. The legend
-    and the caption must leave the axes at least the plot height of 1.92 inches, and the
-    vertical axis label must lie inside the figure canvas, which a saved image shows whole.
-
-    Regression: a full-width timing view whose tall legend leaves the axes lower than its
-    vertical axis label, so the saved image cuts the label.
-    """
+    """A full-width timing view with nine stage entries keeps its y label and plot height."""
+    # Each iteration takes 0.1 s. Six stages take 2 % or more, three take 1 % and merge into one
+    # minor-stages entry, and 25 % is not attributed. With the consolidation phase, the legend
+    # holds the total run time and nine entries.
     stage_times = {
         "evaluate": 0.03,
         "label": 0.01,
@@ -1898,32 +1092,16 @@ def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_pl
     canvas = figure.bbox
     assert canvas.x0 <= label.x0 and label.x1 <= canvas.x1
     assert canvas.y0 <= label.y0 and label.y1 <= canvas.y1
+    # A saved image shows the whole canvas, so the label must lie inside it. The legend must
+    # leave the axes at least the plot height of 1.92 inches.
     plot_height = figure.axes[0].get_position().height * figure.get_figheight()
     assert plot_height >= 1.92 - 0.01
 
 
 def test_full_width_item_views_of_many_items_draw_inside_the_canvas() -> None:
-    """Full-width item views of a large problem keep every label inside the figure canvas.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A box run of 36 variables and a component run of 12 components, whose line ends lie
-    close together, are the worst case for the direct labels at the line ends. The 36
-    labels need more height than the axes has, so they are left out and the legend names the
-    variables. The vertical axis label of the component measures is longer than its axes, so
-    the figure grows until the label fits. In each view, the drawn content must lie inside
-    the canvas, which a saved image shows whole.
-
-    Regression: direct labels stacked above the canvas, and vertical axis labels cut at the
-    canvas edge, in the full-width views of a 36-variable truss study.
-    """
+    """Full-width views of 36 variables or 12 components draw inside the figure canvas."""
+    # Line ends close together are the worst case for direct end labels. The 36 labels do not
+    # fit, so the legend names the variables. The long component-measure label grows the figure.
     widths = np.linspace(0.6, 1.0, 36)
     box = replace(
         _full_box_metrics(),
@@ -1956,23 +1134,9 @@ def test_full_width_item_views_of_many_items_draw_inside_the_canvas() -> None:
 
 
 def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> None:
-    """The good and bad stack uses the recorded good counts.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Good means good performance, also for a physically infeasible design. With 8 and 9 good
-    samples of 10, of which only 5 and 6 are also acceptable and useful, the stack must show
-    8 and 9 good samples and 2 and 1 bad samples.
-
-    Regression: Prevent good but physically infeasible samples from being drawn as bad.
-    """
+    """The good and bad sample stack uses the recorded good counts."""
+    # Good includes physically infeasible designs: 8 and 9 of 10 are good, but only 5 and 6
+    # are also acceptable and useful. The stack must show 8 and 9 good and 2 and 1 bad.
     metrics = replace(
         _box_metrics(),
         number_good_designs=np.array([8, 9]),
@@ -1984,23 +1148,7 @@ def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> No
 
 
 def test_end_label_points_at_the_last_recorded_width() -> None:
-    """A width history that ends early is labeled at its last recorded iteration.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The second width of each variable is unrecorded (NaN), so the label of each line must
-    point with a leader at iteration 1, where its recorded values end, not at the right axis
-    edge.
-
-    Regression: Prevent end labels from pointing at values that were never recorded.
-    """
+    """An end label points at the last recorded width when the history ends early."""
     metrics = replace(
         _full_box_metrics(),
         normalized_interval_size_after_trim=np.array([[0.3, 0.4], [np.nan, np.nan]]),
@@ -2020,18 +1168,7 @@ def test_end_label_points_at_the_last_recorded_width() -> None:
 
 
 def test_metric_views_of_a_run_without_iterations_are_empty() -> None:
-    """A run without iterations has no history, so it creates no figure.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Regression: Prevent empty figures and an identical-axis-limits warning for a run that
-    stopped before its first iteration.
-    """
+    """A run without iterations creates no figure."""
     empty = replace(
         _box_metrics(),
         phase=(),
@@ -2048,22 +1185,8 @@ def test_metric_views_of_a_run_without_iterations_are_empty() -> None:
 
 
 def test_returned_measure_is_labeled_when_it_differs_from_the_last_iteration() -> None:
-    """The measure view names both values when the returned measure is not the last one.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A final leanness step can change the returned geometry after the last iteration. The
-    last post-trim measure is 1.6; the returned measure 1.2 must appear as its own value.
-
-    Regression: Prevent the view from reporting the last iteration as the returned result.
-    """
+    """The measure view labels a returned measure that differs from the last iteration."""
+    # A final leanness step can change the returned geometry after the last iteration.
     figures = plot_box_metrics(replace(_box_metrics(), final_measure=1.2))
     # The values can sit in a text on the axes or in a title row above it.
     texts = " ".join(
@@ -2080,25 +1203,9 @@ def test_returned_measure_is_labeled_when_it_differs_from_the_last_iteration() -
 
 
 def test_four_digit_values_are_written_without_e_notation() -> None:
-    """Values that round to four digits below 10 000 read as whole numbers in the views.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The returned measure 1234.5 rounds to three significant digits as 1230. The cumulative
-    run time ends at 74 070 s, which is 1234.5 min in the minute unit of the view (the unit
-    of a run of 120 s or more), so its label also reads 1230. The ``g`` format would write
-    both as ``1.23e+03``.
-
-    Regression: e notation such as ``1.23e+03`` for a four-digit measure or run time
-    (decision P20.1).
-    """
+    """Four-digit measures and run times are written as whole numbers, not in e notation."""
+    # 1234.5 rounds to 1230. 74 070 s is 1234.5 min, the unit of a run of 120 s or more.
+    # The ``g`` format would write both values as ``1.23e+03``.
     figures = plot_box_metrics(
         replace(_box_metrics(), final_measure=1234.5, cumulative_time=np.array([37035.0, 74070.0]))
     )
@@ -2120,22 +1227,7 @@ def test_four_digit_values_are_written_without_e_notation() -> None:
 
 
 def test_component_metric_series_are_rendered() -> None:
-    """Every view backed by the core component metric fields becomes its own figure.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Component-specific series complement the common optimizer metrics and retain their numeric
-    values.
-
-    Regression: Prevent component measure or padding-ratio histories from disappearing.
-    """
+    """Core component measure and padding-ratio series are drawn."""
     figures = plot_component_metrics(_component_metrics())
     assert figures
     _assert_series(figures, [0.6, 0.8])
@@ -2145,25 +1237,7 @@ def test_component_metric_series_are_rendered() -> None:
 
 
 def test_optional_component_metric_series_are_rendered(tmp_path: Path) -> None:
-    """Populated optional component, count, and timing fields appear in plotted data.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for isolated export files; pytest removes it after the test
-        session.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Retained optional fields provide independent evidence beyond the core component histories.
-
-    Regression: Preserve optional normalized component, count, and timing views in saved plots.
-    """
+    """Optional normalized component, count, and timing series are drawn and saved."""
     figures = plot_component_metrics(_full_component_metrics(), save_folder=tmp_path)
     _assert_saved_figures(tmp_path)
     assert figures
@@ -2175,23 +1249,7 @@ def test_optional_component_metric_series_are_rendered(tmp_path: Path) -> None:
 def _two_iteration_metrics(
     record: type[BoxRunMetrics] | type[ComponentRunMetrics],
 ) -> BoxRunMetrics:
-    """Build two iterations with analytically specified metric histories.
-
-    Parameters
-    ----------
-    record : type[BoxRunMetrics] | type[ComponentRunMetrics]
-        Box or component metric record class used to construct the controlled history.
-
-    Returns
-    -------
-    BoxRunMetrics
-        Two iterations with analytically specified metric histories.
-
-    Notes
-    -----
-    The first iteration explores and the second consolidates. Distinct series make rendering and
-    cleanup paths observable.
-    """
+    """Return one exploration and one consolidation iteration with distinct metric series."""
     return record(
         phase=(OptimizationPhase.EXPLORATION, OptimizationPhase.CONSOLIDATION),
         evaluations=np.array([2, 2]),
@@ -2216,54 +1274,13 @@ def test_metric_failure_closes_owned_suite_only(
     record: type[BoxRunMetrics] | type[ComponentRunMetrics],
     stage: str,
 ) -> None:
-    """Rendering, formatting and saving failures release all invocation-owned figures.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for isolated export files; pytest removes it after the test
-        session.
-    plotter : callable
-        Public plotting function selected for this case's geometry or metric family.
-    record : type[BoxRunMetrics] | type[ComponentRunMetrics]
-        Box or component metric record class used to construct the controlled history.
-    stage : str
-        Operation stage where the controlled failure is injected.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Cleanup owns the complete figure suite even when failure occurs after earlier views succeed.
-
-    Regression: Release owned figures after any metric-plot failure and keep caller figures.
-    """
+    """A render, format, or save failure closes the owned figures and keeps the caller's."""
     sentinel, axis = plt.subplots()
     before = set(plt.get_fignums())
     seen: set[Figure] = set()
 
     def formatter(figure: Figure) -> None:
-        """Raise in the first or a later formatted view, with separately tracked figures created by
-        the caller and the test.
-
-        Parameters
-        ----------
-        figure : Figure
-            Figure supplied to the formatting hook; the plot invocation owns it.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Cleanup owns the complete figure suite even when failure occurs after earlier views
-        succeed.
-        """
+        """Raise in the first or a later formatted view, as ``stage`` selects."""
         if stage == "format_first" or (stage == "format_later" and seen):
             raise RuntimeError("controlled formatting failure")
         seen.add(figure)
@@ -2283,20 +1300,7 @@ def test_metric_failure_closes_owned_suite_only(
 
 
 def evolution_result() -> ComponentOptimizationResult:
-    """Build retained one-dimensional geometry with only an independent label mask.
-
-    No inputs.
-
-    Returns
-    -------
-    ComponentOptimizationResult
-        Retained one-dimensional geometry with only an independent label mask.
-
-    Notes
-    -----
-    The retained interval is [0.2, 0.8]. Only an independent acceptable mask is stored; plotting
-    must not require a full evaluation object.
-    """
+    """Return a one-dimensional component result whose only labels are an acceptable mask."""
     region = PlanarRegion(Box([0], [1])).generated([[0.2], [0.8]])
     record = ComponentIterationRecord(
         phase=OptimizationPhase.CONSOLIDATION,
@@ -2311,6 +1315,7 @@ def evolution_result() -> ComponentOptimizationResult:
         measure_after_trim=0.6,
         purity=0.5,
         evaluated_samples=np.array([[0.2], [0.8]]),
+        # Only the acceptable mask is stored; plotting must not require a full evaluation.
         is_acceptable=np.array([True, False]),
         candidate_regions_before_trim=(region,),
         candidate_regions_after_trim=(region,),
@@ -2327,22 +1332,7 @@ def evolution_result() -> ComponentOptimizationResult:
 
 
 def test_component_evolution_preserves_evaluated_points() -> None:
-    """Retained component samples appear at their evaluated coordinates.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Retained global sample rows project onto the selected component coordinates without
-    reevaluation.
-
-    Regression: Component evolution plots moving or dropping evaluated design coordinates.
-    """
+    """Component evolution plots draw retained samples at their evaluated coordinates."""
 
     result = optimize_components(
         BatchEvaluator(),
@@ -2385,23 +1375,7 @@ def test_component_evolution_preserves_evaluated_points() -> None:
 
 
 def test_evolution_series_puts_every_iteration_of_a_component_in_one_figure() -> None:
-    """The series layout draws one figure per component with one panel per iteration.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two components and two iterations give two figures (not four). Each figure holds the
-    two panels in iteration order, titled with their one-based iteration, and one legend.
-
-    Regression: Prevent the small-multiples layout from splitting a component over several
-    figures or from losing the iteration order of its panels.
-    """
+    """The series layout draws one figure per component with its iterations in order."""
     result = optimize_components(
         BatchEvaluator(),
         np.zeros(2),
@@ -2438,24 +1412,7 @@ def test_evolution_series_puts_every_iteration_of_a_component_in_one_figure() ->
 
 
 def test_evolution_slices_show_a_three_coordinate_region_in_two_dimensions() -> None:
-    """A three-coordinate figure adds three slice panels unless ``slice_panels`` is False.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The slices fix one coordinate each and draw on two-dimensional axes, so the figure holds
-    the surface axes, the legend axes, and three slice axes. ``slice_panels=False`` leaves
-    the surface axes and the legend axes.
-
-    Regression: Prevent the slices, which show sample membership that the surface view cannot,
-    from disappearing or losing their region area, and keep the option that turns them off.
-    """
+    """A three-coordinate evolution figure adds three slice panels unless turned off."""
     result = optimize_components(
         BatchEvaluator(),
         np.zeros(3),
@@ -2492,6 +1449,7 @@ def test_evolution_slices_show_a_three_coordinate_region_in_two_dimensions() -> 
                 if len(path.vertices)
             ]
             assert region_vertices, axes.get_title()
+        # Without slices, the figure holds only the surface axes and the legend axes.
         assert len(plain[0].axes) == 2
     finally:
         for created in (*figures, *plain):
@@ -2499,25 +1457,10 @@ def test_evolution_slices_show_a_three_coordinate_region_in_two_dimensions() -> 
 
 
 def test_evolution_names_why_a_not_acceptable_sample_lies_inside_the_region() -> None:
-    """Not acceptable samples are split by the regions after trimming.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two one-dimensional components keep the interval [0.2, 0.8]. In the figure of component
-    1, the not acceptable sample (0.9, 0.5) lies outside its trimmed region, (0.5, 0.9) lies
-    inside it but outside the region of component 2, and (0.3, 0.4) lies inside both.
-
-    Regression: Prevent a not acceptable sample inside the drawn region from looking like a
-    failed trim, and prevent a sample that every region keeps from being hidden.
-    """
+    """Not acceptable samples are split by whether the trimmed regions contain them."""
     region = PlanarRegion(Box([0], [1])).generated([[0.2], [0.8]])
+    # Both components keep [0.2, 0.8]. For component 1, the not acceptable (0.9, 0.5) is outside,
+    # (0.5, 0.9) is excluded by component 2, and (0.3, 0.4) is inside both regions.
     samples = np.array([[0.5, 0.5], [0.9, 0.5], [0.5, 0.9], [0.3, 0.4]])
     record = ComponentIterationRecord(
         phase=OptimizationPhase.CONSOLIDATION,
@@ -2561,23 +1504,7 @@ def test_evolution_names_why_a_not_acceptable_sample_lies_inside_the_region() ->
 
 
 def test_supplied_region_and_interval_styles_are_drawn() -> None:
-    """Caller styles that replace a default color or label are drawn, not rejected.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A single ``facecolor`` for a surface, a colormap for an evolution state, and a label
-    for the interval bars each replace a default that the functions add.
-
-    Regression: Prevent a ``KeyError`` for a single surface face color, a ``ValueError``
-    for an evolution colormap, and a duplicate-keyword ``TypeError`` for an interval label.
-    """
+    """Caller styles that replace a default color, colormap, or label are drawn."""
     surface = PlanarRegion(Box([0, 0, 0], [1, 1, 1])).generated([[0.2] * 3, [0.8] * 3])
     figure = plt.figure()
     try:
@@ -2632,21 +1559,7 @@ def test_supplied_region_and_interval_styles_are_drawn() -> None:
 
 
 def test_evolution_consumes_independent_acceptable_mask() -> None:
-    """Retained samples and their independent mask display both literal coordinates.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The explicit mask assigns distinct colors to the literal points 0.2 and 0.8.
-
-    Regression: Prevent evolution colors from ignoring independently retained acceptance labels.
-    """
+    """Evolution point colors follow the independently retained acceptable mask."""
     result = evolution_result()
     figures = plot_component_evolution(
         result, acceptable_points_color="#13579b", unacceptable_points_color="#eca864"
@@ -2673,23 +1586,8 @@ def test_evolution_consumes_independent_acceptable_mask() -> None:
 
 
 def test_evolution_grid_controls_reach_every_drawn_region() -> None:
-    """The evolution grid step and node cap apply to each drawn region state.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The retained component is one-dimensional. The default step 0.001 queries 1,001 nodes,
-    so a cap of ten nodes rejects it. The step 0.25 queries five nodes, which the same cap
-    admits, and the retained interval [0.2, 0.8] is still drawn.
-
-    Regression: The evolution plot ignores its grid controls and classifies the default grid.
-    """
+    """The evolution step size and grid-point cap apply to every drawn region state."""
+    # The default step 0.001 queries 1,001 nodes; the step 0.25 queries five.
     with pytest.raises(ValueError, match="maximum_grid_points"):
         plot_component_evolution(evolution_result(), maximum_grid_points=10)
     figures = plot_component_evolution(
@@ -2708,26 +1606,7 @@ def test_evolution_grid_controls_reach_every_drawn_region() -> None:
 def test_evolution_rejects_grid_keys_in_state_options_of_a_planar_component(
     option_name: str,
 ) -> None:
-    """A grid key in a state option mapping raises ``TypeError`` before any figure is made.
-
-    Parameters
-    ----------
-    option_name : str
-        Name of the state option mapping that receives the grid key.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents the two- and three-dimensional evolution paths from passing a grid
-    key to Matplotlib, which raises another error type after the grid is classified.
-
-    The retained component is two-dimensional. The grid keys are keywords of
-    ``plot_component_evolution``, so the state option mappings hold only graphics properties.
-    """
+    """A grid key in an evolution state option raises TypeError before any figure."""
     region = PlanarRegion(Box([0, 0], [1, 1])).generated([[0.2, 0.3], [0.7, 0.9]])
     record = ComponentIterationRecord(
         phase=OptimizationPhase.EXPLORATION,
@@ -2753,6 +1632,8 @@ def test_evolution_rejects_grid_keys_in_state_options_of_a_planar_component(
         candidate_regions=(region,),
         component_indices=(np.array([0, 1]),),
     )
+    # Grid keys are keywords of ``plot_component_evolution``; state options hold only graphics
+    # properties, and Matplotlib would raise another error type after classifying the grid.
     open_figures = plt.get_fignums()
     with pytest.raises(TypeError, match=option_name):
         plot_component_evolution(
@@ -2768,29 +1649,7 @@ def test_evolution_rejects_grid_keys_in_state_options_of_a_planar_component(
 @pytest.mark.parametrize("key", ["dimensions", "fixed_variables"])
 @pytest.mark.parametrize("dimension", [1, 2, 3])
 def test_evolution_rejects_slice_keys_in_state_options(key: str, dimension: int) -> None:
-    """A slice key in a state option mapping raises ``TypeError`` before any figure is made.
-
-    Parameters
-    ----------
-    key : str
-        Slice key of :func:`plot_region` that the state option mapping receives.
-    dimension : int
-        Number of coordinates of the retained component.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents the two- and three-dimensional evolution paths from passing
-    ``dimensions`` or ``fixed_variables`` to Matplotlib, which raises ``AttributeError``.
-
-    The supplied value selects every coordinate in component order, which :func:`plot_region`
-    accepts. Every figure shows all coordinates of the component, so a state option mapping
-    holds only graphics properties in every dimension.
-    """
+    """A slice key in an evolution state option raises TypeError before any figure."""
     lower, upper = [0.0] * dimension, [1.0] * dimension
     inner = [[0.2] * dimension, [0.7] * dimension]
     region = PlanarRegion(Box(lower, upper)).generated(inner)
@@ -2818,6 +1677,7 @@ def test_evolution_rejects_slice_keys_in_state_options(key: str, dimension: int)
         candidate_regions=(region,),
         component_indices=(np.arange(dimension),),
     )
+    # The value selects every coordinate in component order, which ``plot_region`` accepts.
     value = tuple(range(dimension)) if key == "dimensions" else [np.nan] * dimension
     open_figures = plt.get_fignums()
     with pytest.raises(TypeError, match=key):
@@ -2832,61 +1692,20 @@ def test_evolution_rejects_slice_keys_in_state_options(key: str, dimension: int)
 
 
 def test_evolution_reuses_the_trimmed_grid_as_the_next_initial_region() -> None:
-    """The next initial region draws the previous trimmed grid without a new classification.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two iterations retain one two-dimensional region object for every state. With the
-    step 0.1, one grid has 121 nodes. Without reuse, the two figures classify five grids
-    (two in iteration 0, three in iteration 1). With reuse, every state after the first
-    draws the same object as the state before it, so one grid is classified. Both modes
-    must draw the same filled paths.
-
-    Regression: The evolution plot classifies the same region grid twice, or reuse changes
-    the drawn region.
-    """
+    """Reusing the trimmed grid classifies one grid instead of five and draws the same paths."""
 
     class CountingRegion:
         """Delegate a planar region and count the classified rows."""
 
         def __init__(self, region: PlanarRegion) -> None:
-            """Store the delegated region and start the row counter at zero.
-
-            Parameters
-            ----------
-            region : PlanarRegion
-                Region whose bounds, envelope, and labels are used.
-
-            Returns
-            -------
-            None
-                No return value.
-            """
+            """Store the delegated region and start the row counter at zero."""
             self.region = region
             self.bounds = region.bounds
             self.plot_envelope = region.plot_envelope
             self.rows = 0
 
         def classify(self, points: FloatArray) -> object:
-            """Count the rows and return the labels of the delegated region.
-
-            Parameters
-            ----------
-            points : FloatArray, shape (n, 2)
-                Finite query points.
-
-            Returns
-            -------
-            object
-                The classification record of the delegated region.
-            """
+            """Count the rows and return the labels of the delegated region."""
             self.rows += np.asarray(points).shape[0]
             return self.region.classify(points)
 
@@ -2935,6 +1754,8 @@ def test_evolution_reuses_the_trimmed_grid_as_the_next_initial_region() -> None:
             for artist in axes.collections
             for path in artist.get_paths()
         ]
+        # Step 0.1 gives 121 nodes. Without reuse, the two iterations classify two and three
+        # grids. With reuse, every state after the first draws the previous grid.
         assert region.rows == (1 if reuse else 5) * 121
         for figure in figures:
             plt.close(figure)
@@ -2944,66 +1765,26 @@ def test_evolution_reuses_the_trimmed_grid_as_the_next_initial_region() -> None:
 
 
 def test_coarse_to_fine_slice_draws_the_full_grid_region_with_fewer_rows() -> None:
-    """A coarse-to-fine slice of a polygon region draws the full-grid fill from fewer rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Two straight cuts bound the region, x - y >= 0.2 and -(x - 0.5) - 0.3 (y - 0.5) >= 0,
-    and the step 0.01 gives 101 x 101 = 10,201 grid nodes over the envelope. The region is
-    convex, so a coarse cell whose four corners are inside lies inside, and every label
-    change lies in a cell whose corners differ. The coarse grid with factor 4 therefore
-    finds every label change. The boundary nodes are classified as on the full grid, so
-    both fills have the same paths. Only the coarse nodes and the rows near the boundary are
-    classified.
-
-    Regression: The coarse-to-fine option changes the drawn region of a simple shape, or it
-    still classifies every node.
-    """
+    """A coarse-to-fine slice of a convex region draws the full-grid fill from fewer rows."""
 
     class CountingRegion:
         """Delegate a planar region and count the classified rows."""
 
         def __init__(self, region: PlanarRegion) -> None:
-            """Store the delegated region and start the row counter at zero.
-
-            Parameters
-            ----------
-            region : PlanarRegion
-                Region whose bounds, envelope, and labels are used.
-
-            Returns
-            -------
-            None
-                No return value.
-            """
+            """Store the delegated region and start the row counter at zero."""
             self.region = region
             self.bounds = region.bounds
             self.plot_envelope = region.plot_envelope
             self.rows = 0
 
         def classify(self, points: FloatArray) -> object:
-            """Count the rows and return the labels of the delegated region.
-
-            Parameters
-            ----------
-            points : FloatArray, shape (n, 2)
-                Finite query points.
-
-            Returns
-            -------
-            object
-                The classification record of the delegated region.
-            """
+            """Count the rows and return the labels of the delegated region."""
             self.rows += np.asarray(points).shape[0]
             return self.region.classify(points)
 
+    # The two cuts make a convex region. A coarse cell with four inside corners then lies inside,
+    # so the coarse grid with factor 4 finds every label change. Boundary nodes are classified
+    # as on the full grid, so both fills have the same paths.
     region = CountingRegion(
         PlanarRegion(
             Box([0, 0], [1, 1]),
@@ -3032,21 +1813,7 @@ def test_coarse_to_fine_slice_draws_the_full_grid_region_with_fewer_rows() -> No
 
 
 def test_evolution_missing_evidence_fails_before_figures() -> None:
-    """The default policy never creates partial graphics from missing requested evidence.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Preflight checks retained samples, labels, and geometry before any figure is created.
-
-    Regression: Reject missing evolution evidence before creating partial graphics.
-    """
+    """Missing requested evolution evidence raises before any figure is created."""
     result = evolution_result()
     result = replace(result, iterations=(replace(result.iterations[0], is_acceptable=None),))
     previous = set(plt.get_fignums())
@@ -3056,22 +1823,7 @@ def test_evolution_missing_evidence_fails_before_figures() -> None:
 
 
 def test_evolution_partial_policy_reports_missing_evidence() -> None:
-    """An explicit partial request warns and renders the available candidate geometry.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A warning identifies the incomplete record while the retained candidate interval remains
-    drawable.
-
-    Regression: Warn on partial evolution evidence while rendering available geometry.
-    """
+    """The partial policy warns about missing evidence and draws the available geometry."""
     result = evolution_result()
     result = replace(result, iterations=(replace(result.iterations[0], evaluated_samples=None),))
     with pytest.warns(UserWarning, match="missing retained evidence"):
@@ -3087,47 +1839,12 @@ def test_evolution_partial_policy_reports_missing_evidence() -> None:
 
 
 def test_evolution_exports_each_iteration_from_an_extension_free_basename(tmp_path: Path) -> None:
-    """Read each requested format at its iteration path after hidden rendering.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for isolated export files; pytest removes it after the test
-        session.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The export boundary adds the selected suffix once to the iteration basename. A caller-owned
-    figure remains usable when exported figures are closed.
-
-    Regression: Prevent duplicate image suffixes or export cleanup from changing caller graphics.
-    """
+    """Evolution export adds each format suffix once per iteration and keeps caller figures."""
     caller, caller_axes = plt.subplots()
     caller_line = caller_axes.plot([0, 1], [2, 3])[0]
 
     def hide_figure(figure: Figure) -> None:
-        """Keep the exported figure hidden through formatting and saving.
-
-        Parameters
-        ----------
-        figure : Figure
-            Figure supplied to the formatting hook; the plot invocation owns it.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The export boundary adds each requested format to one iteration basename and closes only
-        owned figures.
-        """
+        """Hide the figure through formatting and saving."""
         figure.set_visible(False)
 
     figures = plot_component_evolution(
@@ -3147,25 +1864,7 @@ def test_evolution_exports_each_iteration_from_an_extension_free_basename(tmp_pa
 
 
 def test_component_evolution_exports_into_new_nested_directory(tmp_path: Path) -> None:
-    """Component/iteration output folders are created by the export boundary.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for isolated export files; pytest removes it after the test
-        session.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The export boundary creates nested folders while retained observations remain unchanged.
-
-    Regression: Create nested evolution directories without changing observed points.
-    """
+    """Evolution export creates nested output folders and keeps the evaluated points."""
     result = optimize_components(
         lambda x: DesignEvaluation(-np.ones((len(x), 1)), np.empty((len(x), 0))),
         Box([0.25], [0.75]),
@@ -3206,50 +1905,13 @@ def test_component_evolution_exports_into_new_nested_directory(tmp_path: Path) -
 
 
 def test_evolution_renderer_failure_closes_owned_figures_and_preserves_caller() -> None:
-    """A caller-supplied formatter failure releases new resources while caller graphics remain
-    usable.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Exception cleanup releases only the resources created during that plotting call.
-
-    Regression: Formatter failure leaking evolution figures or damaging caller-owned figures.
-    """
+    """A formatter failure closes the owned evolution figures and keeps the caller's."""
     caller, axes = plt.subplots()
     axes.plot([0, 1], [2, 3])
     previous = set(plt.get_fignums())
 
     def failed_formatter(figure: Figure) -> Never:
-        """Fail after rendering to exercise exception cleanup.
-
-        Parameters
-        ----------
-        figure : Figure
-            Figure supplied to the formatting hook; the plot invocation owns it. Ignored by this
-            controlled callback.
-
-        Returns
-        -------
-        Never
-            No normal return; this controlled failure always raises the exception described
-            below.
-
-        Raises
-        ------
-        RuntimeError
-            Always raised when this deliberately failing callback is invoked.
-
-        Notes
-        -----
-        Exception cleanup releases only the resources created during that plotting call.
-        """
+        """Raise RuntimeError after rendering to exercise the cleanup."""
         del figure
         raise RuntimeError("controlled formatter failure")
 
@@ -3261,25 +1923,7 @@ def test_evolution_renderer_failure_closes_owned_figures_and_preserves_caller() 
 
 
 def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -> None:
-    """Callout text avoids path segments and leaders avoid markers, even in a crowded corner.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The path is the size-purity path of a 20-iteration box run. Its last point lies between
-    the consolidation squares above it, the first path segment to its left and below, and the
-    right edge of the axes, so every callout position touches something. Protects against the
-    regression in which "last, k = 20" was placed on the first path segment: a line through
-    text hid words, while a leader beside a marker would only have been a near miss. It also
-    protects against a leader through a marker, whose white edge erased that marker. Markers
-    whose disk overlaps the ring of the labeled point lie under the ring and are exempt.
-    """
+    """Callout text avoids the size-purity path and leaders avoid markers in a crowded corner."""
     from itertools import pairwise
 
     from matplotlib.text import Annotation, Text
@@ -3299,6 +1943,8 @@ def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -
             0.0873, 0.0726, 0.0701, 0.0808, 0.0484, 0.0387, 0.0313, 0.0254, 0.0226, 0.0209,
         ]
     )  # fmt: skip
+    # The last point lies between the consolidation squares, the first path segment, and the
+    # right axes edge, so every callout position touches something.
     figure = plt.figure(figsize=(6.4, 4.26))
     try:
         axis = figure.add_axes((0.127, 0.136, 0.854, 0.751))
@@ -3349,6 +1995,8 @@ def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -
             start, end = ends[0], ends[-1]
             point = path[callout_indices[callout.get_text()]]
             to_pixels = figure.dpi / 72.0
+            # A leader through a marker erases it with its white edge. Markers whose disk
+            # overlaps the ring of the labeled point lie under the ring and are exempt.
             exempt = np.hypot(*(path - point).T) <= (5.24 + 3.5) * to_pixels
             along = end - start
             fraction = np.clip((path - start) @ along / (along @ along), 0.0, 1.0)

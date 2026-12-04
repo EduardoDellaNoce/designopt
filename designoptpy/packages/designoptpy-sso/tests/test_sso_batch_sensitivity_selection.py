@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test the run selections of the one-option sensitivity views of a batch.
-
-A selection pairs one reference case with one numeric option. It holds the related runs and
-the runs that change this option alone. The option values come from the batch cases
-(declared) or from the options that each run used (executed). Small case tables give the
-expected selections by hand.
-"""
+"""Test the run selections of the one-option sensitivity views of a batch."""
 
 from __future__ import annotations
 
@@ -17,28 +11,13 @@ from designoptpy.sso import BatchCase, BoxSsoOptions, OptionValueSource, sensiti
 
 
 def test_declared_selection_groups_related_and_one_option_cases() -> None:
-    """Related runs may change other options; individual runs change one option alone.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    All four cases name ``base`` as reference, except ``base`` itself. ``change`` differs in
-    ``gain`` alone. ``extra`` also sets ``other``, so it is related but not individual.
-    ``missing`` has no ``gain``, so it takes no part in the ``gain`` selection. The reference
-    has no numeric ``other``, so no ``other`` selection exists. The reference vector
-    ``G043-sensitivity-selections-declared.json`` uses the same cases.
-
-    Regression: Other options entering the one-option group.
-    """
+    """Other options keep a run related to a selection but out of its one-option group."""
     cases = (
         BatchCase("base", "", {"gain": 1}),
         BatchCase("change", "base", {"gain": 2}),
+        # "extra" also sets "other", so it is related but not individual. "missing" has no "gain".
+        # The reference has no numeric "other", so no "other" selection exists.
+        # The reference vector G043-sensitivity-selections-declared.json uses the same cases.
         BatchCase("extra", "base", {"gain": 3, "other": 7}),
         BatchCase("missing", "base", {"other": 9}),
     )
@@ -53,29 +32,13 @@ def test_declared_selection_groups_related_and_one_option_cases() -> None:
 
 
 def test_executed_values_remove_an_effect_that_case_limits_equalized() -> None:
-    """Executed iteration totals decide the selection, not the declared totals.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The cases declare 40 and 20 iterations. Under a cap of 3 iterations per phase, both run
-    3 + 3 iterations, so both executed totals are 6 and no option effect can show: no
-    selection. With phase limits 20/20 and 10/10, the totals are 40 and 20, and the selection
-    sorts them by value. The reference vector ``G043-sensitivity-selections-executed.json``
-    uses the same cases.
-
-    Regression: A false option effect that the case limits removed.
-    """
+    """Executed iteration totals, not declared totals, decide the selection."""
     cases = (
         BatchCase("s1", "", {"maximum_iterations": 40}),
         BatchCase("s6", "s1", {"maximum_iterations": 20}),
     )
+    # Under a cap of 3 + 3 iterations, both executed totals are 6, so no option effect shows.
+    # The reference vector G043-sensitivity-selections-executed.json uses the same cases.
     capped = [
         BoxSsoOptions(maximum_exploration_iterations=3, maximum_consolidation_iterations=3),
     ] * 2
@@ -91,24 +54,10 @@ def test_executed_values_remove_an_effect_that_case_limits_equalized() -> None:
 
 
 def test_reference_ids_match_case_ids_exactly() -> None:
-    """A reference ID that differs from a case ID in letter case names no case.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The batch runner compares IDs exactly, so ``BASE`` does not name ``base``. A comparison
-    after ``str.casefold`` would form a group and a ``gain`` selection.
-
-    Regression: Letter-case folding that the batch runner rejects.
-    """
+    """A reference ID that differs from a case ID in letter case names no case."""
     cases = (
         BatchCase("base", "", {"gain": 1}),
+        # The batch runner compares IDs exactly; a casefold comparison would form a "gain" group.
         BatchCase("variant", "BASE", {"gain": 2}),
     )
     assert sensitivity_selections(cases) == ()

@@ -1,13 +1,8 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check that the diagnostic-retention switches of the constrained methods keep the run.
-
-Each switch removes stored evidence only: derivative records, objective decompositions, inner
-results, or the whole history. A run with a switch must make the same work and decisions as the
-default run, and the stop callback must still see every completed iteration.
-
-Here, feasible means that the configured optimization constraints are satisfied.
+"""Check that the retention switches of sequential linear and quadratic programming (SLP, SQP),
+the method of moving asymptotes (MMA), and the outer methods drop only stored evidence.
 """
 
 from collections.abc import Callable
@@ -46,32 +41,10 @@ type _Switch = Literal["retain_derivatives", "retain_evaluations", "history_limi
 
 
 def _recorder(seen: list[IterationRecord]) -> Callable[[IterationRecord], bool]:
-    """Return a stop callback that appends each completed record and requests no stop.
-
-    Parameters
-    ----------
-    seen : list[IterationRecord]
-        List that receives the records.
-
-    Returns
-    -------
-    Callable[[IterationRecord], bool]
-        Stop callback that always returns False.
-    """
+    """Return a stop callback that appends each completed record and never stops."""
 
     def observe(record: IterationRecord) -> bool:
-        """Append the completed record and request no stop.
-
-        Parameters
-        ----------
-        record : IterationRecord
-            Completed iteration record.
-
-        Returns
-        -------
-        bool
-            Always False.
-        """
+        """Append the completed record and request no stop."""
         seen.append(record)
         return False
 
@@ -79,19 +52,8 @@ def _recorder(seen: list[IterationRecord]) -> Callable[[IterationRecord], bool]:
 
 
 def _sequential_problem(solver: _Sequential) -> OptimizationProblem:
-    """Return ``min (x1 - 1)^2 + (x2 - 1)^2`` subject to ``x1 + x2 - 1 <= 0``.
-
-    Parameters
-    ----------
-    solver : {"slp", "sqp", "mma"}
-        Solver that receives the problem. MMA needs a box away from its asymptotes, so it uses
-        [0, 2]^2 and the start [0.2, 0.2]; the others use [-2, 2]^2 and the origin.
-
-    Returns
-    -------
-    OptimizationProblem
-        Problem whose minimizer [0.5, 0.5] lies on the active row.
-    """
+    """Return min (x1 - 1)^2 + (x2 - 1)^2 subject to x1 + x2 - 1 <= 0 (optimum [0.5, 0.5])."""
+    # MMA needs a box away from its asymptotes.
     lower, start = (0.0, 0.2) if solver == "mma" else (-2.0, 0.0)
     return OptimizationProblem(
         objective=lambda rows: np.sum((rows - 1.0) ** 2, axis=1),
@@ -104,22 +66,7 @@ def _sequential_problem(solver: _Sequential) -> OptimizationProblem:
 def _run_sequential(
     solver: _Sequential, switch: _Switch | None, seen: list[IterationRecord]
 ) -> ConstrainedOptimizationResult:
-    """Run one sequential method with one retention switch and record every callback record.
-
-    Parameters
-    ----------
-    solver : {"slp", "sqp", "mma"}
-        Method to run.
-    switch : {"retain_derivatives", "retain_evaluations", "history_limit"} | None
-        Switch to turn off (``history_limit=0`` for the last), or None for the default run.
-    seen : list[IterationRecord]
-        List that the stop callback appends each completed record to.
-
-    Returns
-    -------
-    ConstrainedOptimizationResult
-        Result of the run.
-    """
+    """Run one sequential method with one switch off, or the default for None."""
     observe = _recorder(seen)
     changes: dict[str, bool | int] = (
         {} if switch is None else {switch: 0 if switch == "history_limit" else False}
@@ -141,20 +88,7 @@ def _assert_same_run(
     seen: list[IterationRecord],
     default_seen: list[IterationRecord],
 ) -> None:
-    """Assert that two runs made the same work, decisions, and callback records.
-
-    Parameters
-    ----------
-    result, default : ConstrainedOptimizationResult
-        Run with a switch and the default run.
-    seen, default_seen : list[IterationRecord]
-        Records that the stop callback received in each run.
-
-    Returns
-    -------
-    None
-        Assertions raise if the runs differ.
-    """
+    """Assert that two runs have the same work, decisions, and callback records."""
     np.testing.assert_array_equal(result.point, default.point)
     assert result.objective_value == default.objective_value
     assert result.status is default.status
@@ -171,30 +105,7 @@ def _assert_same_run(
 def test_retention_switches_keep_the_run_of_sequential_methods(
     solver: _Sequential, switch: _Switch
 ) -> None:
-    """A retention switch of SLP, SQP, or MMA removes only its stored evidence.
-
-    Parameters
-    ----------
-    solver : {"slp", "sqp", "mma"}
-        Method under test.
-    switch : {"retain_derivatives", "retain_evaluations", "history_limit"}
-        Switch turned off; ``history_limit`` is set to 0.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The switches select what a record stores after the iteration has made its decisions, so the
-    designs, the counts, and the statuses must be equal. The default run linearizes each
-    iteration at the design before it: the previous record's point, or the start for the first
-    record. Its stored decomposition comes from the objective call of the record's point.
-
-    Regression: a retention switch changes the run, or a disabled history breaks
-    ``n_iterations`` or the stop callback.
-    """
+    """A retention switch of SLP, SQP, or MMA drops only its stored evidence."""
     default_seen: list[IterationRecord] = []
     default = _run_sequential(solver, None, default_seen)
     seen: list[IterationRecord] = []
@@ -202,6 +113,8 @@ def test_retention_switches_keep_the_run_of_sequential_methods(
     _assert_same_run(result, default, seen, default_seen)
     assert default.history and len(default_seen) == default.n_iterations
 
+    # Each default record linearizes at the design before it and decomposes the
+    # objective at its own point.
     before = default.initial_point
     for record in default.history:
         assert isinstance(record, SlpIteration | SqpIteration | MmaIteration)
@@ -229,15 +142,7 @@ def test_retention_switches_keep_the_run_of_sequential_methods(
 
 
 def _equality_problem() -> OptimizationProblem:
-    """Return ``min (x - 2)^2`` subject to ``x - 1 = 0`` on [-3, 3], started at 0.
-
-    This helper takes no arguments.
-
-    Returns
-    -------
-    OptimizationProblem
-        Problem whose feasible design is x = 1.
-    """
+    """Return min (x - 2)^2 subject to x - 1 = 0 on [-3, 3], started at 0."""
     return OptimizationProblem(
         objective=lambda rows: (rows[:, 0] - 2.0) ** 2,
         initial_design=np.zeros(1),
@@ -252,45 +157,12 @@ def test_outer_methods_drop_inner_results_without_changing_the_run(
     method: Literal["augmented_lagrangian", "penalty_barrier"],
     switch: Literal["retain_inner_results", "history_limit"],
 ) -> None:
-    """Dropping inner results or the history of an outer method keeps its decisions.
-
-    Parameters
-    ----------
-    method : {"augmented_lagrangian", "penalty_barrier"}
-        Outer method under test; the penalty method uses the inner ``quasi_newton``.
-    switch : {"retain_inner_results", "history_limit"}
-        Switch turned off; ``history_limit`` is set to 0.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Both outer loops read the inner status from their local inner result, not from the record,
-    so a record without its inner result cannot change a decision.
-
-    Regression: dropping inner results changes the outer decisions.
-    """
+    """Dropping inner results or the history of an outer method keeps its decisions."""
 
     def run(
         changes: dict[str, bool | int], seen: list[IterationRecord]
     ) -> ConstrainedOptimizationResult:
-        """Run the outer method with option changes and record every callback record.
-
-        Parameters
-        ----------
-        changes : dict[str, bool | int]
-            Option fields to replace.
-        seen : list[IterationRecord]
-            List that the stop callback appends each completed record to.
-
-        Returns
-        -------
-        ConstrainedOptimizationResult
-            Result of the run.
-        """
+        """Run the outer method with option changes and record every callback record."""
         observe = _recorder(seen)
         if method == "augmented_lagrangian":
             al = replace(AugmentedLagrangianOptions(stop_callback=observe), **changes)
@@ -317,21 +189,7 @@ def test_outer_methods_drop_inner_results_without_changing_the_run(
 
 
 def test_retention_switches_reject_non_boolean_values() -> None:
-    """A non-Boolean retention switch or a negative record cap raises at construction.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    An integer or a string is not a switch, and a record cap below zero has no meaning.
-
-    Regression: an invalid switch is accepted silently.
-    """
+    """A non-Boolean retention switch or a negative history_limit raises at construction."""
     with pytest.raises(TypeError, match="retain_derivatives"):
         SlpOptions(retain_derivatives=1)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="retain_inner_results"):

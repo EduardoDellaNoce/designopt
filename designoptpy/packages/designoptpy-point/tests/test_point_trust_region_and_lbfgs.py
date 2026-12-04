@@ -1,18 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check trust-region and limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) optimization.
-
-Analytic quadratic steps compare predicted and actual objective reduction.
-Negative curvature, poor models, and active bounds exercise step rejection and descent safeguards.
-Secant pairs expose inverse-curvature learning without requiring a particular intermediate
-trajectory.
-Callbacks and independent counters check sparse retention and actual evaluation work.
-A narrow box and infinite bounds check the shared projected-gradient stationarity test and the
-outward infinite bounds of the local methods.
-
-Here, feasible means that the configured optimization constraints are satisfied.
-"""
+"""Check trust-region and limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) optimization."""
 
 from collections.abc import Callable
 from functools import partial
@@ -34,21 +23,7 @@ from designoptpy.point.results import GradientOptimizationResult, OptimizationSt
 
 
 def _anisotropic_bowl() -> OptimizationProblem:
-    """Return a positive definite bowl with minimizer at the origin.
-
-    This function takes no arguments.
-
-    Returns
-    -------
-    OptimizationProblem
-        Controlled problem with the stated objective, coordinate domain, and
-        optional constraints.
-
-    Notes
-    -----
-    The objective is (x0**2 + 4*x1**2)/2 on [-5, 5] in each coordinate, from (2, 1).
-    Its positive diagonal Hessian gives the unique minimizer (0, 0).
-    """
+    """Return ``(x0**2 + 4 x1**2) / 2`` on ``[-5, 5]**2`` from (2, 1), with minimizer (0, 0)."""
     return OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] ** 2 + 4 * points[:, 1] ** 2) / 2,
         initial_design=[2.0, 1.0],
@@ -58,21 +33,7 @@ def _anisotropic_bowl() -> OptimizationProblem:
 
 
 def test_trust_region_exact_quadratic_step_and_model_agreement() -> None:
-    """An unconstrained Newton step solves a quadratic and predicts its decrease.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    An exact quadratic model predicts the same reduction as the actual objective.
-
-    Regression: Prevent wrong Newton steps or inconsistent exact quadratic reductions.
-    """
+    """A Newton step solves a quadratic exactly, and the model predicts the actual decrease."""
     result = trust_region(
         _anisotropic_bowl(),
         options=TrustRegionOptions(initial_radius=5.0, max_iterations=1, cg_tolerance=1e-8),
@@ -91,22 +52,7 @@ def test_trust_region_exact_quadratic_step_and_model_agreement() -> None:
 
 
 def test_trust_region_negative_curvature_uses_radius_boundary() -> None:
-    """A concave model follows descent to the trust boundary instead of solving uphill.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Along negative curvature, the bounded quadratic subproblem prefers a boundary
-    step.
-
-    Regression: Prevent negative curvature from producing an uphill interior Newton step.
-    """
+    """Negative curvature sends the step to the trust boundary, not to an uphill Newton point."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: -(points[:, 0] ** 2) / 2,
         initial_design=[1.0],
@@ -127,22 +73,7 @@ def test_trust_region_negative_curvature_uses_radius_boundary() -> None:
 
 
 def test_trust_region_rejects_bad_model_without_false_convergence() -> None:
-    """A quartic rejects a locally plausible large step and keeps the old point.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    A poor ratio of actual to predicted reduction rejects the trial and reduces the
-    trust radius.
-
-    Regression: Prevent worsening trials from replacing accepted points or claiming convergence.
-    """
+    """A trial with a poor reduction ratio is rejected and does not report convergence."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 4 / 4 - points[:, 0] ** 2 / 2,
         initial_design=[0.1],
@@ -165,25 +96,7 @@ def test_trust_region_rejects_bad_model_without_false_convergence() -> None:
 
 
 def test_trust_region_reuses_the_hessian_after_a_rejected_trial() -> None:
-    """A rejected trial keeps the design, so the next trial reuses its Hessian.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The quartic x**4/4 - x**2/2 from x = 0.1 with radius 3 rejects the first trial
-    (the model predicts a decrease, the objective increases). The second trial, with
-    a smaller radius, starts from the same design and reuses the Hessian. The
-    Hessian is computed once at the start and once after each accepted step that
-    another trial follows: accepted steps + 1.
-
-    Regression: Prevent rejected trials from recomputing an unchanged Hessian.
-    """
+    """A rejected trial keeps the design, so the next trial reuses its Hessian."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 4 / 4 - points[:, 0] ** 2 / 2,
         initial_design=[0.1],
@@ -193,27 +106,7 @@ def test_trust_region_reuses_the_hessian_after_a_rejected_trial() -> None:
     hessian_points: list[FloatArray] = []
 
     def hessian(scalar: Callable[[FloatArray], float], point: FloatArray) -> FloatArray:
-        """Return the exact quartic Hessian and record where it was requested.
-
-        Parameters
-        ----------
-        scalar : Callable[[FloatArray], float]
-            Scalar objective callback required by the derivative or line-search
-            interface; analytic fixtures do not call it.
-        point : FloatArray
-            Finite real design vector, shape (1,), for the stated polynomial or
-            derivative callback.
-
-        Returns
-        -------
-        FloatArray
-            Exact hessian, shape (1, 1), given by ``np.diag(3 * point ** 2 - 1)``.
-
-        Notes
-        -----
-        For f(x) = x**4/4 - x**2/2, two differentiations give 3*x**2 - 1. Recording a
-        copy distinguishes derivative calls without aliasing solver storage.
-        """
+        """Return the exact quartic Hessian ``3 x**2 - 1`` and record where it was requested."""
         hessian_points.append(point.copy())
         return np.diag(3 * point**2 - 1)
 
@@ -225,31 +118,18 @@ def test_trust_region_reuses_the_hessian_after_a_rejected_trial() -> None:
     )
     accepted = [record.step_accepted for record in result.history]
     assert len(accepted) == 3
+    # From x = 0.1 the radius-3 trial predicts a decrease, but the quartic increases.
     assert not accepted[0]
     assert_allclose(result.history[1].starting_point, result.history[0].starting_point)
     assert_allclose(result.history[1].hessian, result.history[0].hessian)
+    # The Hessian is computed at the start and after each accepted step that another trial
+    # follows.
     assert len(hessian_points) == result.counts.hessian == 1 + sum(accepted[:-1])
     assert len(hessian_points) < result.n_iterations
 
 
 def test_trust_region_cauchy_safeguard_recovers_from_bound_truncation() -> None:
-    """A Newton displacement blocked at a bound is replaced by feasible descent.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    For the positive definite matrix [[2, 3], [3, 5]] and gradient (1, 2), the
-    Newton direction (1, -1) is blocked at x0 = 0. The negative gradient still
-    offers feasible decrease.
-
-    Regression: Prevent bound truncation from suppressing an available Cauchy descent step.
-    """
+    """A Newton step blocked at a bound falls back to a feasible Cauchy descent step."""
     # Hessian [[2,3],[3,5]] is positive definite.
     # For g=(1,2), the Newton direction is (1,-1). At x=0, its x component is blocked; -g remains
     # feasible.
@@ -276,26 +156,7 @@ def test_trust_region_cauchy_safeguard_recovers_from_bound_truncation() -> None:
 def test_local_methods_reach_interior_minimum_numerically(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """Default finite differences solve a smooth anisotropic bowl.
-
-    Parameters
-    ----------
-    solver : Callable[..., GradientOptimizationResult]
-        Solver selected by the parameter table; every case must satisfy the stated
-        result contract. Cases: ``trust_region``, ``limited_memory_bfgs``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The bowl has Hessian diag(1, 4), so its unique interior minimizer is the origin.
-    Accepted descent steps must not increase this smooth objective.
-
-    Regression: Prevent numerical derivatives from losing the bowl optimum or monotone descent.
-    """
+    """Default finite differences solve a smooth bowl with monotone accepted values."""
     result = solver(_anisotropic_bowl())
     assert result.success
     assert_allclose(result.point, [0.0, 0.0], atol=2e-5)
@@ -306,48 +167,11 @@ def test_local_methods_reach_interior_minimum_numerically(
 def test_local_methods_handle_active_and_fixed_coordinates(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """Bound-aware derivatives never probe outside a box containing a fixed axis.
-
-    Parameters
-    ----------
-    solver : Callable[..., GradientOptimizationResult]
-        Solver selected by the parameter table; every case must satisfy the stated
-        result contract. Cases: ``trust_region``, ``limited_memory_bfgs``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Clipping the unconstrained minimum (3, 1, 0) to [0, 1] x [-2, 2] x {2} gives (1,
-    1, 2). Fixed coordinates have no admissible derivative perturbation.
-
-    Regression: Prevent active bounds from causing invalid probes or wrong callback counts.
-    """
+    """Bound-aware derivatives stay inside a box with a fixed axis and count every probe."""
     sampled = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Record callback inputs and return a bowl whose first minimum is out of bounds.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Finite real design rows, shape (n_rows, 3), for the stated polynomial or
-            residual callback.
-
-        Returns
-        -------
-        FloatArray
-            One output row per input design. The values are ``(points[:, 0] - 3) ** 2 +
-            (points[:, 1] - 1) ** 2 + points[:, 2] ** 2``.
-
-        Notes
-        -----
-        The domain is [0, 1] x [-2, 2] x {2}. Projection of the unconstrained minimizer
-        (3, 1, 0) gives the unique box minimizer (1, 1, 2).
-        """
+        """Record each row and evaluate a bowl whose free minimizer (3, 1, 0) is outside the box."""
         sampled.extend(points.copy())
         return (points[:, 0] - 3) ** 2 + (points[:, 1] - 1) ** 2 + points[:, 2] ** 2
 
@@ -359,6 +183,7 @@ def test_local_methods_handle_active_and_fixed_coordinates(
     )
     result = solver(problem)
     assert result.success
+    # Clipping the free minimizer (3, 1, 0) to the box gives (1, 1, 2).
     assert_allclose(result.point, [1.0, 1.0, 2.0], atol=2e-5)
     assert np.all(np.asarray(sampled) >= problem.bounds.lower)
     assert np.all(np.asarray(sampled) <= problem.bounds.upper)
@@ -366,22 +191,7 @@ def test_local_methods_handle_active_and_fixed_coordinates(
 
 
 def test_lbfgs_two_loop_step_matches_hand_computed_one_dimensional_secant() -> None:
-    """The first guarded pair learns inverse curvature 1/3 on a scalar quadratic.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    On 1.5*x**2, the secant inverse curvature is 1/3. The first displacement gives
-    s*y = 27; the next two-loop direction then reaches zero exactly.
-
-    Regression: Prevent the two-loop recursion from losing the scalar secant inverse curvature.
-    """
+    """The first secant pair gives inverse curvature 1/3, and the next step reaches zero."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: 1.5 * points[:, 0] ** 2,
         initial_design=[2.0],
@@ -395,6 +205,7 @@ def test_lbfgs_two_loop_step_matches_hand_computed_one_dimensional_secant() -> N
     )
     first, second = result.history
     assert_allclose(first.point, [-1.0], atol=1e-12)
+    # From 2 to -1 on 1.5 x**2, s = -3 and y = -9, so s * y = 27 and s * y / (y * y) = 1/3.
     assert first.curvature == pytest.approx(27.0)
     assert first.update_applied
     assert second.initial_inverse_scale == pytest.approx(1 / 3)
@@ -404,22 +215,7 @@ def test_lbfgs_two_loop_step_matches_hand_computed_one_dimensional_secant() -> N
 
 
 def test_lbfgs_negative_curvature_pair_is_skipped() -> None:
-    """A decreasing concave step is usable even though its curvature pair is rejected.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The curvature guard prevents a secant pair from creating an invalid inverse-
-    curvature approximation.
-
-    Regression: Prevent negative-curvature secant pairs from entering limited memory.
-    """
+    """A concave step is accepted, but its negative-curvature pair stays out of memory."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: -(points[:, 0] ** 2) / 2,
         initial_design=[1.0],
@@ -439,23 +235,7 @@ def test_lbfgs_negative_curvature_pair_is_skipped() -> None:
 
 
 def test_lbfgs_memory_is_bounded_and_arrays_are_immutable() -> None:
-    """Stored secant pairs respect the requested budget and cannot mutate the result.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    A memory cap bounds stored secant pairs, not the number of completed iterations.
-    Read-only retained arrays keep later caller edits from changing diagnostic
-    evidence.
-
-    Regression: Prevent memory growth beyond its cap or mutation of retained secant evidence.
-    """
+    """Stored secant pairs respect the memory cap, and retained arrays are read-only."""
     result = limited_memory_bfgs(
         _anisotropic_bowl(),
         options=LimitedMemoryBFGSOptions(memory_size=1),
@@ -474,29 +254,14 @@ def test_lbfgs_memory_is_bounded_and_arrays_are_immutable() -> None:
 
 
 def test_lbfgs_failed_armijo_search_does_not_report_convergence() -> None:
-    """A single oversized steepest-descent trial fails and preserves the starting
-    point.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    For 50*x**2 at one, the initial steepest direction is -100. A single unit-length
-    trial is too large, so failed Armijo search must keep the evaluated start.
-
-    Regression: Prevent exhausted Armijo trials from moving the design or claiming convergence.
-    """
+    """A failed Armijo search keeps the start and does not report convergence."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: 50 * points[:, 0] ** 2,
         initial_design=[1.0],
         lower=[-1000.0],
         upper=[1000.0],
     )
+    # On 50 x**2 from 1, the single unit trial along -100 is too long.
     result = limited_memory_bfgs(
         problem,
         options=LimitedMemoryBFGSOptions(max_line_search_iterations=1),
@@ -519,32 +284,10 @@ def test_zero_budget_returns_evaluated_start_without_derivative_work(
     solver: Callable[..., GradientOptimizationResult],
     options_type: type[TrustRegionOptions] | type[LimitedMemoryBFGSOptions],
 ) -> None:
-    """A zero iteration budget returns the evaluated initial objective without
-    derivative work.
-
-    Parameters
-    ----------
-    solver : Callable[..., GradientOptimizationResult]
-        Solver selected by the parameter table; every case must satisfy the stated
-        result contract. Cases: ``trust_region``, ``limited_memory_bfgs``.
-    options_type : type[TrustRegionOptions] | type[LimitedMemoryBFGSOptions]
-        Options class matched to the selected solver family. Cases:
-        ``TrustRegionOptions``, ``LimitedMemoryBFGSOptions``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The start (2, 1) has bowl value four. A zero iteration cap requests that
-    evaluated start without a stationarity computation.
-
-    Regression: Prevent zero iterations from doing gradient work or losing the start value.
-    """
+    """A zero iteration budget returns the evaluated start without derivative work."""
     result = solver(_anisotropic_bowl(), options=options_type(max_iterations=0))
     assert result.status is OptimizationStatus.MAX_ITERATIONS
+    # The bowl value at the start (2, 1) is 4.
     assert result.objective_value == pytest.approx(4.0)
     assert result.n_iterations == 0
     assert result.counts.gradient == 0
@@ -554,27 +297,7 @@ def test_zero_budget_returns_evaluated_start_without_derivative_work(
 def test_stationary_but_infeasible_point_is_not_success(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """Stationarity of an unpenalized objective does not imply constraint feasibility.
-
-    Parameters
-    ----------
-    solver : Callable[..., GradientOptimizationResult]
-        Solver selected by the parameter table; every case must satisfy the stated
-        result contract. Cases: ``trust_region``, ``limited_memory_bfgs``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Success requires constraint feasibility as well as objective stationarity. Here,
-    stationarity means the unpenalized objective has no first-order decrease within
-    the box.
-
-    Regression: Prevent objective stationarity from certifying a constraint-violating design.
-    """
+    """A stationary objective with a violated constraint is not reported as success."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
         initial_design=[0.0],
@@ -591,26 +314,7 @@ def test_stationary_but_infeasible_point_is_not_success(
 def test_final_feasibility_honors_problem_constraint_tolerance(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """A violation below the default tolerance still fails stricter problem
-    requirements.
-
-    Parameters
-    ----------
-    solver : Callable[..., GradientOptimizationResult]
-        Solver selected by the parameter table; every case must satisfy the stated
-        result contract. Cases: ``trust_region``, ``limited_memory_bfgs``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Final feasibility uses the problem tolerance rather than a looser default.
-
-    Regression: Prevent final qualification from loosening the problem's constraint tolerance.
-    """
+    """Final feasibility uses the problem constraint tolerance, not a looser default."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
         initial_design=[0.0],
@@ -642,56 +346,13 @@ def test_trust_region_and_lbfgs_options_reject_invalid_controls(
     keyword: str,
     value: float,
 ) -> None:
-    """Invalid radii, memory sizes, and search fractions fail before optimization.
-
-    Parameters
-    ----------
-    options_type : type[TrustRegionOptions] | type[LimitedMemoryBFGSOptions]
-        Options class matched to the selected solver family. Cases:
-        ``TrustRegionOptions``, ``LimitedMemoryBFGSOptions``.
-    keyword : str
-        Invalid options field whose name must appear in the validation error. Cases:
-        ``'initial_radius'``, ``'cg_tolerance'``, ``'acceptance_threshold'``,
-        ``'memory_size'``, ``'sufficient_decrease_fraction'``,
-        ``'step_contraction_factor'``.
-    value : float
-        Deliberately invalid control from the parameter table, rather than a
-        supported numerical input. Cases: ``0.0``, ``1.0``, ``np.nan``, ``0``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Radii and memory sizes must be positive. Acceptance and decrease/contraction
-    fractions must lie in their documented open intervals; NaN defines no
-    comparison.
-
-    Regression: Prevent invalid radii, memory sizes, or search fractions from reaching optimization.
-    """
+    """Invalid radii, memory sizes, and search fractions raise when the options are built."""
     with pytest.raises(ValueError, match=keyword):
         options_type(**{keyword: value})
 
 
 def test_trust_region_rejects_nonsymmetric_hessian() -> None:
-    """An asymmetric analytic matrix cannot define the stated quadratic model.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Only a symmetric matrix represents the Hessian of the stated smooth scalar
-    quadratic model. An asymmetric provider must fail before model use.
-
-    Regression: Prevent an asymmetric Hessian from defining a purported symmetric quadratic model.
-    """
+    """The trust region rejects a nonsymmetric Hessian callback before it uses the model."""
     with pytest.raises(ValueError, match="hessian_function"):
         trust_region(
             _anisotropic_bowl(),
@@ -700,23 +361,7 @@ def test_trust_region_rejects_nonsymmetric_hessian() -> None:
 
 
 def test_trust_region_radius_exhaustion_keeps_last_accepted_point() -> None:
-    """A rejected trial exhausting the allowed radius is a failed step, not
-    convergence.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The quartic rejects the radius-three trial from 0.1. Shrinking below the
-    permitted radius supplies no accepted replacement and is a failed-step status.
-
-    Regression: Prevent radius exhaustion from returning rejected points or mutable evidence.
-    """
+    """Radius exhaustion is a failed step that keeps the last accepted point and read-only data."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 4 / 4 - points[:, 0] ** 2 / 2,
         initial_design=[0.1],
@@ -741,120 +386,28 @@ def test_trust_region_radius_exhaustion_keeps_last_accepted_point() -> None:
 def test_local_accounting_includes_all_callbacks_and_final_gradient(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """Counters match observable callback work, including separate constraints and
-    probes.
-
-    Parameters
-    ----------
-    solver : Callable[..., GradientOptimizationResult]
-        Solver selected by the parameter table; every case must satisfy the stated
-        result contract. Cases: ``trust_region``, ``limited_memory_bfgs``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    Independent counters observe each model row and derivative request. The final
-    gradient must describe the returned point, including after the accepted final
-    step.
-
-    Regression: Prevent local counts from omitting callbacks or the final gradient.
-    """
+    """Result counters match the observed callback work, including the final gradient."""
     objective_batches: list[int] = []
     constraint_batches: list[int] = []
     gradients: list[FloatArray] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Count rows and batches for a one-dimensional bowl.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
-            residual callback.
-
-        Returns
-        -------
-        FloatArray
-            Callback values ``(points[:, 0] - 1) ** 2``, with one output row per input
-            design.
-
-        Notes
-        -----
-        The nonnegative square has minimum zero at x = 1. Batch lengths measure actual
-        model rows independently of solver accounting.
-        """
+        """Count rows and batches of ``(x - 1)**2``."""
         objective_batches.append(len(points))
         return (points[:, 0] - 1) ** 2
 
     def inequality(points: FloatArray) -> FloatArray:
-        """Count an inequality callback whose feasible region contains the optimum.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
-            residual callback.
-
-        Returns
-        -------
-        FloatArray
-            Callback values ``-points[:, 0]``, with one output row per input design.
-
-        Notes
-        -----
-        The inequality -x <= 0 permits x >= 0, including the objective minimizer one.
-        """
+        """Count calls of the inequality ``-x <= 0``, which holds at the optimum."""
         constraint_batches.append(len(points))
         return -points[:, 0]
 
     def equality(points: FloatArray) -> FloatArray:
-        """Count a separate equality callback that holds at the optimum.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
-            residual callback.
-
-        Returns
-        -------
-        FloatArray
-            Callback values ``points[:, 0] - 1``, with one output row per input design.
-
-        Notes
-        -----
-        The equality x - 1 = 0 fixes the same design as the objective minimum. Its
-        callback runs separately from the inequality.
-        """
+        """Count calls of the separate equality ``x - 1 = 0``, which holds at the optimum."""
         constraint_batches.append(len(points))
         return points[:, 0] - 1
 
     def gradient(scalar: Callable[[FloatArray], float], point: FloatArray) -> FloatArray:
-        """Expose derivative evaluations while supplying the exact bowl gradient.
-
-        Parameters
-        ----------
-        scalar : Callable[[FloatArray], float]
-            Scalar objective callback required by the derivative or line-search
-            interface; analytic fixtures do not call it.
-        point : FloatArray
-            Finite real design vector, shape (1,), for the stated polynomial or
-            derivative callback.
-
-        Returns
-        -------
-        FloatArray
-            Exact gradient, shape (1,), given by ``2 * (point - 1)``.
-
-        Notes
-        -----
-        Differentiating (x - 1)**2 gives 2*(x - 1). The final recorded query must equal
-        the returned design.
-        """
+        """Record each query and return the exact gradient ``2 (x - 1)``."""
         gradients.append(point.copy())
         return 2 * (point - 1)
 
@@ -872,6 +425,7 @@ def test_local_accounting_includes_all_callbacks_and_final_gradient(
     assert result.counts.constraints == sum(constraint_batches)
     assert result.counts.constraint_batches == len(constraint_batches)
     assert result.counts.gradient == len(gradients)
+    # The final gradient describes the returned design.
     assert_allclose(gradients[-1], result.point, atol=1e-12)
 
 
@@ -879,27 +433,7 @@ def test_local_accounting_includes_all_callbacks_and_final_gradient(
 def test_near_active_bound_does_not_block_other_coordinates(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """One-unit in the last place (ULP) bound distances cannot shorten every remaining
-    descent component.
-
-    Parameters
-    ----------
-    solver : Callable[..., GradientOptimizationResult]
-        Solver selected by the parameter table; every case must satisfy the stated
-        result contract. Cases: ``trust_region``, ``limited_memory_bfgs``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The first coordinate is one floating-point spacing below its upper face. Holding
-    only that rounded motion permits the second-coordinate quadratic to reach zero.
-
-    Regression: Prevent one rounded bound distance from blocking other descent coordinates.
-    """
+    """A bound one unit in the last place (ULP) away does not block descent in other coordinates."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: 10.0 - points[:, 0] + 0.5 * points[:, 1] ** 2,
         initial_design=[np.nextafter(1.0, 0.0), 1.0],
@@ -916,23 +450,7 @@ def test_near_active_bound_does_not_block_other_coordinates(
 
 
 def test_lbfgs_reaches_the_free_optimum_with_two_active_bounds() -> None:
-    """A convex quadratic with two active bounds reaches its remaining free optimum.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    At the constrained optimum, two gradient components point outside their active
-    bounds. Their blocked status must leave the remaining coordinate free to reach
-    its own minimum.
-
-    Regression: Prevent two active bounds from blocking the remaining free optimum.
-    """
+    """L-BFGS reaches the free optimum of a convex quadratic with two active bounds."""
     matrix = np.array(
         [
             [5.963199939158404, 1.0425534605420075, 1.5847440168770557],
@@ -965,27 +483,7 @@ def test_lbfgs_reaches_the_free_optimum_with_two_active_bounds() -> None:
 
 
 def test_lbfgs_retries_steepest_descent_after_a_rejected_memory_search() -> None:
-    """A rejected memory-based search clears the pairs, and one projected-gradient
-    search follows.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    On ``sqrt(1 + x**2)`` from x = 3 with one trial per search, the first unit step
-    along ``-g(3) = -3 / sqrt(10)`` is accepted. The function flattens away from
-    zero, so the stored pair gives the inverse curvature ``s / y``, about 19. Its
-    direction reaches the bound -5 at the first trial, where the value rises, so
-    that search is rejected. The retry along the negative gradient is accepted at
-    the unit step.
-
-    Regression: Prevent failed memory searches from suppressing steepest-descent recovery.
-    """
+    """A rejected memory-based search clears the pairs and retries along the negative gradient."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sqrt(1.0 + points[:, 0] ** 2),
         initial_design=[3.0],
@@ -1003,6 +501,8 @@ def test_lbfgs_retries_steepest_descent_after_a_rejected_memory_search() -> None
     assert second.discarded_line_search is not None
     assert not second.discarded_line_search.converged
     assert second.discarded_search_direction is not None
+    # sqrt(1 + x**2) flattens away from zero, so the pair gives the inverse curvature s / y of
+    # about 19, and that direction reaches the bound -5 where the value rises.
     assert second.discarded_search_direction[0] < -10.0
     assert second.memory_steps.shape == (0, 1)
     assert second.line_search.converged
@@ -1020,29 +520,9 @@ def test_lbfgs_retries_steepest_descent_after_a_rejected_memory_search() -> None
 def test_narrow_box_start_is_certified_only_at_the_box_minimizer(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """A box narrower than the tolerance cannot certify a design with gradient one.
-
-    Parameters
-    ----------
-    solver : Callable[..., GradientOptimizationResult]
-        Solver selected by the parameter table; every case must satisfy the stated
-        result contract. Cases: ``partial(trust_region, hessian_function=lambda
-        scalar, point: np.zeros((1, 1)))``, ``limited_memory_bfgs``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    ``-x`` on ``[0, 1e-8]`` from ``2.5e-9`` has the projected gradient one until x
-    reaches the upper bound. The former mapping ``x - clip(x - g)`` was ``7.5e-9``
-    there and passed the absolute tolerance ``1e-6`` at the start. The projected-
-    gradient test passes only at the bound, where the component is blocked.
-
-    Regression: Prevent narrow box widths from falsely certifying a nonzero projected gradient.
-    """
+    """A box narrower than the tolerance certifies only its minimizer, not a unit gradient."""
+    # The projected gradient is one until x reaches the upper bound. The mapping
+    # x - clip(x - g) is only 7.5e-9 at the start and would pass the tolerance 1e-6.
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: -points[:, 0],
         initial_design=[2.5e-9],
@@ -1059,27 +539,7 @@ def test_narrow_box_start_is_certified_only_at_the_box_minimizer(
 def test_local_methods_accept_outward_infinite_bounds(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """Both methods solve an unbounded bowl; the radius or the unit first trial limits
-    each step.
-
-    Parameters
-    ----------
-    solver : Callable[..., GradientOptimizationResult]
-        Solver selected by the parameter table; every case must satisfy the stated
-        result contract. Cases: ``trust_region``, ``limited_memory_bfgs``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The squared distance to (3, -1) has a finite minimum without finite box faces. A
-    trust radius or bounded line-search trial can still limit each individual step.
-
-    Regression: Prevent outward infinite bounds from breaking otherwise finite local descent steps.
-    """
+    """Both methods solve a bowl with outward infinite bounds."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 3.0) ** 2 + (points[:, 1] + 1.0) ** 2,
         initial_design=[0.0, 0.0],
@@ -1095,25 +555,7 @@ def test_local_methods_accept_outward_infinite_bounds(
 
 
 def test_lbfgs_retention_switches_keep_the_run_and_drop_the_record_arrays() -> None:
-    """Retention switches of L-BFGS change the records only.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The Rosenbrock function in four variables needs several stored pairs. Retention decides
-    only what the records copy, so the designs, values, counts, and statuses are the same. With
-    the switches off, the records hold empty derivative arrays, no line search, and no
-    decomposition record.
-
-    Regression: Prevent the L-BFGS retention switches from changing the solver arithmetic or
-    from keeping copies of the curvature memory in every record.
-    """
+    """L-BFGS retention switches drop record arrays without changing the run."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda x: np.sum(
             100.0 * (x[:, 1:] - x[:, :-1] ** 2) ** 2 + (1.0 - x[:, :-1]) ** 2, axis=1
@@ -1145,29 +587,7 @@ def test_lbfgs_retention_switches_keep_the_run_and_drop_the_record_arrays() -> N
 
 @pytest.mark.parametrize("method", ["modified_newton", "trust_region"])
 def test_hessian_from_gradient_differences_costs_no_objective_rows(method: str) -> None:
-    """A Hessian from differences of a supplied gradient uses gradient calls only.
-
-    Parameters
-    ----------
-    method : str
-        Newton-type solver of the case: ``"modified_newton"`` or ``"trust_region"``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The quadratic x0**2 + 3 x0 x1 + 4 x1**2 has the Hessian [[2, 3], [3, 8]]. Differences of its
-    exact gradient (2 x0 + 3 x1, 3 x0 + 8 x1) recover that matrix to rounding, with two gradient
-    calls per variable. The run then makes the objective rows of a run with the exact Hessian
-    callback: the start and the trial designs, no Hessian stencil. The option without a
-    gradient callback is an input error.
-
-    Regression: Prevent the gradient-difference Hessian from using objective rows, from losing
-    symmetry, or from accepting a run without a gradient callback.
-    """
+    """A gradient-difference Hessian uses only gradient calls and needs a gradient callback."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda x: x[:, 0] ** 2 + 3.0 * x[:, 0] * x[:, 1] + 4.0 * x[:, 1] ** 2,
         initial_design=[1.0, -2.0],
@@ -1177,39 +597,13 @@ def test_hessian_from_gradient_differences_costs_no_objective_rows(method: str) 
     calls = 0
 
     def gradient(_scalar: Callable[[FloatArray], float], x: FloatArray) -> FloatArray:
-        """Count one call and return the exact gradient of the quadratic.
-
-        Parameters
-        ----------
-        _scalar : Callable[[FloatArray], float]
-            Solver scalar; unused, because the gradient is analytic.
-        x : FloatArray
-            Design, shape (2,).
-
-        Returns
-        -------
-        FloatArray
-            ``(2 x0 + 3 x1, 3 x0 + 8 x1)``.
-        """
+        """Count one call and return the exact gradient ``(2 x0 + 3 x1, 3 x0 + 8 x1)``."""
         nonlocal calls
         calls += 1
         return np.array([2.0 * x[0] + 3.0 * x[1], 3.0 * x[0] + 8.0 * x[1]])
 
     def exact_hessian(_scalar: Callable[[FloatArray], float], x: FloatArray) -> FloatArray:
-        """Return the exact Hessian of the quadratic.
-
-        Parameters
-        ----------
-        _scalar : Callable[[FloatArray], float]
-            Solver scalar; unused.
-        x : FloatArray
-            Design, shape (2,); unused, because the Hessian is constant.
-
-        Returns
-        -------
-        FloatArray
-            ``[[2, 3], [3, 8]]``.
-        """
+        """Return the constant Hessian ``[[2, 3], [3, 8]]``."""
         return np.array([[2.0, 3.0], [3.0, 8.0]])
 
     if method == "modified_newton":
@@ -1235,29 +629,14 @@ def test_hessian_from_gradient_differences_costs_no_objective_rows(method: str) 
     assert_allclose(result.history[0].hessian, [[2.0, 3.0], [3.0, 8.0]], rtol=1e-8)
     assert result.counts.hessian is not None and result.counts.gradient is not None
     assert result.counts.gradient == gradient_calls
+    # Each Hessian costs two gradient calls per variable.
     assert gradient_calls >= result.counts.hessian * 2 * 2
+    # The objective rows equal those of an exact-Hessian run: the start and the trials only.
     assert result.counts.objective == exact.counts.objective
 
 
 def test_trust_region_retain_derivatives_drops_only_the_record_matrices() -> None:
-    """The trust-region retention switch changes the records, not the run.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The Rosenbrock function in three variables needs rejected and accepted trials. Retention
-    decides only what the records copy, so the designs, values, counts, and statuses agree.
-    Without retention, each record holds empty gradient, step, and Hessian arrays.
-
-    Regression: Prevent the retention switch from changing the trust-region arithmetic or from
-    copying the Hessian into every trial record.
-    """
+    """The trust-region retention switch drops record matrices without changing the run."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda x: np.sum(
             100.0 * (x[:, 1:] - x[:, :-1] ** 2) ** 2 + (1.0 - x[:, :-1]) ** 2, axis=1
@@ -1280,15 +659,7 @@ def test_trust_region_retain_derivatives_drops_only_the_record_matrices() -> Non
 
 
 def _shifted_quadratic() -> OptimizationProblem:
-    """Return the quadratic ``(x0 - 1)**2 + 10 (x1 + 2)**2`` on ``[-5, 5]**2`` from the origin.
-
-    This function takes no arguments.
-
-    Returns
-    -------
-    OptimizationProblem
-        Bound-only problem with the interior minimizer ``(1, -2)``.
-    """
+    """Return ``(x0 - 1)**2 + 10 (x1 + 2)**2`` on ``[-5, 5]**2`` from the origin."""
     return OptimizationProblem.from_bounds(
         objective=lambda x: (x[:, 0] - 1.0) ** 2 + 10.0 * (x[:, 1] + 2.0) ** 2,
         initial_design=[0.0, 0.0],
@@ -1298,51 +669,18 @@ def _shifted_quadratic() -> OptimizationProblem:
 
 
 def test_lbfgs_reports_the_projected_gradient_norm_of_the_accepted_design() -> None:
-    """Limited-memory BFGS reports the norm that it computed at its accepted design.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    The method evaluates the gradient right after each accepted step, so a run that ends with
-    MAX_ITERATIONS after one moving step still knows the stationarity measure of its design.
-    The first step from the origin does not reach the minimizer, so the norm is positive.
-
-    Regression: L-BFGS drops its known norm.
-    """
+    """L-BFGS reports the projected-gradient norm of its accepted design after a step limit."""
     result = limited_memory_bfgs(
         _shifted_quadratic(), options=LimitedMemoryBFGSOptions(max_iterations=1)
     )
     assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert result.projected_gradient_norm is not None
+    # One step from the origin does not reach the minimizer, so the norm is positive.
     assert result.projected_gradient_norm > 0.0
 
 
 def test_trust_region_reports_the_radius_of_the_next_trial() -> None:
-    """The trust-region result keeps the next radius independent of history and stop requests.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    ``final_radius`` is ``next_trust_radius`` of the last completed trial. Without a trial
-    (``max_iterations=0``) it is ``initial_radius``. A one-record history gives the same value,
-    and a stop request after the first trial reports that trial's updated radius, not the radius
-    that generated it. The stopped trial was accepted, so its design has no new gradient and the
-    final projected-gradient norm is unavailable.
-
-    Regression: the radius exists only in retained records.
-    """
+    """The trust-region result reports the radius of the next trial without retained history."""
     problem = _shifted_quadratic()
     full = trust_region(problem)
     assert full.final_radius == full.history[-1].next_trust_radius
@@ -1356,4 +694,5 @@ def test_trust_region_reports_the_radius_of_the_next_trial() -> None:
     assert stopped.final_radius == stopped.history[-1].next_trust_radius
     assert stopped.final_radius != stopped.history[-1].trust_radius
     assert stopped.history[-1].step_accepted
+    # The stopped trial was accepted, so its new design has no gradient yet.
     assert stopped.projected_gradient_norm is None

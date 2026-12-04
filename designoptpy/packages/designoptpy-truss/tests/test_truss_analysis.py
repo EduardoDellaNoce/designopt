@@ -3,7 +3,6 @@
 
 """Test the direct-stiffness truss solver and the strain and stress functions.
 
-Analytic bar solutions give the expected displacements, reactions, forces, strain, and stress.
 Rigidity tests separate structural mechanisms from ill-conditioning.
 """
 
@@ -28,20 +27,7 @@ from designoptpy.truss import (
 
 
 def _unit_bar_model() -> TrussModel:
-    """Return a unit bar with E*A = 100 and one free axial coordinate under tensile force ten.
-
-    No inputs.
-
-    Returns
-    -------
-    TrussModel
-        Truss geometry, supports, loads, and properties specified above.
-
-    Notes
-    -----
-    For a unit bar, force ten divided by axial stiffness 100 gives extension 0.1. All material and
-    geometric units are consistent.
-    """
+    """Return a unit bar with E*A = 100 and one free axial coordinate under force ten."""
     return TrussModel(
         [[0.0, 0.0], [1.0, 0.0]],
         [[0, 1]],
@@ -58,17 +44,7 @@ def _orthogonal_bars(prescribed_displacements: np.ndarray) -> TrussModel:
     Parameters
     ----------
     prescribed_displacements : np.ndarray
-        Boolean supports or real displacements with not a number (NaN) marking free coordinates.
-
-    Returns
-    -------
-    TrussModel
-        Truss geometry, supports, loads, and properties specified above.
-
-    Notes
-    -----
-    Each orthogonal bar restrains one free coordinate independently. Force ten divided by axial
-    stiffness ten gives unit displacement.
+        Boolean supports, or real displacements with NaN marking free coordinates.
     """
     return TrussModel(
         [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]],
@@ -81,26 +57,11 @@ def _orthogonal_bars(prescribed_displacements: np.ndarray) -> TrussModel:
 
 
 def _sensitive_model(independent_bars: int) -> TrussModel:
-    """Append independent supported bars to two distinct nearly parallel directions.
-
-    Parameters
-    ----------
-    independent_bars : int
-        Nonnegative number of independent supported unit bars appended to the sensitive subsystem.
-
-    Returns
-    -------
-    TrussModel
-        Truss geometry, supports, loads, and properties specified above.
-
-    Notes
-    -----
-    Independent supported bars add separate stiffness blocks. They do not remove the original
-    subsystem's weak transverse stiffness.
-    """
+    """Return two nearly parallel supported bars plus independent supported unit bars."""
     positions = [[-1.0, 0.0], [1.0, 0.0], [0.0, 1e-7]]
     connectivity = [[0, 2], [1, 2]]
     supports = [[True, True], [True, True], [False, False]]
+    # Each appended bar adds a separate stiffness block; the weak transverse stiffness stays.
     for index in range(independent_bars):
         first = len(positions)
         positions.extend([[3.0 + 2 * index, 0.0], [4.0 + 2 * index, 0.0]])
@@ -110,27 +71,13 @@ def _sensitive_model(independent_bars: int) -> TrussModel:
 
 
 def _braced_lattice(columns: int, rows: int, *, pin_and_roller: bool) -> TrussModel:
-    """Return a unit-spaced lattice braced by one diagonal per cell, with E*A = 1.
+    """Return a unit-spaced braced lattice with E*A = 1 and a downward unit load at the last node.
 
     Parameters
     ----------
-    columns : int
-        Number of node columns in the rectangular lattice; at least two.
-    rows : int
-        Number of node rows in the rectangular lattice; at least two.
     pin_and_roller : bool
-        Use a pin and bottom-row roller when true; otherwise fix the left boundary.
-
-    Returns
-    -------
-    TrussModel
-        Truss geometry, supports, loads, and properties specified above.
-
-    Notes
-    -----
-    A downward unit load acts at the last node. ``pin_and_roller`` pins the first node and fixes the
-    vertical displacement of the last node of the bottom row. Otherwise, every node of the left
-    column is fixed.
+        True pins node 0 and holds the last bottom-row node vertically.
+        False fixes every node of the left column.
     """
     positions = np.array([(x, y) for y in range(rows) for x in range(columns)], dtype=np.float64)
     connectivity = []
@@ -155,23 +102,7 @@ def _braced_lattice(columns: int, rows: int, *, pin_and_roller: bool) -> TrussMo
 
 
 def _dense_displacements(model: TrussModel) -> np.ndarray:
-    """Assemble the stiffness matrix densely and solve K_ff u_f = f_f with numpy.linalg.solve.
-
-    Parameters
-    ----------
-    model : TrussModel
-        Supported truss with positive areas and moduli and zero prescribed displacements.
-
-    Returns
-    -------
-    np.ndarray
-        ``displacements.reshape(positions.shape)``.
-
-    Notes
-    -----
-    Use for models with zero prescribed displacements, so the free equations need no
-    prescribed-displacement term.
-    """
+    """Solve K_ff u_f = f_f densely for a model with zero prescribed displacements."""
     positions = model.node_positions
     dimension = positions.shape[1]
     stiffness = np.zeros((positions.size, positions.size))
@@ -195,23 +126,7 @@ def _dense_displacements(model: TrussModel) -> np.ndarray:
 
 
 def test_one_bar_gives_analytic_extension_forces_strain_and_stress() -> None:
-    """Verify tensile displacement, axial force, strain, and stress for one supported bar.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Axial stiffness E*A/L is 100, so force ten gives extension 0.1. The bar carries tension ten,
-    which gives tensile stress five and strain 0.05.
-
-    Regression: Prevent the axial solve from changing displacement, reaction, tension, strain, or
-    stress signs and scales.
-    """
+    """One supported bar gives the analytic extension, reaction, force, strain, and stress."""
     model = TrussModel(
         node_positions=np.array([[0.0], [2.0]]),
         connectivity=np.array([[0, 1]]),
@@ -221,6 +136,7 @@ def test_one_bar_gives_analytic_extension_forces_strain_and_stress() -> None:
         prescribed_displacements=np.array([[0.0], [np.nan]]),
     )
     result = analyze_truss(model)
+    # E*A/L = 100, so force ten gives extension 0.1; tension ten on area two gives stress 5.
     assert_allclose(result.displacements, [[0.0], [0.1]])
     assert_allclose(result.reactions, [[-10.0], [0.0]])
     assert_allclose(result.axial_force, [10.0])
@@ -229,22 +145,7 @@ def test_one_bar_gives_analytic_extension_forces_strain_and_stress() -> None:
 
 
 def test_prescribed_extension_gives_analytic_reactions_strain_and_stress() -> None:
-    """Verify support forces and geometric strain for prescribed bar extension.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Unit length and extension 0.1 give strain 0.1. Modulus ten gives stress one. Area two gives
-    tension two and equal-and-opposite reaction forces of magnitude two.
-
-    Regression: Prevent prescribed extension from losing support reactions or geometric strain.
-    """
+    """A prescribed extension gives analytic support reactions, geometric strain, and stress."""
     model = TrussModel(
         node_positions=np.array([[0.0], [1.0]]),
         connectivity=np.array([[0, 1]]),
@@ -254,6 +155,7 @@ def test_prescribed_extension_gives_analytic_reactions_strain_and_stress() -> No
         prescribed_displacements=np.array([[0.0], [0.1]]),
     )
     result = analyze_truss(model)
+    # Strain 0.1 times modulus ten times area two gives tension two at each support.
     assert_allclose(result.reactions, [[-2.0], [2.0]])
     assert_allclose(
         truss_strain(model.node_positions, result.displacements, model.connectivity), [0.1]
@@ -262,22 +164,7 @@ def test_prescribed_extension_gives_analytic_reactions_strain_and_stress() -> No
 
 
 def test_large_chain_with_element_properties() -> None:
-    """Verify a 500-node chain uses each element property in its sparse equilibrium response.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent sparse chain assembly from ignoring per-element stiffness properties.
-
-    Bars in series carry the same unit axial force. Each bar contributes extension L/(E*A), and
-    node displacement sums the preceding extensions.
-    """
+    """A 500-node chain uses each element's stiffness in its sparse equilibrium response."""
     n_node = 500
     node_positions = np.arange(n_node, dtype=np.float64).reshape(-1, 1)
     connectivity = np.column_stack(
@@ -300,6 +187,7 @@ def test_large_chain_with_element_properties() -> None:
     )
     result = analyze_truss(model)
 
+    # Series bars carry the same unit force; each adds the extension L/(E*A) with L = 1.
     expected_displacement = np.concatenate(
         ([0.0], np.cumsum(1.0 / (cross_section_areas * young_moduli))),
     ).reshape(-1, 1)
@@ -310,25 +198,7 @@ def test_large_chain_with_element_properties() -> None:
 
 
 def test_inclined_two_dimensional_bar() -> None:
-    """Verify two-dimensional displacement indexing matches the analytic inclined-bar solution.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each degree of freedom (DOF) corresponds to one nodal coordinate. The bar from (0, 0) to (1, 1)
-    has unit modulus and area, and only x is free at its end. A unit x load needs axial tension
-    sqrt(2) along the bar. Projecting the axial stiffness onto x halves it, so x moves 2*sqrt(2).
-    With unit modulus, the linear strain equals the stress sqrt(2).
-
-    Regression: Prevent inclined-bar coordinate indexing from corrupting the projected stiffness
-    response.
-    """
+    """An inclined two-dimensional bar gives the analytic projected-stiffness response."""
     model = TrussModel(
         node_positions=np.array([[0.0, 0.0], [1.0, 1.0]]),
         connectivity=np.array([[0, 1]]),
@@ -340,6 +210,8 @@ def test_inclined_two_dimensional_bar() -> None:
 
     result = analyze_truss(model)
 
+    # A unit x load needs tension sqrt(2). Projection onto x halves the axial stiffness,
+    # so x moves 2*sqrt(2). With unit modulus, the strain equals the stress.
     assert_allclose(result.displacements, [[0.0, 0.0], [2 * np.sqrt(2), 0.0]], atol=1e-12)
     assert_allclose(result.reactions, [[-1.0, -1.0], [0.0, 1.0]], atol=1e-12)
     assert_allclose(result.axial_force, [np.sqrt(2)], atol=1e-12)
@@ -348,22 +220,7 @@ def test_inclined_two_dimensional_bar() -> None:
 
 
 def test_reaction_includes_load_applied_to_fixed_degree() -> None:
-    """Verify loads applied at fixed coordinates contribute to support reactions.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent support reactions from omitting loads applied at fixed coordinates.
-
-    Support reaction equals internal nodal force minus applied force at that supported
-    coordinate. The fixed-node applied force therefore cannot be omitted.
-    """
+    """Support reactions include loads applied at fixed coordinates."""
     model = TrussModel(
         node_positions=np.array([[0.0], [1.0]]),
         connectivity=np.array([[0, 1]]),
@@ -375,6 +232,7 @@ def test_reaction_includes_load_applied_to_fixed_degree() -> None:
 
     result = analyze_truss(model)
 
+    # Reaction = internal force minus applied force = -1 - 5 at the fixed coordinate.
     assert_allclose(result.reactions, [[-6.0], [0.0]], atol=1e-12)
 
 
@@ -382,51 +240,20 @@ def test_reaction_includes_load_applied_to_fixed_degree() -> None:
 def test_real_numeric_and_boolean_supports_keep_the_two_bar_response(
     boolean_supports: bool,
 ) -> None:
-    """Verify numeric not a number (NaN) markers and Boolean supports both give unit extension.
-
-    Parameters
-    ----------
-    boolean_supports : bool
-        Case value: ``False``, ``True``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A degree of freedom (DOF) is one nodal displacement coordinate. NaN marks a free coordinate; a
-    True Boolean value fixes it.
-
-    Regression: Prevent numeric free-coordinate markers and Boolean support masks from producing
-    different responses.
-    """
+    """NaN free-coordinate markers and Boolean supports give the same two-bar response."""
     prescribed = (
         [[True, True], [True, True], [False, False]]
         if boolean_supports
         else [[0.0, 0.0], [0.0, 0.0], [np.nan, np.nan]]
     )
+    # Each bar restrains one coordinate: force ten over stiffness ten gives unit motion.
     result = analyze_truss(_orthogonal_bars(prescribed))
     assert_allclose(result.displacements, [[0.0, 0.0], [0.0, 0.0], [1.0, 1.0]], atol=1e-12)
     assert_allclose(result.stress, [10.0, 10.0], atol=1e-12)
 
 
 def test_series_bars_return_analytic_displacements_and_finite_conditioning() -> None:
-    """Verify three unit bars with E*A=8 each extend by one under force eight.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent series-bar solves from changing analytic responses or losing meaningful
-    equilibrium diagnostics.
-    """
+    """Three series bars give analytic responses and finite equilibrium diagnostics."""
     result = analyze_truss(
         TrussModel(
             [[0.0], [1.0], [2.0], [3.0]],
@@ -437,6 +264,7 @@ def test_series_bars_return_analytic_displacements_and_finite_conditioning() -> 
             [[True], [False], [False], [False]],
         )
     )
+    # Each unit bar has E*A = 8, so force eight extends it by one.
     assert_allclose(result.displacements, [[0.0], [1.0], [2.0], [3.0]], atol=1e-12)
     assert_allclose(result.reactions, [[-8.0], [0.0], [0.0], [0.0]], atol=1e-12)
     assert_allclose(result.stress, [4.0, 4.0, 4.0], atol=1e-12)
@@ -447,23 +275,7 @@ def test_series_bars_return_analytic_displacements_and_finite_conditioning() -> 
 
 @pytest.mark.parametrize("number_bars", [40, 110])
 def test_series_bar_condition_number_includes_every_inverse_column(number_bars: int) -> None:
-    """Keep the exact one-norm condition diagnostic for dense and sparse free systems.
-
-    Parameters
-    ----------
-    number_bars : int
-        Number of unit bars in a supported chain; either 40 or 110.
-
-    Returns
-    -------
-    None
-        Regression: Prevent selected inverse probes from understating stiffness sensitivity.
-
-    Notes
-    -----
-    The free inverse stiffness has entries ``min(i, j)``, for indices starting at one.
-    Its largest column sum is ``n * (n + 1) / 2``. The stiffness one-norm is four.
-    """
+    """The exact condition number of a bar chain is 2n(n+1) on the dense and sparse paths."""
     forces = np.zeros((number_bars + 1, 1))
     forces[-1] = 1.0
     supports = np.zeros((number_bars + 1, 1), dtype=np.bool_)
@@ -478,32 +290,14 @@ def test_series_bar_condition_number_includes_every_inverse_column(number_bars: 
             supports,
         )
     )
+    # The free inverse stiffness has entries min(i, j) (one-based): its largest column
+    # sum is n(n+1)/2, and the stiffness one-norm is four.
     assert_allclose(result.conditioning_estimate, 2 * number_bars * (number_bars + 1), rtol=1e-11)
 
 
 @pytest.mark.parametrize("number_bars", [40, 110])
 def test_estimated_condition_number_is_exact_for_a_nonnegative_inverse(number_bars: int) -> None:
-    """Verify the Hager-Higham estimate on a chain whose inverse stiffness is nonnegative.
-
-    Parameters
-    ----------
-    number_bars : int
-        Number of unit bars in a supported chain; 40 takes the dense path, 110 the sparse path.
-
-    Returns
-    -------
-    None
-        Regression: Prevent the estimate option from changing the response, from missing the
-        exact value of a nonnegative inverse, or from reporting the wrong method.
-
-    Notes
-    -----
-    The free inverse stiffness has entries ``min(i, j)``, so its exact condition number is
-    ``2 n (n + 1)`` (see the exact test above). Every inverse entry is nonnegative. The first
-    gradient of the estimate is then the vector of column sums. The second step therefore
-    selects the largest column, and the estimate equals the exact one-norm. The method changes
-    only the condition numbers, so the displacements are equal.
-    """
+    """The Hager-Higham estimate is exact for a nonnegative inverse and keeps the response."""
     forces = np.zeros((number_bars + 1, 1))
     forces[-1] = 1.0
     supports = np.zeros((number_bars + 1, 1), dtype=np.bool_)
@@ -520,6 +314,8 @@ def test_estimated_condition_number_is_exact_for_a_nonnegative_inverse(number_ba
     estimate = analyze_truss(model, condition_method="hager-higham-estimate")
     assert exact.condition_method == "exact"
     assert estimate.condition_method == "hager-higham-estimate"
+    # With a nonnegative inverse, the first gradient is the column-sum vector, so the
+    # second step picks the largest column and the estimate equals the exact one-norm.
     assert_allclose(estimate.conditioning_estimate, 2 * number_bars * (number_bars + 1), rtol=1e-11)
     np.testing.assert_array_equal(estimate.displacements, exact.displacements)
 
@@ -532,45 +328,17 @@ def test_estimated_condition_number_is_exact_for_a_nonnegative_inverse(number_ba
 def test_estimated_condition_number_is_a_lower_bound(
     columns: int, rows: int, pin_and_roller: bool
 ) -> None:
-    """Verify that the Hager-Higham estimate never exceeds the exact condition number.
-
-    Parameters
-    ----------
-    columns, rows : int
-        Node columns and rows of a braced lattice (see ``_braced_lattice``). The 30-by-5
-        lattice has 290 free coordinates and takes the sparse path.
-    pin_and_roller : bool
-        Supports of the lattice.
-
-    Returns
-    -------
-    None
-        Regression: Prevent the estimate from reporting a condition number above the exact
-        value, which would reject or warn where the exact method does not.
-
-    Notes
-    -----
-    Each candidate of the estimate is ``norm_1(K^-1 x) / norm_1(x)`` for one vector ``x``, and
-    the exact one-norm is the largest such ratio. The estimate is therefore at most the exact
-    value, up to rounding, for every matrix. A braced lattice has an inverse with entries of
-    both signs, so this case does not reduce to the nonnegative chain above.
-    """
+    """The Hager-Higham estimate never exceeds the exact condition number."""
     model = _braced_lattice(columns, rows, pin_and_roller=pin_and_roller)
     exact = analyze_truss(model)
     estimate = analyze_truss(model, condition_method="hager-higham-estimate")
+    # Each estimate candidate is norm_1(K^-1 x) / norm_1(x), which the exact norm bounds.
+    # The lattice inverse has entries of both signs, unlike the chain above.
     assert 1.0 <= estimate.conditioning_estimate <= exact.conditioning_estimate * (1.0 + 1e-12)
 
 
 def test_unknown_condition_method_is_rejected() -> None:
-    """Verify that an unknown condition-method name raises before any solve.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        Regression: Prevent a misspelled condition method from silently selecting a method.
-    """
+    """An unknown condition-method name raises ValueError instead of selecting a method."""
     with pytest.raises(ValueError, match="condition_method"):
         analyze_truss(_unit_bar_model(), condition_method="estimate")  # type: ignore[arg-type]
 
@@ -579,25 +347,9 @@ def test_unknown_condition_method_is_rejected() -> None:
 def test_locally_singular_joint_is_rejected_among_independent_supported_bars(
     independent_bars: int,
 ) -> None:
-    """Reject rounding-decided joint motion on both storage paths, even with zero loads.
-
-    Parameters
-    ----------
-    independent_bars : int
-        Number of independent supported bars; 248 gives 251 free coordinates in three dimensions.
-
-    Returns
-    -------
-    None
-        Regression: Prevent a lower-bound condition estimate from hiding one singular joint.
-
-    Notes
-    -----
-    Three almost parallel bars restrain a free joint at the origin. The scaled stiffness
-    condition exceeds ``1 / eps`` although compatibility retains full numerical column rank.
-    Independent stiff bars cannot resolve that local joint. A small force residual alone
-    cannot certify a usable response, especially when every applied load is zero.
-    """
+    """A locally singular joint is rejected on both storage paths, even with zero loads."""
+    # Three almost parallel bars restrain the joint at the origin. The scaled condition
+    # exceeds 1 / eps, although the compatibility keeps full numerical column rank.
     far_end = np.array(
         [
             [0.5773502708090863, 0.57735027817002471, 0.57735025858976619],
@@ -625,24 +377,13 @@ def test_locally_singular_joint_is_rejected_among_independent_supported_bars(
             ),
         )
     )
+    # Zero loads give a zero force residual, so the residual alone cannot certify a response.
     with pytest.raises(TrussDesignRejectedError, match=r"singular|positive definite"):
         analyze_truss(TrussModel(nodes, connectivity, 1.0, 1.0, np.zeros_like(nodes), supports))
 
 
 def test_translated_unit_bar_keeps_local_response() -> None:
-    """Verify transverse translation preserves the unit-bar response and length resolution.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent absolute node translation from changing the local axial response.
-    """
+    """A large transverse node translation keeps the local unit-bar response."""
     model = TrussModel(
         [[0.0, 1e16], [1.0, 1e16]],
         [[0, 1]],
@@ -656,20 +397,7 @@ def test_translated_unit_bar_keeps_local_response() -> None:
 
 
 def test_short_element_at_large_coordinate_offset_is_resolvable() -> None:
-    """Verify a resolvable short element far from the origin returns finite responses.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent a resolvable short element far from the origin from being rejected or solved
-    inaccurately.
-    """
+    """A resolvable short element far from the origin is solved accurately, not rejected."""
     model = TrussModel(
         node_positions=np.array([[1e9], [1e9 + 1e-3]]),
         connectivity=np.array([[0, 1]]),
@@ -694,28 +422,10 @@ def test_short_element_at_large_coordinate_offset_is_resolvable() -> None:
 
 @pytest.mark.parametrize("load", [1e-9, 1e9])
 def test_equilibrium_acceptance_uses_the_applied_force_scale(load: float) -> None:
-    """Verify equilibrium checks use the applied force scale.
-
-    Parameters
-    ----------
-    load : float
-        Case value: ``1e-09``, ``1000000000.0``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The unit bar keeps axial stiffness E*A/L = 10 for both loads. Its displacement is load/10. The
-    equilibrium check uses the applied force magnitude.
-
-    Regression: Prevent force-scale-dependent equilibrium checks from rejecting valid tiny or
-    large-load responses.
-    """
+    """Equilibrium checks scale with the applied force, so tiny and large loads are accepted."""
     model = TrussModel([[0.0], [1.0]], [[0, 1]], 1.0, 10.0, [[0.0], [load]], [[True], [False]])
     result = analyze_truss(model)
+    # Axial stiffness E*A/L = 10, so the displacement is load / 10.
     assert_allclose(result.displacements[1], [0.1 * load], rtol=1e-12, atol=0.0)
     assert_allclose(result.axial_force, [load], rtol=1e-12, atol=0.0)
     assert result.equilibrium_backward_error <= 1e-10
@@ -729,35 +439,11 @@ def test_equilibrium_acceptance_uses_the_applied_force_scale(load: float) -> Non
 def test_rigid_braced_lattices_are_accepted_and_match_a_dense_solve(
     columns: int, rows: int, pin_and_roller: bool
 ) -> None:
-    """Verify valid rigid lattices with nearly unloaded bars are accepted and accurate.
-
-    Parameters
-    ----------
-    columns : int
-        Case value: ``3``.
-    rows : int
-        Case value: ``3``, ``2``.
-    pin_and_roller : bool
-        Case value: ``False``, ``True``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Both lattices are rigid, and their one-norm stiffness condition numbers are below 200. Several
-    of their bars carry almost no force. The terms of such a bar force cancel, so rounding error is
-    large relative to the force itself. A correct solve must still pass the componentwise
-    equilibrium checks, and its displacements must agree with an independent dense
-    numpy.linalg.solve. Mechanisms stay rejected (see the mechanism tests below).
-
-    Regression: Prevent cancellation in nearly unloaded bars from rejecting valid braced-lattice
-    solutions.
-    """
+    """Rigid braced lattices with nearly unloaded bars are accepted and match a dense solve."""
     model = _braced_lattice(columns, rows, pin_and_roller=pin_and_roller)
     result = analyze_truss(model)
+    # Nearly unloaded bars have cancelling force terms, so rounding is large relative to
+    # their force. A correct solve must still pass equilibrium and match a dense solve.
     reference = _dense_displacements(model)
     assert_allclose(
         result.displacements, reference, rtol=0.0, atol=1e-12 * np.max(np.abs(reference))
@@ -766,20 +452,7 @@ def test_rigid_braced_lattices_are_accepted_and_match_a_dense_solve(
 
 
 def test_zero_length_element_is_rejected() -> None:
-    """Verify coincident endpoints are a typed structural rejection, not a range error.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent coincident endpoints from entering a solve or receiving the wrong rejection
-    category.
-    """
+    """Coincident endpoints raise TrussDesignRejectedError, not a range error."""
     model = TrussModel(
         node_positions=np.array([[0.0], [0.0]]),
         connectivity=np.array([[0, 1]]),
@@ -794,19 +467,7 @@ def test_zero_length_element_is_rejected() -> None:
 
 
 def test_mechanism_is_rejected_as_singular() -> None:
-    """Verify an unsupported displacement coordinate is rejected as a structural mechanism.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent an unsupported displacement mechanism from being accepted as a valid solve.
-    """
+    """An unsupported displacement coordinate is rejected as a singular mechanism."""
     model = TrussModel(
         node_positions=np.array([[0.0, 0.0], [1.0, 0.0]]),
         connectivity=np.array([[0, 1]]),
@@ -822,25 +483,9 @@ def test_mechanism_is_rejected_as_singular() -> None:
 
 @pytest.mark.parametrize("load", [(0.0, 0.0), (-3e-9, 2e-9)])
 def test_inclined_mechanism_is_rejected_independently_of_load(load: tuple[float, float]) -> None:
-    """Verify one inclined bar cannot restrain two independent free coordinates.
-
-    Parameters
-    ----------
-    load : tuple[float, float]
-        Case value: ``(0.0, 0.0)``, ``(-3e-09, 2e-09)``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A displacement transverse to that bar produces no first-order axial extension.
-
-    Regression: Prevent load alignment or zero load from hiding an inclined-bar mechanism.
-    """
+    """One inclined bar with two free coordinates is rejected as a mechanism for any load."""
     model = TrussModel(
+        # Transverse motion of the free node gives no first-order axial extension.
         [[0.0, 0.0], [2.0, 3.0]],
         [[0, 1]],
         1.0,
@@ -856,23 +501,7 @@ def test_inclined_mechanism_is_rejected_independently_of_load(load: tuple[float,
 def test_unloaded_parallel_mechanism_is_rejected_with_independent_augmentation(
     independent_bars: int,
 ) -> None:
-    """Verify adding independent supported bars does not hide an unloaded mechanism.
-
-    Parameters
-    ----------
-    independent_bars : int
-        Case value: ``0``, ``511``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent independent supported elements from hiding an unloaded parallel-bar
-    mechanism.
-    """
+    """Independent supported bars do not hide an unloaded parallel-bar mechanism."""
     model = _sensitive_model(independent_bars)
     positions = model.node_positions.copy()
     positions[2] = [0.0, 0.0]
@@ -884,49 +513,16 @@ def test_unloaded_parallel_mechanism_is_rejected_with_independent_augmentation(
 def test_independent_supported_augmentation_preserves_sensitive_rigidity(
     independent_bars: int,
 ) -> None:
-    """Verify adding independent supported bars preserves an existing sensitive subsystem's rigidity
-    result.
-
-    Parameters
-    ----------
-    independent_bars : int
-        Case value: ``0``, ``511``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent independent supported elements from falsely rejecting a sensitive rigid
-    subsystem.
-
-    Independent bars add separate supported subsystems. They cannot change the rank of the
-    original subsystem's displacement-to-extension map.
-    """
+    """Independent supported bars do not change the rigidity of a sensitive subsystem."""
     with pytest.warns(RuntimeWarning, match="conditioning"):
+        # Separate supported subsystems cannot change the rank of the original extension map.
         result = analyze_truss(_sensitive_model(independent_bars))
     assert_allclose(result.displacements, 0.0, atol=1e-12)
     assert result.equilibrium_backward_error <= 1e-8
 
 
 def test_nearly_parallel_rigid_bars_keep_the_analytic_transverse_response() -> None:
-    """Verify two distinct nearly parallel directions remain rigid despite a 1e16 stiffness
-    contrast.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent near-parallel independent bars from losing their analytic transverse
-    stiffness response.
-    """
+    """Two nearly parallel bars stay rigid and give the analytic transverse response."""
     model = TrussModel(
         [[-1.0, 0.0], [1.0, 0.0], [0.0, 1e-8]],
         [[0, 2], [1, 2]],
@@ -941,29 +537,12 @@ def test_nearly_parallel_rigid_bars_keep_the_analytic_transverse_response() -> N
 
 
 def test_stable_anisotropy_returns_verified_solution_and_conditioning_diagnostic() -> None:
-    """Verify orthogonal bars remain rigid with stiffnesses 1 and 1e-18.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Independent bar directions restrain both coordinates despite the stiffness contrast.
-
-    The condition number measures sensitivity to small input changes. A large value indicates
-    ill-conditioning. The test keeps geometric rigidity separate from this sensitivity and
-    verifies the force-balance residual, the remaining equilibrium mismatch.
-
-    Regression: Prevent material anisotropy from being confused with a geometric mechanism.
-    """
+    """Orthogonal bars with stiffnesses 1 and 1e-18 stay rigid and report ill-conditioning."""
     model = TrussModel(
         [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]],
         [[0, 2], [1, 2]],
         [1.0, 1.0],
+        # Independent bar directions restrain both coordinates despite the stiffness contrast.
         [1.0, 1e-18],
         [[0.0, 0.0], [0.0, 0.0], [1.0, 1e-18]],
         [[True, True], [True, True], [False, False]],
@@ -977,25 +556,7 @@ def test_stable_anisotropy_returns_verified_solution_and_conditioning_diagnostic
 
 @pytest.mark.parametrize("scale", [1.0, 1e-9, 1e9])
 def test_scalar_condition_number_is_one_at_every_stiffness_scale(scale: float) -> None:
-    """Verify one supported axial coordinate has condition one at every stiffness scale.
-
-    Parameters
-    ----------
-    scale : float
-        Case value: ``1.0``, ``1e-09``, ``1000000000.0``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent scalar condition estimates from changing with uniform stiffness magnitude.
-
-    For a nonzero scalar stiffness k, the condition number is abs(k)*abs(1/k) = 1. Load scaling
-    preserves the expected displacement.
-    """
+    """One supported axial coordinate has condition number one at every stiffness scale."""
     model = TrussModel(
         [[0.0, 0.0], [1.0, 0.0]],
         [[0, 1]],
@@ -1008,6 +569,7 @@ def test_scalar_condition_number_is_one_at_every_stiffness_scale(scale: float) -
         warnings.simplefilter("always")
         result = analyze_truss(model)
     assert not any("conditioning" in str(warning.message) for warning in observed)
+    # A scalar stiffness k has condition number abs(k) * abs(1/k) = 1.
     assert_allclose(result.conditioning_estimate, 1.0, rtol=1e-12, atol=0.0)
     assert_allclose(result.displacements[1, 0], 0.001, rtol=1e-9, atol=0.0)
     assert result.equilibrium_backward_error <= 1e-8
@@ -1019,33 +581,13 @@ def test_condition_number_is_invariant_under_uniform_stiffness_scaling(
     scale: float,
     second_ratio: float,
 ) -> None:
-    """Verify diagonal bar systems retain condition one or four at every stiffness scale.
-
-    Parameters
-    ----------
-    scale : float
-        Case value: ``1.0``, ``1e-09``, ``1000000000.0``.
-    second_ratio : float
-        Case value: ``1.0``, ``4.0``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Scale loads with stiffness to retain a unit-millimetre displacement in both bars. The one-norm
-    condition of a positive diagonal matrix is its largest-to-smallest entry ratio.
-
-    Regression: Prevent uniform stiffness scaling from changing diagonal-system condition
-    estimates.
-    """
+    """Uniform stiffness scaling keeps the condition number of a diagonal bar system."""
     model = TrussModel(
         [[0.0, 0.0], [1.0, 0.0], [0.0, 2.0], [1.0, 2.0]],
         [[0, 1], [2, 3]],
         1.0,
         [scale, second_ratio * scale],
+        # Loads scale with stiffness, so both bars move 0.001.
         [[0.0, 0.0], [scale * 0.001, 0.0], [0.0, 0.0], [second_ratio * scale * 0.001, 0.0]],
         [[True, True], [False, True], [True, True], [False, True]],
     )
@@ -1053,6 +595,7 @@ def test_condition_number_is_invariant_under_uniform_stiffness_scaling(
         warnings.simplefilter("always")
         result = analyze_truss(model)
     assert not any("conditioning" in str(warning.message) for warning in observed)
+    # A positive diagonal matrix has one-norm condition max entry / min entry.
     assert_allclose(result.conditioning_estimate, second_ratio, rtol=1e-12, atol=0.0)
     assert_allclose(result.displacements[[1, 3], 0], [0.001, 0.001], rtol=1e-9, atol=0.0)
     assert result.equilibrium_backward_error <= 1e-8
@@ -1062,27 +605,7 @@ def test_condition_number_is_invariant_under_uniform_stiffness_scaling(
 def test_conditioning_diagnostic_does_not_mutate_legacy_random_state(
     independent_bars: int,
 ) -> None:
-    """Verify repeatable condition estimates without random draws preserve the global random number
-    generator (RNG) state.
-
-    Parameters
-    ----------
-    independent_bars : int
-        Independent supported bars; zero exercises the dense path and 511 the sparse path.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Solving every unit column makes the condition diagnostic deterministic without random draws.
-    The diagnostic must leave later draws from the global random number generator unchanged.
-
-    Regression: Prevent deterministic conditioning diagnostics from consuming the caller's legacy
-    random stream.
-    """
+    """The conditioning diagnostic leaves the global NumPy random stream unchanged."""
     before = np.random.get_state()
     try:
         expected_generator = np.random.RandomState()
@@ -1103,23 +626,7 @@ def test_conditioning_diagnostic_does_not_mutate_legacy_random_state(
 
 
 def test_geometry_derives_lengths_and_reuses_changed_materials() -> None:
-    """Verify prepared geometry derives unit length and rejects caller-supplied derived data.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent prepared geometry from accepting forged derived lengths or retaining stale
-    material stiffness.
-
-    Lengths depend on coordinates and connectivity. Material modulus changes stiffness without
-    changing those lengths, so doubled modulus halves displacement.
-    """
+    """Prepared geometry derives lengths, rejects forged lengths, and reuses changed moduli."""
     model = _unit_bar_model()
     geometry = prepare_truss_geometry(model)
     assert_allclose(geometry.lengths, [1.0], atol=1e-12)
@@ -1128,6 +635,7 @@ def test_geometry_derives_lengths_and_reuses_changed_materials() -> None:
     first = analyze_truss(model, geometry=geometry)
     second = analyze_truss(replace(model, young_moduli=np.array([200.0])), geometry=geometry)
     assert_allclose(first.displacements[1, 0], 0.1, atol=1e-12)
+    # Doubled modulus halves the displacement; the lengths stay the same.
     assert_allclose(second.displacements[1, 0], 0.05, atol=1e-12)
     with pytest.raises(ValueError, match="geometry"):
         analyze_truss(
@@ -1136,23 +644,9 @@ def test_geometry_derives_lengths_and_reuses_changed_materials() -> None:
 
 
 def test_geometry_stores_read_only_compatibility_that_survives_pickling() -> None:
-    """Verify the stored compatibility matrices, their read-only storage, and a pickle round trip.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        Regression: Prevent the stored compatibility matrices from disagreeing with the bar
-        direction, from accepting writes, or from turning writable or stale after pickling.
-
-    Notes
-    -----
-    The bar from (0, 0) to (3, 4) has the unit direction (0.6, 0.8), so its compatibility row is
-    (-0.6, -0.8, 0.6, 0.8). Only the horizontal coordinate of the far node is free, so the
-    absolute free compatibility is the single entry 0.6.
-    """
+    """Prepared compatibility matrices are correct, read-only, and survive pickling."""
     model = TrussModel(
+        # Unit direction (0.6, 0.8); only the far node's x is free, so the free entry is 0.6.
         [[0.0, 0.0], [3.0, 4.0]],
         [[0, 1]],
         1.0,
@@ -1177,22 +671,7 @@ def test_geometry_stores_read_only_compatibility_that_survives_pickling() -> Non
 
 
 def test_prepared_geometry_rebuilds_response_for_changed_loads() -> None:
-    """Verify prepared geometry rebuilds responses after applied loads change.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent geometry reuse from retaining an earlier load-dependent response.
-
-    With fixed linear stiffness, doubling the applied load doubles displacement and stress.
-    Prepared geometry stores no load-dependent solution.
-    """
+    """Prepared geometry stores no load-dependent response, so changed loads are solved anew."""
     model = _unit_bar_model()
     geometry = prepare_truss_geometry(model)
     changed = replace(model, node_forces=np.array([[0.0, 0.0], [20.0, 0.0]]))
@@ -1204,19 +683,7 @@ def test_prepared_geometry_rebuilds_response_for_changed_loads() -> None:
 
 
 def test_invalid_connectivity_is_rejected() -> None:
-    """Verify out-of-range node indices are rejected before stiffness assembly.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent out-of-range connectivity from reaching stiffness assembly.
-    """
+    """Out-of-range node indices raise ValueError at model construction."""
     with pytest.raises(ValueError, match="connectivity"):
         TrussModel(
             node_positions=np.array([[0.0], [1.0]]),
@@ -1229,20 +696,7 @@ def test_invalid_connectivity_is_rejected() -> None:
 
 
 def test_fractional_and_nonfinite_connectivity_are_rejected() -> None:
-    """Verify mechanics functions reject fractional, not a number (NaN), or infinite indices before
-    integer conversion.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent fractional or nonfinite node indices from being coerced to valid integers.
-    """
+    """Fractional, NaN, and infinite node indices raise ValueError before integer conversion."""
     positions = np.array([[0.0], [1.0]])
     displacements = np.array([[0.0], [0.1]])
     for connectivity in ([[0.0, 1.9]], [[0.0, np.nan]], [[0.0, np.inf]]):
@@ -1261,19 +715,7 @@ def test_fractional_and_nonfinite_connectivity_are_rejected() -> None:
 
 
 def test_invalid_cross_section_area_is_rejected() -> None:
-    """Verify nonpositive cross-section areas are rejected before stiffness assembly.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent nonpositive element areas from entering stiffness assembly.
-    """
+    """A nonpositive cross-section area raises ValueError at model construction."""
     with pytest.raises(ValueError, match="cross_section_areas"):
         TrussModel(
             node_positions=np.array([[0.0], [1.0]]),
@@ -1289,23 +731,7 @@ def test_invalid_cross_section_area_is_rejected() -> None:
 def test_complex_prescribed_supports_are_rejected_before_coercion(
     imaginary_part: float,
 ) -> None:
-    """Verify complex support arrays are rejected before conversion to real values.
-
-    Parameters
-    ----------
-    imaginary_part : float
-        Case value: ``0.0``, ``2.0``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent complex support arrays from being silently converted to real masks or
-    values.
-    """
+    """Complex support arrays raise ValueError instead of conversion to real values."""
     prescribed = np.array([[0.0, 0.0], [0.0, 0.0], [np.nan, np.nan]], dtype=complex)
     prescribed[0, 0] = complex(0.0, imaginary_part)
     with pytest.raises(ValueError, match="prescribed_displacements"):
@@ -1313,22 +739,8 @@ def test_complex_prescribed_supports_are_rejected_before_coercion(
 
 
 def test_stiffness_outside_the_floating_point_range_is_a_value_error() -> None:
-    """Verify E=A=1e200 on a unit bar raises ValueError, not a structural rejection.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The product E*A/L = 1e400 exceeds the double-precision range, which is outside the supported
-    input domain.
-
-    Regression: Prevent stiffness overflow from being mislabeled as structural design rejection.
-    """
+    """A stiffness above the float range raises ValueError, not a structural rejection."""
+    # E*A/L = 1e400 exceeds the double-precision range.
     model = TrussModel([[0.0], [1.0]], [[0, 1]], 1e200, 1e200, [[0.0], [1.0]], [[True], [False]])
     with pytest.raises(ValueError, match="stiffness") as failure:
         analyze_truss(model)
@@ -1336,22 +748,7 @@ def test_stiffness_outside_the_floating_point_range_is_a_value_error() -> None:
 
 
 def test_strain_matches_deformed_length_change() -> None:
-    """Verify geometric strain equals relative deformed-length change.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent geometric strain from differing from relative deformed-length change.
-
-    Engineering strain is (deformed length - original length) / original length. Euclidean
-    endpoint distances give the stated square-root values.
-    """
+    """Geometric strain equals the relative change of the deformed bar length."""
     node_positions = [[0.0, 0.0], [3.0, 0.0], [3.0, 4.0]]
     node_displacements = [[0.0, 0.0], [0.0, 1.0], [3.0, 0.0]]
     connectivity = [[0, 1], [1, 2]]
@@ -1366,22 +763,7 @@ def test_strain_matches_deformed_length_change() -> None:
 
 
 def test_zero_displacement_has_zero_strain() -> None:
-    """Verify zero displacement gives zero geometric strain in each element.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent unchanged geometry from producing nonzero strain.
-
-    Zero displacement leaves every endpoint difference and element length unchanged. Relative
-    length change is therefore zero.
-    """
+    """Zero displacement gives zero geometric strain in every element."""
     node_positions = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
     connectivity = [[0, 1], [1, 2]]
 
@@ -1391,19 +773,7 @@ def test_zero_displacement_has_zero_strain() -> None:
 
 
 def test_geometric_strain_remains_distinct_from_linear_constitutive_strain() -> None:
-    """Verify transverse motion changes geometric strain without producing linear axial force.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent geometric length-change strain from replacing linear constitutive strain.
-    """
+    """Transverse motion changes geometric strain but gives no linear axial strain."""
     model = TrussModel(
         [[0.0, 0.0], [1.0, 0.0]],
         [[0, 1]],
@@ -1422,43 +792,14 @@ def test_geometric_strain_remains_distinct_from_linear_constitutive_strain() -> 
 
 
 def test_stress_divides_tension_positive_axial_force_by_element_area() -> None:
-    """Verify tension 20 on area 4 gives stress 5 and compression 15 on area 3 gives -5.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent stress conversion from changing tension and compression signs or per-element
-    area division.
-
-    Engineering stress uses undeformed cross-section area. Dividing signed axial force by
-    positive area preserves the tension-positive sign convention.
-    """
+    """Stress divides the tension-positive axial force by each element area."""
     stress = truss_stress([20.0, -15.0], [4.0, 3.0])
 
     assert_allclose(stress, [5.0, -5.0])
 
 
 def test_strain_rejects_dimension_and_connectivity_errors() -> None:
-    """Verify strain calculation rejects invalid dimensions, connectivity, and zero lengths.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent malformed displacement geometry or zero lengths from producing strain
-    values.
-    """
+    """Strain rejects bad displacement dimensions, bad connectivity, and zero lengths."""
     node_positions = [[0.0, 0.0], [1.0, 0.0]]
 
     with pytest.raises(ValueError, match="node_displacements"):
@@ -1470,19 +811,7 @@ def test_strain_rejects_dimension_and_connectivity_errors() -> None:
 
 
 def test_stress_rejects_dimension_and_area_errors() -> None:
-    """Verify stress calculation rejects a force matrix and invalid element areas.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent invalid force dimensions or areas from producing stress values.
-    """
+    """Stress rejects a force matrix and invalid element areas."""
     axial_force = [20.0, -15.0]
 
     with pytest.raises(ValueError, match="cross_section_areas"):
@@ -1494,18 +823,6 @@ def test_stress_rejects_dimension_and_area_errors() -> None:
 
 
 def test_stress_that_is_not_finite_raises_value_error() -> None:
-    """Force 1e308 on area 1e-308 gives a stress outside the floating-point range.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent unrepresentable stress from escaping as an infinite response.
-    """
+    """A stress outside the float range raises ValueError instead of returning infinity."""
     with pytest.raises(ValueError, match="stress"):
         truss_stress([1e308], 1e-308)

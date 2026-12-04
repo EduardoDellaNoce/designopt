@@ -1,17 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check that no choice set of the DesignOptPy components has two names with one choice key.
-
-The choice-name rule of :mod:`designoptpy.core.choices` matches a user-supplied name to a valid
-name after it lowers ASCII letters and reads ``_`` as ``-``. A set with two valid names of one
-key would make a name ambiguous. The test finds every choice set automatically: each string
-enumeration, each ``Literal`` type alias or assigned ``Literal`` form, and each ``Literal``
-annotation of a public or
-private function, method, or record field in every module of the ``designoptpy`` namespace.
-Most modules store annotations as text (``from __future__ import annotations``), so the test
-reads a text annotation with :mod:`ast` instead of evaluating it.
-"""
+"""Check that no choice set of the DesignOptPy components has two names with one choice key."""
 
 from __future__ import annotations
 
@@ -29,23 +19,14 @@ from designoptpy.core.choices import check_choice_names
 
 
 def _modules() -> Iterator[ModuleType]:
-    """Import and yield every module of the ``designoptpy`` namespace package.
-
-    No inputs.
-
-    Yields
-    ------
-    module
-        Each imported module, packages included. A ``__main__`` module starts its program
-        when imported, so the walk leaves it out.
-    """
+    """Import and yield each ``designoptpy`` module, except ``__main__`` modules."""
     for info in pkgutil.walk_packages(designoptpy.__path__, "designoptpy."):
         if info.name.rsplit(".", 1)[-1] != "__main__":
             yield importlib.import_module(info.name)
 
 
 def _literal_sets(annotation: object, seen: set[int]) -> Iterator[tuple[str, ...]]:
-    """Yield the string values of every ``Literal`` inside one annotation.
+    """Yield the string values of every ``Literal`` with two or more strings in one annotation.
 
     Parameters
     ----------
@@ -53,13 +34,9 @@ def _literal_sets(annotation: object, seen: set[int]) -> Iterator[tuple[str, ...
         An evaluated annotation, a type alias, or the text of an annotation.
     seen : set of int
         Identities of the aliases already entered; it stops recursive aliases.
-
-    Yields
-    ------
-    tuple of str
-        The string arguments of one ``Literal`` form with at least two strings.
     """
     if isinstance(annotation, str):
+        # Most modules store annotations as text, so parse the text instead of evaluating it.
         try:
             tree = ast.parse(annotation, mode="eval")
         except SyntaxError:
@@ -100,18 +77,7 @@ def _literal_sets(annotation: object, seen: set[int]) -> Iterator[tuple[str, ...
 
 
 def _annotated_objects(module: ModuleType) -> Iterator[object]:
-    """Yield the functions, classes, and methods that a module defines.
-
-    Parameters
-    ----------
-    module : module
-        Imported module.
-
-    Yields
-    ------
-    object
-        Each function or class of the module, and each function defined in such a class.
-    """
+    """Yield the functions and classes that a module defines, and the methods of those classes."""
     for value in vars(module).values():
         if getattr(value, "__module__", None) != module.__name__:
             continue
@@ -126,19 +92,7 @@ def _annotated_objects(module: ModuleType) -> Iterator[object]:
 
 
 def _assigned_names(module: ModuleType) -> set[str]:
-    """Return the names that the source of a module assigns at its top level.
-
-    Parameters
-    ----------
-    module : module
-        Imported module.
-
-    Returns
-    -------
-    set of str
-        Targets of the top-level ``=`` and annotated assignments. An imported name, such as a
-        type alias of a dependency, is not in the set.
-    """
+    """Return the names that the source of a module assigns at its top level, not imported names."""
     tree = ast.parse(inspect.getsource(module))
     names: set[str] = set()
     for statement in tree.body:
@@ -154,16 +108,7 @@ def _assigned_names(module: ModuleType) -> set[str]:
 
 
 def _choice_sets() -> Iterator[tuple[str, tuple[str, ...]]]:
-    """Yield each choice set of the namespace with a label that names its source.
-
-    No inputs.
-
-    Yields
-    ------
-    tuple
-        ``(label, names)``: the qualified name of the enumeration, alias, or annotated object,
-        and its valid names.
-    """
+    """Yield ``(label, names)`` for each choice set of the namespace; the label names its source."""
     for module in _modules():
         assigned = _assigned_names(module)
         for name, value in vars(module).items():
@@ -188,25 +133,7 @@ def _choice_sets() -> Iterator[tuple[str, tuple[str, ...]]]:
 
 
 def test_every_choice_set_has_distinct_choice_keys() -> None:
-    """No enumeration or ``Literal`` choice set has two names with one choice key.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The walk imports every module of the namespace, so a new choice set is checked without an
-    inventory update. A collision fails with the source of the set and both names. The walk
-    must find the string enumeration ``RequirementSpace`` and the ``Literal`` alias
-    ``FigureColumn``; otherwise it would pass without checking anything.
-
-    Regression: Two valid names such as ``"max-distance"`` and ``"max_distance"`` in one set
-    made a user-supplied name select whichever name came first.
-    """
+    """No choice set has two names, such as ``max-distance`` and ``max_distance``, with one key."""
     found: set[str] = set()
     for label, names in _choice_sets():
         found.add(label)
@@ -214,5 +141,6 @@ def test_every_choice_set_has_distinct_choice_keys() -> None:
             check_choice_names(names)
         except ValueError as error:
             raise AssertionError(f"{label}: {error}") from None
+    # Without these known sets, an empty walk would pass without checking anything.
     assert "designoptpy.core.evaluation.RequirementSpace" in found
     assert "designoptpy.core.plotting.style.FigureColumn" in found

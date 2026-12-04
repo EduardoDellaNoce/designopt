@@ -3,9 +3,7 @@
 
 """Check color conversion, authored palettes, and colormap resampling.
 
-Colors are rows of red, green, and blue (RGB) channels in [0, 1]. Authored eight-bit anchor
-values divided by 255 give the expected channels. Resampled colormaps must keep finite channels
-in [0, 1] and their endpoints.
+Expected channels are authored eight-bit values divided by 255.
 """
 
 from __future__ import annotations
@@ -49,87 +47,24 @@ from designoptpy.core.plotting import (
 def test_named_colors_resolve_to_the_css_color_table(
     name: str, expected: tuple[float, float, float]
 ) -> None:
-    """Check named colors resolve to the CSS color table that Matplotlib uses.
-
-    Parameters
-    ----------
-    name : str
-        Parameterized color, palette, or invalid option name for the selected case.
-    expected : tuple[float, float, float]
-        Literal expected values calculated independently for this parameterized case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The expected channels are the CSS byte values divided by 255, an independent source for
-    the Matplotlib color names.
-
-    Regression: A color name must give the CSS color, not a private table value.
-    """
+    """A color name gives its CSS color, not a private table value."""
     assert_allclose(convert_color_name_or_hexcode_to_rgb(name), np.asarray([expected]))
 
 
 def test_named_colors_are_case_insensitive() -> None:
-    """Check named colors are case insensitive.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    GREEN and green identify the same CSS color.
-
-    Regression: Color-name lookup must ignore letter case.
-    """
+    """Color-name lookup ignores letter case."""
     assert_allclose(
         convert_color_name_or_hexcode_to_rgb("GREEN"), convert_color_name_or_hexcode_to_rgb("green")
     )
 
 
 def test_hexcode_resolves_directly() -> None:
-    """Check hexcode resolves directly.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The bytes 00, FF, 00 give the RGB row [0, 1, 0].
-
-    Regression: Bare six-digit hexadecimal colors must bypass name lookup correctly.
-    """
+    """A bare six-digit hexadecimal color bypasses the name lookup."""
     assert_allclose(convert_color_name_or_hexcode_to_rgb("00FF00"), np.asarray([[0.0, 1.0, 0.0]]))
 
 
 def test_sequence_of_names_and_hex_returns_one_rgb_row_per_color() -> None:
-    """Check sequence of names and hex returns one RGB row per color.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Green, brown, and blue have distinct literal channel triples, so order and row alignment are
-    observable.
-
-    Regression: Mixed names and hex strings must preserve input order and one RGB row per color.
-    """
+    """Mixed names and hex strings give one RGB row per color in input order."""
     result = convert_color_name_or_hexcode_to_rgb(["green", "brown", "0000FF"])
     assert_allclose(
         result,
@@ -138,65 +73,25 @@ def test_sequence_of_names_and_hex_returns_one_rgb_row_per_color() -> None:
 
 
 def test_hex_color_predicate_accepts_complete_rgb_triplets() -> None:
-    """Check hex color predicate accepts complete RGB triplets.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Six hexadecimal digits encode three bytes; the four-digit case is outside this contract.
-
-    Regression: The hex predicate must reject incomplete channel triplets.
-    """
+    """The hex predicate accepts six digits and rejects an incomplete channel triplet."""
     assert is_hex_color("#FF8000")
     assert not is_hex_color("#FFFF")
 
 
 def test_hex_converter_normalizes_each_eight_bit_channel() -> None:
-    """Check hex converter normalizes each eight bit channel.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Hexadecimal FF, 80, and 00 represent the channels 255, 128, and zero.
-
-    Regression: Hex conversion must divide each byte by 255 without swapping channels.
-    """
+    """Hex conversion divides each byte by 255 without swapping channels."""
     assert_allclose(convert_hexcode_to_rgb("#FF8000"), [[1, 128 / 255, 0]])
 
 
 def test_packed_colors_preserve_channel_order_and_support_wide_channels() -> None:
-    """Check packed colors preserve channel order and support wide channels.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The least significant channel is red. A width of 16 digits gives 16**16 - 1 levels.
-
-    Regression: Packed colors must preserve red-first channel order at wide digit widths.
-    """
+    """Packed colors keep the red-first channel order, also at wide digit widths."""
+    # The least significant channel is red.
     assert_allclose(
         convert_base10hexcode_to_rgb([[0x0000FF, 0x00FF00, 0xFF0000]]),
         [[[1, 0, 0], [0, 1, 0], [0, 0, 1]]],
         atol=1e-12,
     )
+    # A width of 16 digits gives 16**16 - 1 levels per channel.
     for width, expected in ((16, 255 / 18446744073709551615), (17, 255 / 295147905179352825855)):
         assert_allclose(
             convert_base10hexcode_to_rgb(255, width), [expected, 0, 0], rtol=1e-12, atol=1e-30
@@ -218,71 +113,21 @@ def test_packed_colors_preserve_channel_order_and_support_wide_channels() -> Non
 def test_packed_colors_reject_nonpositive_or_noninteger_widths(
     width: bool | np.bool_ | float | str | int, error: type[Exception]
 ) -> None:
-    """Check packed colors reject nonpositive or noninteger widths.
-
-    Parameters
-    ----------
-    width : bool | numpy.bool_ | float | str | int
-        Parameterized coordinate width or numerical bound described in Notes.
-    error : type[Exception]
-        Expected exception class for this invalid input case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    A width of the wrong type raises TypeError; an integer below one raises ValueError.
-
-    Regression: Packed widths must distinguish invalid types from nonpositive integers.
-    """
+    """A packed width of the wrong type raises TypeError and one below one raises ValueError."""
     with pytest.raises(error, match="number_digits"):
         convert_base10hexcode_to_rgb(255, width)  # type: ignore[arg-type]
 
 
 def test_packed_color_channel_scale_beyond_float64_range_raises_value_error() -> None:
-    """Check packed color channel scale beyond float64 range raises value error.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The scale 16**256 = 2**1024 exceeds the float64 maximum of about 2**1024 - 2**971.
-
-    Regression: Unrepresentable packed-channel scales must raise a named error.
-    """
+    """A packed channel scale beyond the float64 range raises ValueError."""
     with pytest.raises(ValueError, match="number_digits"):
+        # 16**256 = 2**1024 exceeds the float64 maximum of about 2**1024 - 2**971.
         convert_base10hexcode_to_rgb(255, 256)
 
 
 @pytest.mark.parametrize("value", [-1, 1.5, True, 2**63, 1 + 1j])
 def test_packed_colors_keep_raw_value_validation(value: int | float | bool | complex) -> None:
-    """Check packed colors keep raw value validation.
-
-    Parameters
-    ----------
-    value : int | float | bool | complex
-        Raw input value supplied by the stated valid or invalid parameterized case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Negative, fractional, Boolean, out-of-int64-range, and complex inputs do not satisfy the
-    packed-integer domain.
-
-    Regression: Packed colors must reject invalid raw values before lossy integer conversion.
-    """
+    """Packed colors reject negative, fractional, Boolean, out-of-range, and complex values."""
     with pytest.raises(ValueError, match="packed colors"):
         convert_base10hexcode_to_rgb(value, 16)
 
@@ -298,51 +143,16 @@ def test_packed_colors_keep_raw_value_validation(value: int | float | bool | com
 def test_named_palette_colors_have_their_authored_channels(
     palette: Callable[[str], NDArray[np.float64]], name: str, eight_bit: list[int]
 ) -> None:
-    """Check named palette colors have their authored channels.
-
-    Parameters
-    ----------
-    palette : Callable[[str], NDArray[numpy.float64]]
-        Palette or colormap callable selected for this color-domain check.
-    name : str
-        Parameterized color, palette, or invalid option name for the selected case.
-    eight_bit : list[int]
-        Authored red, green, and blue channel bytes, each between zero and 255.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Dividing the specified eight-bit anchors by 255 gives the expected red, green, and blue
-    channels.
-
-    Regression: Authored palette anchors must not change during lookup or normalization.
-    """
+    """Named palette colors keep their authored eight-bit channels."""
     assert_allclose(palette(name), np.array([eight_bit]) / 255)
 
 
 def test_tol_palette_preserves_named_anchors_and_cyclic_indices() -> None:
-    """Check Tol palette preserves named anchors and cyclic indices.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The sunset index 12 wraps to the first anchor, the same as index 0.
-
-    Regression: Tol palette indices must wrap without changing named anchors.
-    """
+    """The Tol palette keeps its named anchors and wraps indices cyclically."""
     assert_allclose(
         color_palette_tol(["blue", "red"]), np.array([[68, 119, 170], [238, 102, 119]]) / 255
     )
+    # The sunset index 12 wraps to the first anchor, the same as index 0.
     assert_allclose(
         color_palette_tol([0, 12], "sunset"), np.array([[54, 75, 154], [54, 75, 154]]) / 255
     )
@@ -358,47 +168,13 @@ def test_palette_functions_reject_boolean_indices(
     palette: Callable[[int | str | Sequence[int | str] | None], NDArray[np.float64]],
     request_value: bool | list[int],
 ) -> None:
-    """Check that every palette function rejects a Boolean index.
-
-    Parameters
-    ----------
-    palette : Callable[[int | str | Sequence[int | str] | None], NDArray[numpy.float64]]
-        Palette function under test, called with its default palette.
-    request_value : bool or list[int]
-        ``True``, ``False``, or a sequence that holds a Boolean after a valid index.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Python's ``bool`` is a subclass of ``int``, so ``True`` would read as index 1 and
-    ``False`` as index 0. Both error messages contain "palette indices".
-
-    Regression: A Boolean read as index 0 or 1, so a mistaken flag silently selects a color.
-    """
+    """Every palette function rejects a Boolean index instead of reading it as 0 or 1."""
     with pytest.raises(ValueError, match="palette indices"):
         palette(request_value)
 
 
 def test_nightfall_and_iridescent_match_authored_intermediate_colors() -> None:
-    """Check nightfall and iridescent match authored intermediate colors.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The rows follow Tol's Figure 14 and Figure 20 definitions.
-
-    Regression: Intermediate nightfall and iridescent anchors must retain their authored values.
-    """
+    """Nightfall and iridescent keep the intermediate colors of Tol's Figures 14 and 20."""
     assert_allclose(
         color_palette_tol([9, 12], "nightfall"),
         np.asarray([[240, 230, 178], [253, 154, 68]]) / 255.0,
@@ -412,21 +188,7 @@ def test_nightfall_and_iridescent_match_authored_intermediate_colors() -> None:
 
 
 def test_tol_smooth_rainbow_contains_finite_unit_rgb_channels() -> None:
-    """Check tol smooth rainbow contains finite unit RGB channels.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Valid color rows have three finite channels, each in [0, 1].
-
-    Regression: Smooth-rainbow channels must stay finite and within [0, 1].
-    """
+    """The Tol smooth rainbow has three finite channels in [0, 1]."""
     rainbow = color_palette_tol(palette_type="smooth-rainbow")
     assert rainbow.shape[1] == 3
     assert np.all(np.isfinite(rainbow))
@@ -435,26 +197,7 @@ def test_tol_smooth_rainbow_contains_finite_unit_rgb_channels() -> None:
 
 @pytest.mark.parametrize(("name", "levels"), [(None, 5), ("rocket", 7), ("mako", 9)])
 def test_colormap_loading_honors_the_requested_resolution(name: str | None, levels: int) -> None:
-    """Check colormap loading honors the requested resolution.
-
-    Parameters
-    ----------
-    name : str | None
-        Parameterized color, palette, or invalid option name for the selected case.
-    levels : int
-        Positive requested number of color rows.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Native and alternate palette names must return exactly levels rows and three channels.
-
-    Regression: Colormap requests must honor each requested number of levels.
-    """
+    """A colormap request returns exactly the requested number of RGB rows."""
     colors = (
         colormap_viridis(number_levels=levels) if name is None else colormap_viridis(name, levels)
     )
@@ -462,21 +205,7 @@ def test_colormap_loading_honors_the_requested_resolution(name: str | None, leve
 
 
 def test_single_color_selects_first_authored_palette_endpoint() -> None:
-    """Check single color selects first authored palette endpoint.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    One requested color keeps palette order and selects the first authored viridis color.
-
-    Regression: A single requested color must keep the first authored endpoint.
-    """
+    """A single requested color is the first authored viridis color."""
     assert_allclose(
         colormap_viridis("viridis", 1), [[0.26700401, 0.00487433, 0.32941519]], atol=1e-8
     )
@@ -486,45 +215,14 @@ def test_single_color_selects_first_authored_palette_endpoint() -> None:
 def test_palette_resampling_returns_finite_unit_interval_channels(
     palette: Callable[..., NDArray[np.float64]],
 ) -> None:
-    """Check palette resampling returns finite unit interval channels.
-
-    Parameters
-    ----------
-    palette : Callable[..., NDArray[numpy.float64]]
-        Palette or colormap callable selected for this color-domain check.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Both palette families must preserve the valid color domain after ten-level interpolation.
-
-    Regression: Palette resampling must keep finite RGB channels inside [0, 1].
-    """
+    """Ten-level palette resampling keeps finite RGB channels in [0, 1]."""
     colors = palette(number_levels=10)
     assert np.all(np.isfinite(colors))
     assert np.all((colors >= 0.0) & (colors <= 1.0))
 
 
 def test_cubic_channels_are_finite_and_valid_rgb() -> None:
-    """Check cubic channels are finite and valid RGB.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Clipping corrects cubic overshoot and keeps the authored endpoint colors.
-
-    Regression: Cubic interpolation must clip overshoot while preserving authored endpoints.
-    """
+    """Cubic resampling clips overshoot into [0, 1] and keeps the authored endpoints."""
     colors = colormap_viridis("cividis", 1001, interpolation_options="cubic")
     assert np.all(np.isfinite(colors))
     assert np.all((colors >= 0.0) & (colors <= 1.0))
@@ -536,21 +234,7 @@ def test_cubic_channels_are_finite_and_valid_rgb() -> None:
 
 
 def test_colormap_interpolation_preserves_endpoints_and_normalized_channels() -> None:
-    """Check colormap interpolation preserves endpoints and normalized channels.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Four equally spaced nearest samples use rounded indices from zero through the last native row.
-
-    Regression: Colormap interpolation must retain endpoint order and nearest-sample selection.
-    """
+    """Colormap resampling keeps endpoints and order, and nearest sampling picks rounded rows."""
     for name in ("rocket", "mako"):
         native = colormap_viridis(name)
         sampled = colormap_viridis(name, 17)
@@ -568,22 +252,7 @@ def test_colormap_interpolation_preserves_endpoints_and_normalized_channels() ->
 
 
 def test_inverted_colormap_reverses_dark_to_light_direction() -> None:
-    """Check inverted colormap reverses dark to light direction.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Algae reverses its dark-to-light order. Linear balance resampling retains both native endpoint
-    rows.
-
-    Regression: Colormap inversion must reverse its direction without corrupting endpoints.
-    """
+    """Colormap inversion reverses the dark-to-light order without corrupting endpoints."""
     base_algae = colormap_cmocean("algae", 11)
     inverse = colormap_cmocean("algae", 11, invert=True)
     assert inverse.shape == (11, 3)
@@ -605,46 +274,13 @@ def test_inverted_colormap_reverses_dark_to_light_direction() -> None:
 def test_unsupported_interpolation_options_raise_naming_the_option(
     options: str | dict[str, str], name: str
 ) -> None:
-    """Check unsupported interpolation options raise naming the option.
-
-    Parameters
-    ----------
-    options : str | dict[str, str]
-        Parameterized option mapping or control value for the stated validation case.
-    name : str
-        Parameterized color, palette, or invalid option name for the selected case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Neither the spline method nor the kind mapping key belongs to the public interpolation contract.
-
-    Regression: Unsupported interpolation methods and option keys must fail with their names.
-    """
+    """An unsupported interpolation method or option key raises ValueError that names it."""
     with pytest.raises(ValueError, match=name):
         colormap_viridis("viridis", 4, interpolation_options=options)
 
 
 def test_cmocean_rejects_invalid_configuration() -> None:
-    """Check cmocean rejects invalid configuration.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Integer one is not a Boolean control. An unknown palette cannot select an authored color table.
-
-    Regression: Cmocean must reject a non-Boolean inversion switch and an unknown palette.
-    """
+    """Cmocean rejects a non-Boolean inversion switch and an unknown palette name."""
     with pytest.raises(TypeError, match="invert"):
         colormap_cmocean(invert=1)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="map_name must be one of"):
@@ -652,46 +288,15 @@ def test_cmocean_rejects_invalid_configuration() -> None:
 
 
 def test_cmocean_reports_the_missing_optional_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check cmocean reports the missing optional dependency.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Pytest fixture that restores patched module state after the test.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Replacing only cmocean.cm in the module cache simulates its absence. Pytest restores that entry
-    after the test.
-
-    Regression: A missing optional color package must produce an actionable dependency error.
-    """
+    """A missing cmocean package raises ImportError that names the colors extra."""
+    # A None entry in the module cache simulates the absence of cmocean.cm.
     monkeypatch.setitem(sys.modules, "cmocean.cm", None)
     with pytest.raises(ImportError, match=r"designoptpy-core\[colors\]"):
         colormap_cmocean()
 
 
 def test_packaged_palette_returns_independent_data_and_rejects_paths() -> None:
-    """Check packaged palette returns independent data and rejects paths.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    A changed returned array cannot alter later results, and a name is never a path.
-
-    Regression: Returned palettes must not alias packaged data or accept file paths as names.
-    """
+    """A returned palette does not alias packaged data, and a path is not a palette name."""
     original = colormap_viridis()
     changed = colormap_viridis()
     changed[:] = 0
@@ -701,24 +306,11 @@ def test_packaged_palette_returns_independent_data_and_rejects_paths() -> None:
 
 
 def test_sso_palette_uses_the_good_bad_and_neutral_style_roles() -> None:
-    """Check that the SSO purpose colors equal the color roles of the shared style module.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    ``designoptpy.core.plotting.colors`` repeats the role values, because it must not import
-    Matplotlib through the style module.
-
-    Regression: Feasible and infeasible samples must keep the good (green) and bad (red) colors
-    of every other DesignOptPy figure, and the neutral roles must never become green or red.
-    """
+    """SSO feasible, infeasible, and reference colors equal the good, bad, and neutral roles."""
     from designoptpy.core.plotting import SSO_COLORS
     from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, ITEM_COLORS, NEUTRAL_COLOR
 
+    # The colors module repeats the role values so that it does not import Matplotlib.
     assert SSO_COLORS["feasible"] == GOOD_COLOR
     assert SSO_COLORS["infeasible"] == BAD_COLOR
     assert SSO_COLORS["reference"] == NEUTRAL_COLOR
@@ -727,29 +319,16 @@ def test_sso_palette_uses_the_good_bad_and_neutral_style_roles() -> None:
 
 
 def test_signed_colormap_is_grey_at_zero_and_symmetric_in_lightness() -> None:
-    """Check that the shared signed map shows zero as its grey and magnitude as lightness.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The CIELAB lightness L* of a color follows from its relative luminance Y (sRGB channels
-    linearized, then weighted 0.2126, 0.7152, 0.0722): ``L* = 116 * Y ** (1 / 3) - 16`` above
-    the dark limit. Equal magnitudes of opposite sign must have equal lightness, and lightness
-    must fall from zero to both ends.
-
-    Regression: A zero value must keep the same 3:1 grey in every signed plot, and the sign
-    must not change how strong a magnitude looks, also in grayscale print.
-    """
+    """The signed colormap is grey at zero and equally light at equal magnitudes."""
     from matplotlib.colors import to_hex
 
     from designoptpy.core.plotting.style import SIGNED_COLORMAP, SIGNED_ZERO_COLOR
 
     def lightness(fraction: float) -> float:
+        """Return the CIELAB lightness L* of the colormap color at ``fraction``."""
         channels = np.asarray(SIGNED_COLORMAP(fraction)[:3], dtype=float)
+        # Linearize the sRGB channels, weight them into the relative luminance Y, and use
+        # L* = 116 * Y ** (1 / 3) - 16, valid above the dark limit.
         linear = np.where(
             channels <= 0.04045, channels / 12.92, ((channels + 0.055) / 1.055) ** 2.4
         )

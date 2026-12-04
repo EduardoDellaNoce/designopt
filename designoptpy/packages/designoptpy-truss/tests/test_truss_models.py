@@ -3,8 +3,7 @@
 
 """Test the truss application models: tube designs and movable nodes.
 
-Analytic tube areas, masses, stiffnesses, and Euler loads give the expected responses.
-Rejected designs and numeric range failures must keep separate signals.
+Rejected designs and numeric range failures keep separate signals.
 """
 
 from __future__ import annotations
@@ -36,15 +35,7 @@ from designoptpy.truss import (
 
 @pytest.fixture
 def orthogonal_application() -> TrussApplicationDefinition:
-    """Return two unit bars restraining a node with equal tensile forces of ten.
-
-    No inputs.
-
-    Returns
-    -------
-    TrussApplicationDefinition
-        Truss geometry, supports, loads, and properties specified above.
-    """
+    """Return two unit bars restraining a node with equal tensile forces of ten."""
     return TrussApplicationDefinition(
         np.array([[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]),
         np.array([[True, True], [True, True], [False, False]]),
@@ -54,30 +45,14 @@ def orthogonal_application() -> TrussApplicationDefinition:
 
 
 def _definition() -> TrussApplicationDefinition:
-    """Return a unit bar carrying tensile force ten with one free coordinate.
-
-    No inputs.
-
-    Returns
-    -------
-    TrussApplicationDefinition
-        Truss geometry, supports, loads, and properties specified above.
-    """
+    """Return a unit bar carrying tensile force ten with one free coordinate."""
     return TrussApplicationDefinition(
         [[0.0, 0.0], [1.0, 0.0]], [[True, True], [False, True]], [[0.0, 0.0], [10.0, 0.0]], [[0, 1]]
     )
 
 
 def _two_independent_bars() -> TrussApplicationDefinition:
-    """Return two unit bars, each with one free axial coordinate and zero applied load.
-
-    No inputs.
-
-    Returns
-    -------
-    TrussApplicationDefinition
-        Truss geometry, supports, loads, and properties specified above.
-    """
+    """Return two unit bars, each with one free axial coordinate and zero load."""
     return TrussApplicationDefinition(
         [[0.0, 0.0], [1.0, 0.0], [0.0, 2.0], [1.0, 2.0]],
         [[True, True], [False, True], [True, True], [False, True]],
@@ -87,15 +62,7 @@ def _two_independent_bars() -> TrussApplicationDefinition:
 
 
 def _movable_bar() -> TrussApplicationDefinition:
-    """Create one movable axial bar with its transverse coordinate supported.
-
-    No inputs.
-
-    Returns
-    -------
-    TrussApplicationDefinition
-        Truss geometry, supports, loads, and properties specified above.
-    """
+    """Return one movable axial bar with its transverse coordinate supported."""
     return TrussApplicationDefinition(
         [[0.0, 0.0], [np.nan, np.nan]],
         [[True, True], [False, True]],
@@ -105,72 +72,27 @@ def _movable_bar() -> TrussApplicationDefinition:
 
 
 class _FalsyMaterial:
-    """Return an infeasible material score from a callable object, supporting parentheses calls,
-    whose Boolean value is false.
-    """
+    """Material estimator whose Boolean value is false and whose scores are infeasible."""
 
     def __bool__(self) -> bool:
-        """Return False to simulate a supplied callback with a false Boolean value.
-
-        No inputs beyond the instance.
-
-        Returns
-        -------
-        bool
-            Always False; the callback remains explicitly supplied.
-        """
+        """Return False, like a supplied callback with a false Boolean value."""
         return False
 
     def __call__(self, modulus: np.ndarray, density: np.ndarray) -> np.ndarray:
-        """Return one positive, infeasible material score for each modulus entry.
-
-        Parameters
-        ----------
-        modulus : np.ndarray
-            Element modulus matrix; one returned material-feasibility score corresponds to each
-            entry.
-        density : np.ndarray
-            Element density matrix aligned with modulus; the constant-score fixture ignores its
-            values.
-
-        Returns
-        -------
-        np.ndarray
-            ``np.ones_like(modulus)``.
-        """
+        """Return the infeasible score one for every element."""
         return np.ones_like(modulus)
 
 
 def test_solid_bars_give_analytic_mass_stress_and_load_displacement(
     orthogonal_application: TrussApplicationDefinition,
 ) -> None:
-    """Verify fixed materials give analytic mass, stress, and displacement.
-
-    Parameters
-    ----------
-    orthogonal_application : TrussApplicationDefinition
-        Fixture containing two supported orthogonal unit bars loaded by force ten in both free
-        directions.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Solid unit-radius bars with density two have mass 4*pi and tensile stress ratio 1/pi.
-
-    Regression: Prevent solid-bar application measures from disagreeing with axial equilibrium
-    and analytic mass.
-
-    Each bar has area pi and axial stiffness 10*pi. The two orthogonal extensions are 1/pi, so
-    their load-direction projection is sqrt(2)/pi. Both bars carry tension and therefore have
-    zero compression buckling demand.
-    """
+    """Fixed-material solid bars give analytic mass, stress ratio, and displacement."""
     result = evaluate_truss_bar_properties_fixed_material(
         [[1.0, 1.0, 10.0] * 2], orthogonal_application, density=2.0, yield_strength=10.0
     )
+    # Each unit-radius bar has area pi and stiffness 10*pi: extension 1/pi, mass 2*pi,
+    # and stress ratio 1/pi. The load-direction projection is sqrt(2)/pi. Both bars are
+    # in tension, so the buckling demand is zero.
     assert_allclose(
         result.performance,
         [
@@ -193,24 +115,7 @@ def test_solid_bars_give_analytic_mass_stress_and_load_displacement(
 def test_application_load_projection_has_one_stable_column(
     load: list[float], expected: float
 ) -> None:
-    """Verify oblique and unloaded cases retain one scalar load-direction displacement column.
-
-    Parameters
-    ----------
-    load : list[float]
-        Case value: ``[3.0, 4.0]``, ``[0.0, 0.0]``.
-    expected : float
-        Case value: ``1.0 / (2.0 * np.pi)``, ``0.0``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent zero or oblique loads from changing the scalar displacement column contract.
-    """
+    """Oblique and zero loads keep one scalar load-direction displacement column."""
     definition = TrussApplicationDefinition(
         np.array([[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]),
         np.array([[True, True], [True, True], [False, False]]),
@@ -233,27 +138,9 @@ def test_application_load_projection_has_one_stable_column(
 
 @pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
 def test_load_direction_displacement_is_correct_at_extreme_load_scales(scale: float) -> None:
-    """Verify load and modulus scaled together give unit displacement in both mappings.
-
-    Parameters
-    ----------
-    scale : float
-        Case value: ``1e-200``, ``1.0``, ``1e+200``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A unit solid bar with radius one has area pi. The load scale*pi and the modulus scale give the
-    extension scale*pi / (scale*pi) = 1. The squared load underflows to zero at 1e-200 and overflows
-    at 1e200, so the projection must scale the forces before it normalizes them.
-
-    Regression: Prevent load normalization from losing displacement accuracy at extreme finite
-    force scales.
-    """
+    """Load and modulus scaled together give unit displacement at extreme force scales."""
+    # Area pi, load scale*pi, and modulus scale give unit extension. The squared load
+    # underflows at 1e-200 and overflows at 1e200, so the forces must be scaled first.
     definition = replace(_definition(), node_forces=np.array([[0.0, 0.0], [scale * np.pi, 0.0]]))
     tube = evaluate_truss_bar_properties([[1.0, 1.0, scale, 1.0, 1.0]], definition)
     movable = evaluate_movable_node_truss(
@@ -267,24 +154,7 @@ def test_load_direction_displacement_is_correct_at_extreme_load_scales(scale: fl
 def test_buckling_measures_compression_and_has_zero_tension_demand(
     load: float, expected: float
 ) -> None:
-    """Verify Euler buckling demand is positive for compression and zero for tension.
-
-    Parameters
-    ----------
-    load : float
-        Case value: ``-10.0``, ``10.0``.
-    expected : float
-        Case value: ``4.0 / np.pi ** 3``, ``0.0``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent tensile bars from receiving compression buckling demand.
-    """
+    """Euler buckling demand is positive in compression and zero in tension."""
     definition = TrussApplicationDefinition(
         np.array([[0.0, 0.0], [1.0, 0.0]]),
         np.array([[True, True], [False, True]]),
@@ -296,28 +166,10 @@ def test_buckling_measures_compression_and_has_zero_tension_demand(
 
 
 def test_hollow_tubes_give_the_readme_stress_and_buckling_ratios() -> None:
-    """Verify the README two-bar tube answer: stress ratios 0.49948 and buckling ratio 0.18492.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Both bars have length L = sqrt(1.25) m. Equilibrium of the loaded node gives axial forces of
-    magnitude 60 kN * L: the lower bar is in compression and the upper bar in tension. A tube
-    has outer radius r = 0.03 m and wall t = 0.003 m. Its inner radius is ri = r - t. Its area
-    is pi (r**2 - ri**2), and its second moment of area is pi (r**4 - ri**4) / 4. The
-    inner-radius terms check the hollow section. Yield strength is 250 MPa and Young's
-    modulus is 210 GPa.
-
-    Regression: Prevent hollow tubes from being treated as solid sections in stress and Euler
-    buckling ratios.
-    """
+    """The README two-bar tubes give stress ratios 0.49948 and buckling ratio 0.18492."""
+    # Both bars have L = sqrt(1.25); node equilibrium gives axial forces of 60 kN * L.
     force = 60_000.0 * np.sqrt(1.25)
+    # The inner-radius terms check the hollow section.
     outer, inner = 0.03, 0.027
     area = np.pi * (outer**2 - inner**2)
     euler_load = np.pi**2 * 210e9 * (np.pi * (outer**4 - inner**4) / 4.0) / 1.25
@@ -335,27 +187,9 @@ def test_hollow_tubes_give_the_readme_stress_and_buckling_ratios() -> None:
 
 
 def test_tubes_without_a_response_are_rejected_row_by_row() -> None:
-    """Verify a batch of one valid tube, r < t < 2r, t >= 2r, and a rejected solve.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A wall thicker than its outer radius r has no physical tube. These rows have +inf performance
-    and keep their positive thickness - radius deficits. The wall t >= 2r would also give a
-    nonpositive area; it must not abort the batch. The last row has valid walls, but its moduli 1
-    and 1e18 make the free stiffness numerically singular, so the solve is rejected. Every rejected
-    row has +inf in the last, structural-rejection column; for the last row it is the only positive
-    deficit. The valid row keeps its finite response.
-
-    Regression: Prevent an impossible tube or rejected solve from aborting valid sibling designs
-    or losing rejection signals.
-    """
+    """Impossible tubes and a rejected solve reject only their rows and keep their deficits."""
+    # Rows: a valid tube, r < t < 2r, t >= 2r (nonpositive area), and moduli 1 and 1e18,
+    # which make the free stiffness numerically singular.
     designs = [
         [0.03, 0.003, 210e9] * 2,
         [0.03, 0.045, 210e9] * 2,
@@ -367,6 +201,7 @@ def test_tubes_without_a_response_are_rejected_row_by_row() -> None:
     )
     assert np.isfinite(result.performance[0]).all()
     assert np.isposinf(result.performance[1:]).all()
+    # Every rejected row has +inf in the last, structural-rejection column.
     assert_allclose(
         result.physical_feasibility,
         [
@@ -382,29 +217,9 @@ def test_tubes_without_a_response_are_rejected_row_by_row() -> None:
 def test_nonpositive_primitive_values_reject_only_their_rows(
     orthogonal_application: TrussApplicationDefinition,
 ) -> None:
-    """Verify a zero radius or a negative modulus rejects its row while a sibling row continues.
-
-    Parameters
-    ----------
-    orthogonal_application : TrussApplicationDefinition
-        Fixture containing two supported orthogonal unit bars loaded by force ten in both free
-        directions.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    These finite values are physically impossible designs, not malformed inputs. The element with
-    the invalid value gets the geometry deficit +inf. Its row has +inf performance and +inf
-    structural rejection. The first row is the solid-bar design of
-    test_solid_bars_give_analytic_mass_stress_and_load_displacement and keeps its response.
-
-    Regression: Prevent nonpositive physical properties from rejecting valid sibling rows or
-    losing their element deficits.
-    """
+    """A zero radius or negative modulus rejects only its row and gives its element +inf."""
+    # Finite impossible values are rejected designs, not malformed inputs.
+    # Row 0 repeats the solid-bar design of the first test.
     valid_bar = [1.0, 1.0, 10.0, 2.0, 10.0]
     result = evaluate_truss_bar_properties(
         [
@@ -423,44 +238,17 @@ def test_nonpositive_primitive_values_reject_only_their_rows(
 
 
 def test_overflowing_second_moment_of_area_raises_instead_of_zero_buckling_demand() -> None:
-    """Verify an out-of-range section quantity raises a named range error.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Radius 1e155 and thickness 1e-155 give the area 2*pi, but the second moment of area is near
-    1e310, above the largest double (about 1.8e308). An infinite second moment would give the
-    compressed bar zero buckling demand, a false safe signal.
-
-    Regression: Prevent an overflowing section inertia from reporting a false zero buckling
-    demand.
-    """
+    """An overflowing second moment of area raises instead of giving zero buckling demand."""
     definition = replace(_definition(), node_forces=np.array([[0.0, 0.0], [-10.0, 0.0]]))
+    # Radius 1e155 and wall 1e-155 give area 2*pi but a second moment near 1e310.
+    # An infinite second moment would give a false zero buckling demand.
     with pytest.raises(ValueError, match="second moment of area") as failure:
         evaluate_truss_bar_properties([[1e155, 1e-155, 10.0, 1.0, 10.0]], definition)
     assert not isinstance(failure.value, TrussDesignRejectedError)
 
 
 def test_thin_tube_cancellation_does_not_erase_mass() -> None:
-    """Verify very thin tubes retain nonzero analytic mass despite radius-rounding limits.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent thin-wall cancellation from erasing nonzero tube mass.
-    """
+    """Very thin tubes keep their nonzero analytic mass despite radius cancellation."""
     definition = replace(_definition(), node_forces=np.zeros((2, 2)))
     result = evaluate_truss_bar_properties([[1.0, 1e-20, 1.0, 1.0, 1.0]], definition)
     assert_allclose(result.performance[0, 1], 2e-20 * np.pi, rtol=1e-12, atol=0.0)
@@ -469,24 +257,7 @@ def test_thin_tube_cancellation_does_not_erase_mass() -> None:
 
 @pytest.mark.parametrize("rows", [0, 1])
 def test_supplied_falsy_material_has_its_own_retained_deficit(rows: int) -> None:
-    """Verify supplied feasibility functions contribute output groups for empty and populated
-    batches. The material deficit stays separate from the tube geometry deficits,
-    including for zero rows.
-
-    Parameters
-    ----------
-    rows : int
-        Case value: ``0``, ``1``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent a supplied false-valued material callback from losing its output columns.
-    """
+    """A supplied falsy material estimator keeps its own deficit column, also for empty batches."""
     result = evaluate_truss_bar_properties(
         np.tile([1.0, 1.0, 10.0, 1.0, 10.0], (rows, 1)),
         _definition(),
@@ -497,20 +268,7 @@ def test_supplied_falsy_material_has_its_own_retained_deficit(rows: int) -> None
 
 
 def test_fixed_material_wrapper_forwards_material_feasibility() -> None:
-    """The fixed-material wrapper forwards the feasibility function and matches full-property
-    results.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent the fixed-material wrapper from dropping material-feasibility results.
-    """
+    """The fixed-material wrapper forwards material feasibility and matches full properties."""
     definition = _definition()
     expected = evaluate_truss_bar_properties(
         [[1.0, 1.0, 10.0, 1.0, 10.0], [2.0, 1.0, 20.0, 1.0, 10.0]],
@@ -529,42 +287,17 @@ def test_fixed_material_wrapper_forwards_material_feasibility() -> None:
 
 
 def test_batch_material_estimator_gives_the_per_design_scores_in_one_call() -> None:
-    """Verify that the batch material estimator gives the per-design scores with one call.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        Regression: Prevent the batch estimator from changing a material score, from being
-        called more than once per batch, or from accepting a wrongly shaped result or both
-        estimator forms.
-
-    Notes
-    -----
-    The estimator ``modulus / density - 5`` depends only on its own row, so the batch call and
-    the per-design calls must give the same matrix.
-    """
+    """The batch material estimator gives the per-design scores in one checked call."""
     definition = _definition()
     designs = [[1.0, 1.0, 10.0, 1.0, 10.0], [2.0, 1.0, 20.0, 2.0, 10.0]]
     calls: list[int] = []
 
     def batch(modulus: np.ndarray, density: np.ndarray) -> np.ndarray:
-        """Return one score per sample and element and count the calls.
-
-        Parameters
-        ----------
-        modulus, density : ndarray of shape (n_samples, n_elements)
-            Material matrices of the batch.
-
-        Returns
-        -------
-        ndarray of shape (n_samples, n_elements)
-            ``modulus / density - 5``.
-        """
+        """Return ``modulus / density - 5`` per sample and element and count the calls."""
         calls.append(len(modulus))
         return modulus / density - 5.0
 
+    # The score depends only on its own row, so batch and per-design calls must agree.
     per_design = evaluate_truss_bar_properties(
         designs, definition, material_feasibility_estimator=lambda e, d: e / d - 5.0
     )
@@ -588,27 +321,17 @@ def test_batch_material_estimator_gives_the_per_design_scores_in_one_call() -> N
 
 
 def _singular_joint_definition(*, movable: bool = False) -> TrussApplicationDefinition:
-    """Return a truss whose rank decision differs between the exact and estimated methods.
+    """Return a 3D truss whose rank decision differs between exact and estimated conditioning.
 
     Parameters
     ----------
     movable : bool, default=False
-        True replaces the first coordinate of node 1 with NaN, so a movable-node design of
-        one value supplies it. The value ``0.5773502708090863`` restores the fixed geometry.
-
-    Returns
-    -------
-    TrussApplicationDefinition
-        A three-dimensional truss with 251 bars and 251 free coordinates, and zero loads.
-
-    Notes
-    -----
-    Three almost parallel bars restrain a free joint at the origin, so the scaled stiffness
-    condition exceeds ``1 / eps``. 248 independent supported bars surround the joint. The exact
-    condition number rejects the design. The Hager-Higham estimate is a lower bound, and on
-    this truss it stays below the rank limit, so the design is accepted with a conditioning
-    warning (see the README of this package).
+        True makes the first coordinate of node 1 movable; the design value
+        ``0.5773502708090863`` restores the fixed geometry.
     """
+    # Three almost parallel bars restrain the joint at the origin, so the scaled
+    # condition exceeds 1 / eps. The exact condition rejects the design; the
+    # Hager-Higham lower bound accepts it with a conditioning warning.
     far_end = np.array(
         [
             [0.5773502708090863, 0.57735027817002471, 0.57735025858976619],
@@ -643,24 +366,7 @@ def _singular_joint_definition(*, movable: bool = False) -> TrussApplicationDefi
 
 
 def test_evaluators_forward_and_validate_the_condition_method() -> None:
-    """Verify that each evaluator applies the condition-method option and rejects unknown names.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        Regression: Prevent an evaluator from dropping the condition-method option, or from
-        accepting a misspelled method when its batch is empty.
-
-    Notes
-    -----
-    On the singular-joint truss the exact method rejects the design, so its row holds ``+inf``
-    in every performance column and in the structural-rejection column. The estimate accepts
-    the design with a conditioning warning, so its row is finite and the rejection column is
-    ``-inf``. An evaluator that drops the option gives the exact result for both calls. Unit
-    tubes (radius, thickness, and modulus one) keep every response finite under zero loads.
-    """
+    """Each evaluator applies the condition-method option and rejects unknown names."""
     definition = _singular_joint_definition()
     bars = len(definition.connectivity)
     evaluators = {
@@ -682,6 +388,8 @@ def test_evaluators_forward_and_validate_the_condition_method() -> None:
             condition_method=method,
         ),
     }
+    # Exact rejects the singular joint (+inf); the estimate accepts it (-inf rejection).
+    # An evaluator that drops the option gives the exact result for both calls.
     for name, evaluate in evaluators.items():
         exact = evaluate("exact")
         with pytest.warns(RuntimeWarning, match="truss conditioning"):
@@ -712,34 +420,13 @@ def test_evaluators_forward_and_validate_the_condition_method() -> None:
 
 
 def test_stacked_solve_keeps_the_per_design_responses_and_signals() -> None:
-    """Verify that the stacked solve keeps the responses, rejections, and warnings of each design.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The rows are a valid two-bar tube, two walls thicker than their radius, a solve that the
-    moduli 1 and 1e18 make numerically singular, a solve with moduli 1 and 1e13, and a second
-    valid tube. The fifth row has a condition number between the warning limit 1e12 and the
-    rank limit ``1 / eps``, so both modes accept it with one conditioning warning. Both modes
-    must give the same feasibility matrix and the same rejected rows. The valid rows agree up
-    to rounding. The fifth row amplifies rounding by its condition number (about
-    ``1e13 * 1e-16 = 1e-3``), so it gets a looser tolerance. The stacked solve computes exact
-    condition numbers only, so the estimate is an input error.
-
-    Regression: Prevent the stacked solve from changing a rejection, losing or adding a
-    conditioning warning, or moving well-conditioned responses beyond rounding.
-    """
+    """The stacked solve keeps each design's responses, rejections, and conditioning warnings."""
     designs = [
         [0.03, 0.003, 210e9] * 2,
         [0.03, 0.045, 210e9] * 2,
         [0.03, 0.07, 210e9] * 2,
         [0.03, 0.003, 1.0, 0.03, 0.003, 1e18],
+        # Condition between the warning limit 1e12 and 1 / eps: accepted with one warning.
         [0.03, 0.003, 1.0, 0.03, 0.003, 1e13],
         [0.025, 0.004, 150e9, 0.035, 0.002, 250e9],
     ]
@@ -760,7 +447,9 @@ def test_stacked_solve_keeps_the_per_design_responses_and_signals() -> None:
         np.isinf(stacked_result.performance), np.isinf(default.performance)
     )
     assert_allclose(stacked_result.performance[[0, 5]], default.performance[[0, 5]], rtol=1e-12)
+    # Row 4 amplifies rounding by its condition number: about 1e13 * 1e-16 = 1e-3.
     assert_allclose(stacked_result.performance[4], default.performance[4], rtol=1e-2)
+    # The stacked solve computes exact condition numbers only.
     with pytest.raises(ValueError, match="stacked_solve"):
         evaluate_truss_bar_properties(
             [[1.0, 1.0, 10.0, 1.0, 10.0]],
@@ -771,30 +460,15 @@ def test_stacked_solve_keeps_the_per_design_responses_and_signals() -> None:
 
 
 def test_restored_definition_evaluates_new_design() -> None:
-    """Verify serialization retains usable geometry, loading, and material-feasibility evaluation.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A unit solid bar with radius one has area pi. Force ten and modulus ten give extension 1/pi.
-    Unit density gives mass pi; yield strength ten gives stress ratio 1/pi. Tension gives zero
-    buckling demand, and thickness equal to radius gives zero geometry deficit.
-
-    Regression: Prevent serialized application definitions from losing usable geometry, loads, or
-    material evaluation.
-    """
+    """A pickled and restored definition evaluates a new design with analytic responses."""
     restored = pickle.loads(pickle.dumps(_definition()))
     result = evaluate_truss_bar_properties(
         [[1.0, 1.0, 10.0, 1.0, 10.0]],
         restored,
         material_feasibility_estimator=_FalsyMaterial(),
     )
+    # Area pi, force ten, and modulus ten give extension 1/pi; unit density gives mass pi.
+    # Tension gives zero buckling demand; thickness equal to radius gives zero deficit.
     assert_allclose(
         result.performance,
         [[0.3183098861837907, 3.141592653589793, 0.3183098861837907, 0.0]],
@@ -817,27 +491,7 @@ def test_restored_definition_evaluates_new_design() -> None:
 def test_application_source_validation_precedes_any_empty_batch(
     parameter: str, value: list[list[float | bool]]
 ) -> None:
-    """Verify invalid source definitions fail at construction even when the evaluation batch is
-    empty.
-
-    Parameters
-    ----------
-    parameter : str
-        Case value: ``'node_forces'``, ``'prescribed_displacements'``, ``'connectivity'``.
-    value : list[list[float | bool]]
-        Case value: ``[[0.0, 0.0], [np.inf, 0.0]]``, ``[[0.0, 0.0], [np.nan, np.inf]]``, ``[[0.0,
-        1.5]]``, ``[[0.0, 0.0]]``, ``[[True, True]]``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent malformed source definitions from bypassing construction checks in empty
-    workflows.
-    """
+    """Invalid source definitions fail at construction, before any empty batch."""
     with pytest.raises(ValueError, match=parameter):
         replace(_definition(), **{parameter: value})
 
@@ -848,27 +502,7 @@ def test_application_source_validation_precedes_any_empty_batch(
 def test_application_inputs_reject_complex_values_before_mechanical_evaluation(
     orthogonal_application: TrussApplicationDefinition, parameter: str
 ) -> None:
-    """Verify application definitions reject complex source arrays before mechanical evaluation.
-
-    Parameters
-    ----------
-    orthogonal_application : TrussApplicationDefinition
-        Fixture containing two supported orthogonal unit bars loaded by force ten in both free
-        directions.
-    parameter : str
-        Case value: ``'node_positions'``, ``'node_forces'``, ``'prescribed_displacements'``,
-        ``'connectivity'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent complex application data from being silently converted to real mechanical
-    inputs.
-    """
+    """Application definitions reject complex source arrays before mechanical evaluation."""
     value = np.asarray(getattr(orthogonal_application, parameter), dtype=complex).copy()
     value[0, 0] += 2.0j
     with pytest.raises(ValueError, match=parameter):
@@ -880,25 +514,7 @@ def test_application_inputs_reject_complex_values_before_mechanical_evaluation(
 def test_application_connectivity_is_validated_before_length_indexing(
     orthogonal_application: TrussApplicationDefinition, connectivity: list[list[float]]
 ) -> None:
-    """Verify fractional or out-of-range node indices raise a connectivity error.
-
-    Parameters
-    ----------
-    orthogonal_application : TrussApplicationDefinition
-        Fixture containing two supported orthogonal unit bars loaded by force ten in both free
-        directions.
-    connectivity : list[list[float]]
-        Case value: ``[[0.0, 2.5], [1.0, 2.0]]``, ``[[0, 3], [1, 2]]``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent invalid connectivity from reaching node-length indexing.
-    """
+    """Fractional or out-of-range node indices raise a connectivity error."""
     with pytest.raises(ValueError, match="connectivity"):
         definition = replace(orthogonal_application, connectivity=np.asarray(connectivity))
         evaluate_truss_bar_properties([[1.0, 1.0, 10.0, 2.0, 10.0] * 2], definition)
@@ -907,23 +523,7 @@ def test_application_connectivity_is_validated_before_length_indexing(
 def test_material_feasibility_callback_rejects_complex_scores(
     orthogonal_application: TrussApplicationDefinition,
 ) -> None:
-    """Verify complex material-feasibility residuals are rejected before real conversion.
-
-    Parameters
-    ----------
-    orthogonal_application : TrussApplicationDefinition
-        Fixture containing two supported orthogonal unit bars loaded by force ten in both free
-        directions.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent complex material scores from losing their imaginary parts during conversion.
-    """
+    """Complex material-feasibility scores raise ValueError instead of losing imaginary parts."""
     with pytest.raises(ValueError, match="material_feasibility_estimator"):
         evaluate_truss_bar_properties(
             [[1.0, 1.0, 10.0, 2.0, 10.0] * 2],
@@ -948,30 +548,7 @@ def test_fixed_material_definition_is_validated_before_empty_expansion(
     name: str,
     invalid: float | list[float],
 ) -> None:
-    """Verify an invalid supplied scalar or element vector fails for empty and populated batches.
-
-    Parameters
-    ----------
-    rows : int
-        Case value: ``0``, ``1``.
-    name : str
-        Case value: ``'density'``, ``'yield_strength'``.
-    invalid : float | list[float]
-        Case value: ``0.0``, ``np.inf``, ``[1.0, np.nan]``, ``[1.0, -1.0]``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The cases cover a scalar and a per-element vector. They also cover both property names, the
-    positivity boundary zero, a negative value, and the nonfinite values not a number (NaN) and
-    infinity.
-
-    Regression: Prevent empty batches from hiding invalid fixed-material properties.
-    """
+    """Invalid fixed-material properties raise for empty and populated batches."""
     properties: dict[str, float | list[float]] = {"density": 1.0, "yield_strength": 20.0}
     properties[name] = invalid
     with pytest.raises(ValueError, match=name):
@@ -983,19 +560,7 @@ def test_fixed_material_definition_is_validated_before_empty_expansion(
 
 
 def test_shaped_empty_material_matrices_retain_empty_response_widths() -> None:
-    """Verify genuinely empty sample-by-element properties remain valid for an empty batch.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent valid empty material matrices from losing declared response widths.
-    """
+    """Empty sample-by-element material matrices are valid for an empty batch."""
     result = evaluate_truss_bar_properties_fixed_material(
         np.empty((0, 6)),
         _two_independent_bars(),
@@ -1009,27 +574,7 @@ def test_shaped_empty_material_matrices_retain_empty_response_widths() -> None:
 def test_movable_coordinates_fill_nan_and_omit_absent_measures(
     orthogonal_application: TrussApplicationDefinition,
 ) -> None:
-    """Verify a filled movable coordinate gives unit extensions and omits mass and buckling.
-
-    Parameters
-    ----------
-    orthogonal_application : TrussApplicationDefinition
-        Fixture containing two supported orthogonal unit bars loaded by force ten in both free
-        directions.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Without density and second moments of area, the result has no mass or buckling columns. The
-    accepted geometry has the satisfied structural-rejection value -inf.
-
-    Regression: Prevent movable coordinates from changing measure order or adding absent mass and
-    buckling columns.
-    """
+    """A filled movable coordinate gives unit extensions and omits mass and buckling columns."""
     positions = orthogonal_application.node_positions.copy()
     positions[2, 0] = np.nan
     result = evaluate_movable_node_truss(
@@ -1044,31 +589,15 @@ def test_movable_coordinates_fill_nan_and_omit_absent_measures(
 
 
 def test_movable_node_positions_fill_nan_coordinates_in_row_order() -> None:
-    """Verify that each design fills the NaN coordinates in row-major order.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The base ``[[0, NaN], [NaN, 2], [NaN, NaN]]`` has four NaN entries. Row-major order visits
-    node 0 column 1, node 1 column 0, then node 2 columns 0 and 1, so the design ``[1, 3, 4, 5]``
-    gives ``[[0, 1], [3, 2], [4, 5]]``. The fixed entries 0 and 2 stay. A design with three
-    values cannot fill four entries. This fixture is case A of the reference vector file
-    ``G284-movable-node-positions.json``.
-
-    Regression: Prevent plots that show another geometry than the model evaluates.
-    """
+    """Each design fills the NaN coordinates in row-major order."""
     definition = TrussApplicationDefinition(
+        # Case A of the reference vector file G284-movable-node-positions.json.
         [[0.0, np.nan], [np.nan, 2.0], [np.nan, np.nan]],
         [[True, True], [False, False], [False, False]],
         np.zeros((3, 2)),
         [[0, 1], [1, 2]],
     )
+    # Row-major order fills node 0 column 1, node 1 column 0, then node 2 columns 0 and 1.
     positions = movable_node_positions([[1.0, 3.0, 4.0, 5.0], [6.0, 7.0, 8.0, 9.0]], definition)
     np.testing.assert_array_equal(
         positions,
@@ -1082,25 +611,7 @@ def test_movable_node_positions_fill_nan_coordinates_in_row_order() -> None:
 def test_movable_node_inputs_reject_complex_coordinates(
     orthogonal_application: TrussApplicationDefinition, complex_parameter: str
 ) -> None:
-    """Verify both base geometry and replacement coordinates reject complex values.
-
-    Parameters
-    ----------
-    orthogonal_application : TrussApplicationDefinition
-        Fixture containing two supported orthogonal unit bars loaded by force ten in both free
-        directions.
-    complex_parameter : str
-        Case value: ``'node_positions'``, ``'designs'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent complex base or replacement coordinates from being silently accepted.
-    """
+    """Complex base or replacement coordinates raise ValueError."""
     positions = orthogonal_application.node_positions.copy()
     positions[2, 0] = np.nan
     designs = np.array([[1.0]])
@@ -1115,40 +626,11 @@ def test_movable_node_inputs_reject_complex_coordinates(
 
 
 def test_mixed_movable_truss_batch_rejects_only_bad_geometry() -> None:
-    """Analytic bar responses coexist with collapsed and mechanism rejection rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The second design collapses the free node onto the support. The third leaves a mechanism. Both
-    rejected rows have +inf performance. A lower-only performance limit, here a minimum, counts +inf
-    as satisfied. The structural-rejection column is a physical feasibility deficit, so its +inf
-    rejects these rows for every performance-limit direction.
-
-    Regression: Prevent collapsed or mechanism rows from passing lower-only performance
-    requirements.
-    """
+    """Collapsed and mechanism rows are rejected even under lower-only performance limits."""
     definition = _movable_bar()
 
     def responses(designs: np.ndarray) -> MappingResult:
-        """Evaluate the controlled two-unit-area, hundred-unit-modulus bar.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        MappingResult
-            Evaluate the controlled two-unit-area, hundred-unit-modulus bar.
-        """
+        """Evaluate the bar with area two, modulus 100, and density three."""
         return evaluate_movable_node_truss(
             designs, definition, cross_section_areas=2.0, young_moduli=100.0, density=3.0
         )
@@ -1156,6 +638,8 @@ def test_mixed_movable_truss_batch_rejects_only_bad_geometry() -> None:
     mapped = CallableMapping(responses).response([[2.0, 0.0], [0.0, 0.0], [0.0, 2.0]])
     assert_allclose(mapped.performance[0], [0.1, 12.0, 5.0], atol=1e-12)
     assert np.isposinf(mapped.performance[1:]).all()
+    # A lower-only limit counts +inf performance as satisfied. The +inf rejection
+    # deficit still rejects row 1 (collapsed) and row 2 (mechanism).
     performance_deficit, _ = measure_to_deficit(
         mapped.performance, lower_limit=[0.05, 10.0, 1.0], upper_limit=np.inf
     )
@@ -1167,19 +651,7 @@ def test_mixed_movable_truss_batch_rejects_only_bad_geometry() -> None:
 
 
 def test_empty_movable_truss_declares_the_supplied_measure_columns() -> None:
-    """An empty batch declares the displacement and stress columns and the rejection column.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent empty movable-node batches from losing measure names and output widths.
-    """
+    """An empty batch declares the displacement, stress, and rejection columns."""
     responses = evaluate_movable_node_truss(
         np.empty((0, 2)), _movable_bar(), cross_section_areas=2.0, young_moduli=100.0
     )
@@ -1189,19 +661,7 @@ def test_empty_movable_truss_declares_the_supplied_measure_columns() -> None:
 
 
 def test_unrepresentable_mass_is_not_a_structural_rejection() -> None:
-    """A valid geometry with overflowing mass raises a range error instead of returning infinity.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent mass overflow from being mislabeled as structural design rejection.
-    """
+    """An overflowing mass raises a range error, not a structural rejection."""
     with pytest.raises(ValueError, match="mass") as failure:
         evaluate_movable_node_truss(
             [[2.0, 0.0]],
@@ -1214,19 +674,7 @@ def test_unrepresentable_mass_is_not_a_structural_rejection() -> None:
 
 
 def test_unrepresentable_displacement_is_not_a_structural_rejection() -> None:
-    """A rigid bar with an unrepresentable extension raises a numeric range diagnostic.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent displacement overflow from being mislabeled as structural design rejection.
-    """
+    """An unrepresentable displacement raises a range error, not a structural rejection."""
     definition = TrussApplicationDefinition(
         [[0.0, 0.0], [np.nan, np.nan]],
         [[True, True], [False, True]],

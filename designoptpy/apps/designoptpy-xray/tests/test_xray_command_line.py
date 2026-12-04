@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the designoptpy-xray command line: workbook binding, evaluator import, and seeding.
-
-The command reads a workbook and opens the window. Model sessions import the evaluator named
-by MODULE:ATTRIBUTE. Stored-data sessions need no evaluator. A seed reproduces projection
-samples. An invalid evaluator reference fails before the workbook is read.
-"""
+"""Check the designoptpy-xray command line: workbook binding, evaluator import, and seeding."""
 
 from __future__ import annotations
 
@@ -26,28 +21,7 @@ from designoptpy.xray.gui import main
 
 
 def _write_workbook(path: Path) -> None:
-    """Write a real five-sheet Box X-Ray workbook with the schema column headings.
-
-    Parameters
-    ----------
-    path : Path
-        Controlled script or output-file path used by this helper.
-
-    Returns
-    -------
-    None
-        No value is returned. A workbook is saved at path and its handle is closed.
-
-    Notes
-    -----
-    The workbook defines two variables, one constant parameter, one quantity with the upper
-    limit 1, one projection pair, and 11 samples per projection. The evaluator
-    RadialDeficits returns normalized deficits, so the quantity limit does not convert its
-    output.
-
-    The fixture defines two variables, one parameter, one quantity, one pair, and eleven
-    samples.
-    """
+    """Write a five-sheet Box X-Ray workbook with two variables and one quantity at path."""
     tables: dict[str, list[list[str | float | None]]] = {
         "Design Variables": [
             [
@@ -78,6 +52,7 @@ def _write_workbook(path: Path) -> None:
                 "Text when violated",
                 "Color of points where violated",
             ],
+            # RadialDeficits returns normalized deficits, so this limit does not convert them.
             ["q", "Q", "response", "N", None, 1, "too high", "red"],
         ],
         "Desired Plots": [["Design Variable x-axis", "Design Variable y-axis"], ["x", "y"]],
@@ -96,25 +71,7 @@ def _write_workbook(path: Path) -> None:
 
 
 def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Path) -> None:
-    """The console script binds its workbook and reproduces projections with the same seed.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Compare public session samples across runs. The test does not require a particular
-    sequence of random-generator draws or specific sampled coordinates.
-
-    Regression: console startup losing workbook, evaluator, seed, or lifecycle binding.
-    """
+    """The console binds workbook, evaluator, and seed, and one seed repeats the samples."""
 
     model_module = ModuleType("xray_command_line_model")
     model_module.model = RadialDeficits()  # type: ignore[attr-defined]
@@ -125,48 +82,14 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
     ] = {}
 
     class Controller:
-        """Capture console creation and closure without opening a window."""
+        """Record console show and close calls without opening a window."""
 
         def show(self, *, block: bool | None = None) -> None:
-            """Record the console's request to show its constructed controller.
-
-            Parameters
-            ----------
-            block : bool | None, optional
-                Optional display blocking request accepted by the controlled show interface
-                and otherwise unused.
-
-            Returns
-            -------
-            None
-                No value is returned. The captured shown flag becomes true.
-
-            Notes
-            -----
-            No display opens because this controlled controller isolates console lifecycle
-            calls.
-            """
+            """Record that the console showed the controller."""
             captured["shown"] = True
 
         def close(self, *, wait: bool | None = None) -> None:
-            """Record the console's final release of its controller.
-
-            Parameters
-            ----------
-            wait : bool | None, optional
-                Optional close waiting policy accepted by the controlled controller and
-                otherwise unused.
-
-            Returns
-            -------
-            None
-                No value is returned. The captured closed flag becomes true.
-
-            Notes
-            -----
-            The wait option is accepted to preserve the real controller's close-call
-            contract.
-            """
+            """Record that the console closed the controller."""
             captured["closed"] = True
 
     def _record(
@@ -178,42 +101,7 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
         rng: np.random.Generator | int | None = None,
         synchronous_initial: bool | None = None,
     ) -> Controller:
-        """Evaluate projections synchronously and record a controller without a window.
-
-        Parameters
-        ----------
-        domain : XRayDomain
-            Parsed workbook domain bound to the injected console evaluator.
-        session : XRaySession | None, optional
-            Parsed session bound to domain; the controlled console call must provide a
-            non-None instance.
-        show : bool, optional
-            Accepted factory display option; this controlled callback never opens a window.
-        block : bool | None, optional
-            Optional display blocking request accepted by the controlled show interface and
-            otherwise unused.
-        rng : np.random.Generator | int | None, optional
-            Non-None random generator or integer seed forwarded to the parsed session's real
-            projection evaluation.
-        synchronous_initial : bool | None, optional
-            Accepted startup scheduling option; this fixture always evaluates synchronously.
-
-        Returns
-        -------
-        Controller
-            A controlled Controller with show and close methods that record lifecycle
-            actions.
-
-        Notes
-        -----
-        The function uses the console's bound domain, session, and seed to compute real
-        projection samples. It returns a controller whose show and close methods record
-        lifecycle actions. This isolates startup inputs and reproducible sampling from
-        graphical display and background job scheduling.
-
-        Real session evaluation uses the supplied seed; display and worker scheduling are
-        intentionally absent.
-        """
+        """Record the console inputs and evaluate the projections without a window."""
         captured.update(domain=domain, session=session, rng=rng)
         assert session is not None
         assert rng is not None
@@ -230,6 +118,7 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
         status = main(arguments)
         first_samples = np.asarray(captured["projection_samples"]).copy()
         assert main(arguments) == 0
+        # Compare the session samples, not a particular sequence of random draws.
         assert_allclose(captured["projection_samples"], first_samples, atol=1e-12, rtol=1e-12)
         assert main([*arguments[:-1], "8"]) == 0
         assert not np.allclose(
@@ -245,11 +134,7 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
 
 
 def test_command_line_opens_stored_workbook_without_evaluator(tmp_path: Path) -> None:
-    """The console accepts stored rows without importing a model.
-
-    ``tmp_path`` owns the workbook. The test returns None. This regression protects the
-    stored-data entry point while avoiding a visible window.
-    """
+    """The console opens a workbook with stored rows and no evaluator."""
     filename = tmp_path / "stored.xlsx"
     _write_workbook(filename)
     with pytest.raises(SystemExit):
@@ -280,30 +165,7 @@ def test_command_line_opens_stored_workbook_without_evaluator(tmp_path: Path) ->
 def test_command_line_rejects_invalid_evaluator_references_before_reading_the_workbook(
     tmp_path: Path, reference: str, token: str
 ) -> None:
-    """Reject invalid evaluator references before attempting workbook input.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    reference : str
-        Invalid evaluator import reference: missing separator, missing attribute, or a
-        noncallable number.
-    token : str
-        Expected identifying text in the input-specific error message.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The standard-library module math has no attribute absent, and math.pi is a number.
-
-    A valid reference would reach the absent workbook and raise FileNotFoundError instead.
-
-    Regression: invalid evaluator references being hidden by unrelated workbook-read failures.
-    """
+    """An invalid evaluator reference fails before the console reads the workbook."""
+    # A valid reference would reach the absent workbook and raise FileNotFoundError instead.
     with pytest.raises(ValueError, match=token):
         main([str(tmp_path / "unread.xlsx"), "--evaluator", reference])

@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Protect the optional X-Ray session evaluation in batches that span projection pairs."""
+"""Test the optional X-Ray session evaluation in batches that span projection pairs."""
 
 from __future__ import annotations
 
@@ -25,23 +25,7 @@ from designoptpy.sso.xray import (
 
 
 def test_batches_across_pairs_cut_evaluator_calls_and_keep_the_worst_criterion_result() -> None:
-    """Evaluate three pairs in one call and give the samples and labels of the per-pair loop.
-
-    Returns
-    -------
-    None
-        Assertions protect the call counts, the equal samples, deficits, and labels, including
-        those of the transposed pair, and the evaluator row count.
-
-    Regression: a batched mode that changes the samples or labels of a row-independent model
-    with the worst criterion, evaluates a transposed pair, or keeps one call per pair.
-
-    Notes
-    -----
-    Three pairs need new samples and ``(1, 0)`` takes the samples of ``(0, 1)``. With four
-    samples per pair and a batch size of 12, the per-pair loop makes three calls and the
-    batched mode one call. The samples are drawn in pair order in both modes.
-    """
+    """One batched call gives the samples and worst-criterion labels of the per-pair loop."""
     results = {}
     calls = {}
     for batch in (False, True):
@@ -56,6 +40,7 @@ def test_batches_across_pairs_cut_evaluator_calls_and_keep_the_worst_criterion_r
             model,
             tuple(DesignVariable(name, 0.0, 1.0, 0.2, 0.8) for name in ("x", "y", "z")),
             (QuantityOfInterest("q", upper=0.5),),
+            # Three pairs need new samples; ``(1, 0)`` takes the samples of ``(0, 1)``.
             desired_pairs=((0, 1), (0, 2), (1, 2), (1, 0)),
             number_samples_per_plot=4,
             batch_across_pairs=batch,
@@ -64,6 +49,7 @@ def test_batches_across_pairs_cut_evaluator_calls_and_keep_the_worst_criterion_r
             rng=7, maximum_evaluation_batch_size=12
         )
         calls[batch] = count[0]
+    # Four samples for each of three pairs fit one batch of 12; the per-pair loop calls 3 times.
     assert calls == {False: 3, True: 1}
     for old, new in zip(results[False].projections, results[True].projections, strict=True):
         assert_array_equal(new.samples, old.samples)
@@ -74,21 +60,7 @@ def test_batches_across_pairs_cut_evaluator_calls_and_keep_the_worst_criterion_r
 
 
 def test_batches_across_pairs_keep_the_rows_of_a_sampler_that_reuses_its_buffer() -> None:
-    """Keep the rows of each pair when a custom sampler fills one output buffer again.
-
-    Returns
-    -------
-    None
-        Assertions protect the retained rows and the labels of each pair.
-
-    Regression: cross-pair batching that keeps the sampler buffer until the last sampler
-    call, so that every pair holds and labels the rows of the last pair.
-
-    Notes
-    -----
-    The sampler fills the same ``(4, 3)`` buffer with 0.3, 0.4, and then 0.5. The model
-    returns the first coordinate, and the upper limit 0.45 accepts 0.3 and 0.4 only.
-    """
+    """Each pair keeps and labels its own rows when the sampler refills one output buffer."""
     buffer = np.empty((4, 3))
     values = iter((0.3, 0.4, 0.5))
 
@@ -100,6 +72,7 @@ def test_batches_across_pairs_keep_the_rows_of_a_sampler_that_reuses_its_buffer(
     domain = XRayDomain(
         lambda samples: samples[:, :1],
         tuple(DesignVariable(name, 0.0, 1.0, 0.2, 0.8) for name in ("x", "y", "z")),
+        # The model returns the first coordinate, so 0.45 accepts the fills 0.3 and 0.4 only.
         (QuantityOfInterest("q", upper=0.45),),
         number_samples_per_plot=4,
         sampling_method=sampler,
@@ -113,34 +86,14 @@ def test_batches_across_pairs_keep_the_rows_of_a_sampler_that_reuses_its_buffer(
 
 @pytest.mark.parametrize("batch", [False, True])
 def test_batch_across_pairs_is_recorded_in_the_projection_provenance(batch: bool) -> None:
-    """Record the option with the result, keep it after a relabel, and repeat the draws.
-
-    Parameters
-    ----------
-    batch : bool
-        Value of the domain option ``batch_across_pairs``.
-
-    Returns
-    -------
-    None
-        Assertions protect the recorded option of the result, of its relabel, and of the
-        session record, and the samples of a repeat from the recorded options.
-
-    Regression: provenance without ``batch_across_pairs``, or a recorded initial generator
-    state that does not repeat the samples and the random markers of the result.
-
-    Notes
-    -----
-    Both quantities are always violated, so every row draws one random marker from the
-    marker stream, which derives from the recorded state. The repeat builds a domain from the
-    recorded option and restores the recorded generator state.
-    """
+    """Provenance records ``batch_across_pairs`` through a relabel and repeats the draws."""
 
     def domain_with(option: object) -> XRayDomain:
         """Return the three-variable domain with the given ``batch_across_pairs``."""
         return XRayDomain(
             lambda samples: samples[:, :2] + 1.0,
             tuple(DesignVariable(name, 0.0, 1.0, 0.2, 0.8) for name in ("x", "y", "z")),
+            # Both quantities are always violated, so every row draws one random marker.
             (QuantityOfInterest("a", upper=0.5), QuantityOfInterest("b", upper=0.5)),
             number_samples_per_plot=4,
             marker_colors_criterion="random",
@@ -158,6 +111,7 @@ def test_batch_across_pairs_is_recorded_in_the_projection_provenance(batch: bool
     )
     relabeled = session.compute_relabeled_projections(rng=4)
     assert relabeled.evaluation_options["batch_across_pairs"] is batch
+    # The marker stream derives from the recorded state, so the repeat also repeats the markers.
     generator = np.random.default_rng()
     generator.bit_generator.state = {
         key: dict(value) if isinstance(value, Mapping) else value
@@ -172,25 +126,7 @@ def test_batch_across_pairs_is_recorded_in_the_projection_provenance(batch: bool
 
 
 def test_random_markers_do_not_depend_on_batch_across_pairs() -> None:
-    """Give the same samples and random markers with and without shared batches.
-
-    Returns
-    -------
-    None
-        Assertions protect the equal samples and markers of both evaluation orders and the
-        equal samples of the worst criterion.
-
-    Regression: an evaluation-order option that changes the random markers, or random markers
-    that change the samples of later pairs.
-
-    Notes
-    -----
-    The three-variable domain of the provenance test returns ``x + 1`` and ``y + 1`` for
-    two quantities with the upper limit 0.5, so both quantities are always violated and every
-    row draws one random marker. The markers come from a stream that derives from the seed 3
-    without advancing the sampling generator, and the stream visits the pairs in pair order
-    in both modes.
-    """
+    """Random markers do not depend on the batching mode and do not change the samples."""
 
     def projections(criterion: Literal["worst", "random"], batch: bool) -> XRayProjectionResult:
         """Compute the projections of the domain with one criterion and one batching mode."""
@@ -204,6 +140,8 @@ def test_random_markers_do_not_depend_on_batch_across_pairs() -> None:
         )
         return XRaySession(domain).compute_projections(rng=3)
 
+    # Both quantities are always violated, so every row draws one random marker. The marker
+    # stream derives from the seed without advancing the sampling generator.
     per_pair = projections("random", False)
     batched = projections("random", True)
     worst = projections("worst", False)
@@ -216,24 +154,7 @@ def test_random_markers_do_not_depend_on_batch_across_pairs() -> None:
 
 
 def test_batches_across_pairs_keep_one_snapshot_of_the_evaluator_metadata() -> None:
-    """Retain one read-only snapshot of the combined metadata, apart from the evaluator buffer.
-
-    Returns
-    -------
-    None
-        Assertions protect the one shared record of all pairs and the retained and exported
-        metadata values after the evaluator writes to its buffer.
-
-    Regression: cross-pair results that keep the metadata buffer of the evaluator by
-    reference, so that the retained evidence and the exported auxiliary output change when
-    the evaluator writes to that buffer later.
-
-    Notes
-    -----
-    The evaluator returns the same ``[[7.0]]`` array as ``response_metadata`` at every call.
-    Three pairs of four rows give one evaluator batch. After the computation, the buffer
-    becomes ``[[99.0]]``.
-    """
+    """Cross-pair batches keep one snapshot of the evaluator metadata, not its live buffer."""
     buffer = np.array([[7.0]])
 
     class BufferMetadata:
@@ -257,6 +178,7 @@ def test_batches_across_pairs_keep_one_snapshot_of_the_evaluator_metadata() -> N
     session = XRaySession(domain)
     session.evaluate_projections(rng=1)
     buffer[:] = 99.0
+    # Three pairs of four rows fit one evaluator batch, so all pairs share one metadata record.
     (shared,) = {
         id(item.evaluation_metadata["source_evaluation_metadata"]): item.evaluation_metadata[
             "source_evaluation_metadata"
@@ -268,24 +190,7 @@ def test_batches_across_pairs_keep_one_snapshot_of_the_evaluator_metadata() -> N
 
 
 def test_batches_across_pairs_keep_the_metadata_of_each_batch_of_one_reused_buffer() -> None:
-    """Keep the metadata of every evaluator batch when the evaluator reuses one buffer.
-
-    Returns
-    -------
-    None
-        Assertions protect the exported auxiliary output of each of the three batches.
-
-    Regression: cross-pair results whose earlier batch metadata still refers to the evaluator
-    buffer, so that the next batch overwrites it and every batch exports the last values.
-
-    Notes
-    -----
-    Three pairs of four rows with ``maximum_evaluation_batch_size=4`` give three evaluator
-    batches, one per pair. The evaluator writes the first sample column of each batch into
-    the same ``(4, 1)`` buffer and returns it as ``response_metadata``. The exported output
-    must therefore hold three different columns, each equal to the first column of the
-    samples of its pair.
-    """
+    """Each evaluator batch keeps its own metadata when the evaluator reuses one buffer."""
     buffer = np.empty((4, 1))
 
     class ReusedBuffer:
@@ -308,6 +213,7 @@ def test_batches_across_pairs_keep_the_metadata_of_each_batch_of_one_reused_buff
         batch_across_pairs=True,
     )
     session = XRaySession(domain)
+    # A batch size of four gives three evaluator batches, one for each pair.
     session.evaluate_projections(rng=1, maximum_evaluation_batch_size=4)
     exported = np.asarray(session.session_record()["mapping_auxiliary_output"][0])
     for batch, projection in enumerate(session.projections):
@@ -315,16 +221,7 @@ def test_batches_across_pairs_keep_the_metadata_of_each_batch_of_one_reused_buff
 
 
 def test_batches_across_pairs_accept_a_scalar_normalization_factor_in_attribute_metadata() -> None:
-    """Accept one scalar performance normalization factor held as a metadata attribute.
-
-    Returns
-    -------
-    None
-        Assertions protect the three panels and the factor of one column per row.
-
-    Regression: cross-pair batching that reads a column axis of a scalar normalization
-    factor and raises ``IndexError``, although the per-pair loop accepts the factor.
-    """
+    """Cross-pair batching accepts a scalar normalization factor in attribute metadata."""
 
     class ScalarFactor:
         """Return the deficit ``x - 0.5`` with a scalar factor in attribute metadata."""

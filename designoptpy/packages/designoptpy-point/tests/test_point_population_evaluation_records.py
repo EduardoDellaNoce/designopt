@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the decomposition records that population methods and Nelder-Mead retain on request.
-
-``retain_evaluations=True`` keeps one ``ObjectiveEvaluation`` per evaluated row. Each record must
-explain the value at the same index, and retention must not change the search.
-
-Here, feasible means that the configured optimization constraints are satisfied.
-"""
+"""Check the decomposition records that population methods and Nelder-Mead retain on request."""
 
 from __future__ import annotations
 
@@ -38,18 +32,7 @@ from designoptpy.point.results import ObjectiveEvaluation, PopulationIteration
 
 
 def _constrained_sphere(initial_design: FloatArray) -> OptimizationProblem:
-    """Return the bounded two-variable sphere with the constraint ``x0 + x1 - 1 <= 0``.
-
-    Parameters
-    ----------
-    initial_design : FloatArray
-        Initial design rows, shape (n_rows, 2).
-
-    Returns
-    -------
-    OptimizationProblem
-        Problem on ``[-2, 2]^2`` with objective ``x0**2 + x1**2``.
-    """
+    """Return ``x0**2 + x1**2`` on ``[-2, 2]**2`` with the constraint ``x0 + x1 - 1 <= 0``."""
     return OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
         initial_design,
@@ -62,20 +45,13 @@ def _constrained_sphere(initial_design: FloatArray) -> OptimizationProblem:
 
 
 def _run(method: str, retain: bool) -> PopulationOptimizationResult:
-    """Run one population method on the constrained sphere with a scalar merit.
+    """Run a seeded three-iteration population method on the constrained sphere.
 
     Parameters
     ----------
     method : str
         ``"differential-evolution"``, ``"particle-swarm"``, ``"genetic-algorithm"``, or
-        ``"cma-es"``.
-    retain : bool
-        Value of ``retain_evaluations``.
-
-    Returns
-    -------
-    PopulationOptimizationResult
-        Result of a seeded run of three iterations with ``rng=8``.
+        ``"cma-es"``. Each run uses a scalar merit with penalty constant 0.5.
     """
     evaluation = EvaluationOptions(penalty_constant=0.5)
     if method == "cma-es":
@@ -134,22 +110,7 @@ _METHODS = ("differential-evolution", "particle-swarm", "genetic-algorithm", "cm
 def _assert_record_explains(
     record: ObjectiveEvaluation | None, point: FloatArray, value: float
 ) -> None:
-    """Assert that one record belongs to a design and explains its value exactly.
-
-    Parameters
-    ----------
-    record : ObjectiveEvaluation | None
-        Retained record.
-    point : FloatArray
-        Aligned design, shape (n_variables,).
-    value : float
-        Aligned merit value.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise when the record does not explain the value.
-    """
+    """Assert that a record holds the given design and exactly the given value."""
     assert record is not None
     assert_array_equal(record.point, point)
     assert record.objective == value
@@ -157,27 +118,9 @@ def _assert_record_explains(
 
 @pytest.mark.parametrize("method", _METHODS)
 def test_population_records_explain_each_population_value(method: str) -> None:
-    """Every retained record explains the population value, incumbent, or result at its index.
-
-    Parameters
-    ----------
-    method : str
-        Population method of the case.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The merit is ``x0**2 + x1**2 + max(x0 + x1 - 1, 0)**2 / 0.5`` under scalar-merit selection.
-    A record is the decomposition of the observation behind the aligned value, so its ``point``
-    is the aligned design and its ``objective`` is the aligned merit, bit for bit. Each record
-    also holds the inequality row of its design and its squared penalty sum.
-
-    Regression: a record does not explain its aligned value.
-    """
+    """Every retained record explains the population value, incumbent, or result at its index."""
+    # The merit is x0**2 + x1**2 + max(x0 + x1 - 1, 0)**2 / 0.5. A record must match the
+    # aligned design and merit bit for bit.
     result = _run(method, True)
     assert result.initial_population_evaluations is not None
     assert len(result.initial_population_evaluations) == result.initial_population.shape[0]
@@ -216,26 +159,9 @@ def test_population_records_explain_each_population_value(method: str) -> None:
 
 @pytest.mark.parametrize("method", _METHODS)
 def test_retained_evaluations_change_no_search_result(method: str) -> None:
-    """Retaining the records changes no design, value, status, count, or population.
-
-    Parameters
-    ----------
-    method : str
-        Population method of the case.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The records come from the same callback batches, and the record path computes the same merit
-    formula, so the two seeded runs are bit-identical. Without retention every record field is
-    None.
-
-    Regression: retention changes the search or its cost.
-    """
+    """Retaining the records changes no design, value, status, count, or population."""
+    # The records come from the same callback batches and merit formula, so the seeded runs
+    # are bit-identical.
     retained, plain = _run(method, True), _run(method, False)
     assert_array_equal(retained.point, plain.point)
     assert retained.objective_value == plain.objective_value
@@ -254,24 +180,7 @@ def test_retained_evaluations_change_no_search_result(method: str) -> None:
 
 
 def test_nelder_mead_trial_records_align_with_trials() -> None:
-    """Each Nelder-Mead trial record explains the trial at the same index.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The quadratic ``(x0 - 0.3)**2 + 2 * (x1 - 0.6)**2`` on the unit square runs five updates.
-    Every evaluated trial of an update has one record, whose design and value are the trial
-    point and its objective. The incumbent record of each update explains its best vertex, and
-    the last one explains the value of the result.
-
-    Regression: a trial record does not explain its trial, or the incumbent record is missing.
-    """
+    """Each Nelder-Mead trial record explains its trial, and the incumbent record the result."""
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.3) ** 2 + 2.0 * (points[:, 1] - 0.6) ** 2,
         [[0.9, 0.1]],
@@ -300,23 +209,8 @@ def test_nelder_mead_trial_records_align_with_trials() -> None:
 
 
 def test_skipped_objectives_have_no_record() -> None:
-    """A design whose objective was skipped has no record; the evaluated designs have one.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The initial row ``[1.5, 1.5]`` violates ``x0 + x1 - 1 <= 0``, so
-    ``skip_infeasible_objectives`` evaluates no objective there and its entry is None. The other
-    initial rows are feasible and have records with their values.
-
-    Regression: a skipped objective gets a record, or an evaluated one loses it.
-    """
+    """A design with a skipped objective has no record; evaluated designs keep theirs."""
+    # Only the first row violates x0 + x1 - 1 <= 0, so only its objective is skipped.
     problem = _constrained_sphere(np.array([[1.5, 1.5], [0.0, 0.0], [0.5, -0.5], [-1.0, 0.25]]))
     result = differential_evolution(
         problem,

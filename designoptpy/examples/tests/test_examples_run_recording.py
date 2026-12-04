@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the run records and figure options of the lessons, and explicit lesson settings.
-
-A plain lesson call records its run in a new timestamped folder below ``RESULTS`` in the
-current folder. ``results_folder=None`` writes no file, and ``show_figures=False`` opens no
-window. ``keep_figures=True`` leaves the figures open after the call returns.
-"""
+"""Check the run records and figure options of the lessons, and explicit lesson settings."""
 
 from __future__ import annotations
 
@@ -35,31 +30,11 @@ PNG_SIGNATURE = b"\x89PNG"
 def test_plain_lesson_call_records_its_run_below_the_current_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A plain call writes ``RESULTS/<workflow>/<timestamp>`` below the current folder.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary current folder for the plain call, removed by pytest.
-    monkeypatch : pytest.MonkeyPatch
-        Changes the current folder to ``tmp_path`` and restores it after the test.
-
-    Returns
-    -------
-    None
-        Failed assertions identify a recording or numerical regression.
-
-    Notes
-    -----
-    The default destination is the behavior under test, so this call passes no
-    ``results_folder``. The current folder is ``tmp_path``, so nothing reaches the
-    repository tree. The saved log holds the printed results, not only the folder line.
-
-    Regression: a plain lesson call writing no record, writing it elsewhere, changing its
-    answer, leaving the results out of the log, or copying source into the run folder.
-    """
+    """A plain call records its run and printed results in ``RESULTS`` below the current folder."""
     expected = mapping_lesson(results_folder=None)
     monkeypatch.chdir(tmp_path)
+    # The default destination is under test, so the call passes no results_folder. The current
+    # folder is tmp_path, so nothing reaches the repository tree.
     actual = mapping_lesson()
     np.testing.assert_array_equal(actual.distances, expected.distances)
     (run_folder,) = (tmp_path / "RESULTS" / "tutorial_01_system_mapping").iterdir()
@@ -70,51 +45,14 @@ def test_plain_lesson_call_records_its_run_below_the_current_folder(
 
 
 def test_invalid_lesson_input_creates_no_run_folder(tmp_path: Path) -> None:
-    """An invalid iteration count raises before the lesson creates its run folder.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary parent that the failed call must leave empty.
-
-    Returns
-    -------
-    None
-        Failed assertions identify a validation-order regression.
-
-    Regression: a lesson that checks its inputs after it opens the run folder, which leaves
-    a run folder with only a log for a call that did no work.
-    """
+    """An invalid iteration count raises before the lesson creates its run folder."""
     with pytest.raises(ValueError, match="iterations"):
         surrogate_lesson(iterations=0, results_folder=tmp_path, show_figures=False)
     assert not list(tmp_path.iterdir())
 
 
 def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
-    """``keep_figures=True`` saves every lesson figure in the run folder and leaves it open.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary parent of the run folder that receives the figures.
-
-    Returns
-    -------
-    None
-        Failed assertions identify a figure-lifecycle regression.
-
-    Notes
-    -----
-    ``show_figures=False`` opens no window. The box lesson draws its disk figure, the SSO
-    convergence views of the disk search, the sphere figure, and the projection figure; each
-    of these saved PNG files must belong to one figure that stays open. The convergence views
-    of the sphere search in ``sphere_metrics`` are saved and closed at once, so the number of
-    open figures stays below the Matplotlib warning limit of 20. The autouse fixture in
-    ``conftest.py`` closes the kept figures after the test.
-
-    Regression: keeping figures skipping the save, closing a figure before the caller can use
-    it, or keeping the many sphere convergence views open.
-    """
+    """``keep_figures=True`` saves every lesson figure and leaves the main figures open."""
     open_figures = set(plt.get_fignums())
     box_lesson(
         options=SMALL_BOX_OPTIONS,
@@ -129,6 +67,8 @@ def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
     (figure_path,) = tmp_path.rglob("figure.png")
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
     saved_figures = list(tmp_path.rglob("*.png"))
+    # The sphere convergence views in sphere_metrics are saved and closed at once, so the open
+    # figures stay below the Matplotlib warning limit of 20.
     sphere_metric_views = [path for path in saved_figures if path.parent.name == "sphere_metrics"]
     assert sphere_metric_views
     kept_figures = len(saved_figures) - len(sphere_metric_views)
@@ -137,23 +77,7 @@ def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
 
 
 def test_explicit_box_lesson_limits_reach_the_search() -> None:
-    """Small explicit limits of the box lesson reach the search.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        Failed assertions identify ignored settings.
-
-    Notes
-    -----
-    The call passes ``results_folder=None`` and ``show_figures=False``, so the test writes
-    no file and draws no figure. Two iterations of at most 12 samples are the requested
-    limits.
-
-    Regression: the box lesson ignoring its requested iteration or sample limits.
-    """
+    """Small explicit limits of the box lesson reach the search."""
     search = box_lesson(
         options=SMALL_BOX_OPTIONS,
         sphere_search_options=SMALL_BOX_OPTIONS,

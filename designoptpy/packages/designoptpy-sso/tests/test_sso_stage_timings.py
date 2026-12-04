@@ -1,11 +1,9 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test that iteration timings tell a stage that did not run from a measured duration.
+"""Test that solution space optimization timings tell a skipped stage from a measured one.
 
-Each iteration record of solution space optimization (SSO) times its stages. A stage that an
-iteration did not run has the time ``None``, and the postprocessed metric series hold NaN in
-that row. Small fixtures with all-good or all-bad evaluators fix which stages run.
+A stage that did not run has the time ``None``, and its postprocessed metric is NaN.
 """
 
 from __future__ import annotations
@@ -36,56 +34,19 @@ _ALWAYS_RUN = ("generate", "evaluate", "label", "count")
 
 
 def _all_good(samples: FloatArray) -> DesignEvaluation:
-    """Return the satisfied performance deficit ``-1`` for every row, without physical deficits.
-
-    Parameters
-    ----------
-    samples : FloatArray, shape (n_samples, n_variables)
-        Finite designs, one per row.
-
-    Returns
-    -------
-    DesignEvaluation
-        One performance deficit of ``-1`` per row and an empty physical matrix.
-    """
+    """Return the satisfied performance deficit ``-1`` for every row and no physical deficits."""
     return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
 def _all_bad(samples: FloatArray) -> DesignEvaluation:
-    """Return the violated performance deficit ``+1`` for every row, without physical deficits.
-
-    Parameters
-    ----------
-    samples : FloatArray, shape (n_samples, n_variables)
-        Finite designs, one per row.
-
-    Returns
-    -------
-    DesignEvaluation
-        One performance deficit of ``+1`` per row and an empty physical matrix.
-    """
+    """Return the violated performance deficit ``+1`` for every row and no physical deficits."""
     return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
 def _assert_stages(
     timings: IterationTimings, ran: tuple[str, ...], skipped: tuple[str, ...]
 ) -> None:
-    """Require measured times for the stages that ran and ``None`` for the others.
-
-    Parameters
-    ----------
-    timings : IterationTimings
-        Timings of one iteration record.
-    ran : tuple of str
-        Stage names that must hold a nonnegative float.
-    skipped : tuple of str
-        Stage names that must be ``None``.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Require a measured time for each stage in ``ran`` and ``None`` for each in ``skipped``."""
     for stage in ran:
         value = getattr(timings, stage)
         assert isinstance(value, float) and value >= 0.0, stage
@@ -94,26 +55,8 @@ def _assert_stages(
 
 
 def test_skipped_stages_are_unavailable_not_zero() -> None:
-    """Box records of rolled-back and invalid batches leave the stages that did not run unset.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Every row is bad, so both exploration batches roll back: they grow, adapt the rate,
-    sample, evaluate, label, count, and measure the grown box, but they do not trim, make the
-    box lean, or test convergence. The consolidation batch is invalid: it neither grows nor
-    trims nor tests convergence, but it measures its box. Box runs have no shape or prepare
-    stage. Postprocessing writes NaN for each unset stage, so the grow series is finite in the
-    two exploration rows and NaN in the consolidation row.
-
-    Regression: a skipped stage reads as a measured zero.
-    """
+    """Box records of rolled-back and invalid batches leave skipped stages unset, not zero."""
+    # Every row is bad: both exploration batches roll back, and the consolidation batch is invalid.
     result = optimize_box(
         _all_bad,
         _CENTER_BOX,
@@ -128,12 +71,15 @@ def test_skipped_stages_are_unavailable_not_zero() -> None:
         OptimizationPhase.EXPLORATION,
         OptimizationPhase.CONSOLIDATION,
     ]
+    # A rolled-back batch grows, samples, and measures, but does not trim or test convergence.
+    # Box runs have no shape or prepare stage.
     for record in result.iterations[:2]:
         _assert_stages(
             record.timings,
             ("grow", "adapt_growth_rate", *_ALWAYS_RUN, "measure"),
             ("trimming_order", "trim", "leanness", "convergence", "shape", "prepare"),
         )
+    # The invalid batch neither grows nor trims nor tests convergence, but it measures its box.
     _assert_stages(
         result.iterations[2].timings,
         (*_ALWAYS_RUN, "measure"),
@@ -146,24 +92,9 @@ def test_skipped_stages_are_unavailable_not_zero() -> None:
 
 
 def test_pure_consolidation_records_leanness_without_trimming() -> None:
-    """A consolidation batch that meets its purity runs leanness and convergence, not trimming.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Every row is good, so the consolidation batch has purity one and meets
-    ``consolidation_purity=1``. Purity skips ordinary trimming, so the order and trim stages do
-    not run. ``LeannessPolicy.ALWAYS`` still runs iteration leanness, and the valid batch runs
-    the purity test.
-
-    Regression: a pure batch reports a trimming time, or loses its leanness time.
-    """
+    """A pure consolidation batch records leanness and convergence times but no trimming times."""
+    # Every row is good, so the batch meets ``consolidation_purity=1`` and skips trimming.
+    # ``LeannessPolicy.ALWAYS`` still runs iteration leanness.
     result = optimize_box(
         _all_good,
         _CENTER_BOX,
@@ -183,22 +114,7 @@ def test_pure_consolidation_records_leanness_without_trimming() -> None:
 
 
 def test_recorded_zero_duration_stays_zero_in_metrics() -> None:
-    """Postprocessing keeps a recorded zero and writes NaN only for an unset stage.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A clock can measure a short stage as exactly zero seconds. That value is a measurement,
-    so it stays ``0.0``. A stage with ``None`` did not run, so its row is NaN.
-
-    Regression: postprocessing turns a measured zero into an unavailable value, or the reverse.
-    """
+    """Postprocessing keeps a recorded zero time and writes NaN only for an unset stage."""
     result = optimize_box(
         _all_good,
         _CENTER_BOX,
@@ -209,6 +125,7 @@ def test_recorded_zero_duration_stays_zero_in_metrics() -> None:
         rng=0,
     )
     first = result.iterations[0]
+    # A clock can measure a short stage as exactly zero; that is a measurement, not a skip.
     changed = replace(first, timings=replace(first.timings, grow=0.0, trim=None))
     metrics = postprocess_box(replace(result, iterations=(changed, *result.iterations[1:])))
     assert metrics.time_elapsed_grow[0] == 0.0
@@ -216,25 +133,7 @@ def test_recorded_zero_duration_stays_zero_in_metrics() -> None:
 
 
 def test_component_skipped_stages_are_unavailable_not_zero() -> None:
-    """Component records of rolled-back and invalid batches leave the stages that did not run unset.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The fixture is that of the box case, with two one-variable components. A rolled-back
-    exploration batch keeps the accepted regions and their measures: component growth already
-    measured the grown regions, so its ``measure`` stage does not run. The invalid
-    consolidation batch measures its regions before it trims, so ``measure`` runs, and it
-    builds no shape or trimming rows, so ``shape`` and ``prepare`` do not run either.
-
-    Regression: a skipped component stage reads as a measured zero.
-    """
+    """Component records of rolled-back and invalid batches leave skipped stages unset."""
     result = optimize_components(
         _all_bad,
         _CENTER_BOX,
@@ -246,12 +145,14 @@ def test_component_skipped_stages_are_unavailable_not_zero() -> None:
         rng=0,
     )
     assert len(result.iterations) == 3
+    # A rolled-back batch keeps the accepted regions; growth already measured the grown regions.
     for record in result.iterations[:2]:
         _assert_stages(
             record.timings,
             ("grow", "adapt_growth_rate", *_ALWAYS_RUN),
             ("measure", "trimming_order", "trim", "leanness", "convergence", "shape", "prepare"),
         )
+    # The invalid batch measures its regions before it trims, but builds no shape or trim rows.
     _assert_stages(
         result.iterations[2].timings,
         (*_ALWAYS_RUN, "measure"),

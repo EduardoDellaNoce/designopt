@@ -1,14 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check X-Ray exports: saved evidence, portable file names, staging, and failure recovery.
-
-A save writes a combined figure, one image per projection, a results table, and a numeric
-archive into a new timestamped folder. Archived numbers must equal the current session
-evidence. Variable names become portable file-name parts. Staged output is committed only when
-complete, and a failed save keeps the controller usable. The Save button writes the same files
-on the background worker.
-"""
+"""Check X-Ray exports: saved evidence, portable file names, staging, and failure recovery."""
 
 from __future__ import annotations
 
@@ -42,71 +35,19 @@ class _SwitchableDeficits(RadialDeficits):
     """Return radial deficits until the test sets ``fail``; then raise a model error."""
 
     def __init__(self) -> None:
-        """Start with a working model.
-
-        No inputs.
-
-        Returns
-        -------
-        None
-            No value is returned. The instance starts with fail=False.
-
-        Notes
-        -----
-        The test changes only availability, leaving the earlier valid projection evidence
-        unchanged.
-        """
+        """Start with a working model."""
         self.fail = False
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Raise the controlled failure when requested; otherwise return radial deficits.
-
-        Parameters
-        ----------
-        samples : np.ndarray
-            Finite real design matrix with one sample per row and the enclosing controlled
-            domain's coordinate width.
-
-        Returns
-        -------
-        DesignEvaluation
-            The radial DesignEvaluation when fail is False.
-
-        Raises
-        ------
-        RuntimeError
-            If fail is True.
-
-        Notes
-        -----
-        The switch isolates failed refresh behavior from changes to the domain
-        configuration.
-        """
+        """Raise a model error when fail is set; else return radial deficits."""
         if self.fail:
             raise RuntimeError("model unavailable")
         return super().evaluate(samples)
 
 
 def _finish(controller: XRayController) -> None:
-    """Wait for controlled worker jobs that have not timed out and apply each result on the
-    controller thread.
-
-    Parameters
-    ----------
-    controller : XRayController
-        Live controller owned by the enclosing test; its owner thread performs the requested
-        interaction.
-
-    Returns
-    -------
-    None
-        No value is returned. The controller has no active job after successful completion.
-
-    Notes
-    -----
-    Each wait is bounded at five seconds; the controlled optimization may chain one
-    projection replacement.
-    """
+    """Wait for each active job and apply its result on the controller thread."""
+    # An optimization can chain one projection job, so allow more than one wait.
     for _ in range(3):
         handle = controller.active_job
         if handle is None:
@@ -117,24 +58,7 @@ def _finish(controller: XRayController) -> None:
 
 
 def test_controller_exports_current_projection_evidence(tmp_path: Path) -> None:
-    """Image, table, and archive exports retain the current projection samples and deficits.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The numeric archive must preserve the same rows as the current session.
-
-    Regression: exports losing files or changing retained sample and deficit rows.
-    """
+    """A save writes all files, and the archive holds the current samples and deficits."""
     controller = editing_controller(tmp_path)
     runtime = controller.runtime
     try:
@@ -159,27 +83,7 @@ def test_controller_exports_current_projection_evidence(tmp_path: Path) -> None:
 
 
 def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path: Path) -> None:
-    """A failed evaluation keeps eight rows drawn and archived; a failed save keeps them
-    usable.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The model fails at the second evaluation. The figure keeps the eight retained rows, and
-    the archive stores the same eight rows. A failed save changes no evidence, so selection
-    still works.
-
-    Regression: failed refresh or save separating displayed rows from exported numeric evidence.
-    """
+    """After failed refresh or save, the figure and the archive keep the same rows."""
     model = _SwitchableDeficits()
     controller = create_xray_gui(
         XRayDomain(model, metadata_variables(), number_samples_per_plot=8),
@@ -187,6 +91,7 @@ def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path:
         render_policy=XRayRenderPolicy(render_dpi=40, export_dpi=20),
     )
     try:
+        # The second evaluation fails, so the figure keeps the eight rows of the first.
         model.fail = True
         controller.refresh()
         assert isinstance(controller.last_error, RuntimeError)
@@ -205,30 +110,11 @@ def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path:
 
 
 def test_save_accepts_a_figure_width_just_below_a_whole_pixel(tmp_path: Path) -> None:
-    """A save succeeds when the export width lies a rounding error below a whole pixel.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The export puts the legend beside the one projection, so it is two tiles of 3.01 inches
-    wide. At 300 dots per inch, 6.02 inches give 1805.9999999999998 pixels in floating point.
-    Matplotlib renders 1806 pixels, because it rounds up a size within 1e-8 pixel below an
-    integer. The pixel check of the save must use the same rule.
-
-    Regression: a save that raised "the export render does not have the expected pixel size"
-    for window sizes whose export size lies just below a whole pixel.
-    """
+    """A save succeeds when the export width lies a rounding error below a whole pixel."""
     controller = editing_controller(tmp_path)
     try:
+        # The export adds a legend tile: 2 * 3.01 inches at 300 DPI give 1805.9999999999998
+        # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1806.
         controller.figure.set_size_inches(3.01, 3.0, forward=False)
         controller.refresh(evaluate=False)
         folder = controller.save(tmp_path / "export")
@@ -242,30 +128,7 @@ def test_save_accepts_a_figure_width_just_below_a_whole_pixel(tmp_path: Path) ->
 def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
     tmp_path: Path, failure: str
 ) -> None:
-    """A redraw that cannot show the retained projections makes ``ready`` False and blocks
-    saving.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    failure : str
-        Controlled failure case selected by this parameterized test.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    An invalid artist option fails while the projection artists are made. Invalid math text
-    in a legend label fails only while the canvas draws. A desired-pair edit leaves the
-    figure with axes for the earlier pair. Each failure is stored in ``last_error``, and
-    ``save`` raises before it writes anything.
-
-    Regression: exports pairing retained numbers with an invalid or mismatched projection figure.
-    """
+    """A figure that cannot show the retained projections clears ready and blocks saving."""
     variables = (*metadata_variables(), DesignVariable("z", 0, 1, 0.2, 0.8))
     controller = create_xray_gui(
         XRayDomain(RadialDeficits(), variables, desired_pairs=((0, 1),), number_samples_per_plot=8),
@@ -275,14 +138,17 @@ def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
     try:
         assert controller.ready
         if failure == "artist option":
+            # Fails while the projection artists are made.
             controller.domain.configure(plot_options_valid={"invalid_artist_option": 1})
         elif failure == "math text":
+            # Invalid math text fails only while the canvas draws.
             # A class without samples has no legend entry, so both classes receive the label.
             label = r"$\unknowncommand$"
             controller.domain.configure(
                 plot_options_valid={"label": label}, plot_options_bad={"label": label}
             )
         else:
+            # The figure keeps the axes of the earlier pair.
             controller.domain.set_plot_desired_pairs(((1, 2),))
         controller.refresh(evaluate=failure == "pair edit")
         assert controller.last_error is not None
@@ -295,25 +161,7 @@ def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
 
 
 def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_path: Path) -> None:
-    """Optimize, edit, refresh and discard allow a current archive through graphical user
-    interface (GUI) actions.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The saved geometry must remain [0.3,0.7] while obsolete optimization fields disappear.
-
-    Regression: discarding stale optimization losing manual bounds or current projection evidence.
-    """
+    """Discarding a stale optimization allows a save that keeps the manual box."""
     domain = constant_measure_domain()
     domain.configure(optimization_options=BoxSsoOptions(maximum_iterations=1, number_samples=2))
     controller = create_xray_gui(domain, show=False)
@@ -343,25 +191,7 @@ def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_pa
 
 
 def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> None:
-    """Variable names cannot create paths or overwrite another axis export.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The test keeps all six projection pairs. It draws at 40 and exports at 20 dots per inch
-    (DPI). Filename safety does not depend on image resolution, and small images save quickly.
-
-    Regression: axis names escaping the export folder or overwriting other images.
-    """
+    """Variable names cannot create paths or overwrite another axis image."""
 
     variables = (
         DesignVariable("a", 0, 1, 0.2, 0.8),
@@ -382,6 +212,7 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
         runtime,
         show=False,
         rng=np.random.default_rng(4),
+        # File name safety does not depend on resolution, and small images save quickly.
         render_policy=XRayRenderPolicy(render_dpi=40, export_dpi=20),
     )
     try:
@@ -400,27 +231,7 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
 
 
 def test_save_names_axis_images_with_portable_filename_components(tmp_path: Path) -> None:
-    """Invalid path characters become underscores; a name with no usable character is
-    "variable".
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The first name holds "force", nine reserved path characters, and outer spaces. Stripping
-    the spaces leaves "force" and nine underscores. Stripping the periods of "..." leaves
-    nothing.
-
-    Regression: reserved characters or empty names producing nonportable axis exports.
-    """
+    """Reserved path characters become underscores, and an empty name becomes variable."""
     domain = XRayDomain(
         RadialDeficits(),
         (
@@ -435,6 +246,8 @@ def test_save_names_axis_images_with_portable_filename_components(tmp_path: Path
     )
     try:
         folder = controller.save(tmp_path)
+        # The outer spaces are stripped and the nine reserved characters become underscores.
+        # Stripping the periods of "..." leaves nothing, so that name becomes "variable".
         assert {path.name for path in folder.glob("plot_axis_*.png")} == {
             "plot_axis_x-force" + "_" * 9 + "_y-variable.png"
         }
@@ -443,27 +256,10 @@ def test_save_names_axis_images_with_portable_filename_components(tmp_path: Path
 
 
 def test_controller_save_failure_is_recoverable(tmp_path: Path) -> None:
-    """A failed export reports its exception and leaves controls usable.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A regular file blocks the requested output parent. Failed export must preserve its bytes
-    and leave valid domain setters usable.
-
-    Regression: failed saves damaging existing files or disabling later domain edits.
-    """
+    """A failed save reports its error, changes no file, and leaves controls usable."""
     controller = editing_controller(tmp_path)
     blocked_directory = tmp_path / "blocked"
+    # A regular file blocks the requested output parent.
     blocked_directory.write_bytes(b"existing output parent")
     prior_entries = set(tmp_path.iterdir())
     prior_bytes = blocked_directory.read_bytes()
@@ -479,34 +275,14 @@ def test_controller_save_failure_is_recoverable(tmp_path: Path) -> None:
 
 
 def test_save_button_writes_unchanged_evidence_in_the_background(tmp_path: Path) -> None:
-    """The Save button locks the controls and writes the evidence of the click on the worker.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The click renders the images and submits an export job. The test then edits the live
-    domain, so the retained projections become stale. The worker writes from a copy of the
-    session, so the save still succeeds with the evidence of the click. A synchronous save
-    after the edit is undone writes the same images, the same table, and the same archive
-    arrays. Only the session record differs, because it records the domain revision.
-
-    Regression: a background save that writes edited or stale evidence, or loses its status.
-    """
+    """The Save button writes the evidence of the click on the worker after later edits."""
     controller = editing_controller(tmp_path / "button")
     try:
         controller.window.buttons["save"].click()
         handle = controller.active_job
         assert handle is not None and handle.kind is XRayJobKind.EXPORT
         assert not controller.window.buttons["update"].isEnabled()
+        # The worker writes from a session copy, so this edit does not reach the save.
         controller.domain.configure(number_samples_per_plot=13)
         _finish(controller)
         assert controller.last_error is None
@@ -523,6 +299,7 @@ def test_save_button_writes_unchanged_evidence_in_the_background(tmp_path: Path)
         with np.load(folder / "data.npz") as archive, np.load(reference / "data.npz") as direct:
             assert sorted(archive.files) == sorted(direct.files)
             for key in archive.files:
+                # Only the session record differs, because it records the domain revision.
                 if key != "session_record_json":
                     np.testing.assert_array_equal(archive[key], direct[key])
     finally:
@@ -530,49 +307,18 @@ def test_save_button_writes_unchanged_evidence_in_the_background(tmp_path: Path)
 
 
 class _DeclaredCoefficient(RadialDeficits):
-    """Scale the radial deficits by a declared coefficient, without ``clone_configuration``.
-
-    A domain snapshot therefore shares this model object, and an edit of ``coefficient`` is a
-    declared input change.
-    """
+    """Scale radial deficits by a declared coefficient, without ``clone_configuration``."""
 
     def __init__(self) -> None:
-        """Start with the coefficient 1.0.
-
-        No inputs.
-
-        Returns
-        -------
-        None
-            No value is returned.
-        """
+        """Start with the coefficient 1.0."""
         self.coefficient = 1.0
 
     def configuration_snapshot(self) -> tuple[Mapping[str, float], bool]:
-        """Declare the coefficient as the only model input.
-
-        No inputs.
-
-        Returns
-        -------
-        tuple[Mapping[str, float], bool]
-            The coefficient, and a completeness flag that is True only for this exact class.
-        """
+        """Declare the coefficient as the only model input."""
         return {"coefficient": self.coefficient}, type(self) is _DeclaredCoefficient
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return the radial deficits times the coefficient.
-
-        Parameters
-        ----------
-        samples : np.ndarray
-            Finite real design matrix with one sample per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance column and zero physical feasibility columns.
-        """
+        """Return the radial deficits times the coefficient."""
         radial = super().evaluate(samples)
         return DesignEvaluation(
             self.coefficient * radial.performance_deficit, radial.physical_feasibility_deficit
@@ -582,30 +328,7 @@ class _DeclaredCoefficient(RadialDeficits):
 def test_save_button_keeps_the_evidence_of_the_click_after_a_declared_model_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A declared model input edit during a background write does not reject the save.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-    monkeypatch : pytest.MonkeyPatch
-        Fixture that holds the file writer until the test releases it, and restores it.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The model has no ``clone_configuration``, so the session copy of the save shares it. The
-    writer waits on the worker until the test has changed the declared coefficient from 1 to 2.
-    The save needs no model evaluation, so the published files hold the evidence of the click,
-    and the saved session record states that this evidence was current.
-
-    Regression: a background save that captures the shared model configuration again on the
-    worker, so that an edit after the click rejects the save as stale and publishes nothing.
-    """
+    """A declared model edit during a background save does not reject the save."""
     started, released = threading.Event(), threading.Event()
     write_files = gui._write_export_files
 
@@ -632,6 +355,7 @@ def test_save_button_keeps_the_evidence_of_the_click_after_a_declared_model_edit
     try:
         controller.window.buttons["save"].click()
         assert started.wait(5)
+        # Without clone_configuration, the session copy of the save shares this model.
         model.coefficient = 2.0
         released.set()
         _finish(controller)
@@ -648,26 +372,9 @@ def test_save_button_keeps_the_evidence_of_the_click_after_a_declared_model_edit
 
 
 def test_save_button_write_failure_reaches_last_error(tmp_path: Path) -> None:
-    """A background save that cannot write reports its error and publishes no folder.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A regular file blocks the save directory, so the worker cannot create the staged folder.
-    The error must reach ``last_error`` and the status, and the controls must unlock.
-
-    Regression: a failed background save that reports success or keeps the controls locked.
-    """
+    """A failed background save reports its error, publishes nothing, and unlocks controls."""
     blocked = tmp_path / "blocked"
+    # A regular file blocks the save directory, so the worker cannot create the staged folder.
     blocked.write_bytes(b"not a folder")
     controller = editing_controller(blocked)
     try:
@@ -686,24 +393,7 @@ def test_save_button_write_failure_reaches_last_error(tmp_path: Path) -> None:
 def test_staged_export_commits_complete_files_and_rejects_existing_destination(
     tmp_path: Path,
 ) -> None:
-    """Successful writers commit their bytes and cannot overwrite a prior complete folder.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The destination appears only after a successful writer exits its staging context.
-
-    Regression: export staging exposing partial output or overwriting a completed destination.
-    """
+    """Staging publishes only complete output and never overwrites an existing folder."""
     destination = tmp_path / "result"
     with _staged_export(destination) as staging:
         (staging / "data.bin").write_bytes(b"sample")
@@ -716,25 +406,7 @@ def test_staged_export_commits_complete_files_and_rejects_existing_destination(
 
 
 def test_staged_export_removes_incomplete_files_on_failure(tmp_path: Path) -> None:
-    """A writer failure removes staging without disturbing neighboring files.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The writer owns only its temporary staging directory. Failure removes that directory
-    while preserving neighboring files.
-
-    Regression: failed export writers leaving partial files or deleting neighboring evidence.
-    """
+    """A writer failure removes the staging folder and keeps neighboring files."""
     sentinel = tmp_path / "keep.bin"
     sentinel.write_bytes(b"keep")
     destination = tmp_path / "result"

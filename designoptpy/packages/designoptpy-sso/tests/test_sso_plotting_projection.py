@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test selective design-space projections and their plots.
-
-A projection samples designs in a box around the solution box and labels each design by its
-deficits. Each plot shows one pair of design variables. Inactive requirements are neutral, and
-explicit model rejection stays visible in the labels.
-"""
+"""Test selective design-space projections: sampling, deficit labels, batching, and plots."""
 
 from __future__ import annotations
 
@@ -39,25 +34,7 @@ from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain,
 def test_projection_legend_names_the_complete_valid_design_rule(
     physical_required: bool, retain_full_evidence: bool
 ) -> None:
-    """Describe satisfied designs by the requirements present in the evaluated problem.
-
-    Parameters
-    ----------
-    physical_required : bool
-        True includes one physical feasibility requirement. False has none.
-    retain_full_evidence : bool
-        True retains all deficit arrays. False keeps compact projection diagnostics.
-
-    Returns
-    -------
-    None
-        Assertions protect the distinction between good performance and a valid design.
-
-    Notes
-    -----
-    Regression: A good label must not describe the full valid-design category when
-    physical feasibility requirements also exist. Rendering reuses evaluated evidence.
-    """
+    """The legend says valid design with physical requirements, and good design without them."""
     evaluator = ProjectionEvaluator() if physical_required else BatchEvaluator()
     box = Box([-1.0, -1.0], [1.0, 1.0])
     (projection,) = evaluate_selective_projection(
@@ -81,24 +58,7 @@ class ProjectionEvaluator:
     """Return two performance requirements and one physical requirement."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Use each coordinate as a requirement deficit.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            First two coordinate columns as performance deficits and the first column as
-            physical deficits, with one row per design.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return the first two coordinates as performance deficits, the first as physical."""
 
         return DesignEvaluation(samples[:, :2], samples[:, :1])
 
@@ -107,18 +67,7 @@ class ProjectionMapping:
     """Return measures so the plotting interface must apply supplied limits."""
 
     def response(self, samples: np.ndarray) -> MappingResult:
-        """Expose the first coordinate as performance and physical measures.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        MappingResult
-            Separate performance and physical measure matrices, with no extra mapping metadata.
-        """
+        """Return the first coordinate as the performance and physical measure."""
 
         return MappingResult(samples[:, :1], samples[:, :1], None)
 
@@ -127,24 +76,7 @@ class BatchEvaluator:
     """Evaluate a unit-circle performance deficit."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return performance deficits and no physical requirements.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance column sum(samples**2, axis=1) - 1 and an empty physical matrix,
-            with one row per design.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return the deficit sum(x**2) - 1 and no physical requirements."""
 
         return DesignEvaluation(
             np.sum(samples**2, axis=1, keepdims=True) - 1.0,
@@ -153,28 +85,7 @@ class BatchEvaluator:
 
 
 def _analytic(samples: np.ndarray) -> DesignEvaluation:
-    """Return deficits from a weighted sum plus a constant, with distinct raw values for each
-    sample.
-
-    Parameters
-    ----------
-    samples : numpy.ndarray
-        Finite real design matrix with one design per row.
-
-    Returns
-    -------
-    DesignEvaluation
-        One performance column x - 0.5, no physical requirements, and metadata
-        performance_measure = 2*x + 3, where x is coordinate zero.
-
-    Notes
-    -----
-    A weighted sum plus a constant is an affine map. Its known relation between raw values
-    and deficits supplies an analytic reference.
-
-    Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-    physical matrix means no physical requirements. Positive infinity marks model rejection.
-    """
+    """Return the deficit x0 - 0.5 and the affine raw measure 2*x0 + 3 as metadata."""
     raw = 2 * samples[:, :1] + 3
     return DesignEvaluation(
         samples[:, :1] - 0.5, np.empty((len(samples), 0)), {"performance_measure": raw}
@@ -182,57 +93,23 @@ def _analytic(samples: np.ndarray) -> DesignEvaluation:
 
 
 def test_cross_pair_batches_keep_the_projection_evidence_with_fewer_calls() -> None:
-    """Batches across pairs give the per-pair samples, labels, and scores in fewer calls.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Three variables give three pairs of 40 rows. With the worst-violation marker, the
-    default sampler draws the same rows in the same order in both modes, and the
-    row-independent model gives the same deficits. A batch size of 100 rows then needs two
-    calls across pairs instead of three calls, one per pair.
-
-    Regression: Cross-pair batching changes projection evidence or still calls the model once
-    per pair.
-    """
+    """Cross-pair batches give the per-pair samples, labels, and scores in fewer model calls."""
 
     class Model:
         """Count calls and return a sphere deficit and a linear physical deficit."""
 
         def __init__(self) -> None:
-            """Start the call counter at zero.
-
-            Returns
-            -------
-            None
-                No return value.
-            """
+            """Start the call counter at zero."""
             self.calls = 0
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return sum(x**2) - 0.5 and x0 - 0.4 for each row.
-
-            Parameters
-            ----------
-            samples : numpy.ndarray, shape (n, 3)
-                Finite design rows.
-
-            Returns
-            -------
-            DesignEvaluation
-                One performance and one physical column per row.
-            """
+            """Return sum(x**2) - 0.5 and x0 - 0.4 for each row."""
             self.calls += 1
             return DesignEvaluation(
                 np.sum(samples**2, axis=1, keepdims=True) - 0.5, samples[:, :1] - 0.4
             )
 
+    # The worst-violation marker draws no random numbers, so both modes sample the same rows.
     results = {}
     calls = {}
     for batch in (False, True):
@@ -247,6 +124,7 @@ def test_cross_pair_batches_keep_the_projection_evidence_with_fewer_calls() -> N
             batch_across_pairs=batch,
         )
         calls[batch] = model.calls
+    # Three pairs of 40 rows: 120 rows fill two 100-row batches, against one call per pair.
     assert calls == {False: 3, True: 2}
     for single, batched in zip(results[False], results[True], strict=True):
         assert batched.dimensions == single.dimensions
@@ -259,27 +137,7 @@ def test_cross_pair_batches_keep_the_projection_evidence_with_fewer_calls() -> N
 
 @pytest.mark.parametrize("dimension", [3, 4])
 def test_cross_pair_batches_retain_the_combined_metadata_once(dimension: int) -> None:
-    """All pairs share one snapshot of the combined metadata, so its rows are kept once.
-
-    Parameters
-    ----------
-    dimension : int
-        Number of design variables. Three and four variables give three and six pairs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents every pair from keeping its own copy of the combined metadata,
-    which made the retained metadata rows grow with the square of the pair count.
-
-    The model metadata has one ``performance_measure`` row per evaluated design. The
-    distinct retained source snapshots must hold each evaluated row once. Each pair must
-    also keep the measure rows of its own samples.
-    """
+    """Cross-pair batches keep each row of the combined metadata once, not once per pair."""
     box = Box(np.zeros(dimension), np.ones(dimension))
     projections = evaluate_selective_projection(
         _analytic, box, box, number_samples=4, rng=3, batch_across_pairs=True
@@ -291,6 +149,7 @@ def test_cross_pair_batches_retain_the_combined_metadata_once(dimension: int) ->
             for projection in projections
         )
     }
+    # Each evaluated design has one performance_measure row in the distinct snapshots.
     retained_rows = sum(len(source.metadata["performance_measure"]) for source in sources.values())
     assert retained_rows == 4 * len(projections)
     for projection in projections:
@@ -300,23 +159,7 @@ def test_cross_pair_batches_retain_the_combined_metadata_once(dimension: int) ->
 
 
 def test_cross_pair_batches_keep_the_rows_of_a_sampler_that_reuses_its_buffer() -> None:
-    """Keep the rows of each pair when a custom sampler fills one output buffer again.
-
-    No call-time inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents cross-pair batching from keeping the sampler buffer until the last
-    sampler call, so that every pair holds and labels the rows of the last pair.
-
-    The sampler fills the same ``(4, 3)`` buffer with 0.3, 0.4, and then 0.5. The deficit is
-    the first coordinate minus 0.45, so only the first two pairs are good.
-    """
+    """Cross-pair batches keep the rows of each pair when a sampler reuses its output buffer."""
     buffer = np.empty((4, 3))
     values = iter((0.3, 0.4, 0.5))
 
@@ -335,60 +178,21 @@ def test_cross_pair_batches_keep_the_rows_of_a_sampler_that_reuses_its_buffer() 
         sampling_method=sampler,
         batch_across_pairs=True,
     )
+    # The deficit x0 - 0.45 makes only the pairs sampled at 0.3 and 0.4 good.
     for projection, value in zip(projections, (0.3, 0.4, 0.5), strict=True):
         np.testing.assert_array_equal(projection.samples, np.full((4, 3), value))
         np.testing.assert_array_equal(projection.is_good, np.full(4, value < 0.45))
 
 
 def test_cross_pair_batches_score_each_pair_with_its_own_rows() -> None:
-    """A scorer that depends on the rows it receives gives the same scores in both modes.
-
-    No call-time inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents cross-pair batching from passing the rows of all pairs to one
-    scorer call, which changes the scores of a custom scorer.
-
-    Every row violates its one requirement by 1. The scorer divides each violation by the
-    sum over its rows. Two rows per pair therefore give the score 0.5 for each row.
-    """
+    """A scorer receives the rows of one pair only, so cross-pair batches keep its scores."""
 
     def violated(samples: np.ndarray) -> DesignEvaluation:
-        """Return a violation of 1 and no physical requirements for each row.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite design rows.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance column of ones and an empty physical matrix.
-        """
+        """Return a violation of 1 and no physical requirements for each row."""
         return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
     def share_of_rows(deficits: np.ndarray, weights: np.ndarray) -> np.ndarray:
-        """Return each violation divided by the sum of the violations of the received rows.
-
-        Parameters
-        ----------
-        deficits : numpy.ndarray
-            Nonnegative violations of the bad rows, one row per design.
-        weights : numpy.ndarray
-            One weight per requirement. Unused by this scorer.
-
-        Returns
-        -------
-        numpy.ndarray
-            One score per received row.
-        """
+        """Return each violation divided by the sum of the violations of the received rows."""
         del weights
         return deficits[:, 0] / deficits[:, 0].sum()
 
@@ -405,6 +209,7 @@ def test_cross_pair_batches_score_each_pair_with_its_own_rows() -> None:
         )
         assert len(projections) == 3
         for projection in projections:
+            # Each row violates by 1, so two rows per pair give each row the share 0.5.
             np.testing.assert_array_equal(projection.score, [0.5, 0.5])
 
 
@@ -413,27 +218,7 @@ def test_cross_pair_batches_score_each_pair_with_its_own_rows() -> None:
 def test_empty_pair_selection_returns_no_projections(
     batch_across_pairs: bool, dimension: int, desired_pairs: tuple[tuple[int, int], ...] | None
 ) -> None:
-    """An empty pair selection returns an empty tuple in both batching modes.
-
-    Parameters
-    ----------
-    batch_across_pairs : bool
-        Whether evaluator batches can span pairs.
-    dimension : int
-        Number of design variables.
-    desired_pairs : tuple of tuple of int or None
-        An explicit empty selection, or ``None`` for all pairs of one variable, which are none.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents cross-pair batching from raising ``ValueError`` when it evaluates
-    an empty combined sample matrix.
-    """
+    """An empty pair selection returns an empty tuple in both batching modes."""
     box = Box(np.zeros(dimension), np.ones(dimension))
     assert (
         evaluate_selective_projection(
@@ -448,35 +233,10 @@ def test_empty_pair_selection_returns_no_projections(
 
 
 def test_invalid_projection_layout_fails_before_evaluation() -> None:
-    """Invalid layout controls never trigger expensive model work.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents invalid layouts from triggering model evaluation.
-    """
+    """An invalid plot layout raises before any model evaluation."""
 
     def evaluate(samples: np.ndarray) -> Never:
-        """Fail if invalid layout reaches the model boundary.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row. Unused by this callback.
-
-        Returns
-        -------
-        Never
-            No return value. This controlled callback always raises the stated exception.
-        """
+        """Fail if an invalid layout reaches the model."""
         raise AssertionError("evaluator should not run")
 
     with pytest.raises(ValueError, match="plot_grid"):
@@ -488,38 +248,13 @@ def test_invalid_projection_layout_fails_before_evaluation() -> None:
 
 
 def test_invalid_projection_scoring_policy_rejects_before_evaluator_work() -> None:
-    """A malformed scoring supplied function or object is diagnosed at the public boundary.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents invalid scoring policies from reaching evaluator work.
-    """
+    """A malformed scoring policy raises before any model evaluation."""
 
     class Evaluator:
-        """Reject any evaluation caused by invalid scoring configuration."""
+        """Fail on any evaluation."""
 
         def evaluate(self, samples: np.ndarray) -> Never:
-            """Fail if an invalid scoring policy reaches evaluator work.
-
-            Parameters
-            ----------
-            samples : numpy.ndarray
-                Finite real design matrix with one design per row. Unused by this callback.
-
-            Returns
-            -------
-            Never
-                No return value. This controlled callback always raises the stated exception.
-            """
+            """Fail if an invalid scoring policy reaches the model."""
             raise AssertionError("unexpected evaluation")
 
     with pytest.raises(TypeError, match="performance_scoring"):
@@ -529,99 +264,30 @@ def test_invalid_projection_scoring_policy_rejects_before_evaluator_work() -> No
 
 
 def test_selective_projection_rejects_sampling_options_without_a_sampler() -> None:
-    """Sampler options without a sampler raise before any sample reaches the evaluator.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    The uniform default draw takes no keywords, so the option ``value`` would change nothing.
-    The public selective-projection route draws through the same sampling step as the X-Ray
-    session, so it raises the same ``ValueError`` before the evaluator runs.
-
-    Regression: the public selective-projection route ignores the options.
-    """
+    """Sampling options without a sampler raise instead of being ignored."""
 
     def evaluate(samples: np.ndarray) -> Never:
-        """Fail if a sample reaches the model.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row. Unused by this callback.
-
-        Returns
-        -------
-        Never
-            No return value. This controlled callback always raises the stated exception.
-        """
+        """Fail if a sample reaches the model."""
         raise AssertionError("evaluator should not run")
 
     box = Box([0, 0], [1, 1])
+    # The uniform default draw takes no keywords, so the option would change nothing.
     with pytest.raises(ValueError, match="sampling_options requires sampling_method"):
         evaluate_selective_projection(evaluate, box, box, sampling_options={"value": 0.2}, rng=0)
 
 
 def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_data() -> None:
-    """The public sampler boundary preserves the real design input and result rules before
-    evaluation.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents complex sample values from silently losing their imaginary parts.
-    """
+    """Complex sampler output raises instead of losing its imaginary part."""
 
     class Evaluator:
-        """Reject evaluator work for an invalid sampled design."""
+        """Fail on any evaluation."""
 
         def evaluate(self, samples: np.ndarray) -> Never:
-            """Fail if complex output is silently coerced and reaches evaluation.
-
-            Parameters
-            ----------
-            samples : numpy.ndarray
-                Finite real design matrix with one design per row. Unused by this callback.
-
-            Returns
-            -------
-            Never
-                No return value. This controlled callback always raises the stated exception.
-            """
+            """Fail if complex samples reach the model."""
             raise AssertionError("unexpected evaluation")
 
     def sampler(box: Box, number_samples: int, rng: np.random.Generator) -> np.ndarray:
-        """Return a controlled complex with one sample per row design batch.
-
-        Parameters
-        ----------
-        box : Box
-            Finite box defining the coordinate bounds of the controlled geometry.
-        number_samples : int
-            Nonnegative requested sample count, or a literal cell value in workbook fixtures.
-        rng : numpy.random.Generator
-            Local NumPy random number generator supplied by the workflow. Unused by this
-            callback.
-
-        Returns
-        -------
-        numpy.ndarray
-            Design matrix whose rows and coordinate values follow the controlled sampling rule
-            stated above.
-        """
+        """Return a complex sample matrix."""
         return np.full((number_samples, box.dimension), 0.5 + 0j)
 
     with pytest.raises(ValueError, match="real"):
@@ -635,24 +301,7 @@ def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_
 
 
 def test_custom_sampler_and_active_status_control_projection_labels() -> None:
-    """Sampler results and the performance mask control the labels; physical stays mandatory.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents custom sampling or active masks from changing mandatory physical checks.
-
-    Every sample is 0.2, so the physical deficit 0.2 is a violation, and only the second
-    performance column, with deficit 0.2, takes part in the performance label.
-    """
+    """A custom sampler and the performance mask set the labels; physical checks stay mandatory."""
 
     def sampler(
         box: Box,
@@ -661,26 +310,7 @@ def test_custom_sampler_and_active_status_control_projection_labels() -> None:
         *,
         value: float,
     ) -> np.ndarray:
-        """Return count three-variable rows with the configured constant coordinate value.
-
-        Parameters
-        ----------
-        box : Box
-            Finite box defining the coordinate bounds of the controlled geometry.
-        count : int
-            Nonnegative requested row count or positive grid resolution.
-        rng : numpy.random.Generator
-            Local NumPy random number generator supplied by the workflow. Unused by this
-            callback.
-        value : float
-            Controlled numeric value or deliberately malformed input supplied by pytest.
-
-        Returns
-        -------
-        numpy.ndarray
-            Design matrix whose rows and coordinate values follow the controlled sampling rule
-            stated above.
-        """
+        """Return count three-variable rows with the constant coordinate value."""
         del rng
         assert box.dimension == 3
         return np.full((count, 3), value)
@@ -698,6 +328,8 @@ def test_custom_sampler_and_active_status_control_projection_labels() -> None:
         rng=np.random.default_rng(2),
     )
 
+    # Every sample is 0.2: the physical deficit 0.2 is a violation,
+    # and only the second performance column (deficit 0.2) is active.
     np.testing.assert_allclose(projection.samples, 0.2, rtol=1e-12, atol=1e-12)
     np.testing.assert_array_equal(projection.is_good, False)
     np.testing.assert_array_equal(projection.is_feasible, False)
@@ -705,42 +337,10 @@ def test_custom_sampler_and_active_status_control_projection_labels() -> None:
 
 
 def test_positive_physical_deficit_always_gives_an_infeasible_row() -> None:
-    """A finite physical deficit of 0.5 is a violation even when no performance column is
-    active.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents disabled performance columns from masking physical violations.
-    """
+    """A positive physical deficit makes a row infeasible when no performance column is active."""
 
     def evaluate(samples: np.ndarray) -> DesignEvaluation:
-        """Return one disabled performance violation and one physical violation of 0.5.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance column equal to one and one physical column equal to 0.5, with one
-            row per design.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return a performance violation of 1 and a physical violation of 0.5."""
         count = len(samples)
         return DesignEvaluation(np.ones((count, 1)), np.full((count, 1), 0.5))
 
@@ -755,40 +355,10 @@ def test_positive_physical_deficit_always_gives_an_infeasible_row() -> None:
 
 
 def test_projection_sampler_receives_the_generator_as_third_positional_argument() -> None:
-    """A custom sampler gets the projection box, the row count, and the caller's generator.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents custom samplers from losing their positional random generator argument.
-    """
+    """A custom sampler receives the box, the row count, and the generator as positional inputs."""
 
     def sampler(box: Box, count: int, rng: np.random.Generator, /) -> np.ndarray:
-        """Draw count uniform designs from the supplied box using the positional generator.
-
-        Parameters
-        ----------
-        box : Box
-            Finite box defining the coordinate bounds of the controlled geometry.
-        count : int
-            Nonnegative requested row count or positive grid resolution.
-        rng : numpy.random.Generator
-            Local NumPy random number generator supplied by the workflow.
-
-        Returns
-        -------
-        numpy.ndarray
-            Design matrix whose rows and coordinate values follow the controlled sampling rule
-            stated above.
-        """
+        """Draw count uniform designs from the box with the positional generator."""
         return box.lower + rng.uniform(size=(count, box.dimension)) * (box.upper - box.lower)
 
     (projection,) = evaluate_selective_projection(
@@ -806,21 +376,7 @@ def test_projection_sampler_receives_the_generator_as_third_positional_argument(
 
 
 def test_selective_projection_preserves_controlled_points() -> None:
-    """Selective projections render independently controlled two-dimensional points.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents rendering from moving or dropping controlled projection points.
-    """
+    """A selective projection plot draws the sampled points at their coordinates."""
 
     result = plot_selective_projection(
         BatchEvaluator(),
@@ -852,21 +408,7 @@ def test_selective_projection_preserves_controlled_points() -> None:
 
 
 def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
-    """Direct mapping inputs apply supplied performance and physical measure limits.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents mapping measure limits from being omitted or mixed between groups.
-    """
+    """A mapping input requires measure limits and applies them to each requirement group."""
 
     solution = Box(np.full(2, -0.25), np.full(2, 0.25))
     design = Box(-np.ones(2), np.ones(2))
@@ -915,41 +457,10 @@ def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
 
 
 def test_projection_scores_obey_inactive_requirement_masks() -> None:
-    """Inactive violations cannot contradict the returned goodness and score.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents inactive requirements from producing contradictory goodness and scores.
-    """
+    """An inactive violated requirement gives a good row with a nonpositive score."""
 
     def evaluate(samples: np.ndarray) -> DesignEvaluation:
-        """Return an otherwise violated performance requirement.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance column equal to +1 and an empty physical matrix, with one row per
-            design.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return a performance violation of 1 and no physical requirements."""
         return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
     (projection,) = evaluate_selective_projection(
@@ -974,52 +485,13 @@ def test_projection_scores_obey_inactive_requirement_masks() -> None:
 def test_projection_masks_preserve_active_margins_and_raw_deficits(
     performance: list[list[float]], physical: list[list[float]], mask: list[bool], expected: float
 ) -> None:
-    """Inactive performance requirements are neutral while the raw deficits survive.
-
-    Parameters
-    ----------
-    performance : list
-        Controlled row of signed performance deficits, repeated for every sampled design.
-    physical : list
-        Controlled row of physical feasibility deficits, repeated for every sampled design.
-    mask : list
-        Boolean active-performance mask with one entry per performance requirement.
-    expected : float
-        Analytically expected scalar, coordinate values, or score for this parameterized
-        case.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents masking from losing active margins or overwriting raw deficits.
-    """
+    """Inactive performance requirements are neutral in the score, and the raw deficits stay."""
 
     class Evaluator:
-        """Return controlled requirements in two output columns independent of random samples."""
+        """Return the parameterized deficit rows for every sample."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Repeat the controlled requirement row for each sample.
-
-            Parameters
-            ----------
-            samples : numpy.ndarray
-                Finite real design matrix with one design per row.
-
-            Returns
-            -------
-            DesignEvaluation
-                The captured performance and physical rows repeated len(samples) times, preserving
-                their original requirement widths.
-
-            Notes
-            -----
-            Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-            physical matrix means no physical requirements. Positive infinity marks model rejection.
-            """
+            """Repeat the parameterized performance and physical rows for each sample."""
             return DesignEvaluation(
                 np.repeat(performance, len(samples), axis=0),
                 np.repeat(physical, len(samples), axis=0),
@@ -1043,44 +515,13 @@ def test_projection_masks_preserve_active_margins_and_raw_deficits(
 
 
 def test_projection_scoring_policy_changes_score_and_preserves_violation_identity() -> None:
-    """A custom scoring policy ranks active deficits while labels remain requirement-derived.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents custom ranking from changing requirement labels or violation identity.
-    """
+    """A custom scoring policy changes the score but not the violated-requirement labels."""
 
     class Evaluator:
         """Supply one violated requirement and one disabled requirement column."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return a hand-controlled active violation independent of samples.
-
-            Parameters
-            ----------
-            samples : numpy.ndarray
-                Finite real design matrix with one design per row.
-
-            Returns
-            -------
-            DesignEvaluation
-                Performance columns [2, 100] repeated for each design and a zero-column physical
-                matrix.
-
-            Notes
-            -----
-            Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-            physical matrix means no physical requirements. Positive infinity marks model rejection.
-            """
+            """Return the performance deficits [2, 100] per row and no physical requirements."""
             return DesignEvaluation(
                 np.tile([2.0, 100.0], (len(samples), 1)), np.empty((len(samples), 0))
             )
@@ -1100,45 +541,13 @@ def test_projection_scoring_policy_changes_score_and_preserves_violation_identit
 
 @pytest.mark.parametrize("size", [0, 1])
 def test_projection_empty_and_fully_disabled_channels_keep_neutral_score(size: int) -> None:
-    """Absent or fully disabled performance requirements keep the neutral good score -1.
-
-    Parameters
-    ----------
-    size : int
-        Performance width: zero for no requirements or one for a disabled requirement.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents absent or disabled performance channels from losing the neutral score.
-    """
+    """Absent or fully disabled performance requirements give the neutral good score -1."""
 
     class Evaluator:
         """Expose zero or one disabled performance violation and no physical requirement."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return a controlled performance-deficit column and an empty physical array.
-
-            Parameters
-            ----------
-            samples : numpy.ndarray
-                Finite real design matrix with one design per row.
-
-            Returns
-            -------
-            DesignEvaluation
-                Performance matrix of shape (len(samples), size), filled with nine, and a physical
-                matrix of shape (len(samples), 0).
-
-            Notes
-            -----
-            Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-            physical matrix means no physical requirements. Positive infinity marks model rejection.
-            """
+            """Return size performance columns of 9 and no physical requirements."""
             return DesignEvaluation(np.full((len(samples), size), 9.0), np.empty((len(samples), 0)))
 
     (projection,) = evaluate_selective_projection(
@@ -1157,51 +566,13 @@ def test_projection_empty_and_fully_disabled_channels_keep_neutral_score(size: i
 def test_inactive_requirements_preserve_explicit_model_rejection(
     retain_full_evidence: bool, marker_colors_criterion: Literal["worst", "random"]
 ) -> None:
-    """Both deficit groups retain rejection while a finite masked performance violation is
-    neutral.
-
-    Parameters
-    ----------
-    retain_full_evidence : bool
-        Whether to retain full design and evaluator arrays in the projection result.
-    marker_colors_criterion : Literal['worst', 'random']
-        Policy for selecting requirement colors: worst or random.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents inactive masks from hiding explicit model rejection.
-
-    The third row has the finite physical deficit 2, which stays a violation: physical
-    feasibility has no mask.
-    """
+    """Inactive performance masks keep explicit model rejection in both deficit groups."""
 
     class Evaluator:
         """Return independent performance and physical rejection in controlled rows."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return three row-aligned observations with one finite masked violation.
-
-            Parameters
-            ----------
-            samples : numpy.ndarray
-                Finite real design matrix with one design per row. Unused by this callback.
-
-            Returns
-            -------
-            DesignEvaluation
-                Three performance rows [inf, -1, 2] and physical rows [-1, inf, 2], each in one
-                requirement column. This fixture expects exactly three input rows.
-
-            Notes
-            -----
-            Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-            physical matrix means no physical requirements. Positive infinity marks model rejection.
-            """
+            """Return performance [inf, -1, 2] and physical [-1, inf, 2] for three rows."""
             return DesignEvaluation([[np.inf], [-1.0], [2.0]], [[-1.0], [np.inf], [2.0]])
 
     box = Box([0, 0], [1, 1])
@@ -1217,6 +588,7 @@ def test_inactive_requirements_preserve_explicit_model_rejection(
         marker_colors_criterion=marker_colors_criterion,
     )
     np.testing.assert_array_equal(projection.is_good, [False, True, True])
+    # Row three keeps its finite physical violation 2: physical feasibility has no mask.
     np.testing.assert_array_equal(projection.is_feasible, [True, False, False])
     np.testing.assert_array_equal(projection.model_rejected, [True, True, False])
     np.testing.assert_array_equal(projection.requirement_violated, [0, 0, 0])
@@ -1239,41 +611,10 @@ def test_inactive_requirements_preserve_explicit_model_rejection(
 
 
 def test_rejected_physical_prediction_has_no_ordinary_requirement_category() -> None:
-    """A physical ``+inf`` rejection makes the row infeasible and adds no violation index.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents rejected physical predictions from receiving ordinary violation indices.
-    """
+    """A physical +inf rejection makes the row infeasible and adds no violation index."""
 
     def evaluate(samples: np.ndarray) -> DesignEvaluation:
-        """Reject the physical prediction of every controlled design.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance column equal to -1 and one physical column equal to +inf, with one
-            row per design.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return a satisfied performance deficit and a rejected physical prediction."""
         count = len(samples)
         return DesignEvaluation(-np.ones((count, 1)), np.full((count, 1), np.inf))
 
@@ -1290,48 +631,11 @@ def test_rejected_physical_prediction_has_no_ordinary_requirement_category() -> 
 def test_projection_draws_model_rejection_as_its_own_category(
     retain_full_evidence: bool,
 ) -> None:
-    """Draw physical failure as red rings and model rejection as a separate category.
-
-    Parameters
-    ----------
-    retain_full_evidence : bool
-        Whether to retain full design and evaluator arrays in the projection result.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents rendering from merging model rejection with physical infeasibility.
-
-    A finite positive physical deficit proves violation. An infinite performance deficit
-    rejects that model result while the separate physical deficit still satisfies its
-    requirement. The rejected row therefore gets its own artist in the rejection color, not
-    the red rings of physical infeasibility.
-    """
+    """The plot draws model rejection apart from the red rings of physical infeasibility."""
     points = np.array([[0.1, 0.2], [0.3, 0.4], [0.5, 0.6], [0.7, 0.8]])
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:
-        """Return good, performance-bad, physically infeasible, and model-rejected observations.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row. Unused by this callback.
-
-        Returns
-        -------
-        DesignEvaluation
-            Four fixed performance rows [-1, 1, -1, inf] and physical rows [-1, -1, 1, -1], each
-            in one column. This fixture expects four input rows.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return good, performance-bad, physically infeasible, and model-rejected rows."""
         return DesignEvaluation([[-1.0], [1.0], [-1.0], [np.inf]], [[-1.0], [-1.0], [1.0], [-1.0]])
 
     box = Box([0, 0], [1, 1])
@@ -1363,6 +667,8 @@ def test_projection_draws_model_rejection_as_its_own_category(
             row_groups.append(
                 (matches.any(axis=0), colors if len(colors) else artist.get_edgecolors())
             )
+        # The rejected row satisfies its physical requirement, so it gets the rejection color,
+        # not the red rings of physical infeasibility.
         expected_groups = {
             "infeasible": ([False, False, True, False], (*darker_color(BAD_COLOR, 0.75), 1.0)),
             "rejected": ([False, False, False, True], to_rgba(NEUTRAL_COLOR)),
@@ -1382,77 +688,24 @@ def test_projection_draws_model_rejection_as_its_own_category(
 
 
 class _RejectingEvaluator:
-    """Return one ordinary performance column and reject two regions with ``+inf``."""
+    """Return one performance column and reject two regions with +inf."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Reject x below 0.1, and y above 0.8 as an out-of-range surrogate does.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            Performance x - 0.5, replaced by +inf when x < 0.1 or y > 0.8. Physical measure
-            y - 0.9. Each is one column per design.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return x - 0.5, or +inf when x < 0.1 or y > 0.8, and the physical deficit y - 0.9."""
         ordinary = samples[:, :1] - 0.5
         ordinary[(samples[:, 0] < 0.1) | (samples[:, 1] > 0.8)] = np.inf
         return DesignEvaluation(ordinary, samples[:, 1:2] - 0.9)
 
 
 def _controlled_rows(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
-    """Return good, ordinary-violation, and two rejected rows.
-
-    Parameters
-    ----------
-    box : Box
-        Finite box defining the coordinate bounds of the controlled geometry. Unused by this
-        callback.
-    count : int
-        Nonnegative requested row count or positive grid resolution.
-    rng : numpy.random.Generator
-        Local NumPy random number generator supplied by the workflow. Unused by this
-        callback.
-
-    Returns
-    -------
-    numpy.ndarray
-        First count rows of the four fixed two-variable designs; fewer than count rows exist
-        when count exceeds four.
-    """
+    """Return the first count of four rows: good, violation, and two rejected rows."""
     del box, rng
     return np.array([[0.3, 0.5], [0.7, 0.5], [0.05, 0.5], [0.3, 0.85]])[:count]
 
 
 @pytest.mark.parametrize("route", ["plotting", "xray"])
 def test_controlled_projection_rows_receive_the_documented_rejection_labels(route: str) -> None:
-    """A ``+inf`` deficit rejects a row without a violation index.
-
-    Parameters
-    ----------
-    route : str
-        Public workflow callable or route selected by pytest for the same behavior.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents general and X-Ray projection routes from disagreeing on rejection labels.
-
-    The general projection and the X-Ray session label the same controlled rows. The rows
-    are good, an ordinary violation, an explicit rejection, and an out-of-range rejection.
-    """
+    """The general projection and the X-Ray session give the same rejection labels."""
     solution, design = Box([0.25, 0.25], [0.75, 0.75]), Box([0.0, 0.0], [1.0, 1.0])
     if route == "plotting":
         (projection,) = evaluate_selective_projection(
@@ -1476,27 +729,14 @@ def test_controlled_projection_rows_receive_the_documented_rejection_labels(rout
     np.testing.assert_allclose(
         projection.samples, [[0.3, 0.5], [0.7, 0.5], [0.05, 0.5], [0.3, 0.85]], atol=1e-12
     )
+    # Rows: good, ordinary violation, explicit rejection (x < 0.1), out-of-range (y > 0.8).
     np.testing.assert_array_equal(projection.model_rejected, [False, False, True, True])
     np.testing.assert_array_equal(projection.requirement_violated, [0, 1, 0, 0])
     np.testing.assert_array_equal(projection.is_good, [True, False, False, False])
 
 
 def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -> None:
-    """Projection rendering applies requirement-specific colors and supplied plot controls.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents plot controls from losing requirement colors, labels, or navigation state.
-    """
+    """A projection plot applies requirement colors, interval and label options, and navigation."""
 
     (projection,) = evaluate_selective_projection(
         ProjectionEvaluator(),
@@ -1544,21 +784,7 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
 
 
 def test_selective_projection_preserves_shared_axes_labels_from_options() -> None:
-    """User labels supplied via projection_options survive the generic fallback.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents generic axis labels from overwriting shared caller-supplied labels.
-    """
+    """Axis labels given in projection_options replace the generic labels."""
 
     result = plot_selective_projection(
         ProjectionEvaluator(),
@@ -1579,21 +805,7 @@ def test_selective_projection_preserves_shared_axes_labels_from_options() -> Non
 
 
 def test_selective_projection_slices_per_pair_axes_labels() -> None:
-    """Each variable pair receives its corresponding design-variable labels.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents variable-pair plots from receiving another pair's axis labels.
-    """
+    """Each variable pair gets the axis labels of its own variables."""
 
     result = plot_selective_projection(
         ProjectionEvaluator(),
@@ -1616,21 +828,7 @@ def test_selective_projection_slices_per_pair_axes_labels() -> None:
 
 
 def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
-    """Without any caller-supplied labels the one-based x_i fallback still applies.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents unset labels from producing indistinguishable or missing axes.
-    """
+    """Without caller labels, each plot gets distinct one-based x_i axis labels."""
 
     result = plot_selective_projection(
         ProjectionEvaluator(),
@@ -1652,22 +850,7 @@ def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
 
 
 def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
-    """Caller-owned layouts and initial random number generator (RNG) state remain available
-    for composition.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents reused layouts from losing ownership or initial generator provenance.
-    """
+    """A selective projection plot reuses caller axes and returns the initial generator state."""
 
     figure, axes = plt.subplots(1, 2)
     generator = np.random.default_rng(23)
@@ -1692,40 +875,13 @@ def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
 
 
 def test_selective_projection_provenance_replays_cross_pair_batches() -> None:
-    """The returned generator state and evaluation options repeat a batched random-marker plot.
-
-    No call-time inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents ``evaluation_options`` from omitting ``batch_across_pairs``, and a
-    recorded initial generator state that does not repeat the samples and the random markers
-    of the plot.
-
-    Every row violates both requirements, so the random marker criterion draws from the
-    marker stream for every row. That stream derives from the recorded initial state.
-    """
+    """The returned generator state and options repeat a batched random-marker plot."""
 
     def violated_twice(samples: np.ndarray) -> DesignEvaluation:
-        """Return a violation of 1 for two requirements and no physical requirements.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite design rows.
-
-        Returns
-        -------
-        DesignEvaluation
-            Two performance columns of ones and an empty physical matrix.
-        """
+        """Return a violation of 1 for two requirements and no physical requirements."""
         return DesignEvaluation(np.ones((len(samples), 2)), np.empty((len(samples), 0)))
 
+    # Every row violates both requirements, so the random criterion draws a marker per row.
     box = Box(np.zeros(3), np.ones(3))
     result = plot_selective_projection(
         violated_twice,
@@ -1754,44 +910,14 @@ def test_selective_projection_provenance_replays_cross_pair_batches() -> None:
 
 
 def test_random_markers_leave_the_projection_samples_unchanged() -> None:
-    """Random markers keep the samples of the worst criterion and the per-pair markers.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Three variables give three pairs of five samples each, drawn with the seed 7. Every row
-    violates both performance requirements by 1, so the random criterion draws one marker for
-    every row, and the worst criterion draws nothing. The random markers come from a stream
-    that derives from the seed without advancing the sampling generator, so both criteria
-    give the same samples in every pair. The marker stream visits the pairs in pair order
-    with and without ``batch_across_pairs``, so both evaluation orders give the same samples
-    and the same markers. The fifteen random markers select both requirements.
-
-    Regression: Random markers that advance the sampling stream, so that the samples of later
-    pairs depend on the marker criterion and the markers depend on ``batch_across_pairs``.
-    """
+    """Random markers keep the samples and do not depend on batch_across_pairs."""
 
     def violated_twice(samples: np.ndarray) -> DesignEvaluation:
-        """Return a violation of 1 for two requirements and no physical requirements.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite design rows.
-
-        Returns
-        -------
-        DesignEvaluation
-            Two performance columns of ones and an empty physical matrix.
-        """
+        """Return a violation of 1 for two requirements and no physical requirements."""
         return DesignEvaluation(np.ones((len(samples), 2)), np.empty((len(samples), 0)))
 
+    # Every row violates both requirements: the random criterion draws one marker per row,
+    # and the worst criterion draws none. The marker stream does not advance the sampler.
     box = Box(np.zeros(3), np.ones(3))
     worst = evaluate_selective_projection(violated_twice, box, box, number_samples=5, rng=7)
     per_pair, batched = (
@@ -1814,29 +940,13 @@ def test_random_markers_leave_the_projection_samples_unchanged() -> None:
             batched_pair.requirement_violated, random_pair.requirement_violated
         )
     markers = np.concatenate([item.requirement_violated for item in per_pair])
+    # The fifteen random markers select both requirements.
     assert set(markers.tolist()) == {1, 2}
 
 
 @pytest.mark.parametrize("batch_size", [1, 2, 7])
 def test_affine_channels_are_chunk_invariant(batch_size: int) -> None:
-    """Raw output arrays and deficits preserve their weighted-sum relation for different batch
-    sizes.
-
-    Parameters
-    ----------
-    batch_size : int
-        Positive maximum evaluator batch size used to partition the same projection
-        workload.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents evaluation chunk size from changing raw measures or deficit labels.
-    """
+    """The evaluation batch size does not change raw measures, deficits, or labels."""
     (projection,) = evaluate_selective_projection(
         _analytic,
         Box([0, 0], [1, 1]),
@@ -1855,41 +965,10 @@ def test_affine_channels_are_chunk_invariant(batch_size: int) -> None:
 
 
 def test_canceling_raw_channel_rows_fail_before_aggregation() -> None:
-    """Too few raw rows in one chunk cannot cancel extra rows in another.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents mismatched raw rows in separate chunks from canceling during aggregation.
-    """
+    """Too few raw metadata rows in one batch raise and cannot cancel extra rows in another."""
 
     def malformed(samples: np.ndarray) -> DesignEvaluation:
-        """Emit mismatched raw rows whose total would otherwise look correct.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            Performance x - 0.5 and no physical requirements. Metadata has one raw row for a
-            two-row chunk, and two otherwise; it is deliberately misaligned.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return one metadata row for a two-row batch and two rows otherwise."""
         rows = 1 if len(samples) == 2 else 2
         return DesignEvaluation(
             samples[:, :1] - 0.5,
@@ -1908,41 +987,10 @@ def test_canceling_raw_channel_rows_fail_before_aggregation() -> None:
 
 
 def test_projection_batches_keep_every_evaluator_metadata_field() -> None:
-    """Batch size 1 keeps the custom uncertainty array of each of the three rows, in order.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents chunk aggregation from discarding custom evaluator metadata.
-    """
+    """Batch aggregation keeps a custom metadata field of each batch, in order."""
 
     def evaluate(samples: np.ndarray) -> DesignEvaluation:
-        """Return a custom metadata field that the projection has no concatenation rule for.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            Performance x - 0.5, no physical requirements, and metadata
-            prediction_standard_deviation = 10*x, all aligned by design row.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return x - 0.5 and the custom metadata prediction_standard_deviation = 10*x."""
         return DesignEvaluation(
             samples[:, :1] - 0.5,
             np.empty((len(samples), 0)),
@@ -1972,40 +1020,10 @@ def test_projection_batches_keep_every_evaluator_metadata_field() -> None:
 def test_projection_total_sample_cap_rejects_before_sampling(
     function: Callable[..., tuple[ProjectionEvaluation, ...] | SelectiveProjectionPlotResult],
 ) -> None:
-    """Three pairs of 5 samples, 15 in total, exceed the cap 14 before any sample is drawn.
-
-    Parameters
-    ----------
-    function : callable
-        Projection evaluation or plotting entry point selected by pytest.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents oversized projection requests from sampling or creating figures.
-    """
+    """A request above maximum_total_samples raises before sampling or figure creation."""
 
     def forbidden(*args: object, **kwargs: object) -> Never:
-        """Fail if a rejected request reaches sampling or evaluation.
-
-        Parameters
-        ----------
-        *args : object
-            Positional arguments of the injected collaborator; their values are not used by this
-            callback. Unused by this callback.
-        **kwargs : object
-            Keyword arguments of the injected collaborator; their values are not used by this
-            callback. Unused by this callback.
-
-        Returns
-        -------
-        Never
-            No return value. This controlled callback always raises the stated exception.
-        """
+        """Fail if a rejected request reaches sampling or evaluation."""
         raise AssertionError("a rejected request must not sample or evaluate")
 
     box = Box(np.zeros(3), np.ones(3))
@@ -2023,21 +1041,7 @@ def test_projection_total_sample_cap_rejects_before_sampling(
 
 
 def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:
-    """Reduced samples carry only plotted coordinates and mark raw arrays unavailable.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents reduced evidence from claiming unavailable full-design result arrays.
-    """
+    """Reduced evidence keeps only plotted coordinates and reports raw arrays as unavailable."""
     result = plot_selective_projection(
         _analytic,
         Box([0, 10, 100], [1, 20, 200]),
@@ -2062,36 +1066,10 @@ def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:
 
 
 def test_repeated_projection_export_preserves_existing_bytes(tmp_path: Path) -> None:
-    """A second save into the same folder adds a numbered file and keeps the first file intact.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
-        directory.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents repeated projection exports from overwriting existing image bytes.
-    """
+    """A second save into the same folder adds a numbered file and keeps the first file."""
 
     def save() -> None:
-        """Render and save one selective projection figure into the shared folder.
-
-        No call-time inputs.
-
-        No parameters.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Render and save one selective projection figure into the shared folder."""
         plot_selective_projection(
             _analytic,
             Box([0, 0], [1, 1]),
@@ -2114,63 +1092,17 @@ def test_repeated_projection_export_preserves_existing_bytes(tmp_path: Path) -> 
 
 @pytest.mark.parametrize("stage", ["evaluation", "render", "formatter", "save"])
 def test_owned_projection_failure_releases_created_figure(stage: str, tmp_path: Path) -> None:
-    """Evaluator, artist, formatter and save errors cannot leak a newly owned figure.
-
-    Parameters
-    ----------
-    stage : str
-        Injected failure stage selected by pytest.
-    tmp_path : Path
-        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
-        directory.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents failed owned projections from leaking their newly created figures.
-    """
+    """A failure in evaluation, rendering, formatting, or saving closes the figure it created."""
     prior = set(plt.get_fignums())
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:
-        """Return all-good rows unless the controlled evaluation fails.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One zero performance column and no physical requirements, with one row per design.
-            The evaluation failure stage raises instead.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Return good rows, or raise in the evaluation stage."""
         if stage == "evaluation":
             raise RuntimeError("controlled evaluation failure")
         return DesignEvaluation(np.zeros((len(samples), 1)), np.empty((len(samples), 0)))
 
     def formatter(figure: Figure) -> Never:
-        """Raise only at the formatting boundary.
-
-        Parameters
-        ----------
-        figure : Figure
-            Matplotlib figure supplied to the controlled formatter. Unused by this callback.
-
-        Returns
-        -------
-        Never
-            No return value. This controlled callback always raises the stated exception.
-        """
+        """Raise at the formatting step."""
         raise RuntimeError("controlled formatter failure")
 
     options: dict[str, Path | Callable[[Figure], None] | dict[str, str | dict[str, int]]] = {}
@@ -2193,37 +1125,11 @@ def test_owned_projection_failure_releases_created_figure(stage: str, tmp_path: 
 
 
 def test_projection_formatter_failure_preserves_borrowed_figure() -> None:
-    """Cleanup may release its own canvas while leaving a caller-owned canvas alive.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents formatter failure from closing a caller-owned figure.
-    """
+    """A formatter failure leaves a caller-owned figure open."""
     figure = plt.figure()
 
     def formatter(target: Figure) -> Never:
-        """Raise after rendering into the caller-supplied figure.
-
-        Parameters
-        ----------
-        target : Figure
-            Caller-owned Matplotlib figure supplied to the deliberately failing formatter.
-            Unused by this callback.
-
-        Returns
-        -------
-        Never
-            No return value. This controlled callback always raises the stated exception.
-        """
+        """Raise after rendering into the caller-owned figure."""
         raise RuntimeError("controlled formatter failure")
 
     try:
@@ -2243,26 +1149,7 @@ def test_projection_formatter_failure_preserves_borrowed_figure() -> None:
 
 
 def test_random_marker_colors_keep_the_seeded_choice_of_one_draw_per_bad_row() -> None:
-    """The random marker criterion keeps the seeded marker of one ``rng.choice`` per bad row.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Forty rows repeat four deficit patterns: two, zero, three, and one violated performance
-    requirements. Each bad row gets one violated requirement, uniformly at random. A
-    reference generator with the same seed draws one ``rng.choice`` over the violated
-    columns of each bad row, in row order. The marker index is that column plus one, and zero
-    for a good row.
-
-    Regression: A random marker draw that changes the seeded marker colors or selects a
-    satisfied requirement.
-    """
+    """The random marker criterion keeps one seeded draw among the violated columns per bad row."""
     performance = np.array(
         [[1.0, -1.0, 2.0], [-1.0, -1.0, -1.0], [3.0, 4.0, 5.0], [-2.0, 0.5, -1.0]] * 10
     )
@@ -2272,6 +1159,8 @@ def test_random_marker_colors_keep_the_seeded_choice_of_one_draw_per_bad_row() -
         np.random.default_rng(7),
         marker_colors_criterion="random",
     )
+    # Reference: one rng.choice over the violated columns of each bad row, in row order.
+    # The marker is that column plus one, and zero for a good row.
     reference = np.random.default_rng(7)
     expected = [
         int(reference.choice(np.flatnonzero(row > 0.0))) + 1 if np.any(row > 0.0) else 0

@@ -1,15 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the quadrotor product-family study: costs, hull rows, searches, figures, and its run.
-
-The assignment cost follows the economies-of-scale formula ``n * c(x) * n**e`` plus one
-complexity cost per design, so a manual calculation checks it. The hull rows must hold at every
-design that the hull check accepts. The hybrid cost search must never return a design outside
-its constraints. One small run of every step checks the result signals of the study: the
-independent designs never cost more than their seeds, and the cost summary agrees with its
-totals. Each test passes its own small budgets and writes only into temporary folders.
-"""
+"""Check the quadrotor product-family study: costs, searches, options, figures, and runs."""
 
 from __future__ import annotations
 
@@ -108,45 +100,16 @@ _TINY_STUDY = replace(
 
 @pytest.fixture(scope="module")
 def tiny_study() -> Iterator[UavFamilyResult]:
-    """Run the tiny study once for the tests of this module.
-
-    No inputs.
-
-    Yields
-    ------
-    UavFamilyResult
-        Complete result of every step with the settings of ``_TINY_STUDY``. The run writes no
-        file and shows nothing, so it draws no figure.
-
-    Notes
-    -----
-    The study is the slowest part of these tests, so the module shares one run instead of
-    repeating it in every test.
-    """
+    """Run the tiny study once for this module, because it is the slowest step."""
     yield run(_TINY_STUDY, results_folder=None, show_figures=False)
 
 
 def test_racer_speed_and_surveyor_hover_time_suit_the_capped_model() -> None:
-    """The racer needs 60 m/s and the surveyor 50 min, and both keep their character.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The model caps the rotor speed at the no-load speed ``Kv * V / 60``. The former values
-    (75 m/s and 90 min) were written for a model without this cap; with the cap, the racer and
-    surveyor frame regions could not overlap the frame regions of the other products. The
-    racer must stay the fastest product and the surveyor the longest-flying product.
-
-    Regression: the requirements of the uncapped model returning to the product definitions.
-    """
+    """The racer and surveyor requirements suit the capped model and keep their character."""
     problem = uav_problem()
     racer, surveyor = 2, 3
+    # The model caps the rotor speed at Kv * V / 60. With the cap, the former 75 m/s
+    # and 90 min left the racer and surveyor frame regions apart from the others.
     assert problem.performance_lower[racer, 2] == 60.0
     assert problem.performance_lower[surveyor, 1] == 50.0
     assert np.argmax(problem.performance_lower[:, 2]) == racer
@@ -154,29 +117,12 @@ def test_racer_speed_and_surveyor_hover_time_suit_the_capped_model() -> None:
 
 
 def test_assignment_cost_scales_motor_demand_and_adds_one_complexity_cost_per_design() -> None:
-    """Sharing a motor design pools the demand of four motors per aircraft.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Two products with 100 and 300 aircraft share design A; a third product with 200 aircraft
-    uses design B. With four motors per aircraft, design A has the demand ``n = 1600`` and
-    design B ``n = 800``. The cost is ``n * c(x) * n**e`` per design plus the complexity cost
-    of two designs.
-
-    Regression: a missing demand scale, a misapplied exponent, or one complexity cost per
-    product instead of per design.
-    """
+    """Assignment cost pools four motors per aircraft and adds one complexity cost per design."""
     component = QUADROTOR_COMPONENTS["motor"]
     designs = np.array([[2000.0, 40.0, 30.0], [5000.0, 20.0, 15.0]])
     unit = component.cost(designs)
     exponent = -0.01
+    # Design A serves 100 + 300 aircraft (n = 1600 motors), design B 200 (n = 800).
     expected = 1600.0 * unit[0] * 1600.0**exponent + 800.0 * unit[1] * 800.0**exponent + 2 * 1000.0
     cost = assignment_cost(
         designs.reshape(-1),
@@ -190,25 +136,7 @@ def test_assignment_cost_scales_motor_demand_and_adds_one_complexity_cost_per_de
 
 
 def test_hull_rows_hold_at_every_accepted_design() -> None:
-    """Every frame design that the hull check accepts meets the hull facet rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The rows are an outer description of the hull: the linear-program test of the family
-    search uses them to prove that regions share no design. A row that excluded an accepted
-    design would make that proof false. Random designs inside the bounds are classified by
-    the hull check; the accepted ones must meet every row, and the rows must reject a design
-    far outside the hull.
-
-    Regression: hull rows that exclude designs the hull check accepts (false emptiness proofs).
-    """
+    """Hull rows hold at every accepted frame design, so they give no false emptiness proof."""
     problem = uav_problem()
     columns = list(QUADROTOR_COMPONENTS["frame"].indices)
     lower, upper = problem.design_lower[columns], problem.design_upper[columns]
@@ -223,54 +151,14 @@ def test_hull_rows_hold_at_every_accepted_design() -> None:
 
 
 def test_hybrid_search_returns_a_boundary_optimum_inside_the_constraint() -> None:
-    """The hybrid search reaches an optimum on a constraint boundary without crossing it.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Minimizing ``-(x0 + x1)`` subject to ``x0 + x1 <= 1`` in the unit square has its optimum
-    on the line ``x0 + x1 = 1``. The returned design must meet the constraint exactly
-    (tolerance zero), and with the back-off ``1e-4`` it lies at most about two back-offs
-    inside the line.
-
-    Regression: a refinement returning a design slightly outside its constraint, or a design
-    worse than the pattern-search design.
-    """
+    """The hybrid search reaches a boundary optimum without crossing its constraint."""
 
     def objective(design: np.ndarray) -> float:
-        """Return the negated coordinate sum of one design.
-
-        Parameters
-        ----------
-        design : np.ndarray
-            Design of shape (2,) inside the unit square.
-
-        Returns
-        -------
-        float
-            ``-(x0 + x1)``.
-        """
+        """Return ``-(x0 + x1)`` for one design."""
         return -float(np.sum(design))
 
     def constraint(design: np.ndarray) -> np.ndarray:
-        """Return the residual of ``x0 + x1 <= 1``.
-
-        Parameters
-        ----------
-        design : np.ndarray
-            Design of shape (2,).
-
-        Returns
-        -------
-        np.ndarray
-            ``[x0 + x1 - 1]``; nonpositive inside.
-        """
+        """Return the residual of ``x0 + x1 <= 1``; nonpositive inside."""
         return np.array([float(np.sum(design)) - 1.0])
 
     result = hybrid_family_optimizer(
@@ -283,45 +171,21 @@ def test_hybrid_search_returns_a_boundary_optimum_inside_the_constraint() -> Non
     )
     assert result.design is not None
     assert constraint(result.design)[0] <= 0.0
+    # The optimum lies on x0 + x1 = 1; the back-off keeps it about two back-offs inside.
     assert result.cost <= -1.0 + 3e-4
     output = result.output
     assert getattr(output, "returned_phase", None) in ("search", "refinement")
 
 
 def test_search_history_limit_keeps_the_search_and_shortens_its_record() -> None:
-    """A history limit keeps the design, cost, and iterations, and stores the latest records.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The pattern search reads no stored record, so the limit changes only what the result
-    keeps. Minimizing the squared distance from ``(0.3, 0.7)`` in the unit square takes many
-    iterations, so a limit of two drops records.
-
-    Regression: a history limit that changes a search decision or keeps every record.
-    """
+    """A history limit keeps the search result and stores only the latest records."""
 
     def objective(design: np.ndarray) -> float:
-        """Return the squared distance of one design from (0.3, 0.7).
-
-        Parameters
-        ----------
-        design : np.ndarray
-            Design of shape (2,) inside the unit square.
-
-        Returns
-        -------
-        float
-            Squared Euclidean distance from (0.3, 0.7).
-        """
+        """Return the squared distance of one design from (0.3, 0.7)."""
         return float(np.sum((design - np.array([0.3, 0.7])) ** 2))
 
+    # The pattern search reads no stored record, so the limit changes only the result.
+    # This objective takes many iterations, so a limit of two drops records.
     results = [
         hybrid_family_optimizer(
             objective, np.array([0.9, 0.1]), np.zeros(2), np.ones(2), None, history_limit=limit
@@ -339,30 +203,15 @@ def test_search_history_limit_keeps_the_search_and_shortens_its_record() -> None
 
 
 def test_seed_repair_stops_at_its_evaluation_allowance() -> None:
-    """A seed repair with an allowance of 10 callback rows stops with ``MAX_EVALUATIONS``.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The stored Indoor design hovers for 24.9 min against its requirement of 30 min, so it fails
-    and the phase I repair must work. One SLSQP iteration of the 13 coordinates and the margin
-    ``s`` alone needs more than 10 rows, so the allowance stops the repair. The objective and
-    constraint rows of its counts then stay within the allowance.
-
-    Regression: the evaluation allowance of the seed repair is ignored.
-    """
+    """A seed repair with an allowance of 10 callback rows stops with ``MAX_EVALUATIONS``."""
     problem = uav_problem()
     indoor = 0
     evaluator = uav_variant_evaluator(problem, indoor)
     start = problem.initial_designs[indoor]
     hover_time = evaluator.evaluate(start[None, :]).performance_deficit[0, 1]
+    # The stored Indoor design hovers 24.9 min against 30 min, so the repair must work.
     assert hover_time > 0.0
+    # One SLSQP iteration of the 13 coordinates and the margin needs more than 10 rows.
     repair = repair_seed(
         evaluator, start, problem.design_lower, problem.design_upper, maximum_evaluations=10
     )
@@ -373,56 +222,17 @@ def test_seed_repair_stops_at_its_evaluation_allowance() -> None:
 
 
 def test_budgeted_score_search_matches_slsqp_and_respects_its_allowance() -> None:
-    """The budgeted score search returns the SLSQP design and stops at its allowance.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The toy problem minimizes ``(x0 - 0.3)**2 + (x1 - 0.6)**2`` subject to ``x0 + x1 <= 0.8``
-    in the unit square from ``[0.9, 0.1]``; its optimum is ``[0.25, 0.55]``. SciPy receives the
-    same objective and constraint values through the point adapter as in a direct call of
-    ``scipy_bounded_optimizer`` with ``maxiter=100``, so both calls return the same design. An
-    allowance of 4 rows stops the search before its first iteration ends.
-
-    Regression: a changed score-search path, or an ignored allowance.
-    """
+    """The budgeted score search returns the SLSQP design and stops at its allowance."""
 
     def objective(design: np.ndarray) -> float:
-        """Return the squared distance of one design from (0.3, 0.6).
-
-        Parameters
-        ----------
-        design : np.ndarray
-            Design of shape (2,) inside the unit square.
-
-        Returns
-        -------
-        float
-            ``(x0 - 0.3)**2 + (x1 - 0.6)**2``.
-        """
+        """Return ``(x0 - 0.3)**2 + (x1 - 0.6)**2`` for one design."""
         return float((design[0] - 0.3) ** 2 + (design[1] - 0.6) ** 2)
 
     def constraint(design: np.ndarray) -> np.ndarray:
-        """Return the residual of ``x0 + x1 <= 0.8``.
-
-        Parameters
-        ----------
-        design : np.ndarray
-            Design of shape (2,).
-
-        Returns
-        -------
-        np.ndarray
-            ``[x0 + x1 - 0.8]``; nonpositive inside.
-        """
+        """Return the residual of ``x0 + x1 <= 0.8``; nonpositive inside."""
         return np.array([float(np.sum(design)) - 0.8])
 
+    # The optimum is [0.25, 0.55]. Both calls give SciPy the same values and options.
     start, lower, upper = np.array([0.9, 0.1]), np.zeros(2), np.ones(2)
     budgeted = budgeted_score_search(objective, start, lower, upper, constraint)
     direct = scipy_bounded_optimizer(
@@ -430,6 +240,7 @@ def test_budgeted_score_search_matches_slsqp_and_respects_its_allowance() -> Non
     )
     assert budgeted.design is not None and direct.design is not None
     assert_allclose(budgeted.design, direct.design, rtol=0.0, atol=1e-10)
+    # An allowance of 4 rows stops the search before its first iteration ends.
     capped = budgeted_score_search(
         objective, start, lower, upper, constraint, maximum_evaluations=4
     )
@@ -449,27 +260,7 @@ def test_budgeted_score_search_matches_slsqp_and_respects_its_allowance() -> Non
 )
 @pytest.mark.parametrize("value", [0, -1, True, 2.5])
 def test_options_reject_invalid_evaluation_allowances(field: str, value: float) -> None:
-    """Each new evaluation allowance must be a positive integer.
-
-    Parameters
-    ----------
-    field : str
-        Name of the allowance field of ``UavFamilyOptions``.
-    value : float
-        Invalid allowance: zero, a negative count, a Boolean, or a fraction.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A Boolean is not a count, and a search needs at least one evaluation. The options check
-    rejects these values before any run starts.
-
-    Regression: an invalid allowance reaches a solver.
-    """
+    """Each evaluation allowance rejects zero, negatives, Booleans, and fractions."""
     with pytest.raises(ValueError, match=field):
         UavFamilyOptions(**{field: value})  # type: ignore[arg-type]
 
@@ -477,34 +268,14 @@ def test_options_reject_invalid_evaluation_allowances(field: str, value: float) 
 def test_tiny_study_gives_valid_independent_designs_no_dearer_than_the_seeds(
     tiny_study: UavFamilyResult,
 ) -> None:
-    """Every step runs, and each independent design is valid and costs no more than its seed.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Step 7 keeps the cheapest valid result of several local searches, and the seed is one of
-    its starts. So no independent design may cost more than the cost of its seed, and every
-    kept design must meet all requirements and hulls. The relative differences of the cost
-    summary must agree with the stored totals.
-
-    Regression: a multi-start reference that is dearer than a valid start, or a cost summary
-    whose percentages disagree with its totals.
-    """
+    """Every step runs, and each independent design is valid and no dearer than its seed."""
     result = tiny_study
     assert result.status == "complete"
     assert result.compensation is not None and result.metaheuristic is not None
     assert result.commonality_heuristic is not None
     independent = result.independent
     assert independent is not None
+    # Step 7 keeps the cheapest valid result of several starts; the seed is one start.
     for variant, records in enumerate(independent.starts):
         seed = records[0]
         assert seed.name == "seed" and seed.status == "searched"
@@ -528,24 +299,7 @@ def test_tiny_study_gives_valid_independent_designs_no_dearer_than_the_seeds(
 
 
 def test_unit_streams_are_reproducible_and_distinct_for_each_unit() -> None:
-    """Each study unit gets a reproducible stream that no other unit shares.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A product of step 2 has the key ``(SOLUTION_SPACE_STREAM, product)`` and a genetic run of
-    step 6 the key ``(METAHEURISTIC_STREAM, component, run)``. The same key must give the same
-    draws, so the worker count and the number of runs cannot change a unit's stream. Different
-    keys, including the empty key of the study stream, must give different draws.
-
-    Regression: two units, or a unit and the study stream, that draw the same random numbers.
-    """
+    """Each study unit gets a reproducible stream that no other unit or the study shares."""
     keys = (
         (SOLUTION_SPACE_STREAM, 0),
         (SOLUTION_SPACE_STREAM, 1),
@@ -561,25 +315,9 @@ def test_unit_streams_are_reproducible_and_distinct_for_each_unit() -> None:
 
 
 def test_memoized_common_design_returns_the_result_of_a_new_search() -> None:
-    """A memoizing commonality finder returns the result of a new search, also when repeated.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    ``find_common_design`` is deterministic, so a stored answer must equal a new search of the
-    same regions. The intervals [0.6, 1] and [0.7, 1] share [0.7, 1], so their subset has a
-    witness. The interval [0, 0.2] shares no point with [0.6, 1], so that subset has none. The
-    finder must keep both answers apart and return each one again unchanged.
-
-    Regression: a memoizing finder that returns the answer of another subset or changes one.
-    """
+    """A memoizing commonality finder returns the result of a new search, also when repeated."""
     domain = Box([0.0], [1.0])
+    # [0.6, 1] and [0.7, 1] share [0.7, 1]; [0, 0.2] and [0.6, 1] share no point.
     low, high, higher = (
         BoundingBoxRegion(domain, Box(lower, upper))
         for lower, upper in (([0.0], [0.2]), ([0.6], [1.0]), ([0.7], [1.0]))
@@ -595,39 +333,7 @@ def test_memoized_common_design_returns_the_result_of_a_new_search() -> None:
 def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
     tiny_study: UavFamilyResult, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Shared commonality answers keep the step 6 runs and avoid repeated searches.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study; it supplies the regions and the exhaustive family.
-    monkeypatch : pytest.MonkeyPatch
-        Records the region subset of each search of the shared finder and restores the module
-        afterwards.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Two genetic runs per component run once without and once with
-    ``share_metaheuristic_answers``. The commonality search is deterministic. The shared
-    finder carries the hull constraint of the family runs itself, so it must give every run
-    the same selected assignment, cost, and design and the same assignment answers. A finder
-    without the hull constraint accepts other common designs and fails these checks. Each
-    selected group design must lie inside the component hull. The runs also share their solved
-    assignments, so a later run records only the common-design searches that it still needs:
-    each of them is a search of the independent run with the same answer, and the counted
-    searches of a run do not grow. The searches that the shared finder actually runs are fewer,
-    because the second run reuses the answers of the first. The shared finder memoizes its
-    answers, so it searches no region subset twice. The solved assignments alone also give
-    fewer searches, so only the subset record detects a finder that searches a subset again.
-
-    Regression: a shared step 6 finder that changes a run, or that searches a region subset
-    again in a later run.
-    """
+    """Shared step 6 answers keep every run and search no region subset twice."""
     spaces = tiny_study.solution_spaces
     family = tiny_study.component_family
     assert spaces is not None and family is not None
@@ -666,6 +372,8 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
         hull = hull_constraint(alone.name)
         width = len(QUADROTOR_COMPONENTS[alone.name].indices)
         for first, second in zip(alone.runs, joint.runs, strict=True):
+            # The search is deterministic, and the shared finder carries the hull constraint.
+            # A finder without the hull constraint accepts other common designs and fails here.
             assert second.candidate.assignment == first.candidate.assignment
             assert second.candidate.optimization.cost == first.candidate.optimization.cost
             design = first.candidate.optimization.design
@@ -675,6 +383,7 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
                 (item.assignment, item.cost) for item in first.assignment_results
             ]
             independent_searches = [(item.members, item.result) for item in first.subset_results]
+            # A later run records only the searches that it still needs.
             for search in ((item.members, item.result) for item in second.subset_results):
                 assert search in independent_searches
             for block in design.reshape(-1, width):
@@ -682,38 +391,21 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
             first_count = first.diagnostics.common_design_evaluations
             assert second.diagnostics.common_design_evaluations <= first_count
             requested += first_count
+    # The second run reuses the answers of the first. Solved assignments alone also
+    # cut searches, so only the subset record detects a subset searched again.
     assert 0 < len(searched_subsets) < requested
     assert len(set(searched_subsets)) == len(searched_subsets)
 
 
 def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamilyResult) -> None:
-    """A process pool grows the same step 2 solution spaces as the serial run.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study, grown with one worker.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Each product of step 2 draws from its own stream of the seed (``unit_stream``), so the
-    order and the process in which the products run cannot change their draws. Two worker
-    processes must therefore give the boxes, iteration counts, and component measures of the
-    serial run.
-
-    Regression: a worker count that changes the seeded solution spaces of step 2.
-    """
+    """A process pool grows the same step 2 solution spaces as the serial run."""
     problem = tiny_study.problem
     assert tiny_study.seeds is not None and tiny_study.solution_spaces is not None
     seeds = np.vstack([search.seeds[0] for search in tiny_study.seeds])
     evaluators = tuple(
         uav_variant_evaluator(problem, variant) for variant in range(len(problem.variant_names))
     )
+    # Each product draws from its own stream (``unit_stream``), so order cannot matter.
     parallel = grow_solution_spaces(
         problem, evaluators, seeds, replace(_TINY_STUDY, workers=2), _TINY_STUDY.random_seed
     )
@@ -732,29 +424,7 @@ def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamily
 def test_shared_metaheuristic_answers_keep_the_runs_and_cut_the_cost_solves(
     tiny_study: UavFamilyResult,
 ) -> None:
-    """Step 6 with shared answers selects the same assignments at the same costs.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study; its regions and component family feed step 6.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The commonality and cost searches of step 6 are deterministic, and each run draws from
-    its own stream. A run that reads the answers of an earlier run therefore makes the
-    genetic decisions of an independent run. Both genetic runs of a component start with
-    the all-shared and the all-unshared assignment, so the second run reuses at least these
-    answers and makes fewer assignment evaluations.
-
-    Regression: a study flag that changes a selected assignment or cost of step 6, or that
-    does not reach the shared store of solved assignments.
-    """
+    """Shared step 6 answers keep the selected assignments and costs with fewer evaluations."""
     assert tiny_study.solution_spaces is not None and tiny_study.component_family is not None
     regions = [
         tuple(candidate_regions(space.component)[index] for space in tiny_study.solution_spaces)
@@ -778,6 +448,8 @@ def test_shared_metaheuristic_answers_keep_the_runs_and_cut_the_cost_solves(
         np.testing.assert_array_equal(
             together.finite_cost_assignments, alone.finite_cost_assignments
         )
+        # Both runs start with the all-shared and all-unshared assignments, so the second
+        # run reuses at least these answers.
         assert (
             together.runs[1].diagnostics.assignment_evaluations
             < alone.runs[1].diagnostics.assignment_evaluations
@@ -787,40 +459,7 @@ def test_shared_metaheuristic_answers_keep_the_runs_and_cut_the_cost_solves(
 def test_separable_group_searches_give_each_group_one_checked_design(
     tiny_study: UavFamilyResult,
 ) -> None:
-    """With separable group searches, both step 3 searches join one checked design per group.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study; the box of its first product forms the product boxes
-        and the product regions.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The study option ``separable_group_searches`` must reach both family searches of step 3.
-    The box search (:func:`box_family_search`) gets five products with the spaces of the first
-    product. The component search (:func:`component_family_search`) gets five distinct motor
-    regions: the motor box of the first product, shrunk by 20 percent of its width and shifted
-    along its diagonal from product to product. Every group intersection is nonempty, so all
-    52 assignments are available, and the 31 groups occur in 1 to 15 assignments each. The
-    family cost is a sum of group costs, so one search per group serves all assignments. Each
-    group must therefore have the same block in every assembled design, and each record must
-    hold the check of the assembled design (``"assembled-group-designs"``), not a joint search
-    output. Each block must lie in the box or the region of every member and inside the hull at
-    the step 3 family tolerance ``1e-6``. The recomputed cost must match the assignment cost.
-    In the component search, the search of a group starts at the witness of its pattern and
-    keeps a design only when it is cheaper. So no group block may cost more than its witness,
-    and at least one block must cost less, which shows that the group searches ran.
-
-    Regression: a study search that ignores the option; a separable route that searches a group
-    again per assignment, mixes the blocks of different groups, or keeps the witnesses instead
-    of the group designs; or an unchecked design.
-    """
+    """Separable group searches give each group one checked design in both step 3 searches."""
     problem = tiny_study.problem
     assert tiny_study.solution_spaces is not None
     first = tiny_study.solution_spaces[0]
@@ -829,6 +468,8 @@ def test_separable_group_searches_give_each_group_one_checked_design(
     lower, upper = first.box.candidate_box.as_array()[:, columns]
     shrink = 0.2 * (upper - lower)
     domain = Box(problem.design_lower[columns], problem.design_upper[columns])
+    # Five distinct motor regions: the first motor box, shrunk by 20 percent of its
+    # width and shifted along its diagonal from product to product.
     motor_regions = tuple(
         BoundingBoxRegion(domain, Box(lower + shrink * shift, upper - shrink * (1.0 - shift)))
         for shift in np.linspace(0.0, 1.0, 5)
@@ -843,6 +484,7 @@ def test_separable_group_searches_give_each_group_one_checked_design(
         cost = _cost_function(problem, family.name)
         regions = family.regions
         blocks: dict[tuple[int, ...], np.ndarray] = {}
+        # Every group intersection is nonempty, so all 52 assignments are available.
         assert len(family.finite_candidates) == len(family.result.candidates) == 52
         for candidate in family.finite_candidates:
             design = candidate.optimization.design
@@ -854,6 +496,7 @@ def test_separable_group_searches_give_each_group_one_checked_design(
             for group, members in enumerate(candidate.assignment.memberships):
                 block = design[group * width : (group + 1) * width]
                 np.testing.assert_array_equal(blocks.setdefault(members, block), block)
+                # 1e-6 is the step 3 family tolerance.
                 assert hull(block)[0] <= 1e-6
                 for member in members:
                     if isinstance(regions, np.ndarray):
@@ -861,6 +504,7 @@ def test_separable_group_searches_give_each_group_one_checked_design(
                         assert np.all(block <= regions[1][:, member])
                     else:
                         assert regions[member].classify(block[None, :]).is_inside[0]
+        # The family cost is a sum of group costs, so one search per group serves all.
         assert len(blocks) == 31
         if family.validation is not None:
             # Each group search starts at the witness of its pattern and keeps a cheaper design.
@@ -880,39 +524,7 @@ def test_separable_group_searches_give_each_group_one_checked_design(
 def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
     tiny_study: UavFamilyResult, tmp_path: Path
 ) -> None:
-    """With a save folder, every figure is written, and only the kept summary figures stay open.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study.
-    tmp_path : Path
-        Temporary folder of the figure files.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression. The autouse fixture of
-        ``conftest.py`` closes the kept figures after the test.
-
-    Notes
-    -----
-    A saved run draws the summary figures of each component, the assignment figures, and the
-    convergence figures of every search, with the compensation study also of its A-space
-    searches. With ``keep_figures``, it returns the summary figures of the tiny study (a
-    solution-space, a cost, and a run-distribution figure per component) as open pyplot
-    figures, so ``plt.show()`` can display them. The case figures, which number in the
-    hundreds in a full study, are saved and released at once, so no other figure stays open.
-    A summary figure that is not kept follows the same release path as the case figures.
-    Every figure is saved in each requested format: PNG and PDF by default, each with its
-    editable figure file ``<name>.pickle.gz``, and only SVG when the display settings ask
-    for SVG alone without the figure file (summary figures only, to keep the test short).
-
-    Regression: saved runs that skip the summary figures or the compensation convergence
-    figures, keep case figures open, close the summary figures that the caller asked to
-    keep, skip a requested format, write a format that was not requested, or ignore
-    ``pickle_file``.
-    """
+    """A save folder gets every figure in each requested format; only kept summaries stay open."""
     open_before = set(plt.get_fignums())
     default_folder = tmp_path / "default"
     kept = draw_family_figures(
@@ -922,6 +534,9 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
         search_metric_figures=True,
         keep_figures=True,
     )
+    # Kept: a solution-space, a cost, and a run-distribution figure per component.
+    # Case figures are saved and released at once. The autouse fixture of
+    # conftest.py closes the kept figures.
     assert len(kept) == 3 * len(COMPONENT_NAMES)
     assert set(plt.get_fignums()) - open_before == {figure.number for figure in kept}
     for index, name in enumerate(QUADROTOR_COMPONENTS, start=1):
@@ -935,6 +550,7 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
     assert (product / "compensation" / "TotalMeasure.png").is_file()
     assert (product / "compensation" / "TotalMeasure.pickle.gz").is_file()
     assert (product / "compensation" / "evaluations-per-iteration.pdf").is_file()
+    # SVG alone without the figure file; summary figures only, to keep the test short.
     svg_folder = tmp_path / "svg"
     draw_family_figures(
         tiny_study,
@@ -947,20 +563,7 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
 
 
 def _summary_figure(figures: Sequence[Figure], title: str) -> Figure:
-    """Return the one kept figure whose figure title or first axes title is ``title``.
-
-    Parameters
-    ----------
-    figures : sequence of Figure
-        Kept summary figures of one drawing call.
-    title : str
-        Exact figure title (``suptitle``) or title of the first axes.
-
-    Returns
-    -------
-    Figure
-        The only figure with that title.
-    """
+    """Return the one kept figure whose suptitle or first axes title is ``title``."""
     matches = [
         figure
         for figure in figures
@@ -973,29 +576,7 @@ def _summary_figure(figures: Sequence[Figure], title: str) -> Figure:
 def test_uav_figure_options_select_panels_lines_and_titles(
     tiny_study: UavFamilyResult,
 ) -> None:
-    """The display toggles remove the runtime panel, the median lines, and the cost parameters.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study (one genetic run per component).
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression. The autouse fixture of
-        ``conftest.py`` closes the kept figures.
-
-    Notes
-    -----
-    With every toggle off, the motor run-distribution figure has two panels and no
-    ``Median`` line, and the cost title names no parameter. With the defaults it has three
-    panels and a ``Median`` line in the runtime panel: run times are always finite, while the
-    single run of the tiny study can lack a finite cost. The default cost title states
-    ``e = -0.01`` and the complexity cost 3,500,000 with four significant digits.
-
-    Regression: a display toggle that does not reach its figure.
-    """
+    """Display toggles remove the runtime panel, the median lines, and the cost parameters."""
     assert tiny_study.metaheuristic is not None
     failed = 1 - tiny_study.metaheuristic[0].statistics.number_finite_runs
     runs_title = f"motor metaheuristic runs (N = 1, failed = {failed})"
@@ -1015,6 +596,7 @@ def test_uav_figure_options_select_panels_lines_and_titles(
     # Close the first set, so the open pyplot figures stay below the warning limit of 20.
     for figure in reduced:
         plt.close(figure)
+    # Run times are always finite, while the single run can lack a finite cost.
     full = draw_family_figures(tiny_study, keep_figures=True)
     runs = _summary_figure(full, runs_title)
     assert len(runs.axes) == 3
@@ -1025,27 +607,8 @@ def test_uav_figure_options_select_panels_lines_and_titles(
 def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
     tiny_study: UavFamilyResult,
 ) -> None:
-    """A base size of half the default cost figure halves every default figure size.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The base size is the cost-figure size; the default is the golden landscape (6.4, 3.955)
-    inches. Half of it scales every width and every height by one half, so the cost figure is
-    (3.2, 1.978) and the solution-space figure of the three-coordinate motor is half of its
-    default (8.4, 14.6).
-
-    Regression: a size that applies to one figure only, or swaps width and height.
-    """
+    """Half the default cost-figure size halves every default figure size."""
+    # The default base size is the golden landscape (6.4, 3.955) inches.
     half = (3.2, 0.5 * 6.4 / GOLDEN_RATIO)
     kept = draw_family_figures(
         tiny_study, keep_figures=True, options=UavFigureOptions(figure_size=half)
@@ -1053,38 +616,16 @@ def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
     cost = _summary_figure(kept, "motor: e = -0.01, complexity cost 3.5e+06")
     assert_allclose(cost.get_size_inches(), half, rtol=0.0, atol=1e-9)
     spaces = _summary_figure(kept, "Component 1: motor solution spaces")
+    # The default motor solution-space figure is (8.4, 14.6) inches.
     assert_allclose(spaces.get_size_inches(), [4.2, 7.3], rtol=0.0, atol=1e-9)
 
 
 def test_reduced_3d_figure_keeps_its_axis_labels_clear_and_inside(
     tiny_study: UavFamilyResult,
 ) -> None:
-    """At a base size of (3.2, 2.2) inches, the 3-D axis labels stay clear and inside the figure.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression. The autouse fixture of
-        ``conftest.py`` closes the kept figures.
-
-    Notes
-    -----
-    Matplotlib leaves the axis labels of 3-D axes out of the constrained layout, so the
-    layout alone does not keep them clear. The text therefore scales with the base size, and
-    a reduced 3-D solution-space figure gets a right margin. The test draws the kept motor
-    solution-space figure (six 3-D tiles and one legend below them) without rendering and
-    measures the drawn boxes: no x, y, or z axis label overlaps the legend or the title of
-    another tile, and every axis label lies inside the figure.
-
-    Regression: 3-D axis labels of a reduced figure that overlap the legend below the axes or
-    the title of the next tile, or reach past the right edge of the figure, as with 12-point
-    text at every base size.
-    """
+    """At a base size of (3.2, 2.2) inches, the 3-D axis labels stay clear and inside."""
+    # Matplotlib leaves 3-D axis labels out of the constrained layout. The text scales
+    # with the base size, and a reduced 3-D figure gets a right margin.
     kept = draw_family_figures(
         tiny_study, keep_figures=True, options=UavFigureOptions(figure_size=(3.2, 2.2))
     )
@@ -1117,25 +658,7 @@ def test_reduced_3d_figure_keeps_its_axis_labels_clear_and_inside(
     ids=["zero-width", "nan-height", "no-format", "repeated-format", "unknown-format"],
 )
 def test_options_reject_invalid_figure_settings(settings: dict[str, object]) -> None:
-    """A figure setting outside its domain raises ``ValueError`` when the record is built.
-
-    Parameters
-    ----------
-    settings : dict of str to object
-        One invalid field of ``UavFigureOptions``.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A figure size needs two positive finite numbers. The formats must be a nonempty tuple of
-    distinct values from ``png``, ``pdf``, and ``svg``.
-
-    Regression: an invalid setting reaches Matplotlib.
-    """
+    """A figure setting outside its domain raises ``ValueError`` before Matplotlib sees it."""
     with pytest.raises(ValueError, match=next(iter(settings))):
         UavFigureOptions(**settings)  # type: ignore[arg-type]
 
@@ -1143,25 +666,7 @@ def test_options_reject_invalid_figure_settings(settings: dict[str, object]) -> 
 def test_assignment_count_histogram_has_one_bin_per_integer(
     tiny_study: UavFamilyResult,
 ) -> None:
-    """The assignment-count panel puts each integer count into its own unit bin.
-
-    Parameters
-    ----------
-    tiny_study : UavFamilyResult
-        Shared result of the tiny study (one genetic run per component).
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The bins of the count panel run from ``min - 0.5`` to ``max + 0.5`` in steps of 1. With
-    one run, the panel holds one bar of width 1 centered on the count of that run.
-
-    Regression: integer counts in fractional bins.
-    """
+    """The assignment-count panel puts each integer count into its own unit bin."""
     metaheuristic = tiny_study.metaheuristic
     assert metaheuristic is not None
     motor = metaheuristic[0]
@@ -1171,6 +676,7 @@ def test_assignment_count_histogram_has_one_bin_per_integer(
         kept,
         f"motor metaheuristic runs (N = 1, failed = {1 - motor.statistics.number_finite_runs})",
     )
+    # Bins run from min - 0.5 to max + 0.5; one run gives one bar centered on its count.
     bars = [patch for patch in runs.axes[1].patches if isinstance(patch, Rectangle)]
     heights = [bar.get_height() for bar in bars]
     assert heights.count(1.0) == 1 and sum(heights) == 1.0
@@ -1181,25 +687,7 @@ def test_assignment_count_histogram_has_one_bin_per_integer(
 
 @pytest.mark.slow
 def test_create_figures_false_draws_no_figure(tmp_path: Path) -> None:
-    """``create_figures=False`` saves no figure file, also with a run folder.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary parent of the run folder.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The run folder records the console log. Without figures, it holds no PNG or PDF file,
-    and the step times have no ``"figures"`` entry.
-
-    Regression: a run folder forces figures.
-    """
+    """``create_figures=False`` saves no figure file, also with a run folder."""
     result = run(
         replace(_TINY_STUDY, create_figures=False), results_folder=tmp_path, show_figures=False
     )
@@ -1209,22 +697,7 @@ def test_create_figures_false_draws_no_figure(tmp_path: Path) -> None:
 
 
 def test_preview_runs_no_search() -> None:
-    """``run_optimization=False`` evaluates the stored designs and runs no step.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The preview shows the stored designs without the long search. Its status says so, and the
-    step results stay unavailable.
-
-    Regression: the preview starting the study or reporting a complete status.
-    """
+    """``run_optimization=False`` evaluates the stored designs and runs no study step."""
     result = run(UavFamilyOptions(run_optimization=False), results_folder=None, show_figures=False)
     assert result.status == "model-preview"
     assert result.seeds is None and result.cost_summary is None
@@ -1236,35 +709,12 @@ _SAVED_TINY_STUDY = replace(_TINY_STUDY, figures=UavFigureOptions(formats=("png"
 
 
 def _figure_files(folder: Path) -> set[str]:
-    """Return the relative paths of the PNG figure files below a run folder.
-
-    Parameters
-    ----------
-    folder : pathlib.Path
-        Run folder.
-
-    Returns
-    -------
-    set of str
-        Relative paths with forward slashes.
-    """
+    """Return the relative POSIX paths of the PNG figure files below a run folder."""
     return {path.relative_to(folder).as_posix() for path in folder.rglob("*.png")}
 
 
 def synthetic_figure_data() -> UavFigureData:
-    """Return the synthetic figure data of the reference vector ``G345-uav-figure-data.json``.
-
-    No inputs.
-
-    Returns
-    -------
-    UavFigureData
-        Five products; two-coordinate components as unit squares (one face) and
-        three-coordinate components as unit cubes (six faces). Each component has a box family
-        with one searched assignment (all products share one design) and one unsearched
-        assignment (cost ``+inf``, no design), and a component family with one searched
-        assignment of three groups. No compensation, metaheuristic, or search metrics.
-    """
+    """Return the figure data of the reference vector ``G345-uav-figure-data.json``."""
     square = Polytope(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]), ((0, 1, 2, 3),))
     corners = np.array(
         [[x, y, z] for x in (0.0, 1.0) for y in (0.0, 1.0) for z in (0.0, 1.0)], dtype=float
@@ -1313,26 +763,7 @@ def synthetic_figure_data() -> UavFigureData:
 
 
 def test_saved_run_writes_results_checkpoints_and_redraws_its_figures(tmp_path: Path) -> None:
-    """A saved run writes its results file and five checkpoints, and a redraw draws its figures.
-
-    Parameters
-    ----------
-    tmp_path : pathlib.Path
-        Parent of the run folder and of the redraw folder.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    ``Results.json`` holds every value that a figure draws, so the redraw writes the same set
-    of summary and case figure files as the run, without any search. Each checkpoint holds its
-    own product, numbered from one.
-
-    Regression: a missing file, or a redraw whose figure set differs from the run.
-    """
+    """A saved run writes its results and five checkpoints; a redraw draws the same figures."""
     result = run(_SAVED_TINY_STUDY, results_folder=tmp_path / "run", show_figures=False)
     assert result.run_folder is not None
     document = read_run_results(result.run_folder / "Results.json")
@@ -1343,6 +774,7 @@ def test_saved_run_writes_results_checkpoints_and_redraws_its_figures(tmp_path: 
         checkpoint = read_run_results(result.run_folder / f"checkpoint-product-{number}.json")
         assert checkpoint["results"]["status"] == "checkpoint"  # type: ignore[index, call-overload]
         assert checkpoint["results"]["product_number"] == number  # type: ignore[index, call-overload]
+    # ``Results.json`` holds every value that a figure draws, so no search runs.
     redraw_figures(
         result.run_folder / "Results.json",
         results_folder=tmp_path / "redraw",
@@ -1355,25 +787,7 @@ def test_saved_run_writes_results_checkpoints_and_redraws_its_figures(tmp_path: 
 
 
 def test_preview_writes_results_without_figure_data(tmp_path: Path) -> None:
-    """The preview writes its stored-design responses, which hold no figure data to redraw.
-
-    Parameters
-    ----------
-    tmp_path : pathlib.Path
-        Parent of the run folder.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The preview evaluates only the stored designs, so its results file has the two ``5 x 5``
-    response matrices and no figure data; a redraw of it raises before it creates a folder.
-
-    Regression: the preview writes no file, or a redraw draws figures of a run that never ran.
-    """
+    """The preview writes its stored-design responses but no figure data to redraw."""
     result = run(
         UavFamilyOptions(run_optimization=False), results_folder=tmp_path, show_figures=False
     )
@@ -1389,28 +803,8 @@ def test_preview_writes_results_without_figure_data(tmp_path: Path) -> None:
 
 
 def test_figure_data_round_trips_through_the_results_file(tmp_path: Path) -> None:
-    """Figure data written to a results file reads back equal and draws the summary figures.
-
-    Parameters
-    ----------
-    tmp_path : pathlib.Path
-        Run folder of the file and of the figures.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The synthetic figure data is the reference vector ``G345-uav-figure-data.json``. Its
-    unsearched assignments have the nonfinite cost ``+inf``, so the round trip also checks the
-    nonfinite tag. Each of the five components draws two summary figures (solution spaces and
-    cost); there is no metaheuristic figure.
-
-    Regression: a key, a kind, or a tag that does not round-trip, or a figure that the figure
-    data cannot reach.
-    """
+    """Figure data written to a results file reads back equal and draws the summary figures."""
+    # Unsearched assignments cost +inf, so the round trip also checks the nonfinite tag.
     data = synthetic_figure_data()
     write_run_results(
         tmp_path,
@@ -1426,55 +820,23 @@ def test_figure_data_round_trips_through_the_results_file(tmp_path: Path) -> Non
         save_folder=tmp_path / "figures",
         options=UavFigureOptions(formats=("png",)),
     )
+    # Five components draw two summary figures each: solution spaces and cost.
     assert len(_figure_files(tmp_path / "figures")) == 10
 
 
 def _without_product_spaces(component: ComponentFigureData) -> ComponentFigureData:
-    """Return the component with no product space: ``spaces`` is empty.
-
-    Parameters
-    ----------
-    component : ComponentFigureData
-        Component of the synthetic figure data.
-
-    Returns
-    -------
-    ComponentFigureData
-        Copy of ``component`` with the change; every key and value kind stays.
-    """
+    """Return a copy of the component with no product space."""
     return replace(component, spaces=())
 
 
 def _with_short_box_bound(component: ComponentFigureData) -> ComponentFigureData:
-    """Return the component whose first box space has a lower bound of one entry.
-
-    Parameters
-    ----------
-    component : ComponentFigureData
-        Component of the synthetic figure data.
-
-    Returns
-    -------
-    ComponentFigureData
-        Copy of ``component`` with the change; every key and value kind stays.
-    """
+    """Return a copy of the component whose first box lower bound has one entry."""
     first = replace(component.spaces[0], box_lower=np.zeros(1))
     return replace(component, spaces=(first, *component.spaces[1:]))
 
 
 def _with_missing_group_bounds(component: ComponentFigureData) -> ComponentFigureData:
-    """Return the component whose three-group assignment has the bounds of two groups only.
-
-    Parameters
-    ----------
-    component : ComponentFigureData
-        Component of the synthetic figure data.
-
-    Returns
-    -------
-    ComponentFigureData
-        Copy of ``component`` with the change; every key and value kind stays.
-    """
+    """Return a copy of the component whose three-group assignment has two group bounds."""
     family = component.families[1]
     assignment = family.assignments[0]
     shorter = replace(assignment, group_bounds=assignment.group_bounds[:2])
@@ -1484,51 +846,17 @@ def _with_missing_group_bounds(component: ComponentFigureData) -> ComponentFigur
 
 
 def _with_faceless_hull(component: ComponentFigureData) -> ComponentFigureData:
-    """Return the component whose 2-D catalogue hull has vertices but no face.
-
-    Parameters
-    ----------
-    component : ComponentFigureData
-        Component of the synthetic figure data.
-
-    Returns
-    -------
-    ComponentFigureData
-        Copy of ``component`` with the change; every key and value kind stays.
-    """
+    """Return a copy of the component whose 2-D catalogue hull has vertices but no face."""
     return replace(component, catalogue_hull=Polytope(np.zeros((4, 2)), ()))
 
 
 def _in_frame(
     change: Callable[[ComponentFigureData], ComponentFigureData],
 ) -> Callable[[UavFigureData], UavFigureData]:
-    """Return the change of the figure data that changes only its component ``frame`` (index 1).
-
-    Parameters
-    ----------
-    change : callable
-        Change of one component, for example :func:`_with_short_box_bound`.
-
-    Returns
-    -------
-    callable
-        Function that returns a copy of the figure data with ``change`` applied to the
-        two-coordinate component ``frame``.
-    """
+    """Return a figure-data change that applies ``change`` to component ``frame`` only."""
 
     def changed(data: UavFigureData) -> UavFigureData:
-        """Return a copy of the figure data with its component ``frame`` changed.
-
-        Parameters
-        ----------
-        data : UavFigureData
-            Synthetic figure data.
-
-        Returns
-        -------
-        UavFigureData
-            Copy of ``data``; only the component at index 1 differs.
-        """
+        """Return a copy of the figure data with component ``frame`` (index 1) changed."""
         components = list(data.components)
         components[1] = change(components[1])
         return replace(data, components=tuple(components))
@@ -1537,20 +865,8 @@ def _in_frame(
 
 
 def _with_six_products(data: UavFigureData) -> UavFigureData:
-    """Return the figure data with a sixth product, one more than the product colors.
-
-    Parameters
-    ----------
-    data : UavFigureData
-        Synthetic figure data with five products.
-
-    Returns
-    -------
-    UavFigureData
-        Copy of ``data`` with a sixth product name, a copy of the last product space in every
-        component, and the last group label repeated in every assignment. The group count and
-        every other length stay consistent, so only the product count is unsupported.
-    """
+    """Return the figure data with a sixth product, one more than the product colors."""
+    # Every other length stays consistent, so only the product count is unsupported.
     components = tuple(
         replace(
             component,
@@ -1589,32 +905,8 @@ def test_redraw_rejects_inconsistent_figure_data_before_it_creates_a_folder(
     change: Callable[[UavFigureData], UavFigureData],
     key_path: str,
 ) -> None:
-    """A results file whose lengths or widths disagree raises with the key path and draws nothing.
-
-    Parameters
-    ----------
-    tmp_path : pathlib.Path
-        Folder of the results file and parent of the redraw folder.
-    change : callable
-        Change of the synthetic figure data.
-    key_path : str
-        Key path that the error must name.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Each change keeps every key and every value kind, so only the dependent lengths and widths
-    reveal it: one product space per product, the component width for bounds, one entry per
-    group label for the group bounds, one face for a 2-D polytope, and at most five products,
-    one per product color.
-
-    Regression: such a file decodes, and the redraw creates its run folder before it fails with
-    an ``IndexError`` or draws figures that do not match the products.
-    """
+    """Inconsistent figure data raises with its key path before the redraw creates a folder."""
+    # Each change keeps every key and value kind; only dependent lengths reveal it.
     write_run_results(
         tmp_path,
         run_name="uav_product_family",

@@ -3,8 +3,7 @@
 
 """Check plotted hulls, circles, ellipses, spheres, ellipsoids, and shaded regions.
 
-Each plot function adds its artist to the supplied axes. Generated vertices must satisfy the
-geometric equation of the plotted shape, and 3-D anchors must appear in the drawn paths.
+Generated vertices must satisfy the equation of the plotted shape.
 """
 
 from __future__ import annotations
@@ -38,22 +37,7 @@ from designoptpy.core.plotting.style import ITEM_COLORS
 
 @pytest.fixture
 def figure() -> Iterator[Figure]:
-    """Supply a figure with a noninteractive canvas and clear its artists afterward.
-
-    No input arguments.
-
-    Yields
-    ------
-    Figure
-        Figure backed by FigureCanvasAgg; cleanup runs after success or failure.
-
-    Notes
-    -----
-    A directly constructed figure has no pyplot manager or displayed window.
-
-    Regression: Geometry tests must render without displaying windows and clear their
-    directly owned figure after success or failure.
-    """
+    """Supply a figure on a noninteractive Agg canvas and clear it afterward."""
     owned = Figure()
     FigureCanvasAgg(owned)
     try:
@@ -64,19 +48,7 @@ def figure() -> Iterator[Figure]:
 
 @dataclass
 class _SurfaceAxes:
-    """Record surface coordinates and drawing options without a graphics backend.
-
-    Parameters
-    ----------
-    values : tuple of numpy.ndarray or None, optional
-        Recorded equal-shaped x, y, and z coordinate grids. None means no surface call yet.
-    options : dict of str to object, optional
-        Recorded keyword arguments, initially empty. ``plot_surface`` replaces this mapping.
-
-    Notes
-    -----
-    The recorder exposes the generated surface equation through public method arguments.
-    """
+    """Record the arguments of ``plot_surface`` without a graphics backend."""
 
     values: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
     options: dict[str, object] = field(default_factory=dict)
@@ -84,56 +56,14 @@ class _SurfaceAxes:
     def plot_surface(
         self, x: np.ndarray, y: np.ndarray, z: np.ndarray, **options: object
     ) -> _SurfaceAxes:
-        """Record surface coordinates and drawing options without rendering.
-
-        Parameters
-        ----------
-        x : numpy.ndarray
-            Finite x-coordinate surface grid.
-        y : numpy.ndarray
-            Finite y-coordinate grid with the same shape as x.
-        z : numpy.ndarray
-            Finite z-coordinate grid with the same shape as x.
-        **options : object
-            Drawing keyword arguments retained for inspection.
-
-        Returns
-        -------
-        _SurfaceAxes
-            The same recorder, with values and options set to the supplied arguments.
-
-        Notes
-        -----
-        Equal-shaped coordinate grids expose the generated surface equation without private graphics
-        storage.
-        """
+        """Record the surface coordinates and drawing options and return this recorder."""
         self.values = (x, y, z)
         self.options = options
         return self
 
 
 def _assert_rendered_points(axes: Axes3D, artist: Poly3DCollection, points: ArrayLike) -> None:
-    """Assert that world-space anchors occur among rendered three-dimensional path vertices.
-
-    Parameters
-    ----------
-    axes : Axes3D
-        Three-dimensional axes that own the artist.
-    artist : Poly3DCollection
-        Path collection drawn on the supplied axes.
-    points : ArrayLike
-        Finite world-space anchor matrix with three coordinates per row.
-
-    Returns
-    -------
-    None
-        No value. A missing projected anchor raises AssertionError.
-
-    Notes
-    -----
-    Projection through the owning axes makes an incorrect third coordinate observable without
-    private artist state. The tolerance is 1e-10 in projected coordinates.
-    """
+    """Assert that each world-space anchor projects onto a drawn path vertex of the artist."""
     FigureCanvasAgg(axes.figure).draw()
     vertices = np.vstack([path.vertices for path in artist.get_paths()])
     world = np.asarray(points, dtype=float)
@@ -143,24 +73,7 @@ def _assert_rendered_points(axes: Axes3D, artist: Poly3DCollection, points: Arra
 
 
 def test_unit_radius_ellipse_vertices_lie_on_unit_circle(figure: Figure) -> None:
-    """Check unit radius ellipse vertices lie on unit circle.
-
-    Parameters
-    ----------
-    figure : Figure
-        Noninteractive figure fixture whose artists are cleared after the test.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Every plotted vertex must satisfy x**2 + y**2 = 1, including the closing vertex.
-
-    Regression: A scalar ellipse radius must generate unit-circle vertices.
-    """
+    """A scalar ellipse radius of one gives vertices on the unit circle."""
     patch = plot_ellipse_2d(figure.subplots(), [0.0, 0.0], 1.0, number_points=9)
     assert_allclose(np.sum(patch.get_xy() ** 2, axis=1), 1.0, atol=1e-12)
 
@@ -168,26 +81,7 @@ def test_unit_radius_ellipse_vertices_lie_on_unit_circle(figure: Figure) -> None
 def test_ellipse_plotting_honors_scalar_axes_rotation_and_exact_point_count(
     figure: Figure,
 ) -> None:
-    """Check ellipse plotting honors scalar axes rotation and exact point count.
-
-    Parameters
-    ----------
-    figure : Figure
-        Noninteractive figure fixture whose artists are cleared after the test.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The circle of radius 2 at (2, 3) spans [0, 4] x [1, 5].
-
-    A quarter turn of the semi-axes (2, 1) spans [-1, 1] x [-2, 2].
-
-    Regression: Ellipse plotting must retain radius, rotation, and the exact requested vertex count.
-    """
+    """Ellipse plotting honors scalar radii, rotation, and the exact vertex count."""
     axes = figure.subplots()
     circle = plot_circle_2d(axes, [2.0, 3.0], 2.0, number_points=9, facecolor="none")
     ellipse = plot_ellipse_2d(
@@ -197,29 +91,16 @@ def test_ellipse_plotting_honors_scalar_axes_rotation_and_exact_point_count(
     assert circle.get_xy().shape == (9, 2)
     assert ellipse.get_xy().shape == (9, 2)
     assert scalar.get_xy().shape == (9, 2)
+    # The circle of radius 2 at (2, 3) spans [0, 4] x [1, 5].
     assert_allclose(np.min(circle.get_xy(), axis=0), [0.0, 1.0], atol=1e-12)
     assert_allclose(np.max(circle.get_xy(), axis=0), [4.0, 5.0], atol=1e-12)
+    # A quarter turn of the semi-axes (2, 1) spans [-1, 1] x [-2, 2].
     assert_allclose(np.min(ellipse.get_xy(), axis=0), [-1.0, -2.0], atol=1e-12)
     assert_allclose(np.max(ellipse.get_xy(), axis=0), [1.0, 2.0], atol=1e-12)
 
 
 def test_ellipsoid_plotting_produces_n_by_n_surfaces_on_the_rotated_boundary() -> None:
-    """Check ellipsoid plotting produces n by n surfaces on the rotated boundary.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The sphere satisfies |x - c|**2 = 4. The rotation angle atan2(0.8, 0.6) is a 3-4-5 planar
-    rotation, so the rotated ellipsoid satisfies its inverse-rotated axis equation.
-
-    Regression: Surface plotting must keep its grid size, styling, and rotated boundary equation.
-    """
+    """Sphere and ellipsoid surfaces are n-by-n grids on the rotated boundary."""
     sphere_axes = _SurfaceAxes()
     plot_sphere_3d(
         sphere_axes,  # type: ignore[arg-type]
@@ -241,36 +122,20 @@ def test_ellipsoid_plotting_produces_n_by_n_surfaces_on_the_rotated_boundary() -
         [2.0, 3.0, 4.0],
         0.0,
         0.0,
+        # A 3-4-5 planar rotation: cos = 0.6 and sin = 0.8.
         np.arctan2(0.8, 0.6),
         number_points=7,
     )
     assert rotated_axes.values is not None
     x, y, z = rotated_axes.values
+    # Undo the rotation, then apply the axis equation of the ellipsoid.
     radius_squared = ((0.6 * x + 0.8 * y) / 2) ** 2 + ((-0.8 * x + 0.6 * y) / 3) ** 2
     radius_squared += (z / 4) ** 2
     assert_allclose(radius_squared, 1.0, rtol=1e-12, atol=1e-12)
 
 
 def test_geometry_plotters_return_artists_on_the_supplied_axes(figure: Figure) -> None:
-    """Check geometry plotters return artists on the supplied axes.
-
-    Parameters
-    ----------
-    figure : Figure
-        Noninteractive figure fixture whose artists are cleared after the test.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The unit square hull has four unit edges; the shaded band is the line plus and minus the
-    supplied widths 0.1 and 0.2.
-
-    Regression: Geometry plotters must attach correct edges and shaded widths to the supplied axes.
-    """
+    """Geometry plotters attach artists with the correct geometry to the supplied axes."""
     axes = figure.subplots()
     points = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
     indices, _ = compute_convex_hull(points)
@@ -295,30 +160,13 @@ def test_geometry_plotters_return_artists_on_the_supplied_axes(figure: Figure) -
     assert region.axes is axes
     assert_allclose(line.get_xydata(), [[0, 1], [1, 2]], atol=1e-12)
     shaded = region.get_paths()[0].vertices
+    # The band is the line plus and minus the widths 0.1 and 0.2.
     for point in ([0, 0.9], [0, 1.1], [1, 1.8], [1, 2.2]):
         assert np.any(np.all(np.isclose(shaded, point, atol=1e-12), axis=1))
 
 
 def test_one_and_three_dimensional_plots_keep_their_geometry(figure: Figure) -> None:
-    """Check one and three dimensional plots keep their geometry.
-
-    Parameters
-    ----------
-    figure : Figure
-        Noninteractive figure fixture whose artists are cleared after the test.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The one-dimensional hull spans [0, 2]. Three-dimensional artists must project the supplied hull
-    vertices and rotated semi-axis endpoints.
-
-    Regression: Projected hull and surface paths must retain their world-space anchors.
-    """
+    """One-dimensional and projected three-dimensional plots keep their anchors."""
     axes_1d = figure.add_subplot(131)
     line = plot_convex_hull_1d(axes_1d, [[0.0], [2.0]], [[0], [1]])
     assert_allclose(line.get_xdata(), [0.0, 2.0])
@@ -346,24 +194,7 @@ def test_one_and_three_dimensional_plots_keep_their_geometry(figure: Figure) -> 
 
 
 def test_hull_indices_reject_complex_object_values(figure: Figure) -> None:
-    """Check hull indices reject complex object values.
-
-    Parameters
-    ----------
-    figure : Figure
-        Noninteractive figure fixture whose artists are cleared after the test.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    A complex index is invalid even when its imaginary part is zero.
-
-    Regression: Complex indices must fail before plotting casts them to integers.
-    """
+    """Complex hull indices raise before plotting casts them to integers."""
     with pytest.raises(ValueError, match="hull_indices"):
         plot_convex_hull_2d(
             figure.subplots(), [[0.0, 0.0], [1.0, 1.0]], np.asarray([[0, 1 + 0j]], dtype=object)
@@ -371,25 +202,9 @@ def test_hull_indices_reject_complex_object_values(figure: Figure) -> None:
 
 
 def test_shapes_in_successive_item_colors_differ_in_line_style(figure: Figure) -> None:
-    """Check that shapes in the first two item colors also differ in line style.
-
-    Parameters
-    ----------
-    figure : Figure
-        Noninteractive figure fixture whose artists are cleared after the test.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Regression: Two shapes drawn one after the other must stay apart without color, for
-    example in grayscale, where darkened cyan and Tol blue look alike. A caller line style
-    must still win.
-    """
+    """Shapes in successive item colors differ in line style, and a caller line style wins."""
     axes = figure.subplots()
+    # In grayscale, darkened cyan and Tol blue look alike, so the line style must differ.
     axes.set_prop_cycle(color=list(ITEM_COLORS))
     square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
     first = plot_convex_hull_2d(axes, square, [[0, 1], [1, 2], [2, 0]])
@@ -402,23 +217,7 @@ def test_shapes_in_successive_item_colors_differ_in_line_style(figure: Figure) -
 
 
 def test_surface_opacity_option_does_not_rotate_the_sphere(figure: Figure) -> None:
-    """Check that ``alpha`` sets the surface opacity of a sphere and leaves its geometry alone.
-
-    Parameters
-    ----------
-    figure : Figure
-        Noninteractive figure fixture whose artists are cleared after the test.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Regression: the rotation angle about x was once named ``alpha``, so the Matplotlib
-    opacity option ``alpha=0.2`` became a rotation and the surface kept its default opacity.
-    """
+    """``alpha`` sets the surface opacity of a sphere and does not rotate it."""
     axes_3d = figure.add_subplot(projection="3d")
     surface = plot_sphere_3d(axes_3d, [0.0, 0.0, 0.0], 1.0, number_points=9, alpha=0.2)
 

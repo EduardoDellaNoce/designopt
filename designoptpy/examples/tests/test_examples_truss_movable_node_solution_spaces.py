@@ -1,15 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the studies, the reference searches, and the saved files of the movable-node study.
-
-The study runs a box search and the selected component methods for each enabled requirement
-study, with limits from the initial truss, and optional genetic-algorithm reference searches.
-The fixture is a small form of the reference integration case: the 2-coordinate planar truss,
-displacement and mass studies, 10 samples, 1 iteration per phase, 10 to 100 padding rows, one
-sampled truss, and a population of 4 for 1 generation. Every study call passes
-``results_folder=None`` or a temporary folder and ``show_figures=False``.
-"""
+"""Check the studies, the reference searches, and the saved files of the movable-node study."""
 
 from __future__ import annotations
 
@@ -30,6 +22,7 @@ from examples.application_examples.truss_movable_node_solution_spaces import (
 )
 
 _FIXTURE: Final[MovableNodeStudySettings] = {
+    # A small form of the reference integration case.
     "topology": "2-coordinate-planar",
     "studies": ("displacement", "mass"),
     "reference_searches": True,
@@ -47,48 +40,17 @@ _FIXTURE: Final[MovableNodeStudySettings] = {
 
 @pytest.fixture(scope="module")
 def small_study() -> MovableNodeSolutionSpaceStudy:
-    """Run the small study with reference searches and without a run folder, once.
-
-    No inputs.
-
-    Returns
-    -------
-    MovableNodeSolutionSpaceStudy
-        Displacement and mass studies of ``2-coordinate-planar`` with box and planar searches,
-        and their two reference searches. No file is written and no figure is drawn.
-    """
+    """Run the small study with reference searches and without a run folder, once."""
     return run(**_FIXTURE, results_folder=None, show_figures=False)
 
 
 def test_movable_node_study_runs_the_enabled_studies_and_methods(
     small_study: MovableNodeSolutionSpaceStudy,
 ) -> None:
-    """Each enabled study holds a box search and one planar search with the right limits.
-
-    Parameters
-    ----------
-    small_study : MovableNodeSolutionSpaceStudy
-        Study of the module fixture.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    ``2-coordinate-planar`` has one movable node with two coordinates, so the layout has one
-    component ``(0, 1)``, the box has two variables, and the planar search returns one region.
-    No corner search runs, because ``component_methods`` keeps its default ``("planar",)``.
-    The initial truss has the displacement 0.0051778629031528235 mm and the mass
-    0.0005220471008800214 kg (the reference vector ``G248-movable-node-requirement-limits.json``
-    holds the same values). The displacement study limits the displacement to ``[0, d0]`` and
-    the mass to ``[0, +inf)``; the stresses have no limits.
-
-    Regression: a study, method, or limit missing or misplaced.
-    """
+    """Each enabled study holds a box search and one planar search with the right limits."""
     assert [run_.kind for run_ in small_study.studies] == ["displacement", "mass"]
     for study_run in small_study.studies:
+        # component_methods keeps its default ("planar",), so no corner search runs.
         assert [search.method for search in study_run.searches] == ["box", "planar"]
         box = study_run.searches[0].result
         planar = study_run.searches[1].result
@@ -97,6 +59,7 @@ def test_movable_node_study_runs_the_enabled_studies_and_methods(
         assert isinstance(planar, ComponentOptimizationResult)
         assert len(planar.candidate_regions) == 1
     indices = tuple(tuple(int(i) for i in part) for part in small_study.component_layout.indices)
+    # One movable node with two coordinates gives one component.
     assert indices == ((0, 1),)
     d0, m0 = 0.0051778629031528235, 0.0005220471008800214
     assert small_study.initial_performance[:2] == pytest.approx((d0, m0), rel=1e-12)
@@ -104,33 +67,17 @@ def test_movable_node_study_runs_the_enabled_studies_and_methods(
     assert displacement.performance_lower[:2].tolist() == [0.0, 0.0]
     assert np.all(displacement.performance_lower[2:] == -np.inf)
     assert displacement.performance_upper[0] == pytest.approx(d0, rel=1e-12)
+    # The displacement study limits the displacement to [0, d0] and the mass to [0, +inf); the
+    # stresses have no limits.
     assert np.all(displacement.performance_upper[1:] == np.inf)
 
 
 def test_reference_searches_report_the_selected_response(
     small_study: MovableNodeSolutionSpaceStudy,
 ) -> None:
-    """The displacement and mass references report the model column of their designs.
-
-    Parameters
-    ----------
-    small_study : MovableNodeSolutionSpaceStudy
-        Study of the module fixture.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The displacement reference minimizes column 0 and the mass reference column 1 of the truss
-    model. A new model evaluation of each design must give the reported objective. The
-    combined study is not enabled, so no combined reference runs.
-
-    Regression: objective from the wrong column.
-    """
+    """The displacement and mass references report the model column of their designs."""
     study = small_study.study
+    # The combined study is not enabled, so no combined reference runs.
     assert [reference.kind for reference in small_study.references] == ["displacement", "mass"]
     for reference, column in zip(small_study.references, (0, 1), strict=True):
         performance = evaluate_movable_node_truss(
@@ -145,31 +92,10 @@ def test_reference_searches_report_the_selected_response(
         )
 
 
+# The run saves about 30 PNG files.
 @pytest.mark.slow
 def test_movable_node_run_folder_holds_the_study_figures(tmp_path: Path) -> None:
-    """A saved run holds the truss and comparison figures, the summary, and the results file.
-
-    Parameters
-    ----------
-    tmp_path : pathlib.Path
-        Empty temporary results folder of pytest.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The fixture of the module without reference searches: two studies with two methods each
-    give four rows of ``Summary.csv``. ``case_figures=False`` saves no per-method metric
-    folder, but the comparison figures are always saved. ``Results.json`` keeps each measure at
-    the shortest round-trip text, so the box measure reads back exactly. The slow marker
-    applies because the run saves about 30 PNG files.
-
-    Regression: missing or misnamed outputs, or a results file whose values differ from the
-    returned record.
-    """
+    """A saved run holds the truss and comparison figures, the summary, and the results file."""
     study = run(
         **{**_FIXTURE, "reference_searches": False},
         results_folder=tmp_path,
@@ -181,6 +107,7 @@ def test_movable_node_run_folder_holds_the_study_figures(tmp_path: Path) -> None
     assert (folder / "TrussResultDisplacement" / "InitialTrussBoxComponent.png").is_file()
     assert (folder / "TrussResultDisplacement" / "InitialRandomTrussComponent1.png").is_file()
     assert list((folder / "PerformanceComparisonDisplacement").glob("*.png"))
+    # case_figures=False saves no per-method metric folder; the comparison figures are always saved.
     assert not (folder / "PerformanceBoxDisplacement").exists()
     with (folder / "Summary.csv").open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
@@ -203,4 +130,5 @@ def test_movable_node_run_folder_holds_the_study_figures(tmp_path: Path) -> None
         ["box", "planar"],
     ]
     box_search = studies[0]["searches"][0]
+    # Results.json keeps each measure at the shortest round-trip text, so it reads back exactly.
     assert box_search["normalized_measure"] == study.studies[0].searches[0].normalized_measure

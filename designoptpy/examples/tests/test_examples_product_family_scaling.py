@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the random commonality-pattern labels and the product-family scaling study.
-
-The labels check smaller patterns first, so a failed pattern rejects every pattern that contains
-it. Probability 0 leaves only the singleton patterns valid, and probability 1 accepts every
-pattern. The study counts follow the Bell numbers, and its limits skip the large families. Its
-results file keeps a generator start state that replays the stream.
-"""
+"""Check the random commonality-pattern labels and the product-family scaling study."""
 
 from __future__ import annotations
 
@@ -27,6 +21,11 @@ from examples.research_studies.product_family_scaling import (
 )
 
 
+# The cases are G275-extreme-probabilities.json, with flags for the rows
+# [[1,1,1],[0,1,1],[1,0,1],[1,1,0],[0,0,1],[0,1,0],[1,0,0]]. With probability 0 every pair fails,
+# so the triple is pruned with skip and drawn (and rejected) without it. Only the singletons stay
+# valid, so the only scheme is (0, 1, 2). With probability 1, every partition is allowed:
+# B(3) = 5 schemes. A draw of exactly 0.0 must not pass at probability 0, so the test is u < p.
 @pytest.mark.parametrize(
     ("probability", "skip", "valid", "drawn", "pruned", "schemes"),
     [
@@ -44,36 +43,7 @@ def test_random_pattern_validity_at_probabilities_zero_and_one(
     pruned: list[int],
     schemes: int,
 ) -> None:
-    """Label the seven patterns of three variants with the probabilities 0 and 1.
-
-    Parameters
-    ----------
-    probability : float
-        Acceptance probability of one draw.
-    skip : bool
-        Value of ``skip_failed_supersets``.
-    valid, drawn, pruned : list of int
-        Expected flags of the rows ``[[1,1,1],[0,1,1],[1,0,1],[1,1,0],[0,0,1],[0,1,0],[1,0,0]]``.
-    schemes : int
-        Expected number of restricted assignment schemes of the valid rows.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The cases are the reference vector ``G275-extreme-probabilities.json``. With probability 0
-    every pair fails, so the triple contains a failed pair: it is pruned with ``skip`` and
-    drawn (and rejected) without it. Only the three singletons stay valid, and the only scheme
-    is ``(0, 1, 2)``, each variant alone. With probability 1 nothing fails, so every pattern is
-    valid and every partition of three variants is allowed: ``B(3) = 5`` schemes.
-
-    Regression: a wrong processing order, a draw for a singleton, a missing prune, or the test
-    ``u <= p`` with draws in ``[0, 1)``, which would accept a draw of exactly 0.0 at
-    probability 0.
-    """
+    """Probability 0 keeps only singletons and probability 1 accepts every pattern, with pruning."""
     patterns = all_commonality_patterns(3)
     labels = random_valid_commonality_patterns(
         patterns, probability, skip_failed_supersets=skip, rng=0
@@ -86,46 +56,16 @@ def test_random_pattern_validity_at_probabilities_zero_and_one(
 
 
 def test_random_pattern_validity_never_accepts_a_superset_of_a_failed_pattern() -> None:
-    """Check the pruning invariants on the 31 patterns of five variants for ten seeds.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A failed pattern is a drawn pattern that is not valid. With pruning, no valid pattern
-    contains a failed one, and each pruned pattern is invalid and contains a failed one.
-    Patterns with at most one variant are always valid. Without pruning, every multi-variant
-    pattern is drawn and none is pruned. The same seed repeats the labels.
-
-    Regression: a superset accepted after a failed subgroup, or labels that do not repeat for a
-    seed.
-    """
+    """No superset of a failed pattern is accepted, and a seed repeats the labels."""
     patterns = all_commonality_patterns(5)
     singletons = patterns.sum(axis=1) <= 1
     for seed in range(10):
         labels = random_valid_commonality_patterns(patterns, 0.5, rng=seed)
+        # A failed pattern is a drawn pattern that is not valid.
         failed = patterns[labels.drawn & ~labels.valid]
 
         def contains_failed(row: np.ndarray, failed: np.ndarray = failed) -> bool:
-            """Return whether ``row`` contains one of the failed patterns.
-
-            Parameters
-            ----------
-            row : numpy.ndarray
-                Boolean pattern.
-            failed : numpy.ndarray
-                Failed patterns of the labeling, one per row.
-
-            Returns
-            -------
-            bool
-                True when some failed pattern is a subset of ``row``.
-            """
+            """Return whether ``row`` contains one of the ``failed`` patterns."""
             return bool(failed.size and np.any(np.all(failed <= row, axis=1)))
 
         assert not any(contains_failed(row) for row in patterns[labels.valid])
@@ -143,6 +83,7 @@ def test_random_pattern_validity_never_accepts_a_superset_of_a_failed_pattern() 
         np.testing.assert_array_equal(independent.drawn, ~singletons)
 
 
+# A Boolean is not a probability, so True raises TypeError.
 @pytest.mark.parametrize(
     ("patterns", "probability", "keywords", "error"),
     [
@@ -161,60 +102,18 @@ def test_random_pattern_validity_rejects_invalid_inputs(
     keywords: dict[str, str],
     error: type[Exception],
 ) -> None:
-    """Reject a probability outside ``[0, 1]``, a non-binary matrix, and a non-Boolean switch.
-
-    Parameters
-    ----------
-    patterns : ArrayLike
-        Pattern input of the case.
-    probability : float
-        Probability input of the case.
-    keywords : dict
-        Extra keyword of the case.
-    error : type
-        Expected exception type.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A Boolean is not a probability, so ``True`` raises ``TypeError``. A three-dimensional array
-    and the entry 2 are not patterns.
-
-    Regression: a silent probability outside ``[0, 1]`` or a non-binary pattern.
-    """
+    """Reject a probability outside ``[0, 1]``, a non-binary matrix, and a non-Boolean switch."""
     with pytest.raises(error):
         random_valid_commonality_patterns(patterns, probability, **keywords)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("probability", [0.0, 1.0])
 def test_scaling_counts_follow_bell_numbers_and_the_limits(probability: float) -> None:
-    """Count the schemes of families with 1 to 9 variants at the probabilities 0 and 1.
-
-    Parameters
-    ----------
-    probability : float
-        Validity probability of the study.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The cases are the reference vector ``G274-scaling-counts.json``. ``B(9) = 21147`` is above
-    the default assignment limit 5000, so only ``n = 9`` is skipped; ``2**9 - 1 = 511`` patterns
-    stay below the pattern limit. Probability 1 accepts every pattern, so every partition is
-    allowed and the restricted count is ``B(n)``. Probability 0 leaves the ``n`` singletons, so
-    the only scheme is each variant alone.
-
-    Regression: a wrong Bell table, a wrong byte estimate, a wrong skip rule, or a restricted
-    count that ignores the labels.
-    """
+    """The scheme counts follow the Bell numbers and the labels, and the limits skip ``n = 9``."""
+    # The cases are G274-scaling-counts.json. B(9) = 21147 is above the default assignment
+    # limit 5000, so only n = 9 is skipped. Its 2**9 - 1 = 511 patterns stay below the pattern
+    # limit. Probability 1 allows every partition, so the restricted count is B(n). Probability 0
+    # leaves the n singletons, so the only scheme is each variant alone.
     result = run(
         maximum_variants=9,
         n_runs=2,
@@ -251,26 +150,7 @@ def test_scaling_counts_follow_bell_numbers_and_the_limits(probability: float) -
 
 
 def test_scaling_run_folder_holds_the_figure_and_a_complete_results_file(tmp_path: Path) -> None:
-    """Save a short study and read back its results file; draw its figure from the record.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Empty pytest folder that receives the run folder.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The last write of ``Results.json`` has ``complete`` true. The figure lines plot the Bell
-    counts and the mean restricted counts of the record.
-
-    Regression: a missing file, an incomplete final ``Results.json``, or a figure that plots
-    other data.
-    """
+    """A saved study holds a complete results file, and its figure plots the record."""
     result = run(maximum_variants=4, results_folder=tmp_path, show_figures=False)
     assert result.run_folder is not None
     names = {path.name for path in result.run_folder.iterdir()}
@@ -298,30 +178,9 @@ def test_scaling_run_folder_holds_the_figure_and_a_complete_results_file(tmp_pat
 def test_scaling_results_file_replays_the_generator_start_state(
     tmp_path: Path, bit_generator: type[np.random.BitGenerator]
 ) -> None:
-    """Save a study with a supplied generator and replay its stream from ``Results.json``.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Empty pytest folder that receives the run folder.
-    bit_generator : type of numpy.random.BitGenerator
-        Bit generator of the supplied ``numpy.random.Generator``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The states of MT19937, Philox, and SFC64 hold NumPy integer arrays, and the state of PCG64
-    holds 128-bit integers. A generator restored from the saved text draws the same numbers as a
-    new generator with the same seed. Three variants make the study draw, so the file must hold
-    the start state, not the state after the draws.
-
-    Regression: a ``TypeError`` at the first checkpoint for a state with arrays, or a saved
-    state that does not replay the generator.
-    """
+    """The saved generator start state replays the stream for each NumPy bit generator."""
+    # MT19937, Philox, and SFC64 states hold NumPy integer arrays; PCG64 holds 128-bit integers.
+    # Three variants make the study draw, so the file must hold the start state.
     result = run(
         maximum_variants=3,
         rng=np.random.Generator(bit_generator(7)),
@@ -343,6 +202,7 @@ def test_scaling_results_file_replays_the_generator_start_state(
     )
 
 
+# A Boolean and a float are not counts, and a negative seed is outside the seed domain.
 @pytest.mark.parametrize(
     "keywords",
     [
@@ -357,26 +217,7 @@ def test_scaling_results_file_replays_the_generator_start_state(
 def test_scaling_rejects_invalid_settings_before_the_run_folder(
     tmp_path: Path, keywords: dict[str, object]
 ) -> None:
-    """Reject each invalid setting before the run folder exists.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Empty pytest folder given as the results folder.
-    keywords : dict
-        One invalid keyword of :func:`run`.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A Boolean and a float are not counts, and a negative seed is outside the seed domain.
-
-    Regression: invalid input that creates a run folder.
-    """
+    """Each invalid setting raises before the run folder exists."""
     with pytest.raises((TypeError, ValueError)):
         run(results_folder=tmp_path, show_figures=False, **keywords)  # type: ignore[arg-type]
     assert not any(tmp_path.iterdir())

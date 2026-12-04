@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test the boundary-band selection of a two-stage refit: band, widening, ties, and errors.
-
-The fixtures are the six cases of the reference vector file
-``G207-boundary-band-selection.json`` of the P36 parity plan. Each expected value is the
-magnitude of one input value, because the absolute value, the row maximum, the stable sort,
-and the maximum are exact floating-point operations.
-"""
+"""Test the boundary-band selection of a two-stage refit: band, widening, ties, and errors."""
 
 from __future__ import annotations
 
@@ -21,6 +15,13 @@ from designoptpy.surrogate import select_boundary_band
 
 _CASE_B = np.array([[0.5], [-0.3], [0.3], [0.05], [-0.9]])
 
+# The cases are the reference vector file G207-boundary-band-selection.json.
+# A: the value 0.1 lies on the band, so an inclusive band selects it.
+# B: one design lies in the band, so the selection widens to the three nearest designs.
+# C: a tie at 0.3 for the second place keeps the earlier row.
+# D: fewer designs than the minimum, so every design is selected.
+# E: two requirement columns, so the row maximum decides.
+# F: zero rows, so nothing is selected and the selection counts as widened.
 # name, deficits, band, minimum_count, absolute_deficit, is_selected, design_count,
 # largest_deficit, is_widened
 _CASES: tuple[
@@ -109,43 +110,9 @@ def test_boundary_band_selects_widens_and_breaks_ties_by_row_order(
     largest_deficit: float | None,
     is_widened: bool,
 ) -> None:
-    """The selection equals the hand-checked reference cases A to F.
-
-    Parameters
-    ----------
-    deficits : FloatArray
-        Deficit matrix of one case, one row per design.
-    band, minimum_count : float, int
-        Controls of the case.
-    absolute_deficit, is_selected : list
-        Expected absolute deficits and selection mask.
-    design_count : int
-        Expected number of selected designs.
-    largest_deficit : float or None
-        Expected largest selected absolute deficit, None without a selected design.
-    is_widened : bool
-        Expected widening flag.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Case A puts the value 0.1 exactly on the band, so an inclusive band selects it. Case B
-    holds one design in the band and widens to the three nearest designs. Case C has a tie
-    at 0.3 for the second place, so the earlier row wins. Case D has fewer designs than the
-    minimum, so every design is selected. Case E has two requirement columns, so the row
-    maximum decides. Case F has zero rows, so nothing is selected and the selection counts
-    as widened. The cases are the reference vector file
-    ``G207-boundary-band-selection.json``.
-
-    Regression: an exclusive band, a widening that ignores the minimum, an unstable tie order,
-    a multi-column rule other than the largest deficit, or a zero instead of None for an
-    empty selection.
-    """
+    """The selection matches the reference cases A to F."""
     selection = select_boundary_band(deficits, band=band, minimum_count=minimum_count)
+    # Absolute value, row maximum, stable sort, and maximum are exact, so equality holds.
     assert_array_equal(selection.absolute_deficit, np.array(absolute_deficit, dtype=np.float64))
     assert_array_equal(selection.is_selected, np.array(is_selected, dtype=bool))
     assert selection.design_count == design_count
@@ -207,33 +174,8 @@ def test_boundary_band_rejects_nonfinite_deficits_and_invalid_controls(
     error: type[Exception],
     message: str,
 ) -> None:
-    """Nonfinite deficits, zero requirement columns, and invalid controls raise exact errors.
-
-    Parameters
-    ----------
-    deficits : array_like
-        Deficit input of the case.
-    band : float
-        Band of the case; ``True`` stands for a Boolean passed by mistake.
-    minimum_count : int
-        Minimum count of the case; ``2.0`` stands for a float passed by mistake.
-    error : type of Exception
-        Expected exception type.
-    message : str
-        Expected full message.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A signed infinite deficit has no distance from a limit, so ranking it would be
-    meaningless. A Boolean is not a band, and a float is not a count.
-
-    Regression: silent ranking of nonfinite values or acceptance of an invalid control.
-    """
+    """Nonfinite deficits, zero requirement columns, and invalid controls raise exact errors."""
+    # A signed infinite deficit has no distance from a limit, so it cannot be ranked.
     with pytest.raises(error) as raised:
         select_boundary_band(deficits, band=band, minimum_count=minimum_count)
     assert str(raised.value) == message

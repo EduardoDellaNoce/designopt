@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Protect the optional copy of X-Ray projections whose sampling box did not change."""
+"""Test the optional copy of X-Ray projections whose sampling box did not change."""
 
 from __future__ import annotations
 
@@ -17,24 +17,12 @@ from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain,
 
 
 def _counting_domain(*, reuse: bool) -> tuple[XRayDomain, list[int], list[int]]:
-    """Build a three-variable model domain that counts its model rows and sampler calls.
+    """Return a three-pair domain, its model-row counter, and its sampler call sizes.
 
     Parameters
     ----------
     reuse : bool
         Value of the domain option ``reuse_unchanged_projections``.
-
-    Returns
-    -------
-    tuple[XRayDomain, list[int], list[int]]
-        The domain with the pairs ``(0, 1)``, ``(0, 2)``, and ``(1, 2)`` and four samples per
-        pair; a one-entry list with the model rows evaluated so far; and a list with the
-        sample count of each sampler call.
-
-    Notes
-    -----
-    The model returns the first coordinate as its raw measure, so its responses do not depend
-    on the bounds. The sampler draws uniform rows inside the box that it receives.
     """
     model_rows = [0]
     sampler_calls: list[int] = []
@@ -62,48 +50,20 @@ def _counting_domain(*, reuse: bool) -> tuple[XRayDomain, list[int], list[int]]:
 
 
 def _edit_box_upper(domain: XRayDomain, variable: int, value: float) -> None:
-    """Set the solution-box upper bound of one variable.
-
-    Parameters
-    ----------
-    domain : XRayDomain
-        Domain to edit in place.
-    variable : int
-        Zero-based variable index.
-    value : float
-        New upper bound inside the design space and above the lower box bound.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Set the solution-box upper bound of one variable in place."""
     records = list(domain.variables)
     records[variable] = replace(records[variable], box_upper=value)
     domain.set_design_variables(records)
 
 
 def test_box_edit_copies_only_the_pairs_whose_sampling_box_did_not_change() -> None:
-    """Copy the pairs that show the edited variable and evaluate only the other pairs.
-
-    Returns
-    -------
-    None
-        Assertions protect the reduced sampler and model work, the copied rows, the current
-        bounds of each record, and the provenance of the copied pairs.
-
-    Regression: a reuse that copies a pair whose sampling box changed, keeps stale bounds, or
-    hides which run drew the copied samples.
-
-    Notes
-    -----
-    A pair samples its two coordinates over the design space and the third inside the box.
-    An edit of the box of ``x`` therefore changes only the sampling box of ``(1, 2)``.
-    """
+    """A box edit copies the pairs whose sampling box did not change and evaluates the rest."""
     domain, model_rows, sampler_calls = _counting_domain(reuse=True)
     session = XRaySession(domain)
     first = session.compute_projections(rng=1)
     session.commit_result(first)
+    # A pair samples its own two coordinates over the design space and the third in the box,
+    # so an edit of the box of ``x`` changes only the sampling box of ``(1, 2)``.
     _edit_box_upper(domain, 0, 0.7)
     model_rows[0], sampler_calls[:] = 0, []
 
@@ -129,25 +89,7 @@ def test_box_edit_copies_only_the_pairs_whose_sampling_box_did_not_change() -> N
 
 @pytest.mark.parametrize("case", ["option off", "no bound edit", "limit edit", "batch option edit"])
 def test_projection_reuse_needs_the_option_and_a_bound_only_edit(case: str) -> None:
-    """Draw and evaluate every pair unless the option is on and only bounds changed.
-
-    Parameters
-    ----------
-    case : str
-        ``"option off"`` edits a box bound with the default option. ``"no bound edit"``
-        updates with the option on and no edit. ``"limit edit"`` changes a quantity limit
-        together with a box bound. ``"batch option edit"`` turns on ``batch_across_pairs``
-        together with a box bound, so the evaluation options of the run differ.
-
-    Returns
-    -------
-    None
-        Assertions protect the full evaluation and an empty reuse record.
-
-    Regression: a default update that copies earlier samples, a copy after an input edit
-    that changes the responses or labels of the retained rows, or a copy from a run whose
-    recorded evaluation options differ from those of the result.
-    """
+    """Every pair is drawn again unless the option is on and only box bounds changed."""
     domain, model_rows, sampler_calls = _counting_domain(reuse=case != "option off")
     session = XRaySession(domain)
     session.evaluate_projections(rng=1)
@@ -156,6 +98,7 @@ def test_projection_reuse_needs_the_option_and_a_bound_only_edit(case: str) -> N
     if case == "limit edit":
         domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], upper=0.4)])
     if case == "batch option edit":
+        # The recorded evaluation options of the earlier run then differ from those of the result.
         domain.configure(batch_across_pairs=True)
     model_rows[0], sampler_calls[:] = 0, []
 

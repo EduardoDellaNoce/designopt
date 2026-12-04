@@ -1,15 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the programming demos and the Pareto demo against their hand-derived references.
-
-The five programming demos solve small programs whose solutions follow from short derivations:
-the linear program and its sequential solve reach ``[4, 8]`` with ``-760``, the quadratic
-program and its sequential solve reach ``[2/3, 4/3]`` with ``-74/9``, and the method of moving
-asymptotes reaches ``[4/3, 2/3]`` with ``17/9``. The Pareto demo has the known front
-``sqrt(f1) + sqrt(f2) = 1`` with the hypervolume ``1251/1536`` up to ``[1, 1]``.
-pytest.mark.parametrize runs a test once for each specified input case.
-"""
+"""Check the programming demos and the Pareto demo against their hand-derived references."""
 
 from __future__ import annotations
 
@@ -37,25 +29,10 @@ from examples.simple_examples.programming_solver_demos import (
 
 
 def test_programming_demos_reach_their_worked_references() -> None:
-    """Every default demo reaches its hand-derived reference as a useful completion.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The check of each demo measures the distance to the reference design and the objective
-    error with the original callbacks. The linear-program multipliers of the active rows are
-    ``110/3`` and ``20/3``, and the inactive first row has a zero multiplier, because
-    ``30 x1 + 80 x2 = (110/3)(x1 + 2 x2) + (20/3)(-x1 + x2)``.
-
-    Regression: a demo that drifts from its hand-derived reference or a check that rejects a
-    correct solve.
-    """
+    """Every default demo reaches its hand-derived reference as a useful completion."""
+    # The linear program and its sequential solve reach [4, 8] with -760. The quadratic program
+    # and its sequential solve reach [2/3, 4/3] with -74/9. The method of moving asymptotes
+    # reaches [4/3, 2/3] with 17/9.
     linear = linear_programming_demo()
     callback, coefficient = quadratic_programming_demo()
     summaries = (
@@ -75,39 +52,26 @@ def test_programming_demos_reach_their_worked_references() -> None:
         assert_allclose(summary.run.point, reference, atol=1e-6)
     result = linear.run.result
     assert result is not None
+    # The active rows have the multipliers 110/3 and 20/3, and the inactive first row has zero,
+    # because 30 x1 + 80 x2 = (110/3)(x1 + 2 x2) + (20/3)(-x1 + x2).
     multipliers = getattr(result, "inequality_multipliers", None)
     assert multipliers is not None
     assert_allclose(multipliers, [0.0, 110.0 / 3.0, 20.0 / 3.0], atol=1e-8)
 
 
 def test_programming_experiments_show_their_documented_effects() -> None:
-    """Each experiment changes its run as the demo sentence states.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    One pivot stops the simplex at the vertex ``[0, 4]``, which is feasible. A larger move
-    limit lets the exact linear model take longer steps. The finite-difference Hessian costs
-    Hessian evaluations that the BFGS update does not make. Closer asymptotes give the
-    reciprocal model a larger curvature, so the first step is shorter.
-
-    Regression: an experiment that no longer teaches its claim, or a stopped run reported as
-    complete.
-    """
+    """Each experiment changes its run as the demo states, and a stopped run is not complete."""
+    # One pivot stops the simplex at the feasible vertex [0, 4].
     one_pivot = linear_programming_demo(max_iterations=1)
     assert one_pivot.termination_reason == "max_iterations"
     assert one_pivot.feasible is True
     assert one_pivot.useful_completion is False
+    # A larger move limit lets the exact linear model take longer steps.
     assert (
         sequential_linear_programming_demo(move_limit=2.0).run.n_iterations
         < sequential_linear_programming_demo().run.n_iterations
     )
+    # The finite-difference Hessian costs Hessian evaluations that the BFGS update does not make.
     bfgs = sequential_quadratic_programming_demo()
     difference = sequential_quadratic_programming_demo(use_bfgs=False)
     assert bfgs.run.result is not None and difference.run.result is not None
@@ -117,32 +81,14 @@ def test_programming_experiments_show_their_documented_effects() -> None:
     assert difference_hessians > bfgs_hessians
     assert bfgs.useful_completion is True
     assert difference.useful_completion is True
+    # Closer asymptotes give the reciprocal model a larger curvature, so the first step is shorter.
     assert first_step_length(
         moving_asymptotes_demo(initial_asymptote_fraction=0.1)
     ) < first_step_length(moving_asymptotes_demo())
 
 
 def test_programming_demo_run_saves_the_console_and_five_dashboards(tmp_path: Path) -> None:
-    """A saved run writes the console log, one dashboard per default demo, and its results file.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory that receives the run folder.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    ``show_figures=False`` opens no window, and the call closes its figures before it returns.
-    ``Results.json`` holds one record per checked run, ten in all.
-
-    Regression: a run that saves no record, no figure, or no ``Results.json`` with the ten
-    checked runs.
-    """
+    """A saved run writes the console log, one dashboard per default demo, and its results file."""
     results = run(results_folder=tmp_path, show_figures=False)
     (run_folder,) = (tmp_path / "programming_solver_demos").iterdir()
     assert "Linear program" in (run_folder / "Console Output.txt").read_text(encoding="utf-8")
@@ -158,30 +104,16 @@ def test_programming_demo_run_saves_the_console_and_five_dashboards(tmp_path: Pa
     assert results.linear_programming_one_pivot.useful_completion is False
     saved = read_run_results(run_folder / RUN_RESULTS_FILE)["results"]
     assert isinstance(saved, dict)
-    assert len(saved) == 10
+    assert len(saved) == 10  # One record per checked run.
     linear = saved["linear_programming"]
     assert isinstance(linear, dict)
     assert linear["useful_completion"] is True
 
 
 def test_pareto_demo_archive_lies_on_the_constrained_front() -> None:
-    """A short Pareto search keeps a feasible archive near the analytical front.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Every archive design must meet ``x1 >= 0.25`` within the default tolerance. A feasible
-    archive is dominated by the front, so its hypervolume cannot exceed ``1251/1536``. Twenty
-    generations of 40 members bring the archive within 0.05 of ``sqrt(f1) + sqrt(f2) = 1``.
-
-    Regression: infeasible rows in the archive, or a hypervolume above the analytical maximum.
-    """
+    """A short Pareto search keeps a feasible archive near the analytical front."""
+    # The constraint is x1 >= 0.25. The front is sqrt(f1) + sqrt(f2) = 1. A feasible archive is
+    # dominated by the front, so its hypervolume up to [1, 1] cannot exceed 1251/1536.
     result = pareto_search_demo(max_iterations=20)
     assert result.pareto_designs.shape[0] > 0
     assert np.all(result.pareto_designs[:, 0] >= 0.25 - 1e-6)
@@ -193,24 +125,8 @@ def test_pareto_demo_archive_lies_on_the_constrained_front() -> None:
 
 
 def test_pareto_demo_hypervolume_targets() -> None:
-    """A target below the exact hypervolume stops the search; a target above it does not.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The exact hypervolume is ``1251/1536 = 0.8145``. The target 0.8 is reached within 30
-    generations. No archive reaches 0.82, so the search with five generations ends at its
-    generation limit without success.
-
-    Regression: an unreachable target reported as reached, or a reached target not stopping the
-    search.
-    """
+    """A target below the exact hypervolume stops the search; a target above it does not."""
+    # The exact hypervolume is 1251/1536 = 0.8145, so no archive reaches 0.82.
     reachable = pareto_search_demo(hypervolume_target=0.8, max_iterations=30)
     assert reachable.status == "objective_threshold"
     assert reachable.solver_success is True
@@ -222,6 +138,10 @@ def test_pareto_demo_hypervolume_targets() -> None:
 
 
 # (designs, expected deviation, expected residual, expected hypervolume)
+# The cases come from G105-front-checks.json. The deviation is the largest |x2|, the residual the
+# largest |sqrt(f1) + sqrt(f2) - 1|, and the hypervolume is up to [1, 1]. The objectives are the
+# squared distances to [0, 0] and [1, 0]. The design [0.5, 0.1] lies off the front: x2 = 0.1 and
+# 2 sqrt(0.26) - 1 = 0.0198. Four designs on the front give zero deviations.
 _FRONT_CASES: list[tuple[list[list[float]], float | None, float | None, float | None]] = [
     ([[0.25, 0.0], [0.5, 0.1], [1.0, 0.0]], 0.1, 0.01980390271855703, 0.63400625),
     ([[0.25, 0.0], [0.5, 0.0], [0.75, 0.0], [1.0, 0.0]], 0.0, 0.0, 0.7265625),
@@ -236,31 +156,7 @@ def test_front_checks_match_reference_vectors(
     residual: float | None,
     hypervolume: float | None,
 ) -> None:
-    """The front check measures the distance of an archive from the analytical front.
-
-    Parameters
-    ----------
-    designs : list of list of float
-        Archive designs of one case of ``G105-front-checks.json``; empty for an empty archive.
-    deviation, residual, hypervolume : float or None
-        Expected largest ``|x2|``, largest ``|sqrt(f1) + sqrt(f2) - 1|``, and hypervolume up
-        to ``[1, 1]``; None for an empty archive.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The objectives are the squared distances to ``[0, 0]`` and ``[1, 0]``. The design
-    ``[0.5, 0.1]`` lies off the front: ``x2 = 0.1`` and ``2 sqrt(0.26) - 1 = 0.0198``. Four
-    designs on the front give zero deviations. An empty archive gives three unavailable values.
-    The constant ``EXACT_FRONT_HYPERVOLUME`` is ``1251/1536 = 0.814453125``.
-
-    Regression: a front residual or hypervolume of another formula, or a value instead of
-    ``None`` for an empty archive.
-    """
+    """The front check matches the reference distances, and an empty archive gives None values."""
     points = np.array(designs, dtype=np.float64).reshape(-1, 2)
     objectives = np.column_stack(
         (points[:, 0] ** 2 + points[:, 1] ** 2, (points[:, 0] - 1.0) ** 2 + points[:, 1] ** 2)

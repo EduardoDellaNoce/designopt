@@ -1,12 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check that fitted surrogate state and learning results keep independent read-only arrays.
-
-A fitted model copies its training data, so later caller edits cannot change its predictions.
-Returned and stored arrays reject writes. Serialization converts object state into saved data;
-pickle is Python's object serialization format. A restored model must keep the same protection.
-"""
+"""Test that fitted surrogates and learning results keep independent read-only arrays."""
 
 from __future__ import annotations
 
@@ -19,20 +14,7 @@ from designoptpy.surrogate import ActiveLearningResult, GaussianProcessSurrogate
 
 
 def test_native_gp_training_and_prediction_exposure_is_read_only() -> None:
-    """Verify that fitted training state and returned posterior arrays reject external writes.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent caller writes or serialization from exposing mutable Gaussian-process
-    training and posterior arrays.
-    """
+    """Gaussian-process training and posterior arrays stay read-only, also after pickling."""
     designs = np.array([[0.0], [1.0], [2.0]])
     measures = np.array([0.0, 1.0, 4.0])
     model = GaussianProcessSurrogate(optimize_hyperparameters=False, standardize=False).fit(
@@ -68,22 +50,7 @@ def test_native_gp_training_and_prediction_exposure_is_read_only() -> None:
 
 
 def test_active_learning_result_does_not_alias_caller_arrays() -> None:
-    """Check that active-learning results copy caller designs and expose read-only arrays.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Changing the source after construction must leave the stored design unchanged.
-
-    Regression: Prevent caller mutation or writable exposure from changing stored active-learning
-    designs.
-    """
+    """Active-learning results copy caller designs and expose read-only arrays."""
     source = np.array([[1.0, 2.0]])
     result = ActiveLearningResult(LinearSurrogate(), source, source, ())
     source[:] = 9.0

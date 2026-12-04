@@ -1,16 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the continuous-area stiffness model and the validation evidence of its study.
-
-A constant section has the stiffness ``E*A/L``, and parallel bars add their stiffnesses. A
-linear taper from ``A0`` to ``A1`` has the exact compliance ``L*ln(A1/A0)/(E*(A1 - A0))``, so
-the trapezoidal compliance must converge to it as the integration resolution grows. The study
-runs every case of its batch, checks every returned region with independent validation draws,
-and records a summary table, a results file, and figures when it has a run folder. Every study
-call passes ``results_folder=None`` or a temporary folder and ``show_figures=False``, so no test
-writes into the repository tree or opens a window.
-"""
+"""Check the continuous-area stiffness model and the validation and records of its study."""
 
 from __future__ import annotations
 
@@ -35,60 +26,23 @@ from examples.application_examples.continuous_area_stiffness import (
 @pytest.mark.parametrize(
     "designs,parameters,expected",
     [
+        # Parameters are [L1, L2, E1, E2, point_count]. 5*2/1 + 7*3/2 = 20.5, one sample per bar.
         ([[2.0, 3.0]], [1.0, 2.0, 5.0, 7.0, 100.0], 20.5),
+        # 10*6/2 + 20*6/4 = 60, two area samples per bar.
         ([[6.0, 6.0, 6.0, 6.0]], [2.0, 4.0, 10.0, 20.0, 11.0], 60.0),
     ],
 )
 def test_constant_sections_recover_parallel_stiffness(
     designs: list[list[float]], parameters: list[float], expected: float
 ) -> None:
-    """Recover the analytic stiffness of two parallel constant-section bars.
-
-    Parameters
-    ----------
-    designs : list[list[float]]
-        Positive constant area samples, one or two values per bar, for one two-bar design.
-    parameters : list[float]
-        Positive [L1,L2,E1,E2,point_count] configuration, with lengths in metres, moduli in
-        pascals, and integer resolution at least two.
-    expected : float
-        Independent positive stiffness reference E1*A1/L1 + E2*A2/L2, in newtons per metre.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Constant areas give ``E1*A1/L1 + E2*A2/L2``: 5*2/1 + 7*3/2 = 20.5 and 10*6/2 + 20*6/4 =
-    60.
-
-    The first case is a hand calculation with one area sample per bar. The second case uses
-    two area samples per bar.
-
-    Regression: constant-section integration disagreeing with the parallel-bar stiffness formula.
-    """
+    """Constant sections give the parallel-bar stiffness ``E1*A1/L1 + E2*A2/L2``."""
     assert_allclose(two_bar_continuous_area_stiffness(designs, parameters), [expected], rtol=1e-12)
 
 
 def test_linear_taper_converges_to_the_analytic_compliance() -> None:
-    """Two samples per bar give a linear taper, whose trapezoidal error falls with resolution.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Both bars taper from area 1 to area 3 over length 2 with modulus 5. Each has the exact
-    compliance 2*ln(3)/(5*2) = ln(3)/5, so the total stiffness is 2*5/ln(3).
-
-    Regression: area interpolation or integration failing to converge for a linear taper.
-    """
+    """The trapezoidal stiffness of a linear taper converges to the exact value with resolution."""
+    # Each bar tapers from area 1 to 3 over length 2 with modulus 5. Its exact compliance
+    # L*ln(A1/A0)/(E*(A1 - A0)) is ln(3)/5, so the total stiffness is 2*5/ln(3).
     exact = 2.0 * 5.0 / np.log(3.0)
     designs = [[1.0, 3.0, 1.0, 3.0]]
     errors = [
@@ -102,6 +56,7 @@ def test_linear_taper_converges_to_the_analytic_compliance() -> None:
 @pytest.mark.parametrize(
     "designs,parameters",
     [
+        # Compliance integrates 1/(E*A), so E and A must be positive; both bars need equal samples.
         ([[0.0, 0.0]], [2.0, 4.0, 10.0, 20.0, 11.0]),
         ([[1.0, 2.0, 3.0]], [2.0, 4.0, 10.0, 20.0, 11.0]),
         ([[1.0, 1.0]], [2.0, 4.0, 10.0, 20.0, 1.0]),
@@ -112,30 +67,7 @@ def test_linear_taper_converges_to_the_analytic_compliance() -> None:
 def test_invalid_areas_or_parameters_raise(
     designs: list[list[float]], parameters: list[float]
 ) -> None:
-    """A zero area, an odd column count, a resolution below two or not an integer, or a zero
-    modulus raises ValueError.
-
-    Parameters
-    ----------
-    designs : list[list[float]]
-        Area samples for two parallel bars in square metres; invalid cases include zero
-        areas or an odd column count.
-    parameters : list[float]
-        [L1,L2,E1,E2,point_count], with lengths in metres and moduli in pascals; invalid
-        cases change one requirement.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Compliance integrates 1/(E*A), so E and A must be positive. Each bar needs the same
-    area-sample count.
-
-    Regression: invalid area layouts or integration parameters reaching compliance calculations.
-    """
+    """A zero area or modulus, an odd column count, or an invalid resolution raises ValueError."""
     with pytest.raises(ValueError):
         two_bar_continuous_area_stiffness(designs, parameters)
 
@@ -156,27 +88,7 @@ _SMALL_STUDY: Final[ContinuousAreaSettings] = {
 
 
 def test_study_runs_every_case_and_validates_every_region() -> None:
-    """The batch holds one run per case, and every method gets all its validation draws.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The runs are ordered by division count, then by sample count. Each run holds the three
-    methods in their default order. Every validation draw lies inside its region, so each
-    method evaluates all 20 draws, and the purity lies inside its Wilson interval. The call
-    keeps the summary figures without a run folder and without windows: one measure figure and
-    one area figure per division count, and one tendency figure. Kept figures stay open in
-    pyplot; the autouse fixture of this folder closes them.
-
-    Regression: a lost or reordered run, a method that lost validation draws, or a missing or
-    closed kept summary figure.
-    """
+    """The batch holds one run per case, and every method gets all its validation draws."""
     study = run(**_SMALL_STUDY, results_folder=None, show_figures=False, keep_figures=True)
     assert [(case.divisions, case.samples) for case in study.runs] == [
         (1, 16),
@@ -196,29 +108,18 @@ def test_study_runs_every_case_and_validates_every_region() -> None:
             assert validation.empirical_purity is not None
             assert validation.purity_interval is not None
             lower, upper = validation.purity_interval
+            # Every validation draw lies inside its region; the purity lies in its Wilson interval.
             assert 0.0 <= lower <= validation.empirical_purity <= upper <= 1.0
+    # One measure and one area figure per division count, and one tendency figure. The autouse
+    # fixture of this folder closes the kept figures.
     assert len(study.figures) == 5
     assert all(plt.fignum_exists(figure.number) for figure in study.figures)
 
 
 def test_study_runs_do_not_depend_on_the_worker_count() -> None:
-    """Two worker processes give the measures and validations of the serial study.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Each run builds its own evaluator, options, and generators from its seed, so the process
-    that runs it cannot change its result, and the study collects the runs in case order.
-
-    Regression: a worker count that changes, drops, or reorders a run of the study.
-    """
+    """Two worker processes give the measures and validations of the serial study."""
     serial = run(**_SMALL_STUDY, results_folder=None, show_figures=False)
+    # Each run builds its evaluator, options, and generators from its own seed.
     pooled = run(**_SMALL_STUDY, results_folder=None, show_figures=False, workers=2)
     assert len(pooled.runs) == len(serial.runs)
     for left, right in zip(serial.runs, pooled.runs, strict=True):
@@ -238,27 +139,11 @@ def test_study_runs_do_not_depend_on_the_worker_count() -> None:
 
 
 def test_study_that_keeps_no_figure_plots_none() -> None:
-    """A study without a run folder, a window, or kept figures leaves no pyplot figure.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    No file, no window, and no returned record can hold a figure in this call, so the study
-    plots none. The figures of each run need a run folder, so ``case_figures=True`` plots none
-    either. Before, the metric figures of every run stayed registered in pyplot after the
-    study had discarded them.
-
-    Regression: a study that builds figures nobody can read and leaves them open in pyplot.
-    """
+    """A study without a run folder, a window, or kept figures leaves no pyplot figure."""
     open_before = plt.get_fignums()
     study = run(
         **_SMALL_STUDY,
+        # The figures of each run need a run folder, so case_figures=True plots none either.
         case_figures=True,
         results_folder=None,
         show_figures=False,
@@ -269,32 +154,7 @@ def test_study_that_keeps_no_figure_plots_none() -> None:
 
 
 def test_recorded_study_writes_its_summary_table_results_file_and_figures(tmp_path: Path) -> None:
-    """A recorded study writes one table row per method and run, the results file, and figures.
-
-    Parameters
-    ----------
-    tmp_path : pathlib.Path
-        Temporary pytest folder that receives the run folder.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    One division count gives no tendency figure. The case figures are off, so the run folder
-    holds the summary figures in PNG and PDF, the console log, the table, and ``Results.json``.
-    The summary figures are pyplot figures; without ``keep_figures``, the study closes them
-    after saving. ``Results.json`` holds the 18 settings shared by both implementations, so
-    ``logging_level`` is absent, and one object per run and method. It keeps each measure at
-    the shortest round-trip text, so the measures read back exactly.
-
-    Regression: a recorded study that loses table rows, figure files, its console log, or its
-    results file; a results file that loses a run or a method, holds a value that differs from
-    the returned record, or holds a setting of this implementation only; or saved figures that
-    stay open in pyplot.
-    """
+    """A recorded study writes one table row per method and run, the results file, and figures."""
     settings: ContinuousAreaSettings = {**_SMALL_STUDY, "divisions": (2,), "sample_counts": (16,)}
     open_before = plt.get_fignums()
     study = run(
@@ -314,12 +174,14 @@ def test_recorded_study_writes_its_summary_table_results_file_and_figures(tmp_pa
     names = {path.name for path in study.run_folder.iterdir()}
     for stem in ("NormalizedMeasures-02-Divisions", "AreaDistribution-02-Divisions"):
         assert {f"{stem}.png", f"{stem}.pdf"} <= names
+    # One division count gives no tendency figure.
     assert "NormalizedMeasureTendency.png" not in names
     assert "Console Output.txt" in names
     document = read_run_results(study.run_folder / "Results.json")
     assert document["run_name"] == "continuous_area_stiffness"
     settings_record = document["settings"]
     assert isinstance(settings_record, dict)
+    # The 18 settings shared by both implementations; logging_level is absent.
     assert set(settings_record) == {
         "seeds",
         "divisions",
@@ -349,6 +211,7 @@ def test_recorded_study_writes_its_summary_table_results_file_and_figures(tmp_pa
     assert [method["method"] for method in run_record["methods"]] == ["box", "planar", "corner"]
     (case,) = study.runs
     for method, search in zip(run_record["methods"], case.methods, strict=True):
+        # The shortest round-trip text of each measure reads back exactly.
         assert method["normalized_measure"] == search.normalized_measure
         assert method["validation_draws"] == 20
         assert method["iterations"] == len(search.result.iterations)
@@ -360,26 +223,7 @@ def test_recorded_study_writes_its_summary_table_results_file_and_figures(tmp_pa
 
 
 def test_study_rejects_repeated_methods_before_the_run_folder_opens(tmp_path: Path) -> None:
-    """A method list with a repeated method raises ValueError and writes no run folder.
-
-    Parameters
-    ----------
-    tmp_path : pathlib.Path
-        Temporary pytest folder passed as the results folder; it must stay empty.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    A repeated method would run the same search twice and draw the measure figures twice. The
-    settings check runs before any search and before the run folder opens.
-
-    Regression: an accepted method list that runs one method twice, or an invalid call that
-    leaves a run folder behind.
-    """
+    """A repeated method raises ValueError before the run folder opens."""
     with pytest.raises(ValueError, match="methods"):
         run(**_SMALL_STUDY, methods=("box", "box"), results_folder=tmp_path, show_figures=False)
     assert not any(tmp_path.iterdir())

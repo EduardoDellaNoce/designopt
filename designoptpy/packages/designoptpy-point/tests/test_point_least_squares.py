@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check Gauss-Newton and Levenberg-Marquardt fits against analytic and controlled residuals.
-
-A least-squares optimum can have nonzero residuals when observations are inconsistent.
-Linear models give exact Gauss-Newton steps. Damped models give known Levenberg-Marquardt
-reductions.
-Rejected trials, sparse histories, and derivative probes must keep values, status, and work counts.
-"""
+"""Check Gauss-Newton and Levenberg-Marquardt fits, steps, statuses, counts, and records."""
 
 from collections.abc import Callable
 from dataclasses import replace
@@ -34,20 +28,7 @@ type LeastSquaresSolver = Callable[..., LeastSquaresResult]
 
 
 def _linear_fit() -> LeastSquaresProblem:
-    """Fit x to observations 1 and 3; minimizer 2 has irreducible cost 1.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    LeastSquaresProblem
-        Residual model with observations one and three and an analytic two-row Jacobian.
-
-    Notes
-    -----
-    The cost is half of (x - 1)**2 + (x - 3)**2. Differentiation gives the stationary mean x
-    = 2.
-    """
+    """Fit x to observations 1 and 3; the minimizer 2 has the irreducible cost 1."""
     return LeastSquaresProblem(
         residual=lambda points: points[:, :1] - np.array([1.0, 3.0]),
         initial_design=np.array([0.0]),
@@ -59,51 +40,20 @@ def _linear_fit() -> LeastSquaresProblem:
 def test_linear_fit_reaches_nonzero_residual_stationary_solution(
     solver: LeastSquaresSolver,
 ) -> None:
-    """Both methods find the mean without requiring residuals to vanish.
-
-    Regression: Least-squares convergence must not require every residual to vanish.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The stationary fit to observations one and three is their mean two; half the squared
-    residual norm is one.
-    """
+    """Both methods converge to the mean 2 although the residuals (1, -1) do not vanish."""
     result = solver(_linear_fit())
     assert result.success
     assert_allclose(result.point, [2.0], atol=1e-8)
     assert_allclose(result.final_residuals, [1.0, -1.0], atol=1e-8)
+    # Half the squared residual norm: (1 + 1) / 2 = 1.
     assert_allclose(result.objective_value, 1.0, atol=1e-12)
     assert np.all(np.diff(result.objective_history) <= 1e-12)
 
 
 def test_gauss_newton_linear_step_is_minimum_norm_solution() -> None:
-    """The full step solves an overdetermined affine (linear terms plus a constant) model in
-    one iteration.
-
-    Regression: Gauss-Newton must take the exact minimum-norm full step for affine residuals.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The linearized residual model is exact for affine residuals, so one full step reaches
-    its least-squares solution. The second permitted pass only tests stationarity there.
-    """
+    """Gauss-Newton reaches the minimum of affine residuals with one exact full step."""
+    # The linearized model is exact for affine residuals.
+    # The second permitted pass only tests stationarity.
     result = gauss_newton(_linear_fit(), options=GaussNewtonOptions(max_iterations=2))
     assert result.success
     assert result.n_iterations == 1
@@ -117,21 +67,7 @@ def test_gauss_newton_linear_step_is_minimum_norm_solution() -> None:
 
 
 def test_lm_first_damped_step_has_hand_computed_model_agreement() -> None:
-    """For J=1, r=-2 and damping=1 the step is 1 and reduction is 1.5.
-
-    Regression: Damped-step evidence must retain the actual and predicted residual-cost reductions.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Damping changes model curvature, which changes the trial step and predicted reduction.
-    """
+    """The first damped step for J=1, r=-2, damping=1 is 1, with both reductions 1.5."""
     problem = LeastSquaresProblem(
         lambda points: points - 2.0, np.array([0.0]), jacobian=lambda point: np.ones((1, 1))
     )
@@ -139,6 +75,8 @@ def test_lm_first_damped_step_has_hand_computed_model_agreement() -> None:
         problem, options=LevenbergMarquardtOptions(initial_damping=1.0, max_iterations=1)
     )
     first = result.history[0]
+    # The step is -J r / (J**2 + damping) = 2 / 2 = 1.
+    # The cost r**2 / 2 falls from 2 to 0.5; the linear model predicts the same 1.5.
     assert_allclose(first.search_direction, [1.0], atol=1e-12)
     assert_allclose(first.point, [1.0], atol=1e-12)
     assert_allclose(first.predicted_reduction, 1.5, atol=1e-12)
@@ -152,26 +90,7 @@ def test_lm_first_damped_step_has_hand_computed_model_agreement() -> None:
 def test_rank_deficient_residuals_have_finite_minimum_norm_steps(
     solver: LeastSquaresSolver,
 ) -> None:
-    """Identical Jacobian columns preserve symmetry while solving x+y=2.
-
-    Regression: Dependent Jacobian columns must not produce nonfinite or asymmetric minimum-norm
-    steps.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Identical Jacobian columns make the residual depend only on x + y. Minimum-norm
-    steps and symmetric damping preserve x = y, so the fit reaches (1, 1).
-    """
+    """Identical Jacobian columns give finite minimum-norm steps to (1, 1) on x + y = 2."""
     problem = LeastSquaresProblem(
         lambda points: points.sum(axis=1, keepdims=True) - 2.0,
         np.array([0.0, 0.0]),
@@ -179,27 +98,13 @@ def test_rank_deficient_residuals_have_finite_minimum_norm_steps(
     )
     result = solver(problem)
     assert result.success
+    # Minimum-norm steps and symmetric damping keep x = y.
     assert_allclose(result.point, [1.0, 1.0], atol=1e-8)
 
 
 def test_gauss_newton_backtracks_when_full_linearized_step_increases_cost() -> None:
-    """Starting x²-1 at 0.1 requires shortening the linearized Newton step.
-
-    Regression: A cost-increasing full Gauss-Newton step must backtrack and retain its rejected
-    trial.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The linearized step for x**2 - 1 at x = 0.1 overshoots; shortening it can reduce the
-    actual cost.
-    """
+    """A cost-increasing full Gauss-Newton step backtracks and keeps the rejected trial."""
+    # The linearized step for x**2 - 1 at x = 0.1 overshoots the root.
     result = gauss_newton(
         LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([0.1])),
         options=GaussNewtonOptions(max_iterations=1),
@@ -220,23 +125,7 @@ def test_gauss_newton_backtracks_when_full_linearized_step_increases_cost() -> N
 
 
 def test_gauss_newton_rejected_search_does_not_claim_convergence() -> None:
-    """A rejected full step with no permitted reductions preserves the start.
-
-    Regression: A rejected residual search must not claim convergence or change the accepted
-    iterate.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    With no backtracks, the rejected full trial leaves the initial point as the last
-    accepted design.
-    """
+    """A rejected full step without backtracks keeps the start and does not claim convergence."""
     result = gauss_newton(
         LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([0.1])),
         options=GaussNewtonOptions(max_backtracks=0),
@@ -249,26 +138,10 @@ def test_gauss_newton_rejected_search_does_not_claim_convergence() -> None:
 
 
 def test_gauss_newton_non_descent_direction_falls_back_to_projected_gradient() -> None:
-    """A truncated minimum-norm direction with g @ p = 0 takes the projected-gradient step.
-
-    Regression: A truncated non-descent least-squares direction must fall back to the projected
-    gradient.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The residual r = (x0, 1e-17 * x1 + 1e10) has the Jacobian diag(1, 1e-17). At x = 0 the
-    minimum-norm solve truncates the singular value 1e-17, so p = 0 and g @ p = 0. The
-    gradient g = (0, 1e-7) is nonzero. The solver uses -g instead of stopping. The cost
-    change along -g is below the cost resolution. The Armijo inequality (the sufficient
-    decrease test of the backtracking line search) therefore holds with an equal cost.
-    """
+    """A truncated non-descent Gauss-Newton direction falls back to the projected gradient."""
+    # J = diag(1, 1e-17). At x = 0 the minimum-norm solve truncates 1e-17, so p = 0 and
+    # g @ p = 0, while g = (0, 1e-7). The cost change along -g is below the cost
+    # resolution, so the Armijo test holds with an equal cost.
     problem = LeastSquaresProblem(
         lambda points: np.column_stack((points[:, 0], 1e-17 * points[:, 1] + 1e10)),
         np.array([0.0, 0.0]),
@@ -287,26 +160,7 @@ def test_gauss_newton_non_descent_direction_falls_back_to_projected_gradient() -
 def test_bounded_linear_fit_converges_on_the_bound_with_zero_projected_gradient(
     solver: LeastSquaresSolver,
 ) -> None:
-    """The fit of x to observations 1 and 3 in [0, 1.5] ends on the upper bound 1.5.
-
-    Regression: A bound-blocked descent direction must pass projected stationarity at a residual
-    minimum.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The unconstrained minimizer 2 lies outside the box. At x = 1.5 the gradient J.T @ r =
-    0.5 - 1.5 = -1. Its negative points out of the box, so the projected gradient is zero.
-    """
+    """A fit blocked by the upper bound 1.5 converges there with a zero projected gradient."""
     problem = LeastSquaresProblem(
         residual=lambda points: points[:, :1] - np.array([1.0, 3.0]),
         initial_design=np.array([0.0]),
@@ -314,6 +168,7 @@ def test_bounded_linear_fit_converges_on_the_bound_with_zero_projected_gradient(
         bounds=Bounds([0.0], [1.5]),
     )
     result = solver(problem)
+    # At x = 1.5, J.T @ r = 0.5 - 1.5 = -1; its negative points out of the box.
     assert result.status is OptimizationStatus.CONVERGED
     assert result.success
     np.testing.assert_array_equal(result.point, [1.5])
@@ -326,53 +181,11 @@ def test_bounded_linear_fit_converges_on_the_bound_with_zero_projected_gradient(
 def test_evaluation_budget_stops_at_the_last_accepted_design(
     solver: LeastSquaresSolver, total: int
 ) -> None:
-    """A denied residual row ends the run with MAX_EVALUATIONS and keeps the last accepted
-    design.
-
-    Regression: Denied residual evaluations must preserve the last accepted design and truthful
-    missing evidence.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-    total : int
-        Nonnegative total callback-row budget for the controlled optimization problem.
-        Cases: ``0``, ``4``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A zero budget denies the initial evaluation: the result keeps the start with objective
-    NaN and no residuals. For r = x - 2 from x = 0 with a numerical Jacobian, four rows
-    admit the start, the two central-difference probes, and the first trial. The stencil
-    reuses the known residual at x, and the first trial is accepted. The next Jacobian then
-    does not fit.
-    """
+    """A denied residual row stops with MAX_EVALUATIONS at the last accepted design."""
     observed_rows: list[int] = []
 
     def residual(points: FloatArray) -> FloatArray:
-        """Record each callback row of the linear residual x - 2.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major numerical design rows with the width required by the controlled model.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``points - 2.0``.
-
-        Notes
-        -----
-        Residual x - 2 is affine; numerical derivative probes and trial rows all contribute to
-        the captured observed-row total.
-        """
+        """Record the row count of each call and return the residual x - 2."""
         observed_rows.append(points.shape[0])
         return points - 2.0
 
@@ -384,10 +197,13 @@ def test_evaluation_budget_stops_at_the_last_accepted_design(
     assert not result.success
     assert result.counts.objective == sum(observed_rows) == total
     if total == 0:
+        # A zero budget denies the start evaluation.
         assert np.isnan(result.objective_value)
         assert result.final_residuals is None
         np.testing.assert_array_equal(result.point, [0.0])
     else:
+        # Four rows admit the start, two central-difference probes, and the accepted trial.
+        # The stencil reuses the residual at x. The next Jacobian does not fit.
         assert result.n_iterations == 1
         np.testing.assert_array_equal(result.point, result.history[-1].point)
         assert result.final_residuals is not None
@@ -395,22 +211,7 @@ def test_evaluation_budget_stops_at_the_last_accepted_design(
 
 
 def test_lm_rejection_preserves_iterate_and_increases_damping() -> None:
-    """A poor residual model triggers rejected attempts before converging.
-
-    Regression: Rejected damped trials must keep the iterate and increase damping.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A negative actual cost reduction rejects the trial; greater damping shortens later model
-    steps.
-    """
+    """A rejected damped trial keeps the iterate and increases the damping before convergence."""
     result = levenberg_marquardt(
         LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([0.1]))
     )
@@ -425,25 +226,7 @@ def test_lm_rejection_preserves_iterate_and_increases_damping() -> None:
 
 @pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
 def test_finite_difference_fit_converges_on_nonlinear_residuals(solver: LeastSquaresSolver) -> None:
-    """Residual structure handles an exponential parameter fit without an analytic J.
-
-    Regression: Numerical Jacobians must support nonlinear residual fits without analytic
-    derivatives.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The two residuals vanish at x = log(2), because exp(x) = 2 and exp(2x) = 4.
-    """
+    """Numerical Jacobians fit exponential residuals that vanish at x = log(2)."""
     problem = LeastSquaresProblem(
         lambda points: np.exp(points * np.array([1.0, 2.0])) - np.array([2.0, 4.0]),
         np.array([0.5]),
@@ -455,47 +238,11 @@ def test_finite_difference_fit_converges_on_nonlinear_residuals(solver: LeastSqu
 
 @pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
 def test_residual_count_includes_all_observed_numerical_probes(solver: LeastSquaresSolver) -> None:
-    """Sample and batch counts include model evaluations used by numerical Jacobians.
-
-    Regression: Residual work counts must include derivative probes and actual callback batches.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The solver loop also reports its own finite nonnegative elapsed time.
-
-    Numerical differentiation evaluates extra residual rows, so iteration counts alone do
-    not measure model work.
-    """
+    """Residual row and batch counts include numerical Jacobian probes; elapsed time is finite."""
     observed_rows: list[int] = []
 
     def residual(points: FloatArray) -> FloatArray:
-        """Observe only user-visible callback traffic while computing a linear residual.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major numerical design rows with the width required by the controlled model.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``points - 2.0``.
-
-        Notes
-        -----
-        Residual x - 2 has derivative one. The captured row log includes finite-difference
-        probes as real model work.
-        """
+        """Record the row count of each call and return the residual x - 2."""
         observed_rows.append(points.shape[0])
         return points - 2.0
 
@@ -512,45 +259,11 @@ def test_residual_count_includes_all_observed_numerical_probes(solver: LeastSqua
 def test_analytic_jacobian_count_matches_user_visible_callback_traffic(
     solver: LeastSquaresSolver,
 ) -> None:
-    """Gradient counts include analytic Jacobian callback evaluations.
-
-    Regression: Analytic Jacobian work counts must match derivative callback traffic.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Each requested Jacobian is one gradient evaluation, independently of residual
-    evaluations.
-    """
+    """Gradient counts equal the number of analytic Jacobian callback calls."""
     observed: list[FloatArray] = []
 
     def jacobian(point: FloatArray) -> FloatArray:
-        """Observe derivative evaluations of one affine (linear terms plus a constant) residual.
-
-        Parameters
-        ----------
-        point : FloatArray
-            One finite design vector; its width matches the controlled numerical model.
-
-        Returns
-        -------
-        FloatArray
-            Numerical result ``np.ones((1, 1))``.
-
-        Notes
-        -----
-        The scalar affine residual has constant derivative one; each callback appends an
-        independent copy of its design to the local log.
-        """
+        """Record each call and return the constant derivative 1."""
         observed.append(point.copy())
         return np.ones((1, 1))
 
@@ -569,32 +282,12 @@ def test_analytic_jacobian_count_matches_user_visible_callback_traffic(
 def test_zero_iteration_budget_returns_initial_residuals(
     solver: LeastSquaresSolver, options: LeastSquaresOptions
 ) -> None:
-    """A zero budget evaluates the start but performs no derivative or step.
-
-    Regression: A zero iteration cap must return initial residuals without derivative work.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-    options : LeastSquaresOptions
-        Method options supplied by this parametrized case; the configured stop or budget is
-        part of the expected behavior.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The initial cost is (1 + 9)/2 = 5; an iteration budget of zero allows no Jacobian or
-    trial step.
-    """
+    """A zero iteration cap returns the initial residuals without derivative work or a step."""
     result = solver(_linear_fit(), options=options)
     assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert result.n_iterations == 0
     assert result.counts.gradient == 0
+    # An iteration cap of zero allows no Jacobian or trial step.
     assert_allclose(result.final_residuals, [-1.0, -3.0], atol=1e-12)
     # The cost is half the squared residual norm: (1 + 9) / 2 = 5.
     assert_allclose(result.objective_value, 5.0, atol=1e-12)
@@ -604,25 +297,7 @@ def test_zero_iteration_budget_returns_initial_residuals(
 def test_stationary_start_returns_success_without_attempted_steps(
     solver: LeastSquaresSolver,
 ) -> None:
-    """Stationarity can hold at a nonzero residual before any optimization step.
-
-    Regression: Stationary nonzero residuals must allow success without a trial step.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A zero residual gradient can occur with inconsistent observations and a positive
-    residual cost.
-    """
+    """A stationary start with nonzero residuals succeeds without a trial step."""
     result = solver(
         LeastSquaresProblem(
             lambda points: points - np.array([1.0, 3.0]),
@@ -637,26 +312,7 @@ def test_stationary_start_returns_success_without_attempted_steps(
 
 @pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
 def test_histories_and_result_arrays_are_immutable_snapshots(solver: LeastSquaresSolver) -> None:
-    """Neither user inputs nor array writes can alter recorded residual models.
-
-    Regression: Caller mutation and direct writes must not revise saved residual or Jacobian
-    evidence.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Independent read-only snapshots preserve the numerical model used by each completed
-    attempt.
-    """
+    """Caller mutation and direct writes cannot change saved residual or Jacobian records."""
     initial = np.array([0.1])
     problem = LeastSquaresProblem(lambda points: points**2 - 1.0, initial)
     result = solver(problem)
@@ -675,47 +331,11 @@ def test_histories_and_result_arrays_are_immutable_snapshots(solver: LeastSquare
 def test_stop_callback_observes_every_attempt_with_sparse_retention(
     solver: LeastSquaresSolver, options_type: type[LeastSquaresOptions]
 ) -> None:
-    """Callbacks see omitted iterations and the triggering attempt remains retained.
-
-    Regression: Sparse history must not skip stop-callback delivery or lose the triggering record.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-    options_type : type[LeastSquaresOptions]
-        Least-squares options-record class supplied by the parametrized method.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Callback delivery follows completed attempts; retention stride only limits which
-    observations stay saved.
-    """
+    """Sparse history still sends every attempt to the stop callback and keeps the stop record."""
     seen: list[int] = []
 
     def stop(record: IterationRecord) -> bool:
-        """Request a fixed stop after the third completed attempt.
-
-        Parameters
-        ----------
-        record : IterationRecord
-            Current completed iteration record delivered to the stop callback.
-
-        Returns
-        -------
-        bool
-            True only at completed attempt three; every observed iteration enters the local log.
-
-        Notes
-        -----
-        The predicate depends on completed attempt number, so sparse retention cannot suppress
-        the third-attempt stop request.
-        """
+        """Record each attempt and request a stop after attempt 3."""
         seen.append(record.iteration)
         return record.iteration == 3
 
@@ -739,28 +359,7 @@ def test_stop_callback_observes_every_attempt_with_sparse_retention(
 def test_small_nonstationary_step_is_failure(
     solver: LeastSquaresSolver, options: LeastSquaresOptions
 ) -> None:
-    """A permissive stagnation tolerance cannot turn a remaining gradient into success.
-
-    Regression: A small displacement with a nonzero residual gradient must report stalled failure.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-    options : LeastSquaresOptions
-        Method options supplied by this parametrized case; the configured stop or budget is
-        part of the expected behavior.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A small displacement does not establish stationarity when the residual gradient remains
-    nonzero. The stop rule requests the stationarity test at the new design, which fails.
-    """
+    """A small step with a nonzero residual gradient reports STALLED, not success."""
     result = solver(
         LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([2.0])), options=options
     )
@@ -770,23 +369,9 @@ def test_small_nonstationary_step_is_failure(
 
 
 def test_stationarity_threshold_scales_with_the_initial_gradient() -> None:
-    """The test ``|g| <= tolerance * max(1, |g0|)`` accepts |g| = 1 after g0 = -2.
-
-    Regression: Stationarity tolerance must scale with the initial residual gradient.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    For r = x - 2 at x = 0, J = 1 and damping 1, the first damped step is 1. At x = 1 the
-    gradient is -1. The tolerance 0.6 scaled by |g0| = 2 gives the threshold 1.2, so the run
-    converges there; an absolute threshold of 0.6 would not.
-    """
+    """The stationarity tolerance scales with the initial gradient norm."""
+    # From x = 0 (g0 = -2) the first damped step reaches x = 1 with g = -1.
+    # The threshold 0.6 * 2 = 1.2 accepts it; an absolute threshold 0.6 would not.
     problem = LeastSquaresProblem(
         lambda points: points - 2.0, np.array([0.0]), jacobian=lambda point: np.ones((1, 1))
     )
@@ -802,23 +387,10 @@ def test_stationarity_threshold_scales_with_the_initial_gradient() -> None:
 
 
 def test_scalar_adapter_preserves_sample_major_cost_and_problem_name() -> None:
-    """Generic plotting receives the same half-squared residual objective.
-
-    Regression: The scalar adapter must preserve half-squared residual cost and the problem name.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The costs for residuals -2 and one are two and one-half; absent bounds remain infinite.
-    """
+    """The scalar adapter keeps the half-squared residual cost and the problem name."""
     problem = LeastSquaresProblem(lambda points: points - 2.0, np.array([0.0]), name="fit")
     adapter = problem.to_optimization_problem()
+    # The residuals -2 and 1 give the costs 2 and 0.5.
     assert_allclose(adapter.objective(np.array([[0.0], [3.0]])), [2.0, 0.5], atol=1e-12)
     assert np.all(np.isneginf(adapter.bounds.lower))
     assert np.all(np.isposinf(adapter.bounds.upper))
@@ -826,23 +398,7 @@ def test_scalar_adapter_preserves_sample_major_cost_and_problem_name() -> None:
 
 
 def test_residual_evaluator_validates_shape_and_finite_values() -> None:
-    """Residual arrays must preserve sample rows and contain finite nonempty values.
-
-    Regression: Residual evaluation must reject wrong row counts, empty widths, and nonfinite
-    entries.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Every requested design needs at least one finite residual value with a consistent sample
-    axis.
-    """
+    """Residual evaluation rejects wrong row counts, empty widths, and nonfinite entries."""
     for callback in (
         lambda points: np.zeros((2, 1)),
         lambda points: np.empty((1, 0)),
@@ -857,24 +413,7 @@ def test_residual_evaluator_validates_shape_and_finite_values() -> None:
 def test_residual_count_change_is_rejected_during_differentiation(
     solver: LeastSquaresSolver,
 ) -> None:
-    """Reject numerical Jacobian probes whose residual width changes.
-
-    Regression: Numerical differentiation must reject changing residual width.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A Jacobian requires the same residual components at every stencil point.
-    """
+    """Numerical differentiation rejects a residual width that changes between probes."""
     problem = LeastSquaresProblem(
         lambda points: np.zeros((1, 1 if points[0, 0] == 0.0 else 2)), np.array([0.0])
     )
@@ -884,24 +423,7 @@ def test_residual_count_change_is_rejected_during_differentiation(
 
 @pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
 def test_residual_cost_overflow_is_rejected(solver: LeastSquaresSolver) -> None:
-    """The half squared norm of the residual 1e300 overflows, so the start has no finite cost.
-
-    Regression: Residual norm overflow must fail before accepting an infinite initial cost.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Squaring a residual of 1e300 exceeds float64 even though the residual itself is finite.
-    """
+    """A finite residual of 1e300 whose cost overflows is rejected at the start."""
     problem = LeastSquaresProblem(lambda points: np.full((len(points), 1), 1e300), np.array([0.0]))
     with pytest.raises(ValueError, match="residual cost"):
         solver(problem)
@@ -911,45 +433,14 @@ def test_residual_cost_overflow_is_rejected(solver: LeastSquaresSolver) -> None:
 def test_invalid_analytic_jacobian_is_rejected(
     jacobian: Callable[[FloatArray], FloatArray | list[list[float]]],
 ) -> None:
-    """Derivative dimension and finiteness are part of the residual rules.
-
-    Regression: Analytic Jacobians must reject incorrect dimensions and nonfinite entries.
-
-    Parameters
-    ----------
-    jacobian : Callable[[FloatArray], FloatArray | list[list[float]]]
-        Analytic derivative callback with an intentionally invalid width or nonfinite entry.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The derivative matrix has one row per residual and one column per design variable.
-    """
+    """Analytic Jacobians with a wrong shape or nonfinite entries are rejected."""
     problem = LeastSquaresProblem(lambda points: points, np.array([1.0]), jacobian)
     with pytest.raises(ValueError, match="jacobian"):
         gauss_newton(problem)
 
 
 def test_numerical_residual_jacobian_matches_an_analytic_polynomial() -> None:
-    """At (2, 3), the residuals (x**2, x*y) have the Jacobian rows (4, 0) and (3, 2).
-
-    Regression: Numerical differentiation must recover the known polynomial Jacobian.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    At (2, 3), differentiating x**2 and x*y gives rows (4, 0) and (3, 2).
-    """
+    """The numerical Jacobian of (x**2, x*y) at (2, 3) has the rows (4, 0) and (3, 2)."""
     problem = LeastSquaresProblem(
         lambda points: np.column_stack((points[:, 0] ** 2, points[:, 0] * points[:, 1])),
         np.array([2.0, 3.0]),
@@ -960,24 +451,7 @@ def test_numerical_residual_jacobian_matches_an_analytic_polynomial() -> None:
 
 @pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
 def test_scalar_problems_require_explicit_residual_model(solver: LeastSquaresSolver) -> None:
-    """Require an explicit residual problem for residual-based solvers.
-
-    Regression: Residual solvers must reject scalar problems without an explicit residual model.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A scalar objective does not identify its residual decomposition or Jacobian.
-    """
+    """Residual solvers reject a scalar problem without an explicit residual model."""
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2, [1.0], [-2.0], [2.0]
     )
@@ -989,25 +463,7 @@ def test_scalar_problems_require_explicit_residual_model(solver: LeastSquaresSol
 def test_finite_residual_gradient_overflow_reports_numerical_failure(
     solver: LeastSquaresSolver,
 ) -> None:
-    """Finite residual and Jacobian callbacks can still overflow their product.
-
-    Regression: Overflow in a finite Jacobian-residual product must return numerical failure.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Optimization callable supplied by the case, or a controlled solver callback.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The gradient J.T r overflows at the finite initial residual, while the initial half-
-    squared cost remains two.
-    """
+    """Overflow of J.T @ r from finite callbacks returns NUMERICAL_ERROR with the start cost."""
     problem = LeastSquaresProblem(
         lambda points: 2.0 + 1e308 * points,
         np.array([0.0]),
@@ -1016,6 +472,7 @@ def test_finite_residual_gradient_overflow_reports_numerical_failure(
     result = solver(problem)
     assert result.status is OptimizationStatus.NUMERICAL_ERROR
     assert not result.success
+    # The start residual 2 gives the finite cost 2, but J.T @ r = 2e308 overflows.
     assert_allclose(result.objective_value, 2.0, atol=1e-12)
 
 
@@ -1041,30 +498,7 @@ def test_finite_residual_gradient_overflow_reports_numerical_failure(
 def test_least_squares_options_reject_invalid_numerical_controls(
     options_type: type[LeastSquaresOptions], parameters: dict[str, float], token: str
 ) -> None:
-    """Invalid line-search/damping/tolerance controls fail before callback evaluation.
-
-    Regression: Invalid line-search, damping, and tolerance controls must fail before residual
-    evaluation.
-
-    Parameters
-    ----------
-    options_type : type[LeastSquaresOptions]
-        Least-squares options-record class supplied by the parametrized method.
-    parameters : dict[str, float]
-        Invalid numerical option values supplied to the selected options-record class.
-    token : str
-        Expected diagnostic substring or regular expression identifying the invalid control.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    Contraction and damping factors need their stated intervals; tolerances and derivative
-    steps need valid finite signs.
-    """
+    """Invalid line-search, damping, and tolerance controls fail at options construction."""
     with pytest.raises((TypeError, ValueError), match=token):
         options_type(**parameters)
 
@@ -1076,47 +510,16 @@ def test_least_squares_options_reject_invalid_numerical_controls(
 def test_batched_jacobian_probes_keep_the_fit_with_one_call_per_sweep(
     solver: LeastSquaresSolver, options_type: type[LeastSquaresOptions]
 ) -> None:
-    """A batched finite-difference Jacobian keeps the fit and sends each sweep in one call.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Residual solver of the case.
-    options_type : type[LeastSquaresOptions]
-        Options record of that solver.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The exponential residuals vanish at x = (log(2), log(3)). The residual model treats its
-    rows independently, so the batch form gives the same Jacobians and the same run. The row
-    count stays the same, and each Jacobian sweep of four probes becomes one call.
-
-    Regression: Prevent the batch switch from changing a residual fit or from leaving the
-    Jacobian sweep with one probe per call.
-    """
+    """Batched Jacobian probes keep the residual fit and send each probe sweep in one call."""
     observed_rows: list[int] = []
 
     def residual(points: FloatArray) -> FloatArray:
-        """Record the rows of each call and evaluate two exponential residuals.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_rows, 2).
-
-        Returns
-        -------
-        FloatArray
-            Residuals ``exp(x) - (2, 3)``, shape (n_rows, 2).
-        """
+        """Record the row count of each call and return exp(x) - (2, 3)."""
         observed_rows.append(points.shape[0])
         return np.exp(points) - np.array([2.0, 3.0])
 
+    # The residuals vanish at (log 2, log 3) and treat rows independently,
+    # so the batch form gives the same Jacobians and the same run.
     problem = LeastSquaresProblem(residual, np.array([0.2, 0.4]))
     one_probe = solver(problem, options=options_type())
     one_probe_calls = len(observed_rows)
@@ -1127,34 +530,19 @@ def test_batched_jacobian_probes_keep_the_fit_with_one_call_per_sweep(
     assert np.array_equal(batched.point, one_probe.point)
     assert batched.counts.objective == one_probe.counts.objective == sum(observed_rows)
     assert batched.counts.objective_batches == len(observed_rows) < one_probe_calls
+    # Central differences in two variables send a sweep of four probes.
     assert 4 in observed_rows
 
 
 def test_spectral_lm_steps_solve_the_augmented_model_of_every_trial() -> None:
-    """Closed-form damped steps equal the augmented least-squares steps of the default.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The Rosenbrock residuals ``(10 (x1 - x0**2), 1 - x0)`` from (-1.2, 1) reject several trials,
-    so several trials share one linearization. The spectral form
-    ``V diag(s / (s**2 + damping)) U.T (-r)`` minimizes the same model as ``lstsq`` on
-    ``[J; sqrt(damping) I]``, so each trial step agrees to rounding. A rank-one Jacobian with
-    identical columns gives the symmetric minimum-norm step in both forms.
-
-    Regression: Prevent the spectral option from changing the damped step, the reuse of one
-    decomposition after a rejection, or the minimum-norm rule of rank-deficient Jacobians.
-    """
+    """Spectral damped steps equal the augmented least-squares steps of every trial."""
     problem = LeastSquaresProblem(
         lambda x: np.column_stack((10.0 * (x[:, 1] - x[:, 0] ** 2), 1.0 - x[:, 0])),
         np.array([-1.2, 1.0]),
     )
+    # From (-1.2, 1) several rejected trials share one linearization.
+    # V diag(s / (s**2 + damping)) U.T (-r) minimizes the same model as lstsq
+    # on [J; sqrt(damping) I], so each trial step agrees to rounding.
     options = LevenbergMarquardtOptions()
     default = levenberg_marquardt(problem, options=options)
     spectral = levenberg_marquardt(problem, options=replace(options, spectral_steps=True))
@@ -1164,6 +552,7 @@ def test_spectral_lm_steps_solve_the_augmented_model_of_every_trial() -> None:
     for left, right in zip(default.history, spectral.history, strict=True):
         assert_allclose(right.search_direction, left.search_direction, rtol=1e-9, atol=1e-12)
         assert left.step_accepted == right.step_accepted
+    # Identical Jacobian columns give the symmetric minimum-norm step in both forms.
     rank_one = LeastSquaresProblem(
         lambda points: points.sum(axis=1, keepdims=True) - 2.0,
         np.array([0.0, 0.0]),
@@ -1181,29 +570,7 @@ def test_spectral_lm_steps_solve_the_augmented_model_of_every_trial() -> None:
 def test_residual_retain_derivatives_drops_only_the_record_matrices(
     solver: LeastSquaresSolver, options_type: type[LeastSquaresOptions]
 ) -> None:
-    """The residual retention switch changes the records, not the fit.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Residual solver of the case.
-    options_type : type[LeastSquaresOptions]
-        Options record of that solver.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    The Rosenbrock residuals from (-1.2, 1) need several attempts. Retention decides only what
-    the records copy, so the fit, the counts, and the status agree, and each record keeps its
-    residuals but empty Jacobian, gradient, and step arrays.
-
-    Regression: Prevent the retention switch from changing a residual fit or from copying the
-    Jacobian into every attempt record.
-    """
+    """Dropping derivative records empties their matrices but keeps the fit, counts, and status."""
     problem = LeastSquaresProblem(
         lambda x: np.column_stack((10.0 * (x[:, 1] - x[:, 0] ** 2), 1.0 - x[:, 0])),
         np.array([-1.2, 1.0]),
@@ -1220,15 +587,7 @@ def test_residual_retain_derivatives_drops_only_the_record_matrices(
 
 
 def _scaled_offset_residuals() -> LeastSquaresProblem:
-    """Return the residuals ``[x0 - 1, 2 (x1 + 1)]`` without bounds, from the origin.
-
-    This function takes no arguments.
-
-    Returns
-    -------
-    LeastSquaresProblem
-        Linear residual problem with the zero-residual solution ``(1, -1)``.
-    """
+    """Return the residuals (x0 - 1, 2 (x1 + 1)) from the origin; they vanish at (1, -1)."""
     return LeastSquaresProblem(
         residual=lambda x: np.column_stack((x[:, 0] - 1.0, 2.0 * (x[:, 1] + 1.0))),
         initial_design=[0.0, 0.0],
@@ -1243,33 +602,12 @@ def test_least_squares_gradient_norm_is_unavailable_after_an_unlinearized_move(
     solver: LeastSquaresSolver,
     options_type: type[GaussNewtonOptions] | type[LevenbergMarquardtOptions],
 ) -> None:
-    """The final gradient norm belongs to the returned design or is unavailable.
-
-    Parameters
-    ----------
-    solver : LeastSquaresSolver
-        Gauss-Newton or Levenberg-Marquardt.
-    options_type : type[GaussNewtonOptions] | type[LevenbergMarquardtOptions]
-        Options record of ``solver``.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    A converged run tested the projected gradient of ``J.T @ r`` at its returned design, so the
-    norm is known. One permitted iteration with ``gradient_tolerance=0`` accepts a moving step
-    and ends with MAX_ITERATIONS without a new Jacobian, so the norm of the new design is
-    unknown.
-
-    Regression: a stale least-squares norm.
-    """
+    """The final gradient norm is None after an accepted step without a new Jacobian."""
     problem = _scaled_offset_residuals()
     converged = solver(problem)
     assert converged.status is OptimizationStatus.CONVERGED
     assert converged.gradient_norm is not None
+    # One accepted step ends at MAX_ITERATIONS without a Jacobian at the new design.
     moved = solver(problem, options=options_type(max_iterations=1, gradient_tolerance=0.0))
     assert moved.status is OptimizationStatus.MAX_ITERATIONS
     assert not np.array_equal(moved.point, problem.initial_design)
@@ -1277,25 +615,7 @@ def test_least_squares_gradient_norm_is_unavailable_after_an_unlinearized_move(
 
 
 def test_levenberg_marquardt_reports_the_damping_of_the_next_trial() -> None:
-    """The Levenberg-Marquardt result keeps the next damping independent of history and stops.
-
-    This test takes no arguments.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the required behavior changes.
-
-    Notes
-    -----
-    ``final_damping`` is ``next_damping`` of the last completed trial, or ``initial_damping``
-    when no trial completed (``max_iterations=0``). A one-record history gives the same value.
-    The first trial on the linear residuals agrees well with its model, so it halves the damping;
-    a stop request after that trial reports the halved damping, not the damping that generated
-    the trial.
-
-    Regression: the damping exists only in records, or a stop reports the old damping.
-    """
+    """final_damping is the damping of the next trial, independent of history and stops."""
     problem = _scaled_offset_residuals()
     full = levenberg_marquardt(problem)
     assert full.final_damping == full.history[-1].next_damping
@@ -1303,6 +623,7 @@ def test_levenberg_marquardt_reports_the_damping_of_the_next_trial() -> None:
     assert initial.final_damping == LevenbergMarquardtOptions().initial_damping
     short = levenberg_marquardt(problem, options=LevenbergMarquardtOptions(history_limit=1))
     assert short.final_damping == full.final_damping
+    # The first trial agrees well with its model, so it halves the damping before the stop.
     stopped = levenberg_marquardt(
         problem, options=LevenbergMarquardtOptions(stop_callback=lambda _: True)
     )

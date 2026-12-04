@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the restriction curves of the hollow bar, its requirement flags, and its figure.
-
-The boundaries are closed forms and one cubic root, so they have exact reference values. The
-hand-checked sections cover each accepted side and the invalid geometries. The boundary
-table and the sections are also the reference vector ``G287-bar-restriction-boundaries.json``
-of the plan.
-"""
+"""Check the restriction curves of the hollow bar, its requirement flags, and its figure."""
 
 from __future__ import annotations
 
@@ -61,85 +55,38 @@ _BOUNDARY_TABLE = {
 # Section [R, t] in metres: flags (stiffness, mass, yield, global, local).
 _SECTION_FLAGS = [
     ((0.05, 0.004), (True, True, True, True, True)),
+    # At R = 50 mm, 6 mm is heavier than the 5 mm reference; 3 mm is more flexible than 1.5 times
+    # the reference.
     ((0.05, 0.006), (True, False, True, True, True)),
     ((0.05, 0.003), (False, True, True, True, True)),
     ((0.03, 0.006), (True, True, True, True, True)),
     ((0.025, 0.012), (True, True, True, False, True)),
     ((0.1, 0.001), (False, True, False, True, False)),
+    # A solid bar (t == R) and a wall thicker than the radius are invalid samples.
     ((0.05, 0.05), (False, False, False, False, False)),
     ((0.01, 0.012), (False, False, False, False, False)),
 ]
 
 
 def test_thickness_boundaries_match_the_closed_forms_and_the_cubic_root() -> None:
-    """Verify the five boundaries at six radii, NaN positions included.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    At ``R = 0.05`` m the mass boundary is the reference thickness 5 mm, because the mass
-    limit is the reference mass. The NaN entries follow the start radii of the boundaries:
-    about 17.8 mm (stiffness), 21.8 mm (mass), 15.1 mm (yield), 24.6 mm (global buckling), and
-    1.73 mm (local buckling). ``assert_allclose`` treats equal NaN positions as equal.
-
-    Regression: a wrong root branch (``R + sqrt``), a wrong accepted area, NaN replaced by
-    zero, or a lost local root.
-    """
+    """The five thickness boundaries match their reference values at six radii, NaN included."""
     boundaries = thickness_boundaries(list(_BOUNDARY_TABLE))
+    # At R = 0.05 m the mass boundary is the 5 mm reference thickness, because the mass limit is the
+    # reference mass. The NaN entries lie below the start radii: about 17.8 mm (stiffness), 21.8 mm
+    # (mass), 15.1 mm (yield), 24.6 mm (global), and 1.73 mm (local).
     assert boundaries.shape == (5, 6)
     assert_allclose(boundaries, np.array(list(_BOUNDARY_TABLE.values())).T, rtol=1e-12)
 
 
 def test_requirement_flags_follow_each_accepted_side() -> None:
-    """Verify the flags of eight hand-checked sections.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    At ``R = 50`` mm a 6 mm wall is heavier than the 5 mm reference, and a 3 mm wall is more
-    flexible than 1.5 times the reference displacement. A 12 mm wall at 25 mm buckles
-    globally. A 1 mm wall at 100 mm is too flexible, too highly stressed, and buckles
-    locally. A solid bar (``t == R``) and a wall thicker than the radius are invalid samples,
-    so every flag is False.
-
-    Regression: a strict and an inclusive comparison swapped, a solid bar or a too-thick wall
-    counted as valid.
-    """
+    """Each hand-checked section gets the flags of its accepted sides; invalid walls fail all."""
     sections = [section for section, _ in _SECTION_FLAGS]
     expected = [flags for _, flags in _SECTION_FLAGS]
     assert_array_equal(requirement_flags(sections), expected)
 
 
 def test_restriction_samples_are_reproducible_and_inside_the_sampled_box() -> None:
-    """Verify the seeded samples, the radius grid, and the combined flag.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    An integer seed creates a new generator, so two calls draw the same sections. The
-    sections lie in the sampled box ``[0.01, 0.15] x [0, 0.014]`` m. One grid radius is the
-    upper end of the radius range.
-
-    Regression: a global random state, a wrong grid, or an inconsistent combined flag.
-    """
+    """A seed repeats the samples inside the sampled box, with the radius grid and combined flag."""
     first = compute_bar_restrictions(number_samples=50, radius_count=7, rng=0)
     second = compute_bar_restrictions(number_samples=50, radius_count=7, rng=0)
     assert_array_equal(first.samples, second.samples)
@@ -148,29 +95,14 @@ def test_restriction_samples_are_reproducible_and_inside_the_sampled_box() -> No
     assert np.all((first.samples[:, 1] >= 0.0) & (first.samples[:, 1] <= 0.014))
     assert_array_equal(first.radius, np.linspace(0.001, 0.15, 7))
     assert_array_equal(first.satisfies_all, first.satisfies.all(axis=1))
+    # One grid radius is the upper end of the radius range.
     assert_array_equal(compute_bar_restrictions(number_samples=5, radius_count=1).radius, [0.15])
     with pytest.raises(ValueError, match="number_samples"):
         compute_bar_restrictions(number_samples=0)
 
 
 def test_restriction_plot_draws_five_boundaries_in_centimetres_and_millimetres() -> None:
-    """Verify the boundary lines, the valid sections, and the legend of the figure.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The plot multiplies radii by 100 (cm) and thicknesses by 1000 (mm). Only the sections that
-    meet every requirement are drawn. The figure is closed at the end; the examples
-    ``conftest.py`` also closes it after a failure.
-
-    Regression: unit conversion lost, rows out of order, or invalid samples drawn.
-    """
+    """The figure draws the five boundaries and the valid sections in cm and mm, with the legend."""
     result = compute_bar_restrictions(number_samples=200, radius_count=20, rng=1)
     figure, axes = plt.subplots()
     try:

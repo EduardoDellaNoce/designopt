@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check that solution space records and configuration keep independent copies of caller data.
-
-A record stores an owning, read-only snapshot of each array it receives, so later caller edits
-cannot change a stored result. A documented optimizer payload stays the caller's object.
-Serialization converts object state into saved data; pickle is Python's object serialization
-format.
-"""
+"""Test that solution space records keep independent read-only copies of caller data."""
 
 from __future__ import annotations
 
@@ -34,24 +28,7 @@ from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain,
 
 
 def _arrays_in(value: object) -> list[NDArray[np.generic]]:
-    """Collect arrays recursively from one record or immutable container.
-
-    Parameters
-    ----------
-    value : object
-        Record, nested mapping/container, array, or scalar to inspect; unsupported leaves
-        contribute no arrays.
-
-    Returns
-    -------
-    list[NDArray[np.generic]]
-        Collect arrays recursively from one record or immutable container.
-
-    Notes
-    -----
-    Mappings, supported containers, and dataclass fields are traversed recursively. Other leaves
-    are ignored; controlled inputs contain no cycles.
-    """
+    """Collect the arrays in a record, mapping, or container recursively."""
     if isinstance(value, np.ndarray):
         return [value]
     if isinstance(value, Mapping):
@@ -98,45 +75,11 @@ type _CallerArray = Callable[[ArrayLike], NDArray[np.generic]]
 def test_family_records_store_independent_read_only_arrays_before_and_after_pickle(
     build: Callable[[_CallerArray], ImmutableArrayRecord],
 ) -> None:
-    """Stored arrays are read-only and share no memory with the caller's arrays.
-
-    Parameters
-    ----------
-    build : callable
-        Parameterized family-record constructor that requests and stores caller-owned arrays.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    An owning immutable snapshot must preserve both storage independence and write protection
-    through serialization.
-
-    Regression: Stored family arrays aliasing caller buffers or becoming writable after pickle.
-    """
+    """Family records store read-only arrays that share no caller memory, also after pickle."""
     sources: list[NDArray[np.generic]] = []
 
     def caller(values: ArrayLike) -> NDArray[np.generic]:
-        """Create one caller-owned array and remember it.
-
-        Parameters
-        ----------
-        values : array-like
-            Small nested real or Boolean values from a controlled record constructor.
-
-        Returns
-        -------
-        ndarray
-            Create one caller-owned array and remember it.
-
-        Notes
-        -----
-        An owning immutable snapshot must preserve both storage independence and write
-        protection through serialization.
-        """
+        """Create one caller-owned array and remember it."""
         sources.append(np.array(values))
         return sources[-1]
 
@@ -149,44 +92,14 @@ def test_family_records_store_independent_read_only_arrays_before_and_after_pick
 
 
 def test_subproblem_result_retains_the_optimizer_output_identity() -> None:
-    """The documented optimizer payload remains a caller-owned object.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The output payload deliberately keeps caller identity, unlike the immutable numerical result
-    arrays.
-
-    Regression: Prevent arbitrary optimizer payloads from being copied or replaced.
-    """
+    """The subproblem result keeps the caller's optimizer output object, not a copy."""
     optimizer_output = {"raw": np.array([2.0])}
     result = SubproblemResult(np.array([0.0]), 0.0, optimizer_output)
     assert result.output is optimizer_output
 
 
 def test_design_labels_copy_and_freeze_caller_arrays() -> None:
-    """Keep independent read-only score and label arrays after the caller edits its source.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Copying before freezing preserves the evaluated classification evidence independently of
-    source buffers.
-
-    Regression: Prevent label scores from tracking caller edits or exposing writable arrays.
-    """
+    """Design labels keep read-only score and label arrays after the caller edits its source."""
     source = np.array([0.0, 1.0])
     labels = DesignLabels(
         source,
@@ -202,21 +115,7 @@ def test_design_labels_copy_and_freeze_caller_arrays() -> None:
 
 
 def test_xray_domain_copies_nested_sampling_options() -> None:
-    """A later edit of the caller's option list cannot move the configured sample rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The domain snapshots nested options before forwarding them to its sampler.
-
-    Regression: Prevent later option-list edits from moving configured projection samples.
-    """
+    """A later edit of the caller's option list does not move the configured sample rows."""
     domain = XRayDomain(
         lambda x: np.zeros((len(x), 1)),
         (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
@@ -230,31 +129,7 @@ def test_xray_domain_copies_nested_sampling_options() -> None:
     def sampler(
         box: Box, count: int, rng: np.random.Generator, *, offsets: tuple[float, ...]
     ) -> FloatArray:
-        """Return the configured coordinates for every requested row.
-
-        Parameters
-        ----------
-        box : Box
-            Box that defines the coordinate bounds of the requested samples. Ignored by this
-            controlled callback.
-        count : int
-            Requested sample count, a nonnegative integer.
-        rng : np.random.Generator
-            Local NumPy random generator supplied by the caller. Ignored by this controlled
-            callback.
-        offsets : tuple[float, ...]
-            Configured coordinate values repeated into every sample row.
-
-        Returns
-        -------
-        ndarray of float
-            Matrix of shape (count, len(offsets)), repeating the configured offsets without
-            reading box bounds or advancing rng.
-
-        Notes
-        -----
-        The domain snapshots nested options before forwarding them to its sampler.
-        """
+        """Return the configured offsets for every row; ignore ``box`` and ``rng``."""
         return np.tile(offsets, (count, 1))
 
     domain.configure(sampling_method=sampler)

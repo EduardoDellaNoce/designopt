@@ -1,11 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test component shape samples and their limits.
-
-Shape samples are boundary designs taken from region evidence. They help later trimming keep the
-region outline. A proposal cap limits the complement sampling work of one call.
-"""
+"""Test component shape samples: boundary designs from region evidence and their proposal caps."""
 
 from __future__ import annotations
 
@@ -34,18 +30,7 @@ from designoptpy.sso.regions import SamplingLimitError
 
 
 def _regions_with_excluded_shapes() -> tuple[PlanarRegion, PlanarRegion]:
-    """Supply inside and excluded boundary evidence in noncontiguous coordinates.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    tuple
-        Two controlled planar component regions with the boundary evidence and membership
-        stated above.
-    """
+    """Return 1D and 2D regions with inside and excluded boundary evidence."""
     membership = np.array([False, True, True, False, False])
     shape = np.ones(5, dtype=bool)
     return (
@@ -72,24 +57,7 @@ def _regions_with_excluded_shapes() -> tuple[PlanarRegion, PlanarRegion]:
 def test_default_shapes_preserve_eligible_evidence_within_component_bounds(
     shape_type: ShapeType, row_count: int
 ) -> None:
-    """Omit excluded extrema beyond the box while retaining in-box outside evidence.
-
-    Parameters
-    ----------
-    shape_type : ShapeType
-        Simple or advanced boundary-augmentation policy selected by pytest.
-    row_count : int
-        Expected number of complete shape designs after boundary augmentation.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents augmentation from using excluded extrema outside the current component box.
-    """
+    """Shapes omit excluded extrema beyond the box and keep in-box outside evidence."""
     box = Box([0.2, 0.25, 0.3], [0.6, 0.75, 0.7])
     shapes = sample_component_shapes(
         _regions_with_excluded_shapes(),
@@ -107,22 +75,7 @@ def test_default_shapes_preserve_eligible_evidence_within_component_bounds(
 
 @pytest.mark.parametrize("shape_type", [ShapeType.SIMPLE, ShapeType.ADVANCED])
 def test_excluded_shapes_outside_the_box_add_no_shape_rows(shape_type: ShapeType) -> None:
-    """A region with no eligible boundary evidence returns no augmentation rows.
-
-    Parameters
-    ----------
-    shape_type : ShapeType
-        Simple or advanced boundary-augmentation policy selected by pytest.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents ineligible boundary evidence from creating shape rows.
-    """
+    """A region with no eligible boundary evidence adds no shape rows."""
     region = PlanarRegion(
         Box([0], [1]),
         definition=RegionDefinition([[0.1], [0.9]], [False, False], [True, True]),
@@ -139,21 +92,7 @@ def test_excluded_shapes_outside_the_box_add_no_shape_rows(shape_type: ShapeType
 
 
 def test_custom_advanced_complements_outside_current_box_are_rejected() -> None:
-    """Complement coordinates must satisfy the current box before boundary assembly.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents custom complements outside the current box from entering assembled designs.
-    """
+    """Custom advanced complements outside the current box raise before boundary assembly."""
     with pytest.raises(ValueError, match="shape complements"):
         sample_component_shapes(
             _regions_with_excluded_shapes(),
@@ -170,21 +109,7 @@ def test_custom_advanced_complements_outside_current_box_are_rejected() -> None:
 
 
 def test_simple_shapes_keep_inside_and_outside_groups_separate() -> None:
-    """Simple shapes keep distinct membership groups.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents simple shapes from mixing inside and outside membership groups.
-    """
+    """Simple shapes do not mix inside and outside membership groups."""
     regions = (
         PlanarRegion(
             Box([0], [1]),
@@ -219,21 +144,7 @@ def test_simple_shapes_keep_inside_and_outside_groups_separate() -> None:
 
 
 def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> None:
-    """Each component's boundary is combined with the configured feasible complement.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents advanced shapes from ignoring the configured complement sampler.
-    """
+    """Advanced shapes combine each component boundary with the configured complement sampler."""
     domain = Box([0], [1])
     regions = (
         PlanarRegion(domain, shape_definition="extremes-and-anchors").generated([[0.2], [0.8]]),
@@ -248,31 +159,7 @@ def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> No
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Provide literal feasible complements independent of implementation scheduling.
-
-        Parameters
-        ----------
-        regions : tuple
-            Candidate-region sequence in the order specified by the component layout. Unused by
-            this callback.
-        layout : ComponentLayout
-            Component-to-coordinate mapping; its dimension equals the complete design width.
-            Unused by this callback.
-        count : int
-            Nonnegative requested row count or positive grid resolution.
-        rng : numpy.random.Generator
-            Local NumPy random number generator supplied by the workflow. Unused by this
-            callback.
-        controls : SamplingControls
-            Candidate-sampling limits and padding policy forwarded to each complement sampling
-            call. Unused by this callback.
-
-        Returns
-        -------
-        SamplingResult
-            Complete design rows, empty padding rows, and the stated attempted-proposal and
-            batch counts.
-        """
+        """Return fixed feasible complements and report one proposal per row."""
         return SamplingResult(np.tile([0.5, 0.6], (count, 1)), np.empty((0, 2)), count, 1)
 
     shapes = sample_component_shapes(
@@ -294,24 +181,7 @@ def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> No
 def test_advanced_complement_cap_applies_to_a_custom_candidate_sampler(
     cap: int, completes: bool
 ) -> None:
-    """Each complement call needs rows * components proposals, whatever sampler is configured.
-
-    Parameters
-    ----------
-    cap : int
-        Explicit maximum local proposal count for one complement-sampling call.
-    completes : bool
-        Whether the proposal cap is large enough for the requested shape assembly.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents custom complement samplers from bypassing proposal caps and controls.
-    """
+    """The complement proposal cap and controls also apply to a custom candidate sampler."""
     domain = Box([0], [1])
     regions = (
         PlanarRegion(domain, shape_definition="extremes-and-anchors").generated([[0.2], [0.8]]),
@@ -327,31 +197,7 @@ def test_advanced_complement_cap_applies_to_a_custom_candidate_sampler(
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Return literal feasible complements and keep the received controls.
-
-        Parameters
-        ----------
-        regions : tuple
-            Candidate-region sequence in the order specified by the component layout. Unused by
-            this callback.
-        layout : ComponentLayout
-            Component-to-coordinate mapping; its dimension equals the complete design width.
-            Unused by this callback.
-        count : int
-            Nonnegative requested row count or positive grid resolution.
-        rng : numpy.random.Generator
-            Local NumPy random number generator supplied by the workflow. Unused by this
-            callback.
-        controls : SamplingControls
-            Candidate-sampling limits and padding policy forwarded to each complement sampling
-            call.
-
-        Returns
-        -------
-        SamplingResult
-            Complete design rows, empty padding rows, and the stated attempted-proposal and
-            batch counts.
-        """
+        """Return fixed feasible complements and record the received controls."""
         received.append(controls)
         return SamplingResult(np.tile([0.5, 0.6], (count, 1)), np.empty((0, 2)), count, 1)
 
@@ -379,19 +225,7 @@ def test_advanced_complement_cap_applies_to_a_custom_candidate_sampler(
 
 
 def shape_regions(*, second_has_definition: bool = True) -> tuple[PlanarRegion, PlanarRegion]:
-    """Make two unit components with manually specified boundary rows.
-
-    Parameters
-    ----------
-    second_has_definition : bool, optional, default=True
-        Whether the second component has retained boundary evidence.
-
-    Returns
-    -------
-    tuple
-        Two controlled planar component regions with the boundary evidence and membership
-        stated above.
-    """
+    """Return two unit components with boundary rows at 0 and 1."""
     definition = RegionDefinition([[0.0], [1.0]], [True, True], [True, True])
     return (
         PlanarRegion(Box([0], [1]), definition=definition, shape_definition="extremes-and-anchors"),
@@ -404,21 +238,7 @@ def shape_regions(*, second_has_definition: bool = True) -> tuple[PlanarRegion, 
 
 
 def test_simple_shape_completion_counts_local_rows() -> None:
-    """Two missing component coordinates require two local completion proposals.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents simple completion from losing its local-row proposal count.
-    """
+    """Simple completion of two missing component coordinates counts two local proposals."""
     domain = Box([0, 0], [1, 1])
     layout = ComponentLayout(([0], [1]), 2)
     result = sample_component_shapes(
@@ -438,21 +258,7 @@ def test_simple_shape_completion_counts_local_rows() -> None:
 
 
 def test_advanced_shapes_report_complement_sampler_work() -> None:
-    """Two boundaries per component require eight local complement proposals.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents advanced complement work from disappearing from sampler diagnostics.
-    """
+    """Advanced shapes report the eight complement proposals of two boundaries per component."""
     domain = Box([0, 0], [1, 1])
     layout = ComponentLayout(([0], [1]), 2)
     result = sample_component_shapes(
@@ -469,11 +275,7 @@ def test_advanced_shapes_report_complement_sampler_work() -> None:
 
 
 def test_advanced_pool_gives_distinct_contexts_and_skips_unused_components() -> None:
-    """Preserve independent shape contexts without sampling an unused own component.
-
-    No call-time inputs or outputs. The regression protects the independent completion
-    law and allows a boundary-only component whose interior cannot be rejection sampled.
-    """
+    """Advanced shapes get distinct contexts and do not sample a boundary-only component."""
     first, second = shape_regions()
     layout = ComponentLayout(([0], [1]), 2)
     result = sample_component_shapes(
@@ -509,11 +311,7 @@ def test_advanced_pool_gives_distinct_contexts_and_skips_unused_components() -> 
 
 
 def test_single_component_advanced_shapes_need_no_context_sampling() -> None:
-    """Return boundary rows directly when there are no complement coordinates.
-
-    No call-time inputs or outputs. The regression prevents a sampling limit from
-    rejecting valid boundary assembly when no random context is needed.
-    """
+    """One-component advanced shapes return the boundary rows with no context sampling."""
     first, _ = shape_regions()
     result = sample_component_shapes(
         (first,),
@@ -529,26 +327,7 @@ def test_single_component_advanced_shapes_need_no_context_sampling() -> None:
 
 @pytest.mark.parametrize("phase", ["exploration", "consolidation"])
 def test_advanced_shapes_count_primary_and_complement_proposals_in_each_phase(phase: str) -> None:
-    """Count primary and complement proposals in the record of their iteration.
-
-    Parameters
-    ----------
-    phase : str
-        Exploration or consolidation phase in which proposal counts are recorded.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents iteration records from omitting primary or shape-complement proposals.
-
-    One rejected primary row keeps purity below the strict default target, so consolidation
-    also constructs shape evidence without an adaptive rollback. Two primary rows in two
-    components and eight complement proposals give twelve proposals.
-    """
+    """The iteration record counts primary and complement proposals in both phases."""
     generated = []
 
     def sampler(
@@ -559,30 +338,7 @@ def test_advanced_shapes_count_primary_and_complement_proposals_in_each_phase(ph
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Return controlled feasible designs with truthful local proposal units.
-
-        Parameters
-        ----------
-        regions : tuple
-            Candidate-region sequence in the order specified by the component layout. Unused by
-            this callback.
-        layout : ComponentLayout
-            Component-to-coordinate mapping; its dimension equals the complete design width.
-        count : int
-            Nonnegative requested row count or positive grid resolution.
-        rng : numpy.random.Generator
-            Local NumPy random number generator supplied by the workflow. Unused by this
-            callback.
-        controls : SamplingControls
-            Candidate-sampling limits and padding policy forwarded to each complement sampling
-            call. Unused by this callback.
-
-        Returns
-        -------
-        SamplingResult
-            Complete design rows, empty padding rows, and the stated attempted-proposal and
-            batch counts.
-        """
+        """Return center designs and report one proposal per row and component."""
         del regions, rng, controls
         generated.append(count * len(layout.indices))
         return SamplingResult(
@@ -596,24 +352,7 @@ def test_advanced_shapes_count_primary_and_complement_proposals_in_each_phase(ph
     layout = ComponentLayout(([0], [1]), 2)
 
     def mixed(samples: FloatArray) -> DesignEvaluation:
-        """Reject one primary row so consolidation must construct shape evidence.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance column equal to -1 except for +1 in the last row, and no physical
-            requirements. This fixture expects a nonempty input batch.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
+        """Label every row good except the last one."""
         deficits = -np.ones((len(samples), 1))
         deficits[-1, 0] = 1.0
         return DesignEvaluation(deficits, np.empty((len(samples), 0)))
@@ -636,47 +375,21 @@ def test_advanced_shapes_count_primary_and_complement_proposals_in_each_phase(ph
         options=ComponentSsoOptions(**options),
         rng=np.random.default_rng(2),
     )
+    # One rejected primary row keeps purity below the strict default target, so consolidation
+    # also builds shape evidence. Two primary rows in two components plus eight complement
+    # proposals give twelve proposals.
     assert sum(generated) == 12
     assert result.iterations[0].sampler_proposals == 12
     assert result.iterations[0].number_shape_samples_used == 4
 
 
 def _strictly_good(points: np.ndarray) -> DesignEvaluation:
-    """Label every evaluated controlled design acceptable and useful.
-
-    Parameters
-    ----------
-    points : numpy.ndarray
-        Finite real design coordinates, with one design per row.
-
-    Returns
-    -------
-    DesignEvaluation
-        One performance column equal to -1 and an empty physical matrix, with one row per
-        design.
-
-    Notes
-    -----
-    Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-    physical matrix means no physical requirements. Positive infinity marks model rejection.
-    """
+    """Return good, physically feasible labels for every row."""
     return DesignEvaluation(-np.ones((len(points), 1)), np.empty((len(points), 0)))
 
 
 def _fixed_shape_sampler(rows: list[list[float]]) -> ComponentShapeStrategy:
-    """Return a custom shape sampler that reports fixed rows and no sampling work.
-
-    Parameters
-    ----------
-    rows : list
-        Captured real shape-design rows, including deliberately outside-box coordinates.
-
-    Returns
-    -------
-    ComponentShapeStrategy
-        Shape-sampling callback that returns the captured fixed rows with zero proposal
-        work.
-    """
+    """Return a shape sampler that reports fixed ``rows`` and no sampling work."""
 
     def sampler(
         regions: tuple[CandidateRegion, ...],
@@ -687,35 +400,7 @@ def _fixed_shape_sampler(rows: list[list[float]]) -> ComponentShapeStrategy:
         *,
         controls: ShapeSamplingControls,
     ) -> SamplingResult:
-        """Return the captured shape rows unchanged and report zero proposal work.
-
-        Parameters
-        ----------
-        regions : tuple
-            Candidate-region sequence in the order specified by the component layout. Unused by
-            this callback.
-        layout : ComponentLayout
-            Component-to-coordinate mapping; its dimension equals the complete design width.
-            Unused by this callback.
-        current_box : Box
-            Finite current full-design box restricting eligible shape coordinates. Unused by
-            this callback.
-        shape_type : ShapeType
-            Simple or advanced boundary-augmentation policy selected by pytest. Unused by this
-            callback.
-        rng : numpy.random.Generator
-            Local NumPy random number generator supplied by the workflow. Unused by this
-            callback.
-        controls : ShapeSamplingControls
-            Shape proposal limits and configured candidate-complement sampler. Unused by this
-            callback.
-
-        Returns
-        -------
-        SamplingResult
-            Complete design rows, empty padding rows, and the stated attempted-proposal and
-            batch counts.
-        """
+        """Return the captured shape rows unchanged and report zero proposals."""
         points = np.asarray(rows, dtype=float)
         return SamplingResult(points, np.empty((0, points.shape[1])), 0, 0)
 
@@ -724,22 +409,8 @@ def _fixed_shape_sampler(rows: list[list[float]]) -> ComponentShapeStrategy:
 
 @pytest.mark.parametrize("outside", [0.3, np.nextafter(0.4, -np.inf)])
 def test_custom_shape_sampler_rows_outside_current_box_are_rejected(outside: float) -> None:
-    """Custom augmentation cannot exceed the current box, even by one representable step.
-
-    Parameters
-    ----------
-    outside : float
-        Finite coordinate beyond the current box, including an adjacent representable value.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents custom shape rows from escaping even exact current-box boundaries.
-    """
+    """Custom shape rows outside the current box raise, even one representable step outside."""
+    # The first box grows from 0.5 by 0.1 to [0.4, 0.6].
     with pytest.raises(ValueError, match="shape_sampler"):
         optimize_components(
             _strictly_good,

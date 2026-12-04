@@ -1,22 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the compensation benchmark study of three start-reuse policies.
-
-The study prepares valid designs per benchmark, then lets the policies Old, ModeA, and ModeB
-search the B-space of the same A-space designs. An independent witness search checks each
-A-space design. These tests protect the limited solves, the preparation, the counts and
-costs, the stream identities, the executor independence, the progress reports, the input
-checks, the witness search, the policy run summary, the figure, the results file and its
-checkpoint, the figure cleanup of a failed call, and the kept figures without the Matplotlib
-warning about many open figures.
-
-Several tests replace the benchmark registry of the study module with a two-variable affine
-fixture. Its response ``x_1`` lies in ``[0, 1]`` on the whole design space, and its limits are
-``[0, 1]``, so every design of the fixture is valid. Every call passes ``results_folder=None``
-or a temporary folder. Every call passes ``show_figures=False``, except one call that replaces
-the show step with a function that raises.
-"""
+"""Check the compensation benchmark study of the start-reuse policies Old, ModeA, and ModeB."""
 
 from __future__ import annotations
 
@@ -70,22 +55,12 @@ def _affine_fixture(
     monkeypatch: pytest.MonkeyPatch,
     response: Callable[[FloatArray], FloatArray] | None = None,
 ) -> None:
-    """Replace the study registry with the one-benchmark affine fixture.
+    """Replace the study registry with ``AffineFixture``, a two-variable benchmark of valid designs.
 
     Parameters
     ----------
-    monkeypatch : pytest.MonkeyPatch
-        Patch fixture that restores the study registry after the test.
     response : callable, optional
-        Response of the fixture, ``(n, 2)`` designs to ``(n, 1)`` outputs. ``None`` uses
-        ``x[:, :1]``.
-
-    Returns
-    -------
-    None
-        The study module attribute ``BENCHMARK_REGISTRY`` holds only ``"AffineFixture"``:
-        two variables in ``[0, 1]``, the A-space mask ``(True, False)``, and the output limits
-        ``[0, 1]``.
+        Maps ``(n, 2)`` designs to ``(n, 1)`` outputs in ``[0, 1]``. ``None`` uses ``x[:, :1]``.
     """
     entry = BenchmarkDefinition(
         "Affine fixture",
@@ -100,34 +75,16 @@ def _affine_fixture(
 
 
 def _line_evaluator(*, physical: bool) -> Callable[[FloatArray], DesignEvaluation]:
-    """Return the one-variable evaluator of the limited-solve cases.
+    """Return an evaluator of ``[b]`` with the performance deficit ``b - 0.25``.
 
     Parameters
     ----------
     physical : bool
         Add the physical feasibility deficit ``0.25 - b``.
-
-    Returns
-    -------
-    callable
-        Maps a vector ``[b]`` to a one-row evaluation with the performance deficit
-        ``b - 0.25``.
     """
 
     def evaluate(design: FloatArray) -> DesignEvaluation:
-        """Evaluate one vector ``[b]``.
-
-        Parameters
-        ----------
-        design : FloatArray, shape (1,)
-            Searched variable.
-
-        Returns
-        -------
-        DesignEvaluation
-            Performance deficit ``b - 0.25``; physical feasibility deficit ``0.25 - b`` or
-            none.
-        """
+        """Evaluate one vector ``[b]``."""
         value = float(design[0])
         physical_deficit = np.array([[0.25 - value]]) if physical else np.empty((1, 0))
         return DesignEvaluation(np.array([[value - 0.25]]), physical_deficit)
@@ -147,29 +104,7 @@ def _scripted_solver(
     max_iterations: int,
     tolerance: float,
 ) -> CompensationOptimizationStep:
-    """Evaluate the scripted points in order and return the last one.
-
-    Parameters
-    ----------
-    evaluate : callable
-        Evaluation function of the limited solve.
-    initial_design, lower_bound, upper_bound : FloatArray
-        Unused start and bounds of the solver interface.
-    scoring : CompensationScoring
-        Score of the returned step.
-    noisy_repeats : bool
-        Unused flag of the solver interface.
-    max_iterations : int
-        Unused limit of the solver interface.
-    tolerance : float
-        Unused tolerance of the solver interface.
-
-    Returns
-    -------
-    CompensationOptimizationStep
-        The last scripted point ``[0.0625]`` with its evaluation and score. An exception of
-        ``evaluate`` propagates.
-    """
+    """Evaluate ``_SCRIPTED_POINTS`` in order and return the last step."""
     del initial_design, lower_bound, upper_bound, noisy_repeats, max_iterations, tolerance
     steps = []
     for value in _SCRIPTED_POINTS:
@@ -191,33 +126,7 @@ def _swallowing_solver(
     max_iterations: int,
     tolerance: float,
 ) -> CompensationOptimizationStep:
-    """Evaluate the scripted points, ignore every exception, and return the last evaluated one.
-
-    Parameters
-    ----------
-    evaluate : callable
-        Evaluation function of the limited solve.
-    initial_design, lower_bound, upper_bound : FloatArray
-        Unused start and bounds of the solver interface.
-    scoring : CompensationScoring
-        Score of the returned step.
-    noisy_repeats : bool
-        Unused flag of the solver interface.
-    max_iterations : int
-        Unused limit of the solver interface.
-    tolerance : float
-        Unused tolerance of the solver interface.
-
-    Returns
-    -------
-    CompensationOptimizationStep
-        The last scripted point whose evaluation succeeded.
-
-    Notes
-    -----
-    The solver breaks the rule that an exception of ``evaluate`` must propagate. It models a
-    solver that catches the stop of the limited solve and returns anyway.
-    """
+    """Evaluate ``_SCRIPTED_POINTS``, swallow every exception, and return the last good step."""
     del initial_design, lower_bound, upper_bound, noisy_repeats, max_iterations, tolerance
     steps = []
     for value in _SCRIPTED_POINTS:
@@ -231,20 +140,7 @@ def _swallowing_solver(
 
 
 def _is_valid_design(evaluator: MappingEvaluator, design: FloatArray) -> bool:
-    """Return whether a model evaluation of one full design is valid.
-
-    Parameters
-    ----------
-    evaluator : MappingEvaluator
-        Full-design evaluator of a benchmark.
-    design : FloatArray, shape (n_variables,)
-        Design to evaluate again.
-
-    Returns
-    -------
-    bool
-        True when every performance and physical feasibility deficit is at or below zero.
-    """
+    """Return whether a new model evaluation of one full design is valid."""
     evaluation = coerce_evaluation(evaluator.evaluate(design[None, :]), 1)
     return bool(
         np.all(evaluation.performance_deficit <= 0)
@@ -255,18 +151,7 @@ def _is_valid_design(evaluator: MappingEvaluator, design: FloatArray) -> bool:
 def _assert_same_benchmark_results(
     first: CompensationBenchmarkResult, second: CompensationBenchmarkResult
 ) -> None:
-    """Assert equal random draws, prepared designs, witness flags, and policy totals.
-
-    Parameters
-    ----------
-    first, second : CompensationBenchmarkResult
-        Results of one benchmark from two study calls.
-
-    Returns
-    -------
-    None
-        Failed assertions report a difference.
-    """
+    """Assert equal random draws, prepared designs, witness flags, and policy totals."""
     assert first.benchmark_key == second.benchmark_key
     np.testing.assert_array_equal(first.preparation.starts, second.preparation.starts)
     np.testing.assert_array_equal(
@@ -281,6 +166,11 @@ def _assert_same_benchmark_results(
         assert first.policy_totals(name) == second.policy_totals(name)
 
 
+# Cases of the reference vector G229-limited-solve-stops.json; the score is b - 0.25.
+# a: the fourth request stops, and the best of three designs returns. b: [0.125] is the first
+# score below 0. d: reaching the cap exactly does not stop. e: every negative-score design is
+# physically infeasible, so the objective limit never applies. f: the solver swallows the stop,
+# and the guard still reports it.
 @pytest.mark.parametrize(
     ("solver", "max_evaluations", "objective_limit", "physical", "reason", "count", "b", "score"),
     [
@@ -306,46 +196,7 @@ def test_limited_solve_stops_at_the_evaluation_and_objective_limits(
     b: float,
     score: float,
 ) -> None:
-    """A limited solve stops at a request beyond its cap or at a feasible score below the limit.
-
-    Parameters
-    ----------
-    solver : callable
-        Scripted study solver that requests ``[1.0], [0.75], [0.5], [0.125], [0.0625]``.
-    max_evaluations : int
-        Evaluation cap of the limited solve.
-    objective_limit : float
-        Objective limit of the limited solve.
-    physical : bool
-        Add the physical feasibility deficit ``0.25 - b``.
-    reason : str
-        Expected stop reason.
-    count : int
-        Expected number of evaluations.
-    b : float
-        Expected returned design.
-    score : float
-        Expected returned worst-case score.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The performance deficit is ``b - 0.25``, so the worst-case score is ``b - 0.25``. The
-    cases are those of the reference vector ``G229-limited-solve-stops.json``. Case a stops at
-    the fourth request and returns the best of three designs, ``[0.5]``. Case b stops at
-    ``[0.125]``, the first score below 0. Case d shows that reaching the cap exactly does not
-    stop. In case e every design with a negative score is physically infeasible, so the
-    objective limit never applies. In case f the solver swallows the stop, and the limited
-    solve still reports the stop of its guard.
-
-    Regression: a solve that ignores the evaluation cap, stops at a physically infeasible
-    design, stops when the cap is only reached, returns a design other than the best
-    evaluated one, or reports ``"solver"`` after a swallowed stop.
-    """
+    """A limited solve stops past its evaluation cap or at a feasible score below its limit."""
     limited = LimitedSolve(
         solver=solver, max_evaluations=max_evaluations, objective_limit=objective_limit
     )
@@ -378,34 +229,9 @@ def test_preparation_stops_at_the_requested_number_of_valid_designs(
     n_prepared_designs: int | str | None,
     n_solved: int,
 ) -> None:
-    """The preparation solves starts until it holds its target of valid designs.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Patch fixture that restores the study registry.
-    n_preparation_starts : int
-        Number of Latin hypercube starts.
-    n_prepared_designs : int, "all", or None
-        Target number of prepared designs.
-    n_solved : int
-        Expected number of solved starts.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Every design of the affine fixture is valid, so each solve prepares one design. The
-    target 2 therefore stops after two solves, and ``"all"`` solves all five starts. Each
-    solve adds its own evaluations and one recheck row. Without a start, the policies still
-    find a valid design for each A-space design: the B-space center.
-
-    Regression: a preparation that does not stop at its target, ignores ``"all"``, counts no
-    recheck row, or fails without starts.
-    """
+    """The preparation solves starts until it holds its target of valid designs."""
+    # Every fixture design is valid, so each solve prepares one design and adds one recheck row.
+    # Without a start, each policy still finds a valid design: the B-space center.
     _affine_fixture(monkeypatch)
     study = run_compensation_sweep(
         benchmark_keys=("AffineFixture",),
@@ -434,31 +260,7 @@ def test_preparation_stops_at_the_requested_number_of_valid_designs(
 def test_compensation_study_runs_three_policies_with_consistent_counts(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Each policy accounts for every A-space design, and the evidence is valid.
-
-    Parameters
-    ----------
-    capsys : pytest.CaptureFixture[str]
-        Text-capture fixture of the standard output.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Each A-space design ends as a valid design or a failed search, so the two counts add up
-    to the six designs of a run, and the two row sums add up to the evaluator counts. A
-    witnessed false negative needs a witness and a failed search. A witness and a prepared
-    design must be valid when the model evaluates them again, and a witness keeps the fixed
-    A-space values. Without a run folder and a callback, the call prints the summary block
-    and the elapsed time only.
-
-    Regression: lost or double-counted A-space designs, costs that do not add up, a false
-    negative without a witness, an invalid witness or prepared design, or extra console
-    output.
-    """
+    """Each policy accounts for every A-space design, and the evidence is valid."""
     study = run_compensation_sweep(
         benchmark_keys=("Booth",),
         n_runs=2,
@@ -467,6 +269,7 @@ def test_compensation_study_runs_three_policies_with_consistent_counts(
         results_folder=None,
         show_figures=False,
     )
+    # Without a run folder and a callback, the call prints only the summary and the elapsed time.
     printed = capsys.readouterr().out
     (benchmark,) = study.benchmarks
     entry = BENCHMARK_REGISTRY["Booth"]
@@ -504,24 +307,9 @@ def test_compensation_study_runs_three_policies_with_consistent_counts(
 
 
 def test_compensation_study_results_do_not_depend_on_other_benchmarks() -> None:
-    """The results of a benchmark depend on its own stream identities only.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Each stream seed is a hash of the study seed, the benchmark key, the run, and the purpose.
-    Booth alone and Booth after Branin therefore draw the same preparation starts and A-space
-    designs and give the same counts. Another study seed gives other A-space designs.
-
-    Regression: streams that depend on the selection order of the benchmarks, or a seed that
-    does not reach the streams.
-    """
+    """The results of a benchmark depend only on its own stream identities."""
+    # Each stream seed hashes the study seed, benchmark key, run, and purpose, so Booth draws
+    # the same values alone and after Branin.
     alone = run_compensation_sweep(
         benchmark_keys=("Booth",), **_SMALL_STUDY, results_folder=None, show_figures=False
     )
@@ -543,23 +331,9 @@ def test_compensation_study_results_do_not_depend_on_other_benchmarks() -> None:
 
 
 def test_compensation_study_does_not_depend_on_an_executor() -> None:
-    """A process pool gives the results and the progress sequence of the serial study.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Every preparation and every run is a task that draws from its own streams and builds its
-    own evaluators, so the worker process and the task order cannot change a result. With an
-    executor, the progress callback runs in this process in the serial order.
-
-    Regression: an executor that changes a count, drops a task, or reorders progress.
-    """
+    """A process pool gives the results and the progress sequence of the serial study."""
+    # Each task draws from its own streams, so workers and task order cannot change a result.
+    # With an executor, the callback still runs in this process in the serial order.
     serial_reports: list[tuple[str, str, int]] = []
     pooled_reports: list[tuple[str, str, int]] = []
     serial = run_compensation_sweep(
@@ -586,68 +360,22 @@ def test_compensation_study_does_not_depend_on_an_executor() -> None:
 def test_compensation_progress_reports_each_stage_before_its_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each progress event arrives before the model rows of its stage, and a failure stops.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Patch fixture that restores the study registry.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The fixture response records the latest progress event at each model call. A late event
-    would leave the rows of its stage under the event before it, so every stage of the
-    expected sequence must appear among the recorded events. The preparation has 20 starts,
-    10 per design variable. The callback runs synchronously, so its exception ends the study
-    before the work of the failing stage.
-
-    Regression: late progress, a wrong stage order, or a swallowed callback error.
-    """
+    """Each progress event comes before the model rows of its stage, and a callback error stops."""
     events: list[tuple[str, str, int]] = []
     evaluated_during: list[tuple[str, str, int]] = []
 
     def response(designs: FloatArray) -> FloatArray:
-        """Record the current progress event and return the affine response.
-
-        Parameters
-        ----------
-        designs : FloatArray, shape (n, 2)
-            Designs of the fixture.
-
-        Returns
-        -------
-        FloatArray, shape (n, 1)
-            The first coordinate.
-        """
+        """Record the current progress event and return the affine response."""
         assert events, "the study evaluated a model row before its first progress event"
         evaluated_during.append(events[-1])
         return designs[:, :1]
 
     def report(key: str, stage: str, count: int) -> None:
-        """Record one progress event.
-
-        Parameters
-        ----------
-        key : str
-            Benchmark key.
-        stage : str
-            Stage name.
-        count : int
-            Number of preparation starts, or the one-based run number.
-
-        Returns
-        -------
-        None
-            The event is appended to ``events``.
-        """
+        """Record one progress event."""
         events.append((key, stage, count))
 
     _affine_fixture(monkeypatch, response)
+    # The preparation has 20 starts, 10 per design variable.
     expected = [("AffineFixture", "preparation", 20)] + [
         ("AffineFixture", stage, run)
         for run in (1, 2)
@@ -663,27 +391,13 @@ def test_compensation_progress_reports_each_stage_before_its_work(
         show_figures=False,
     )
     assert events == expected
+    # A late event would leave the rows of its stage under the event before it.
     assert set(evaluated_during) == set(expected)
 
     failing_event = ("AffineFixture", "Old", 2)
 
     def fail(key: str, stage: str, count: int) -> None:
-        """Record one progress event and raise at the failing event.
-
-        Parameters
-        ----------
-        key : str
-            Benchmark key.
-        stage : str
-            Stage name.
-        count : int
-            Number of preparation starts, or the one-based run number.
-
-        Returns
-        -------
-        None
-            The event is appended to ``events``; the failing event raises ``RuntimeError``.
-        """
+        """Record one progress event and raise ``RuntimeError`` at ``failing_event``."""
         events.append((key, stage, count))
         if (key, stage, count) == failing_event:
             raise RuntimeError("controlled progress stop")
@@ -717,6 +431,7 @@ def test_compensation_progress_reports_each_stage_before_its_work(
         pytest.param({"n_runs": True}, TypeError, id="boolean-runs"),
         pytest.param({"benchmark_keys": "Booth"}, TypeError, id="one-key"),
         pytest.param({"benchmark_keys": ()}, ValueError, id="no-key"),
+        # A repeated key would overwrite the figure files of its first run.
         pytest.param({"benchmark_keys": ("Booth", "Booth")}, ValueError, id="repeated-key"),
         pytest.param({"benchmark_keys": ("NotARealBenchmark",)}, KeyError, id="unknown-key"),
     ],
@@ -724,29 +439,7 @@ def test_compensation_progress_reports_each_stage_before_its_work(
 def test_compensation_study_rejects_invalid_settings_before_the_run_folder(
     keywords: dict[str, object], error: type[Exception], tmp_path: Path
 ) -> None:
-    """An invalid setting raises before the study creates its run folder.
-
-    Parameters
-    ----------
-    keywords : dict of str to object
-        One invalid keyword of the study call.
-    error : type of Exception
-        Expected exception type.
-    tmp_path : Path
-        Empty results folder of the call.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Every check, also the registry lookup, runs before the run folder exists. A Boolean is
-    not an integer count. A repeated key would overwrite the figure files of its first run.
-
-    Regression: invalid input that creates a run folder or starts work.
-    """
+    """An invalid setting raises before the study creates its run folder."""
     with pytest.raises(error):
         run_compensation_sweep(
             **keywords,  # type: ignore[arg-type]
@@ -757,38 +450,14 @@ def test_compensation_study_rejects_invalid_settings_before_the_run_folder(
 
 
 class _CountingEvaluator:
-    """Evaluate ``[a, b]`` designs with one witness region and count the calls.
-
-    The performance deficit is ``b - 2`` for ``a < 0.5`` and ``1`` otherwise. Every B-space
-    value in ``[0, 1]`` is a witness for ``a < 0.5``, and none exists for ``a >= 0.5``. The
-    designs have no physical feasibility requirement.
-    """
+    """Evaluate ``[a, b]`` designs with witnesses only for ``a < 0.5``, and count the calls."""
 
     def __init__(self) -> None:
-        """Start with zero calls.
-
-        No inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Start with zero calls."""
         self.calls = 0
 
     def evaluate(self, designs: FloatArray, /) -> DesignEvaluation:
-        """Return the deficits of a batch of designs.
-
-        Parameters
-        ----------
-        designs : FloatArray, shape (n, 2)
-            Full designs ``[a, b]``.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance deficit per row and no physical feasibility deficit.
-        """
+        """Return the performance deficit ``b - 2`` for ``a < 0.5`` and ``1`` otherwise."""
         self.calls += 1
         deficit = np.where(designs[:, 0] < 0.5, designs[:, 1] - 2.0, 1.0)
         return DesignEvaluation(deficit[:, None], np.empty((designs.shape[0], 0)))
@@ -797,6 +466,7 @@ class _CountingEvaluator:
 @pytest.mark.parametrize(
     ("n_samples", "found", "evaluations", "calls"),
     [
+        # a = 0 finds a witness in its first batch of 10; a = 1 draws 10, 10, and 5 rows: 4 calls.
         pytest.param(25, [True, False], [10, 25], 4, id="budget-25"),
         pytest.param(0, [False, False], [0, 0], 0, id="no-budget"),
     ],
@@ -804,33 +474,7 @@ class _CountingEvaluator:
 def test_witness_search_finds_witnesses_and_counts_whole_batches(
     n_samples: int, found: list[bool], evaluations: list[int], calls: int
 ) -> None:
-    """The witness search stops at the first valid batch and counts every evaluated row.
-
-    Parameters
-    ----------
-    n_samples : int
-        Witness budget per A-space design.
-    found : list of bool
-        Expected witness flags.
-    evaluations : list of int
-        Expected evaluated rows per A-space design.
-    calls : int
-        Expected number of evaluator calls.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    With batches of 10, the design ``a = 0`` finds a witness in its first batch (10 rows). The
-    design ``a = 1`` has none, so it draws batches of 10, 10, and 5 rows, its whole budget of
-    25. That is four evaluator calls. A zero budget evaluates nothing.
-
-    Regression: a lost batch count, a search that stops early without a witness, an invalid
-    witness, or work with a zero budget.
-    """
+    """The witness search stops at the first valid batch and counts every evaluated row."""
     evaluator = _CountingEvaluator()
     result = search_compensation_witnesses(
         evaluator, [True, False], [0.0], [1.0], [[0.0], [1.0]], n_samples, rng=3, batch_size=10
@@ -849,26 +493,9 @@ def test_witness_search_finds_witnesses_and_counts_whole_batches(
 
 
 def test_policy_run_summary_counts_witnessed_false_negatives() -> None:
-    """The run summary labels valid designs and finds the witnessed false negatives.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The inputs are those of the reference vector ``G230-policy-run-summary.json``. Row 0 is
-    valid; row 1 violates a performance requirement; row 2 is physically infeasible; row 3 is
-    valid, because ``-inf`` satisfies a requirement; row 4 is rejected by ``+inf``. The rows
-    with a witness but no valid design are 1 and 2. Metadata of another type and misaligned
-    witness flags raise.
-
-    Regression: a valid label that ignores physical feasibility or ``+inf``, costs assigned to
-    the wrong group, or a false negative without a witness.
-    """
+    """The run summary labels valid designs and finds the witnessed false negatives."""
+    # Inputs of the reference vector G230-policy-run-summary.json. Row 0 is valid, row 1 is bad,
+    # row 2 is physically infeasible, row 3 is valid (-inf meets a limit), and +inf rejects row 4.
     performance = np.array([[-1.0], [2.0], [-0.5], [-np.inf], [np.inf]])
     physical = np.array([[0.0], [-1.0], [1.0], [-2.0], [0.0]])
     metadata = CompensationEvaluationMetadata(number_of_evaluations=np.array([3, 5, 7, 11, 13]))
@@ -894,27 +521,7 @@ def test_policy_run_summary_counts_witnessed_false_negatives() -> None:
 def test_compensation_figure_shows_each_policy_cost_per_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The figure plots the valid-search and failed-search rows of each policy per run.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Patch fixture that restores the study registry.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The top panel shows ``valid_evaluations`` and the bottom panel
-    ``failed_search_evaluations`` of :meth:`CompensationBenchmarkResult.policy_totals`, one
-    line per policy at the run numbers 1 and 2.
-
-    Regression: a panel that plots the wrong cost, a missing or reordered policy, or wrong
-    run positions.
-    """
+    """The figure plots the valid-search and failed-search costs of each policy per run."""
     import matplotlib.pyplot as plt
 
     _affine_fixture(monkeypatch)
@@ -953,31 +560,7 @@ def test_compensation_figure_shows_each_policy_cost_per_run(
 def test_compensation_run_folder_holds_figures_and_a_complete_results_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A recorded study saves its figures, its console log, and a complete ``Results.json``.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Patch fixture that restores the study registry.
-    tmp_path : Path
-        Results folder of the call.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    With a run folder, the study draws the figure of each benchmark and saves it as
-    ``<key>-ModelEvaluations.png`` and ``.pdf``. The console log ends with the elapsed time,
-    so it is complete. Without ``keep_figures``, the call returns no figure. The last file is
-    the complete ``Results.json``: every design of the affine fixture is valid, so Old finds a
-    valid design for both A-space designs of each run.
-
-    Regression: a missing figure format, a missing figure, an incomplete console log, a results
-    file without runs, or an incomplete final results file.
-    """
+    """A recorded study saves its figures, its console log, and a complete ``Results.json``."""
     _affine_fixture(monkeypatch)
     study = run_compensation_sweep(
         benchmark_keys=("AffineFixture",),
@@ -1013,52 +596,17 @@ def test_compensation_run_folder_holds_figures_and_a_complete_results_file(
     assert isinstance(totals, dict)
     old_totals = totals["Old"]
     assert isinstance(old_totals, dict)
+    # Every fixture design is valid, so Old finds both A-space designs of each run.
     assert old_totals["valid_count"] == [2, 2]
 
 
 def test_compensation_results_file_keeps_finished_runs_after_a_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A study that fails during a run keeps every finished run in ``Results.json``.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Patch fixture that restores the study registry.
-    tmp_path : Path
-        Results folder of the call.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The progress callback raises before the Old search of run 2, so run 1 is the only finished
-    run. The checkpoint after run 1 stays the last results file: it is not complete, it holds
-    one run, and the counts of the unfinished run 2 are unavailable (``None``), not zero.
-
-    Regression: a failure that loses finished runs, or an unfinished run written as zero.
-    """
+    """A study that fails during a run keeps every finished run in ``Results.json``."""
 
     def fail(key: str, stage: str, count: int) -> None:
-        """Raise ``RuntimeError`` at the Old stage of run 2.
-
-        Parameters
-        ----------
-        key : str
-            Benchmark key.
-        stage : str
-            Stage name.
-        count : int
-            Number of preparation starts, or the one-based run number.
-
-        Returns
-        -------
-        None
-            The failing event raises ``RuntimeError``.
-        """
+        """Raise ``RuntimeError`` at the Old stage of run 2."""
         if (key, stage, count) == ("AffineFixture", "Old", 2):
             raise RuntimeError("controlled progress stop")
 
@@ -1088,46 +636,18 @@ def test_compensation_results_file_keeps_finished_runs_after_a_failure(
     assert isinstance(totals, dict)
     mode_b_totals = totals["ModeB"]
     assert isinstance(mode_b_totals, dict)
+    # The unfinished run 2 has unavailable counts (None), not zero.
     assert mode_b_totals["valid_count"] == [2, None]
 
 
 def test_compensation_study_closes_its_figures_when_the_show_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A call whose show step fails closes the figures that it created and re-raises.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Patch fixture that restores the study registry and ``matplotlib.pyplot.show``.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The replaced ``matplotlib.pyplot.show`` raises ``RuntimeError``. The call with
-    ``show_figures=True`` must propagate it and leave no new pyplot figure open.
-
-    Regression: a failed show that leaves the figures of the call open.
-    """
+    """A call whose show step fails closes the figures that it created and re-raises."""
     import matplotlib.pyplot as plt
 
     def failing_show(*, block: bool) -> None:
-        """Raise ``RuntimeError`` in place of the window display.
-
-        Parameters
-        ----------
-        block : bool
-            Blocking flag of the show call; not used.
-
-        Returns
-        -------
-        None
-            It never returns.
-        """
+        """Raise ``RuntimeError`` in place of the window display."""
         raise RuntimeError("show failed")
 
     _affine_fixture(monkeypatch)
@@ -1154,33 +674,14 @@ def test_compensation_study_closes_its_figures_when_the_show_fails(
 def test_compensation_study_keeps_its_figures_without_the_open_figure_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A study that keeps its figures open draws them without the many-figures warning.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Patch fixture that restores the study registry.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Matplotlib warns when it creates a pyplot figure while ``figure.max_open_warning``
-    figures are open. The test sets this limit to 1 and opens one figure before the call, so
-    the kept study figure would cross the limit, as the 21st figure of the default study does
-    with the default limit of 20. The call must emit no such warning and must leave the limit
-    of the caller unchanged.
-
-    Regression: the "More than 20 figures" warning in a default study run with windows.
-    """
+    """A study that keeps its figures open emits no many-open-figures warning."""
     import matplotlib
     import matplotlib.pyplot as plt
 
     _affine_fixture(monkeypatch)
     open_before = set(plt.get_fignums())
+    # With the limit 1 and one open figure, the kept study figure would cross the limit, as the
+    # 21st figure of the default study does with the default limit of 20.
     with matplotlib.rc_context({"figure.max_open_warning": 1}):
         plt.figure()
         try:

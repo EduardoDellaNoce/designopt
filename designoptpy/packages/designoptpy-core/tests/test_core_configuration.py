@@ -1,11 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check configuration capture, provenance status, and configuration cloning.
-
-Small models declare the inputs that control their responses. Each test changes a declared or
-undeclared input and checks whether the status claims only what the capture can establish.
-"""
+"""Check configuration capture, provenance status, and configuration cloning."""
 
 from __future__ import annotations
 
@@ -34,78 +30,21 @@ class _Parameter:
     """Declare a scalar response offset and exclude counted evaluation work."""
 
     def __init__(self, offset: float = 2) -> None:
-        """Initialize a declared scalar offset and empty runtime diagnostics.
-
-        Parameters
-        ----------
-        offset : float
-            Finite additive response offset, default two.
-
-        Returns
-        -------
-        None
-            No value. Stores offset, resets calls to zero, and sets cache to None.
-
-        Notes
-        -----
-        Runtime work does not change the response configuration.
-        """
+        """Store the declared offset and empty runtime diagnostics."""
         self.offset = offset
         self.calls = 0
         self.cache: np.ndarray | None = None
 
     def configuration_snapshot(self) -> tuple[Mapping[str, float], bool]:
-        """Declare only the additive response offset as configuration.
-
-        No input arguments.
-
-        Returns
-        -------
-        tuple[Mapping[str, float], bool]
-            Input mapping and completeness flag, true only for the exact _Parameter class.
-
-        Notes
-        -----
-        Calls and cache reflect evaluation work. Subclasses may add undeclared response inputs and
-        are therefore incomplete.
-        """
+        """Declare only the offset; the capture is complete only for the exact class."""
         return {"offset": self.offset}, type(self) is _Parameter
 
     def clone_configuration(self) -> _Parameter:
-        """Create a fresh base parameter with the same response offset.
-
-        No input arguments.
-
-        Returns
-        -------
-        _Parameter
-            Independent _Parameter with empty runtime diagnostics.
-
-        Notes
-        -----
-        Cloning response inputs excludes previous calls and cache contents.
-        """
+        """Create a fresh parameter with the same offset and no runtime diagnostics."""
         return _Parameter(self.offset)
 
     def response(self, samples: np.ndarray) -> MappingResult:
-        """Add the configured offset to the first sample coordinate and record work.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real sample matrix with at least one column.
-
-        Returns
-        -------
-        MappingResult
-            MappingResult with one performance column. Also increments calls and caches a sample
-            copy.
-
-        Notes
-        -----
-        The response depends on offset and samples, while calls and cache remain excluded runtime
-        state.
-        """
+        """Add the offset to the first sample column and record the call."""
         self.calls += 1
         self.cache = samples.copy()
         return MappingResult(samples[:, :1] + self.offset)
@@ -115,48 +54,20 @@ class _Override(CallableMapping):
     """Override a mapping response without declaring independent subclass cloning."""
 
     def response(self, samples: np.ndarray) -> MappingResult:
-        """Return the subclass's constant performance response.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Sample matrix whose row count defines the response length.
-
-        Returns
-        -------
-        MappingResult
-            MappingResult with one column of sevens and one row per sample.
-
-        Notes
-        -----
-        The override intentionally ignores the inherited callback, so losing the concrete subclass
-        changes observable behavior.
-        """
+        """Return seven for each row and ignore the inherited callback."""
         return MappingResult(np.full((len(samples), 1), 7.0))
 
 
 @dataclass(frozen=True)
 class _ModeA:
-    """Store an integer coefficient in the first concrete configuration-record class.
-
-    Parameters
-    ----------
-    coefficient : int
-        Controlled value shared with ``_ModeB`` to isolate class identity from field equality.
-    """
+    """Store a coefficient in the first of two equal-valued record classes."""
 
     coefficient: int
 
 
 @dataclass(frozen=True)
 class _ModeB:
-    """Store an integer coefficient in a second concrete configuration-record class.
-
-    Parameters
-    ----------
-    coefficient : int
-        Controlled value equal to ``_ModeA``'s value, while its record class remains distinct.
-    """
+    """Store a coefficient in the second of two equal-valued record classes."""
 
     coefficient: int
 
@@ -192,99 +103,28 @@ class _TypedModel:
     """Add two for the declared input type signature and five after a type replacement."""
 
     def __init__(self, mode: _TypedInput) -> None:
-        """Store an input value and its original concrete type signature.
-
-        Parameters
-        ----------
-        mode : _TypedInput
-            Controlled heterogeneous configuration input; its type and any mapping-key type affect
-            the response.
-
-        Returns
-        -------
-        None
-            No value. Sets mode and the expected kind used by response.
-
-        Notes
-        -----
-        Equal Python values can select different behavior when their concrete classes differ.
-        """
+        """Store the mode and its original type signature."""
         self.mode = mode
         self.expected_kind = self._kind()
 
     def _kind(self) -> tuple[str, str]:
-        """Describe the current input class and its first mapping-key class.
-
-        No input arguments.
-
-        Returns
-        -------
-        tuple[str, str]
-            Pair of class qualified names; the second entry is empty for nonmapping values.
-
-        Notes
-        -----
-        The controlled mapping cases contain one key. The signature intentionally observes type
-        rather than value equality.
-        """
+        """Return the class names of the mode and of its first mapping key, if any."""
         key_kind = (
             type(next(iter(self.mode))).__qualname__ if isinstance(self.mode, Mapping) else ""
         )
         return type(self.mode).__qualname__, key_kind
 
     def configuration_snapshot(self) -> tuple[dict[str, _TypedInput | tuple[str, str]], bool]:
-        """Declare the input mode and its expected type signature.
-
-        No input arguments.
-
-        Returns
-        -------
-        tuple[dict[str, _TypedInput | tuple[str, str]], bool]
-            Input mapping and a true completeness flag.
-
-        Notes
-        -----
-        Both fields control the fixture response, so both belong in captured configuration evidence.
-        """
+        """Declare the mode and its expected type signature."""
         return {"mode": self.mode, "expected_kind": self.expected_kind}, True
 
     def response(self, samples: np.ndarray) -> np.ndarray:
-        """Add two for the original input type signature and five after a change.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real sample matrix.
-
-        Returns
-        -------
-        numpy.ndarray
-            Array equal to samples plus the selected scalar offset.
-
-        Notes
-        -----
-        Numerically equal replacements can change concrete type and therefore change this response.
-        """
+        """Add two for the original type signature and five after a type change."""
         return samples + (2.0 if self._kind() == self.expected_kind else 5.0)
 
 
 def test_declared_runtime_updates_leave_inputs_verified_and_matching() -> None:
-    """Check declared runtime updates leave inputs verified and matching.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The declared offset gives responses three and five before and after a change. Evaluation work
-    changes only excluded runtime state.
-
-    Regression: Runtime work must not invalidate declared inputs; offset changes must.
-    """
+    """Runtime work keeps declared inputs verified and matching; an offset change does not."""
     model = _Parameter()
     before = capture_configuration(model)
     assert_allclose(model.response(np.array([[1.0]])).performance, [[3]], atol=1e-12)
@@ -314,26 +154,7 @@ def test_declared_runtime_updates_leave_inputs_verified_and_matching() -> None:
 def test_changed_input_type_invalidates_a_changed_declared_response(
     before: _TypedInput, after: _TypedInput
 ) -> None:
-    """Check changed input type invalidates a changed declared response.
-
-    Parameters
-    ----------
-    before : _TypedInput
-        Original typed configuration value for the equal-valued replacement case.
-    after : _TypedInput
-        Equal-valued replacement whose concrete type changes the model response.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Each replacement compares equal to the original value but changes the model response.
-
-    Regression: Equal-valued type changes must invalidate type-dependent results.
-    """
+    """An equal-valued input of another type marks a type-dependent result stale."""
     model = _TypedModel(before)
     producing = capture_configuration(model)
     assert_allclose(model.response(np.array([[1.0]])), [[3.0]], atol=1e-12)
@@ -346,22 +167,7 @@ def test_changed_input_type_invalidates_a_changed_declared_response(
 
 
 def test_matching_typed_values_and_reordered_mapping_keep_verified_evidence() -> None:
-    """Check matching typed values and reordered mapping keep verified evidence.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Mapping insertion order is irrelevant, but concrete scalar and record types remain part of the
-    captured input description.
-
-    Regression: Reordered equal typed mappings must keep verified matching evidence.
-    """
+    """Reordered mapping keys with equal typed values keep verified matching evidence."""
     producing = capture_configuration({"mode": _ModeA(1), "values": [1, np.float32(2)]})
     current = capture_configuration({"values": [1, np.float32(2)], "mode": _ModeA(1)})
     status = configuration_status(current, producing)
@@ -371,23 +177,9 @@ def test_matching_typed_values_and_reordered_mapping_keep_verified_evidence() ->
 
 
 def test_deep_mapping_capture_reports_unverifiable_evidence() -> None:
-    """Check deep mapping capture reports unverifiable evidence.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Twenty nested mappings exceed the supported sixteen-level traversal limit, even when a capture
-    is compared with itself.
-
-    Regression: Capture-depth limits must not claim complete input knowledge.
-    """
+    """A mapping deeper than the capture depth limit gives unverifiable evidence."""
     value: object = 1
+    # Twenty levels exceed the supported traversal depth of sixteen.
     for _ in range(20):
         value = {"nested": value}
     captured = capture_configuration(value)
@@ -396,48 +188,14 @@ def test_deep_mapping_capture_reports_unverifiable_evidence() -> None:
 
 
 def test_recreated_frozen_class_invalidates_a_type_dependent_response() -> None:
-    """Check recreated frozen class invalidates a type dependent response.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Distinct local classes can share module and qualified names while selecting different responses.
-    Session-local class identity must mark the replacement stale.
-
-    Regression: Recreated classes with the same name must remain distinguishable in provenance.
-    """
+    """A recreated class with the same name marks a type-dependent result stale."""
 
     def make_mode() -> type:
-        """Create a new frozen local class with one coefficient field.
-
-        No input arguments.
-
-        Returns
-        -------
-        type
-            Newly defined Mode class; each call returns a distinct concrete type.
-
-        Notes
-        -----
-        Module and qualified names remain the same across calls, so only true class identity
-        distinguishes them.
-        """
+        """Create a new frozen class with the same qualified name on each call."""
 
         @dataclass(frozen=True)
         class Mode:
-            """Store a coefficient in a newly created concrete class for each factory call.
-
-            Parameters
-            ----------
-            coefficient : int
-                Controlled equal value. Recreating the class must still change its identity.
-            """
+            """Store a coefficient in a class that each factory call recreates."""
 
             coefficient: int
 
@@ -448,23 +206,7 @@ def test_recreated_frozen_class_invalidates_a_type_dependent_response() -> None:
     replacement = make_mode()(1)
 
     def response(mode: object) -> float:
-        """Select a scalar response by concrete local class identity.
-
-        Parameters
-        ----------
-        mode : object
-            Instance of the original or recreated local Mode class.
-
-        Returns
-        -------
-        float
-            Three for the original class and six for any replacement class.
-
-        Notes
-        -----
-        Recreated classes may have identical fields and names while changing type-dependent
-        behavior.
-        """
+        """Return three for the original class and six for a recreated class."""
         return 3.0 if type(mode) is original_type else 6.0
 
     producing = capture_configuration(original)
@@ -476,22 +218,7 @@ def test_recreated_frozen_class_invalidates_a_type_dependent_response() -> None:
 
 
 def test_capture_pickle_keeps_local_type_identity_and_owned_values() -> None:
-    """Check capture pickle keeps local type identity and owned values.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    In the same process, restored evidence remains verifiable. Editing a captured list element must
-    then establish staleness.
-
-    Regression: Pickled captures must retain local type identity and independent source values.
-    """
+    """A pickled capture keeps local type identity and detects a later source list edit."""
     value = {"mode": _ModeA(1), "values": [1.0, 2.0]}
     producing = pickle.loads(pickle.dumps(capture_configuration(value)))
     assert configuration_status(capture_configuration(value), producing)["provenance_verifiable"]
@@ -500,22 +227,7 @@ def test_capture_pickle_keeps_local_type_identity_and_owned_values() -> None:
 
 
 def test_array_input_capture_is_independent_and_detects_mutation() -> None:
-    """Check array input capture is independent and detects mutation.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Changing one coefficient marks inputs changed; restoring its original value makes the
-    independent captures match again.
-
-    Regression: Array captures must detect source mutation without retaining a live alias.
-    """
+    """Array captures detect source mutation and match again after the value is restored."""
     source = np.array([1.0, 2.0])
     before = capture_configuration({"coefficients": source})
     source[0] = 9
@@ -529,22 +241,8 @@ def test_array_input_capture_is_independent_and_detects_mutation() -> None:
 
 
 def test_nan_mapping_keys_keep_ambiguous_evidence_unverifiable() -> None:
-    """Check NaN mapping keys keep ambiguous evidence unverifiable.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Distinct NaN keys are unequal even with identical display text. Altering one entry must not be
-    certified as an unchanged verifiable mapping.
-
-    Regression: Ambiguous NaN mapping keys must not establish verified matching evidence.
-    """
+    """Distinct NaN mapping keys keep the evidence unverifiable after an entry edit."""
+    # Distinct NaN keys are unequal, even though they display the same text.
     first_nan, second_nan = float("nan"), float("nan")
     value = {first_nan: 3.0, second_nan: 7.0}
     producing = capture_configuration(value)
@@ -558,77 +256,23 @@ def test_nan_mapping_keys_keep_ambiguous_evidence_unverifiable() -> None:
 def test_signed_nan_change_invalidates_a_declared_response(
     make_scalar: Callable[[float], float | np.float16 | np.float32 | np.float64],
 ) -> None:
-    """Check signed NaN change invalidates a declared response.
-
-    Parameters
-    ----------
-    make_scalar : Callable[[float], float | numpy.float16 | numpy.float32 | numpy.float64]
-        Python or NumPy floating-point constructor used for the signed-NaN case.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    NaN is not a missing configuration value here. Its sign controls the response, so every tested
-    floating-point layout must retain that evidence.
-
-    Regression: Changing NaN sign bits must invalidate a declared sign-dependent response.
-    """
+    """A NaN sign change marks a sign-dependent result stale for each float type."""
 
     class Model:
         """Declare a signed-NaN input and expose its sign through a scalar response."""
 
         def __init__(self) -> None:
-            """Initialize a positive signed NaN using the captured scalar constructor.
-
-            No input arguments.
-
-            Returns
-            -------
-            None
-                No value. Stores mode as the chosen floating-point NaN.
-
-            Notes
-            -----
-            The scalar sign bit controls this model's response even though its value is NaN.
-            """
+            """Store a positive NaN of the chosen float type."""
             self.mode = make_scalar(math.nan)
 
         def configuration_snapshot(
             self,
         ) -> tuple[dict[str, float | np.float16 | np.float32 | np.float64], bool]:
-            """Declare the signed NaN that controls the scalar response.
-
-            No input arguments.
-
-            Returns
-            -------
-            tuple[dict[str, float | numpy.float16 | numpy.float32 | numpy.float64], bool]
-                Mapping containing mode and a true completeness flag.
-
-            Notes
-            -----
-            Sign-bit preservation is necessary to detect the response-changing input edit.
-            """
+            """Declare the signed NaN that controls the response."""
             return {"mode": self.mode}, True
 
         def response(self) -> float:
-            """Return the sign of the configured floating-point NaN.
-
-            No input arguments.
-
-            Returns
-            -------
-            float
-                Positive one or negative one, according to mode's sign bit.
-
-            Notes
-            -----
-            copysign observes NaN sign even though ordinary NaN equality cannot describe that state.
-            """
+            """Return the sign of the NaN as plus or minus one."""
             return math.copysign(1.0, self.mode)
 
     model = Model()
@@ -642,76 +286,26 @@ def test_signed_nan_change_invalidates_a_declared_response(
 
 
 def test_nan_payload_change_invalidates_declared_binary_response_inputs() -> None:
-    """Check NaN payload change invalidates declared binary response inputs.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The quiet NaN bit patterns 0x7FC00001 and 0x7FC00002 are 2143289345 and 2143289346.
-
-    Regression: Changing NaN payload bits must invalidate a declared bit-dependent response.
-    """
+    """A change of NaN payload bits marks a bit-dependent result stale."""
 
     class Model:
         """Declare a float32 NaN input whose payload bits determine the scalar response."""
 
         def __init__(self) -> None:
-            """Initialize a float32 NaN with the controlled payload bit pattern.
-
-            No input arguments.
-
-            Returns
-            -------
-            None
-                No value. Stores mode with unsigned representation 0x7FC00001.
-
-            Notes
-            -----
-            NaN payload bits can control a response independently of numerical equality.
-            """
+            """Store a float32 NaN with the bit pattern 0x7FC00001."""
             self.mode = np.array([0x7FC00001], dtype=np.uint32).view(np.float32)[0]
 
         def configuration_snapshot(self) -> tuple[dict[str, np.float32], bool]:
-            """Declare the NaN payload used by the binary response.
-
-            No input arguments.
-
-            Returns
-            -------
-            tuple[dict[str, numpy.float32], bool]
-                Mapping containing mode and a true completeness flag.
-
-            Notes
-            -----
-            A complete capture must preserve the float32 payload bits as input evidence.
-            """
+            """Declare the float32 NaN whose payload bits control the response."""
             return {"mode": self.mode}, True
 
         def response(self) -> float:
-            """Read the configured float32 scalar as unsigned binary data.
-
-            No input arguments.
-
-            Returns
-            -------
-            float
-                Exactly representable float encoding the scalar's uint32 bit pattern.
-
-            Notes
-            -----
-            Reinterpreting storage, rather than numeric conversion, exposes a NaN payload change in
-            the response.
-            """
+            """Return the uint32 bit pattern of the mode as a float."""
             return float(np.asarray(self.mode).view(np.uint32))
 
     model = Model()
     producing = capture_configuration(model)
+    # The quiet NaN bit patterns 0x7FC00001 and 0x7FC00002 are 2143289345 and 2143289346.
     assert_allclose(model.response(), 2_143_289_345.0, rtol=0.0, atol=0.1)
     model.mode = np.array([0x7FC00002], dtype=np.uint32).view(np.float32)[0]
     assert_allclose(model.response(), 2_143_289_346.0, rtol=0.0, atol=0.1)
@@ -721,22 +315,7 @@ def test_nan_payload_change_invalidates_declared_binary_response_inputs() -> Non
 
 
 def test_undeclared_scalar_and_container_state_remains_unverifiable() -> None:
-    """Check undeclared scalar and container state remains unverifiable.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Scalar and container subclasses may add response inputs outside their base value. Unknown
-    attribute changes cannot establish verified freshness or a known declared-input change.
-
-    Regression: Undeclared subclass attributes must not be certified as complete configuration.
-    """
+    """Undeclared state on scalar, container, and array subclasses stays unverifiable."""
 
     class Scalar(int):
         """Attach undeclared state to an integer subclass for configuration-capture checks."""
@@ -775,41 +354,13 @@ def test_undeclared_scalar_and_container_state_remains_unverifiable() -> None:
 
 
 def test_declared_scalar_subclass_state_can_be_verified() -> None:
-    """Check declared scalar subclass state can be verified.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The declared base value and offset include the changed input, so modifying the offset
-    establishes stale results.
-
-    Regression: Explicit declarations must make scalar-subclass response state verifiable.
-    """
+    """Declared state on a scalar subclass is verifiable, and its change is stale."""
 
     class Scalar(int):
         """Declare both an integer base value and its additional offset as configuration."""
 
         def configuration_snapshot(self) -> tuple[dict[str, int | float], bool]:
-            """Declare the scalar's base value and additional offset attribute.
-
-            No input arguments.
-
-            Returns
-            -------
-            tuple[dict[str, int | float], bool]
-                Mapping containing value and offset, plus a true completeness flag.
-
-            Notes
-            -----
-            The explicit declaration includes subclass state that a base-integer capture cannot
-            infer.
-            """
+            """Declare the base value and the offset attribute."""
             return {"value": int(self), "offset": self.offset}, True
 
     value = Scalar(1)
@@ -822,41 +373,13 @@ def test_declared_scalar_subclass_state_can_be_verified() -> None:
 
 
 def test_declared_mapping_key_with_unhashable_description_remains_unverifiable() -> None:
-    """Check declared mapping key with unhashable description remains unverifiable.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    A scalar key declares a mapping description, which cannot serve as a hashable captured key.
-    Incomplete evidence must not be certified.
-
-    Regression: Unhashable descriptions of declared mapping keys must remain unverifiable.
-    """
+    """A mapping key with an unhashable declared description keeps the capture unverifiable."""
 
     class Scalar(int):
         """Supply an unhashable declared capture when used as a configuration mapping key."""
 
         def configuration_snapshot(self) -> tuple[dict[str, int], bool]:
-            """Describe a scalar key with an intentionally unhashable mapping.
-
-            No input arguments.
-
-            Returns
-            -------
-            tuple[dict[str, int], bool]
-                Mapping containing the integer value, plus a true completeness flag.
-
-            Notes
-            -----
-            Mapping-key capture cannot use a mapping as a hashable key, so the enclosing capture
-            remains unverifiable.
-            """
+            """Describe the key with a mapping, which is not hashable."""
             return {"value": int(self)}, True
 
     captured = capture_configuration({Scalar(1): 3.0})
@@ -864,59 +387,17 @@ def test_declared_mapping_key_with_unhashable_description_remains_unverifiable()
 
 
 def test_unknown_runtime_state_is_not_a_known_input_change() -> None:
-    """Check unknown runtime state is not a known input change.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The counter mutates its call count but declares no response inputs. Equal descriptive evidence
-    can match while remaining unverifiable.
-
-    Regression: Unknown callback runtime state must not be reported as a known input change.
-    """
+    """Undeclared runtime state of a callback is unverifiable, not a known input change."""
 
     class Counter:
         """Count calls without declaring inputs, so capture cannot certify its hidden state."""
 
         def __init__(self) -> None:
-            """Initialize a runtime-only call counter.
-
-            No input arguments.
-
-            Returns
-            -------
-            None
-                No value. Sets calls to zero without declaring response configuration.
-
-            Notes
-            -----
-            Undeclared runtime state cannot prove an input change.
-            """
+            """Start the undeclared call counter at zero."""
             self.calls = 0
 
         def __call__(self, value: float) -> float:
-            """Count an evaluation and return its input unchanged.
-
-            Parameters
-            ----------
-            value : float
-                Finite scalar passed through as the response.
-
-            Returns
-            -------
-            float
-                The supplied finite scalar value; calls increases by one.
-
-            Notes
-            -----
-            The response does not depend on the counter, which only tracks runtime work.
-            """
+            """Count the call and return the value unchanged."""
             self.calls += 1
             return value
 
@@ -930,22 +411,7 @@ def test_unknown_runtime_state_is_not_a_known_input_change() -> None:
 
 
 def test_absent_producing_record_does_not_establish_staleness() -> None:
-    """Check absent producing record does not establish staleness.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Without the input record that produced a result, neither a comparison nor a verified freshness
-    claim is available.
-
-    Regression: Missing producing evidence must not establish matching inputs or stale results.
-    """
+    """A missing producing record gives neither matching inputs nor stale results."""
     status = configuration_status(capture_configuration(_Parameter()), None)
     assert not status["producing_inputs_available"]
     assert not status["inputs_match"]
@@ -954,21 +420,7 @@ def test_absent_producing_record_does_not_establish_staleness() -> None:
 
 
 def test_nested_parameter_clone_survives_source_input_edits() -> None:
-    """Check nested parameter clone survives source input edits.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The clone keeps offset two and response three. The live source offset eight gives response nine.
-
-    Regression: Cloned nested parameters must preserve their response after source inputs change.
-    """
+    """A cloned mapping keeps its nested parameter response after the source offset changes."""
     parameter = _Parameter()
     mapping = CallableMapping(
         lambda samples, model: model.response(samples),
@@ -982,22 +434,7 @@ def test_nested_parameter_clone_survives_source_input_edits() -> None:
 
 
 def test_inherited_clone_preserves_custom_mapping_response() -> None:
-    """Check inherited clone preserves custom mapping response.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The inherited clone path must retain the override returning seven. The undeclared subclass still
-    has unverifiable configuration.
-
-    Regression: Clones must keep subclass responses without inventing complete evidence.
-    """
+    """The inherited clone keeps a subclass response without claiming complete evidence."""
     model = _Override(lambda samples: samples[:, :1])
     cloned = clone_configuration(model)
     assert_allclose(cloned.response(np.array([[0.5]])).performance, [[7]], atol=1e-12)
@@ -1008,23 +445,7 @@ class _ScaledGains(dict[str, float]):
     """Return ten times each stored gain, so a rebuilt plain dictionary changes the response."""
 
     def __getitem__(self, key: str) -> float:
-        """Return ten times the stored gain selected by key.
-
-        Parameters
-        ----------
-        key : str
-            Existing gain key in the controlled dictionary.
-
-        Returns
-        -------
-        float
-            Finite scaled gain from the underlying dictionary.
-
-        Notes
-        -----
-        Rebuilding this fixture as a plain dictionary loses the multiplier and changes mapping
-        responses.
-        """
+        """Return ten times the stored gain."""
         return 10.0 * super().__getitem__(key)
 
 
@@ -1038,46 +459,16 @@ type _GainContainer = _ScaledGains | _Gain | Mapping[str, float] | np.ndarray
 
 
 def _object_array(item: _ScaledGains) -> np.ndarray:
-    """Store an item unchanged in a one-element object array.
-
-    Parameters
-    ----------
-    item : _ScaledGains
-        Controlled gain-mapping instance to store as one opaque array element.
-
-    Returns
-    -------
-    numpy.ndarray
-        Shape-(1,) object array whose only element retains item identity.
-
-    Notes
-    -----
-    Direct element assignment prevents NumPy from expanding the nested mapping into another shape.
-    """
+    """Store an item unchanged as the only element of an object array."""
     array = np.empty(1, dtype=np.object_)
+    # Element assignment keeps NumPy from expanding the mapping into another shape.
     array[0] = item
     return array
 
 
 def _structured_array(item: _ScaledGains) -> np.ndarray:
-    """Store an item unchanged in the object field of a one-element structured array.
-
-    Parameters
-    ----------
-    item : _ScaledGains
-        Controlled gain-mapping instance to store in the ``payload`` field.
-
-    Returns
-    -------
-    numpy.ndarray
-        Shape-(1,) structured array with one object field, ``payload``, that retains item
-        identity.
-
-    Notes
-    -----
-    A structured array stores named fields in each element. Its data type is not ``object``, so
-    it reaches a different clone branch than a plain object array.
-    """
+    """Store an item unchanged in the object field ``payload`` of a structured array."""
+    # A structured data type is not ``object``, so its clone takes another branch.
     array = np.empty(1, dtype=[("payload", np.object_)])
     array["payload"][0] = item
     return array
@@ -1106,32 +497,7 @@ def _structured_array(item: _ScaledGains) -> np.ndarray:
 def test_clone_keeps_the_response_and_captured_inputs_of_parameter_containers(
     parameters: _GainContainer, read_gain: Callable[[_GainContainer], float]
 ) -> None:
-    """Check clone keeps the response and captured inputs of parameter containers.
-
-    Parameters
-    ----------
-    parameters : _GainContainer
-        Controlled gain container whose concrete behavior must survive cloning.
-    read_gain : Callable[[_GainContainer], float]
-        Callback that reads gain twenty through the selected container's interface.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Each container gives the gain 20, so the design x = 1 has the response 20.
-
-    A clone that rebuilt the dictionary subclass as a plain dictionary would return 2. The same
-    holds when the subclass is an element of an object array or of a structured-array field. A
-    plain tuple has no
-    ``gain`` field. A capture of the clone must equal a capture of the original, so a result
-    computed on the clone is not reported as stale.
-
-    Regression: Container clones must keep behavior and captured input meaning.
-    """
+    """Cloning keeps the response and the captured inputs of each parameter container type."""
     mapping = CallableMapping(
         lambda samples, values: samples * read_gain(values),
         parameters=parameters,
@@ -1139,47 +505,21 @@ def test_clone_keeps_the_response_and_captured_inputs_of_parameter_containers(
     )
     clone = clone_configuration(mapping)
     assert_allclose(mapping.response(np.array([[1.0]])).performance, [[20.0]], atol=1e-12)
+    # Each container gives the gain 20. A clone that rebuilt the dictionary subclass as a
+    # plain dictionary gives 2, and a plain tuple has no ``gain`` field.
     assert_allclose(clone.response(np.array([[1.0]])).performance, [[20.0]], atol=1e-12)
     status = configuration_status(capture_configuration(clone), capture_configuration(mapping))
     assert not status["inputs_changed"]
 
 
 def test_clone_rejects_a_different_model_class() -> None:
-    """Check clone rejects a different model class.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    Returning the base _Parameter from BadClone loses the concrete model type and must raise a named
-    TypeError.
-
-    Regression: A declared clone must not silently replace its model with a different class.
-    """
+    """A declared clone that returns another class raises a ``TypeError``."""
 
     class BadClone(_Parameter):
         """Return a base-class clone to exercise rejection of lost concrete model behavior."""
 
         def clone_configuration(self) -> _Parameter:
-            """Return an intentionally invalid base-class replacement for a subclass clone.
-
-            No input arguments.
-
-            Returns
-            -------
-            _Parameter
-                New _Parameter with the same offset but the wrong concrete class.
-
-            Notes
-            -----
-            Losing BadClone's concrete type violates the declared cloning contract and must be
-            rejected.
-            """
+            """Return a base-class clone, which loses the subclass."""
             return _Parameter(self.offset)
 
     with pytest.raises(TypeError, match="clone_configuration"):

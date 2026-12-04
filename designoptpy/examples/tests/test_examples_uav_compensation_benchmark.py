@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the drone compensation campaign: stage costs, policy starts, and the results file.
-
-The shared stages count their model rows apart from the policies. Every policy starts from the
-projection of the initial design onto the sampling box, which bounds every search. The three
-policies differ only in their reuse and stopping rules. A saved run holds the figure and a
-complete results file.
-"""
+"""Check the drone compensation campaign: stage costs, policy starts, and the results file."""
 
 from __future__ import annotations
 
@@ -39,29 +33,11 @@ _MASK = np.array(A_SPACE_MASK)
 
 
 def test_uav_compensation_fast_run_records_every_stage() -> None:
-    """Run the fast settings and check the budgets, the stage rows, the start, and the run.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The limits of ``FAST_FIRST_RUN`` reach each stage: 13 variables for the initialization and
-    the preparation, 3 for the compensation. The shared rows are the initialization rows, one
-    center-check row, and the preparation rows. The policy start is the clipped initial design,
-    so the run completes although the optimized design can lie outside the box. A witness, if
-    any, keeps the A-space values of its row and is valid under a new evaluator.
-
-    Regression: lost stage costs, limits not forwarded, samples outside the sampling box, or a
-    policy start outside the box (the evaluator error of an unprojected start).
-    """
+    """The fast run records its budgets, stage rows, clipped policy start, and valid witnesses."""
     study = run(**FAST_FIRST_RUN, results_folder=None, show_figures=False)
     budgets = study.solver_budgets
     for limits, expected in (
+        # 13 variables for the initialization and the preparation, 3 for the compensation.
         (budgets.initialization, (1, 30, 13)),
         (budgets.preparation, (1, 30, 13)),
         (budgets.compensation, (1, 12, 3)),
@@ -80,6 +56,7 @@ def test_uav_compensation_fast_run_records_every_stage() -> None:
     )
     assert (shared.initial_design_source == "center") == shared.center_valid
     assert np.all(shared.policy_start >= _LOWER) and np.all(shared.policy_start <= _UPPER)
+    # The clipped start lets the run complete although the optimized design can lie outside the box.
     np.testing.assert_array_equal(
         shared.policy_start, np.clip(shared.initial_design, _LOWER, _UPPER)
     )
@@ -99,6 +76,7 @@ def test_uav_compensation_fast_run_records_every_stage() -> None:
     for row, witness in enumerate(first.witness_search.witnesses):
         if witness is None:
             continue
+        # A witness keeps the A-space values of its row and is valid under a new evaluator.
         np.testing.assert_array_equal(witness.design[_MASK], samples[row])
         evaluation = coerce_evaluation(evaluator.evaluate(witness.design[None, :]), 1)
         assert np.all(evaluation.performance_deficit <= 0)
@@ -106,31 +84,15 @@ def test_uav_compensation_fast_run_records_every_stage() -> None:
 
 
 def test_uav_policies_follow_the_reference_start_rules() -> None:
-    """Build the three policy evaluators and check their starts, reuse, and stopping rules.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Old reuses no evaluated design, starts from the B-space columns of the prepared designs,
-    and stops at the objective limit 0 with the default score. ModeA reuses one stored valid
-    design and ModeB every stored design; both use the looser tolerance. All three are bounded
-    by the sampling box and start from the B-space columns of the given start. Without prepared
-    designs, no policy gets stored designs or additional starts.
-
-    Regression: a policy with another start, reuse, or stopping rule.
-    """
+    """The three policy evaluators get their reference starts, reuse, and stopping rules."""
     base = uav_variant_evaluator(uav_problem(), 1)
     center = _LOWER / 2 + _UPPER / 2
     prepared = np.vstack([center, center + 0.1 * (_UPPER - center)])
     evaluators = uav_policy_evaluators(base, prepared, center)
     assert tuple(evaluators) == POLICY_NAMES
     old, mode_a, mode_b = (evaluators[name] for name in POLICY_NAMES)
+    # Old reuses no design and stops at the objective limit 0; ModeA reuses one valid design and
+    # ModeB every design, both with the looser tolerance.
     assert old.use_closest_evaluated is False
     assert old.additional_initial_designs is not None
     np.testing.assert_array_equal(old.additional_initial_designs, prepared[:, 10:])
@@ -153,6 +115,7 @@ def test_uav_policies_follow_the_reference_start_rules() -> None:
         assert evaluator.b_space_initial_design is not None
         np.testing.assert_array_equal(evaluator.b_space_initial_design, center[10:])
 
+    # Without prepared designs, no policy gets stored designs or additional starts.
     empty = uav_policy_evaluators(base, np.empty((0, 13)), center)
     assert empty["Old"].additional_initial_designs is None
     assert empty["ModeA"].precomputed_optimal_sample is None
@@ -160,25 +123,7 @@ def test_uav_policies_follow_the_reference_start_rules() -> None:
 
 
 def test_uav_compensation_run_folder_holds_the_figure_and_results(tmp_path: Path) -> None:
-    """Save two fast runs and read back the figure files and the complete results file.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Folder that receives the run folder.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The final write of ``Results.json`` holds both runs, the facets of the five catalogue
-    hulls, and the caps as integers.
-
-    Regression: a missing record part or an incomplete final ``Results.json``.
-    """
+    """A saved two-run study holds the figure files and a complete ``Results.json``."""
     study = run(**{**FAST_FIRST_RUN, "n_runs": 2}, results_folder=tmp_path, show_figures=False)
     assert study.run_folder is not None
     names = {path.name for path in study.run_folder.iterdir()}
@@ -224,28 +169,7 @@ def test_uav_compensation_run_folder_holds_the_figure_and_results(tmp_path: Path
 def test_uav_compensation_rejects_invalid_settings_before_the_run_folder(
     tmp_path: Path, keywords: dict[str, object]
 ) -> None:
-    """Reject each invalid setting before the run folder exists and before model work.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Empty folder; the missing catalogue folder name is resolved inside it.
-    keywords : dict
-        One invalid keyword of :func:`run`.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Counts and limits are positive integers, the witness budget is nonnegative, the seed lies
-    below ``2**32``, the caps are a tuple of three nonnegative integers or ``None``, a Boolean
-    is not a count, and the catalogue folder must exist.
-
-    Regression: invalid input that creates a run folder or starts model work.
-    """
+    """Each invalid setting raises before the run folder exists."""
     if "feasibility_data_folder" in keywords:
         keywords = {"feasibility_data_folder": tmp_path / "missing"}
     with pytest.raises((TypeError, ValueError, FileNotFoundError)):

@@ -1,11 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test metrics that postprocessing derives from box and component SSO traces.
-
-Postprocessing turns iteration records into cumulative counts, normalized measures, and ratios.
-Literal trace records give the expected values by hand calculation.
-"""
+"""Test the metrics that postprocessing derives from box and component SSO traces."""
 
 from __future__ import annotations
 
@@ -37,19 +33,7 @@ from designoptpy.sso.models import (
 def _records(
     record_type: type[BoxIterationRecord] | type[ComponentIterationRecord],
 ) -> tuple[BoxIterationRecord | ComponentIterationRecord, ...]:
-    """Build three measured iterations with unequal counts and phase lengths.
-
-    Parameters
-    ----------
-    record_type : type
-        Box or component iteration-record class used for identical phase data.
-
-    Returns
-    -------
-    tuple
-        Three iteration records: two exploration records and one consolidation record with
-        explicit counts, measures, and timings.
-    """
+    """Build two exploration records and one consolidation record with unequal values."""
     return tuple(
         record_type(
             phase=phase,
@@ -74,19 +58,7 @@ def _records(
 
 
 def _box_trace(*, custom_measure: bool = False) -> BoxOptimizationResult:
-    """Build a trace in a 2-by-3 domain, including retained interval sizes.
-
-    Parameters
-    ----------
-    custom_measure : bool, optional, default=False
-        Whether the box trace uses minimum side length instead of geometric volume.
-
-    Returns
-    -------
-    BoxOptimizationResult
-        Three-iteration box trace with its domain, options, final box, and saved interval
-        sizes.
-    """
+    """Build a three-iteration box trace in a 2-by-3 domain with interval sizes."""
     records = tuple(
         replace(record, interval_size_before_trim=before, interval_size_after_trim=after)
         for record, before, after in zip(
@@ -107,17 +79,7 @@ def _box_trace(*, custom_measure: bool = False) -> BoxOptimizationResult:
 
 
 def _component_trace() -> ComponentOptimizationResult:
-    """Build two unequal-volume components with explicit padding diagnostics.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    ComponentOptimizationResult
-        Three-iteration component trace with local measures and padding diagnostics.
-    """
+    """Build a three-iteration trace of two components with padding diagnostics."""
     records = tuple(
         replace(
             record,
@@ -150,22 +112,7 @@ def _component_trace() -> ComponentOptimizationResult:
 
 @pytest.mark.parametrize("component", [False, True])
 def test_trace_phase_counts_and_timings(component: bool) -> None:
-    """Metrics align cumulative values and reset ordinals at consolidation.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise the component workflow instead of the box workflow.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents phase changes from corrupting ordinals, cumulative counts, and timings.
-    """
+    """Metrics accumulate counts and times and restart phase ordinals at consolidation."""
     metrics = (
         postprocess_components(_component_trace()) if component else postprocess_box(_box_trace())
     )
@@ -190,28 +137,11 @@ def test_trace_phase_counts_and_timings(component: bool) -> None:
 
 @pytest.mark.parametrize("component", [False, True])
 def test_total_measures_use_nonunit_domain_volume(component: bool) -> None:
-    """A volume-six domain normalizes trace measures by six.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise the component workflow instead of the box workflow.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents trace normalization from assuming a unit-volume domain.
-
-    The domain side lengths are two and three. Their product six is the divisor for each
-    total geometric measure.
-    """
+    """Total measures are normalized by the domain volume, not by one."""
     metrics = (
         postprocess_components(_component_trace()) if component else postprocess_box(_box_trace())
     )
+    # The domain sides 2 and 3 give the volume 6 as the divisor of each total measure.
     np.testing.assert_allclose(metrics.normalized_measure_before_trim, [0.25, 0.5, 1.0], atol=1e-12)
     np.testing.assert_allclose(metrics.normalized_measure, [1 / 12, 1 / 6, 1 / 3], atol=1e-12)
     np.testing.assert_allclose(
@@ -223,45 +153,15 @@ def test_total_measures_use_nonunit_domain_volume(component: bool) -> None:
 
 
 def test_box_normalization_uses_the_configured_measure() -> None:
-    """A minimum-length domain measure of two differs from its volume of six.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents custom box measures from being normalized by geometric volume.
-
-    Minimum side length is min(2, 3) = 2, so it gives a different normalization denominator
-    from volume six.
-    """
+    """Box normalization uses the configured measure, not the geometric volume."""
+    # The minimum side length min(2, 3) = 2 is the divisor, not the volume 6.
     metrics = postprocess_box(_box_trace(custom_measure=True))
     np.testing.assert_allclose(metrics.normalized_measure_before_trim, [0.75, 1.5, 3.0], atol=1e-12)
     np.testing.assert_allclose(metrics.normalized_measure, [0.25, 0.5, 1.0], atol=1e-12)
 
 
 def test_box_interval_normalization_and_ratios() -> None:
-    """Each interval uses its own domain length and previous iteration.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents interval diagnostics from using the wrong axis width or prior iteration.
-    """
+    """Each interval is normalized by its own domain length and compared to its predecessor."""
     metrics = postprocess_box(_box_trace())
     np.testing.assert_allclose(
         metrics.normalized_interval_size_before_trim,
@@ -281,21 +181,7 @@ def test_box_interval_normalization_and_ratios() -> None:
 
 
 def test_component_normalization_and_padding() -> None:
-    """Component volumes two and three normalize independently of total volume.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents component metrics from mixing local measures and padding counters.
-    """
+    """Component measures normalize per component, and padding counters stay separate."""
     metrics = postprocess_components(_component_trace())
     np.testing.assert_allclose(
         metrics.normalized_component_measure_before_trim,
@@ -320,22 +206,7 @@ def test_component_normalization_and_padding() -> None:
 
 @pytest.mark.parametrize("component", [False, True])
 def test_empty_trace_preserves_absent_phases_and_matrix_width(component: bool) -> None:
-    """Empty traces retain zero rows, geometry width, and unavailable indices.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise the component workflow instead of the box workflow.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents empty traces from inventing phase indices or losing matrix widths.
-    """
+    """An empty trace gives zero rows, the geometry width, and no phase indices."""
     if component:
         metrics = postprocess_components(replace(_component_trace(), iterations=()))
         assert metrics.component_measure_after_trim.shape == (0, 2)
@@ -350,25 +221,7 @@ def test_empty_trace_preserves_absent_phases_and_matrix_width(component: bool) -
 
 @pytest.mark.parametrize("component", [False, True])
 def test_zero_measure_preserves_undefined_normalization_and_ratio(component: bool) -> None:
-    """Zero domain measures and initial 0/0 remain unavailable as NaN.
-
-    Parameters
-    ----------
-    component : bool
-        Whether to exercise the component workflow instead of the box workflow.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents undefined zero-domain ratios from becoming finite normalization values.
-
-    Division by a zero domain measure and the first 0/0 change ratio are undefined. NaN
-    preserves that unavailable result.
-    """
+    """A zero domain measure and an initial 0/0 ratio give NaN, not a finite value."""
     trace = _component_trace() if component else _box_trace()
     record = replace(
         trace.iterations[0],
@@ -378,6 +231,7 @@ def test_zero_measure_preserves_undefined_normalization_and_ratio(component: boo
     )
     trace = replace(trace, iterations=(record,), design_space=Box([0.0, 0.0], [0.0, 3.0]))
     metrics = postprocess_components(trace) if component else postprocess_box(trace)
+    # Division by a zero domain measure and the first 0/0 ratio are undefined.
     assert np.isnan(metrics.normalized_measure).all()
     assert np.isnan(metrics.normalized_measure_before_trim).all()
     assert np.isnan(metrics.ratio_measure_change_after_trim[0])
@@ -386,36 +240,10 @@ def test_zero_measure_preserves_undefined_normalization_and_ratio(component: boo
 
 
 def test_optimizer_trace_can_be_postprocessed() -> None:
-    """One real run keeps the optimizer-to-metrics integration covered.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents optimizer traces from becoming incompatible with postprocessing.
-    """
+    """A trace from a real box optimizer run can be postprocessed."""
 
     def evaluator(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Accept every supplied sample in the test domain.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        tuple
-            Negative unit performance-deficit column and an empty physical-deficit matrix,
-            aligned with the supplied rows.
-        """
+        """Return a satisfied performance deficit and no physical requirements."""
         return -np.ones((len(samples), 1)), np.empty((len(samples), 0))
 
     result = optimize_box(
@@ -435,19 +263,7 @@ def test_optimizer_trace_can_be_postprocessed() -> None:
 
 
 def test_non_finite_domain_measure_keeps_the_completed_run() -> None:
-    """A design-space measure above the float64 range makes the normalization unavailable.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents a summary failure from discarding a completed search.
-    """
+    """A design-space measure above the float64 range makes normalization unavailable."""
     result = optimize_box(
         lambda x: DesignEvaluation(-np.ones((len(x), 1)), np.empty((len(x), 0))),
         Box([0.4, 0.4], [0.6, 0.6]),
@@ -478,32 +294,10 @@ _RATIO_SERIES: tuple[tuple[list[float], list[float]], ...] = (
 def test_change_ratios_are_unavailable_after_a_zero_or_nonfinite_predecessor(
     series: list[float], expected: list[float]
 ) -> None:
-    """A change ratio is NaN after a zero or nonfinite predecessor or for a nonfinite quotient.
-
-    Parameters
-    ----------
-    series : list of float
-        Measures of consecutive iterations.
-    expected : list of float
-        Expected ratio of each iteration to its predecessor.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    The first iteration has no predecessor, so its ratio is NaN. In ``[5, 0, 1]`` the second
-    ratio ``0 / 5 = 0`` is a measured value, and the third has the predecessor 0. ``inf / 1``
-    and ``nan / 1`` are not finite, and a NaN predecessor gives no reference. The same rule
-    applies to every column of the box interval sizes and of the component measures: the
-    matrix ``[[1, 0], [2, 0], [2, 1]]`` gives ``[[nan, nan], [2, nan], [1, nan]]``.
-
-    Regression: ``+inf`` reads as a measured hundredfold growth in ratio plots.
-    """
+    """A change ratio is NaN after a zero or nonfinite predecessor or for a nonfinite quotient."""
     box_trace = _box_trace()
     component_trace = _component_trace()
+    # The second column never has a nonzero predecessor, so all its ratios are NaN.
     matrix = np.array([[1.0, 0.0], [2.0, 0.0], [2.0, 1.0]])
     expected_matrix = [[np.nan, np.nan], [2.0, np.nan], [1.0, np.nan]]
     box_records = tuple(
@@ -518,6 +312,7 @@ def test_change_ratios_are_unavailable_after_a_zero_or_nonfinite_predecessor(
     component_metrics = postprocess_components(
         replace(component_trace, iterations=component_records)
     )
+    # The first ratio has no predecessor. In [5, 0, 1], 0 / 5 = 0 is measured, 1 / 0 is not.
     np.testing.assert_array_equal(box_metrics.ratio_measure_change_before_trim, expected)
     np.testing.assert_array_equal(component_metrics.ratio_measure_change_after_trim, expected)
     rows = len(series)

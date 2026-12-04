@@ -1,13 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test multifidelity evaluators and refinement decisions.
-
-A multifidelity evaluator sends selected designs to a more accurate model. A decision function
-selects those designs. A low-fidelity deficit of positive infinity rejects a design without an
-estimate, for example outside a surrogate's trusted range. Such a design therefore always goes
-to the more accurate model.
-"""
+"""Test multifidelity evaluators, refinement decisions, and threshold decision bands."""
 
 from __future__ import annotations
 
@@ -29,103 +23,26 @@ from designoptpy.sso.evaluation import MultiFidelityEvaluationMetadata
 
 
 class CircleEvaluator:
-    """Evaluate squared distance against the squared-radius requirement 0.5.
-
-    The disk has radius sqrt(0.5). Nonpositive deficits satisfy its performance requirement.
-    An empty physical-deficit matrix means that no physical requirements were supplied.
-    """
+    """Evaluate the performance deficit sum(x**2) - 0.5 with no physical requirements."""
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
-        """Subtract the squared-radius limit from each sample's squared distance.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance shape (n, 1) containing sum(samples**2) - 0.5 and
-            physical shape (n, 0).
-
-        Notes
-        -----
-        The deficit is sum(samples**2) - 0.5. A nonpositive result satisfies the
-        squared-distance limit 0.5 in any input dimension.
-        """
+        """Return the squared distance minus 0.5 as one performance column."""
         deficit = (np.sum(samples**2, axis=1) - 0.5)[:, None]
         return DesignEvaluation(deficit, np.empty((samples.shape[0], 0)))
 
 
 def _constant(samples: FloatArray) -> DesignEvaluation:
-    """Return a satisfying one-requirement evaluation for controlled rows.
-
-    Parameters
-    ----------
-    samples : ndarray of float
-        Finite real design matrix with one row per sample and one column per coordinate.
-
-    Returns
-    -------
-    DesignEvaluation
-        Evaluation with one performance column filled with -1 and a physical matrix of shape (n,
-        0).
-
-    Notes
-    -----
-    The deficit is -1 for one performance requirement and the physical matrix has zero columns.
-    Every input row is acceptable.
-    """
+    """Return one satisfied performance deficit of -1 per row and no physical columns."""
     return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
 def _exact(samples: FloatArray) -> DesignEvaluation:
-    """Return the design coordinates as deficits in both requirement groups.
-
-    Parameters
-    ----------
-    samples : ndarray of float
-        Finite real design matrix with one row per sample and one column per coordinate.
-
-    Returns
-    -------
-    DesignEvaluation
-        Evaluation containing independent copies of the (n, d) input coordinates as both
-        performance and physical deficit matrices.
-
-    Notes
-    -----
-    Each coordinate becomes a separate deficit column in both groups. Copies keep the controlled
-    output separate from input storage.
-    """
+    """Return copies of the design coordinates as performance and physical deficits."""
     return DesignEvaluation(samples.copy(), samples.copy())
 
 
 def _forbidden(*args: FloatArray | DesignEvaluation) -> Never:
-    """Fail when called; it marks model or decision work that must not happen.
-
-    Parameters
-    ----------
-    *args : ndarray of float | DesignEvaluation
-        Remaining positional arguments of the wrapped callback interface. Ignored by this
-        controlled callback.
-
-    Returns
-    -------
-    Never
-        No normal return; this controlled failure always raises the exception described below.
-
-    Raises
-    ------
-    AssertionError
-        Always raised when this deliberately failing callback is invoked.
-
-    Notes
-    -----
-    This sentinel accepts the possible callback arguments but always raises; successful
-    execution would mean forbidden model or decision work occurred.
-    """
+    """Raise AssertionError to mark model or decision work that must not happen."""
     raise AssertionError("unexpected model work")
 
 
@@ -133,66 +50,19 @@ class _Prediction:
     """Provide a constant surrogate prediction."""
 
     def predict(self, samples: FloatArray) -> FloatArray:
-        """Return a finite negative measure for every requested row.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        ndarray of float
-            Raw measure matrix of shape (n, 1), filled with the finite prediction -4.
-
-        Notes
-        -----
-        A constant prediction of -4 isolates the evaluator's trust-range decision from surrogate
-        model variation.
-        """
+        """Return the raw measure -4 for every row."""
         return np.full((len(samples), 1), -4.0)
 
 
 def test_multifidelity_substitution() -> None:
-    """Replace only the selected violating low-fidelity row with the high-fidelity deficit.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The low model keeps the origin's -0.5 deficit; only the selected outer row receives -2.
-
-    Regression: High-fidelity substitution replacing unselected rows or losing selected results.
-    """
+    """High fidelity replaces only the selected rows and keeps the low-fidelity rest."""
     low = CircleEvaluator()
 
     class High:
         """Return a satisfied -2 deficit to identify rows replaced by high-fidelity evaluation."""
 
         def evaluate(self, samples: FloatArray) -> DesignEvaluation:
-            """Return a satisfied deficit of -2 for each selected high-fidelity row.
-
-            Parameters
-            ----------
-            samples : ndarray of float
-                Finite real design matrix with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            DesignEvaluation
-                Evaluation with performance shape (n, 1) filled with -2 and physical shape (n,
-                0).
-
-            Notes
-            -----
-            The low model keeps the origin's -0.5 deficit; only the selected outer row receives
-            -2.
-            """
+            """Return the performance deficit -2 for each row."""
             return DesignEvaluation(
                 np.full((samples.shape[0], 1), -2.0),
                 np.empty((samples.shape[0], 0)),
@@ -202,72 +72,22 @@ def test_multifidelity_substitution() -> None:
         low, High(), lambda samples, result: result.performance_deficit[:, 0] > 0
     )
     output = evaluator.evaluate(np.array([[0.0, 0.0], [1.0, 1.0]]))
+    # The origin keeps its low-fidelity deficit -0.5; only the violating outer row receives -2.
     np.testing.assert_allclose(output.performance_deficit[:, 0], [-0.5, -2.0])
 
 
 def test_multifidelity_calls_every_decision_with_sample_and_evaluation() -> None:
-    """Every decision is called as ``decision(samples, low_evaluation)``.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The second row requests the high-fidelity result from its design coordinate. Selection
-    therefore depends on the design input, not only the low-fidelity response. The built-in
-    threshold decision has the same signature. Its band [-1, 1] contains only the first row's
-    low-fidelity score 0. A single-argument decision is not adapted.
-
-    Regression: Pass samples and low evaluations to decisions and align both replacement channels.
-    """
+    """Decisions receive samples and the low evaluation, and both channels are replaced."""
 
     class Fixed:
         """Shift the first coordinate into opposite performance and physical deficit signs."""
 
         def __init__(self, offset: float) -> None:
-            """Store the controlled offset used by both requirement channels.
-
-            Parameters
-            ----------
-            offset : float
-                Controlled response value or unit-box translation, as described in the behavior.
-
-            Returns
-            -------
-            None
-                No return value.
-
-            Notes
-            -----
-            Selection can depend on design coordinates as well as low-fidelity deficits;
-            one-argument callbacks are invalid.
-            """
+            """Store the offset added to the first coordinate."""
             self.offset = offset
 
         def evaluate(self, samples: FloatArray) -> DesignEvaluation:
-            """Return the offset first coordinate as performance deficit and its negative as
-            physical deficit.
-
-            Parameters
-            ----------
-            samples : ndarray of float
-                Finite real design matrix with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            DesignEvaluation
-                Evaluation with one performance column x0 + offset and one physical column -(x0
-                + offset), aligned with the input rows.
-
-            Notes
-            -----
-            Selection can depend on design coordinates as well as low-fidelity deficits;
-            one-argument callbacks are invalid.
-            """
+            """Return x0 + offset as performance deficit and its negative as physical deficit."""
             return DesignEvaluation(
                 samples[:, :1] + self.offset,
                 -samples[:, :1] - self.offset,
@@ -276,30 +96,11 @@ def test_multifidelity_calls_every_decision_with_sample_and_evaluation() -> None
     seen: dict[str, np.ndarray] = {}
 
     def decision(samples: FloatArray, evaluation: DesignEvaluation) -> BoolArray:
-        """Record the design batch and select rows whose first coordinate exceeds one.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-        evaluation : DesignEvaluation
-            Low-fidelity evaluation aligned with the supplied sample rows. Ignored by this
-            controlled callback.
-
-        Returns
-        -------
-        ndarray of bool
-            Boolean vector of length n, true exactly where the first design coordinate exceeds
-            one.
-
-        Notes
-        -----
-        Selection can depend on design coordinates as well as low-fidelity deficits;
-        one-argument callbacks are invalid.
-        """
+        """Record the samples and select rows whose first coordinate exceeds one."""
         seen["samples"] = samples
         return np.asarray(samples[:, 0] > 1.0, dtype=bool)
 
+    # The second row is selected from its design coordinate, not from its low-fidelity response.
     design_sample = np.array([[0.0], [2.0]])
     output = MultiFidelityEvaluator(Fixed(0.0), Fixed(10.0), decision).evaluate(design_sample)
     np.testing.assert_allclose(output.performance_deficit, [[0.0], [12.0]])
@@ -308,6 +109,7 @@ def test_multifidelity_calls_every_decision_with_sample_and_evaluation() -> None
     np.testing.assert_array_equal(output.metadata.is_uncertain, [False, True])
     np.testing.assert_allclose(seen["samples"], design_sample)
 
+    # The band [-1, 1] contains only the first row's low-fidelity score 0.
     threshold = MultiFidelityEvaluator(
         Fixed(0.0),
         Fixed(10.0),
@@ -315,6 +117,7 @@ def test_multifidelity_calls_every_decision_with_sample_and_evaluation() -> None
     ).evaluate(design_sample)
     np.testing.assert_allclose(threshold.performance_deficit, [[10.0], [2.0]])
 
+    # A single-argument decision is not adapted.
     with pytest.raises(TypeError):
         MultiFidelityEvaluator(
             Fixed(0.0),
@@ -327,67 +130,14 @@ def test_multifidelity_calls_every_decision_with_sample_and_evaluation() -> None
 def test_multifidelity_rejects_nonboolean_masks_before_high_work(
     decision: list[float | int] | list[str],
 ) -> None:
-    """An invalid numeric or string decision cannot trigger expensive evaluation.
-
-    Parameters
-    ----------
-    decision : list[float | int] | list[str]
-        Deliberately nonboolean two-row decision mask: numeric or string entries.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Refinement masks require actual Boolean entries rather than truth-value coercion.
-
-    Regression: Prevent numeric or string decision masks from triggering high-fidelity work.
-    """
+    """A numeric or string decision mask raises before any high-fidelity work."""
 
     def low(samples: FloatArray) -> DesignEvaluation:
-        """Return aligned low-fidelity rows.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance shape (n, 1) filled with -1 and physical shape (n, 0).
-
-        Notes
-        -----
-        Refinement masks require actual Boolean entries rather than truth-value coercion.
-        """
+        """Return the performance deficit -1 for each row."""
         return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
     def unexpected(samples: FloatArray) -> Never:
-        """Fail if malformed decisions reach high fidelity.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        Never
-            No normal return; this controlled failure always raises the exception described
-            below.
-
-        Raises
-        ------
-        AssertionError
-            Always raised when this deliberately failing callback is invoked.
-
-        Notes
-        -----
-        Refinement masks require actual Boolean entries rather than truth-value coercion.
-        """
+        """Raise AssertionError if a malformed decision reaches high fidelity."""
         raise AssertionError(f"unexpected high rows {len(samples)}")
 
     with pytest.raises(TypeError, match="Boolean"):
@@ -402,51 +152,10 @@ def test_multifidelity_rejects_nonboolean_masks_before_high_work(
 def test_multifidelity_rejects_invalid_samples_before_any_model_work(
     value: float | complex, diagnostic: str
 ) -> None:
-    """The orchestrator validates finite real designs before entering low fidelity.
-
-    Parameters
-    ----------
-    value : float | complex
-        Invalid design coordinate: NaN, positive infinity, or a nonreal complex value.
-    diagnostic : str
-        Expected validation message: 'finite' or 'real'.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Finite real sample validation belongs to the orchestrator before low-fidelity evaluation.
-
-    Regression: Prevent nonfinite or complex designs from reaching either fidelity model.
-    """
+    """A nonfinite or complex design raises before it reaches either fidelity model."""
 
     def unexpected(samples: FloatArray) -> Never:
-        """Reject an unintended evaluator call.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        Never
-            No normal return; this controlled failure always raises the exception described
-            below.
-
-        Raises
-        ------
-        AssertionError
-            Always raised when this deliberately failing callback is invoked.
-
-        Notes
-        -----
-        Finite real sample validation belongs to the orchestrator before low-fidelity
-        evaluation.
-        """
+        """Raise AssertionError if an evaluator is called."""
         raise AssertionError(f"unexpected rows {len(samples)}")
 
     with pytest.raises(ValueError, match=diagnostic):
@@ -456,68 +165,20 @@ def test_multifidelity_rejects_invalid_samples_before_any_model_work(
 
 
 def test_multifidelity_sends_rejected_low_fidelity_rows_to_high_fidelity() -> None:
-    """A low-fidelity ``+inf`` row goes to high fidelity even when the decision skips it.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The low-fidelity scores are -2, +inf, and 3; the threshold band [-0.5, 0.5] selects none of
-    them. Only the rejected row 1 reaches high fidelity, and its final deficit is the
-    high-fidelity value -5. The other rows keep their low-fidelity deficits.
-
-    Regression: Prevent a decision callback from skipping explicitly rejected low-fidelity rows.
-    """
+    """A low-fidelity ``+inf`` row goes to high fidelity even when the decision skips it."""
     high_rows: list[np.ndarray] = []
 
     def low(samples: FloatArray) -> DesignEvaluation:
-        """Return an ordinary, a rejected, and a violating row.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-            Ignored by this controlled callback.
-
-        Returns
-        -------
-        DesignEvaluation
-            Fixed performance column [-2, positive infinity, 3] and physical shape (3, 0). The
-            controlled input must have three rows.
-
-        Notes
-        -----
-        Positive infinity means the low model has no usable estimate, so high fidelity must
-        decide that row.
-        """
+        """Return the fixed performance deficits -2, +inf, and 3 for three rows."""
         return DesignEvaluation(np.array([[-2.0], [np.inf], [3.0]]), np.empty((3, 0)))
 
     def high(samples: FloatArray) -> DesignEvaluation:
-        """Record the high-fidelity rows and return a satisfied deficit for each.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance shape (n, 1) filled with -5 and physical shape (n, 0).
-
-        Notes
-        -----
-        Positive infinity means the low model has no usable estimate, so high fidelity must
-        decide that row.
-        """
+        """Record the rows and return the performance deficit -5 for each."""
         high_rows.append(samples.copy())
         return DesignEvaluation(np.full((len(samples), 1), -5.0), np.empty((len(samples), 0)))
 
+    # The band [-0.5, 0.5] selects none of the scores -2, +inf, and 3.
+    # Only the rejected row 1 reaches high fidelity.
     result = MultiFidelityEvaluator(
         low, high, partial(score_threshold_decision, performance_threshold=0.5)
     ).evaluate(np.array([[0.0], [1.0], [2.0]]))
@@ -528,22 +189,7 @@ def test_multifidelity_sends_rejected_low_fidelity_rows_to_high_fidelity() -> No
 
 
 def test_out_of_range_fast_forward_row_reaches_high_fidelity() -> None:
-    """A surrogate row outside its trusted range is rejected, so the detailed model decides it.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The trusted range is [0, 1]. The query 2 is outside it, so the fast-forward deficit is
-    ``+inf``. The decision selects no row, but high fidelity still replaces row 1 with -1.
-
-    Regression: Refine untrusted surrogate rows even when the decision selects none.
-    """
+    """A surrogate row outside its trusted range goes to high fidelity without selection."""
     low = FastForwardEvaluator(
         performance_model=_Prediction(),
         performance_deficit_options=MeasureDeficitOptions(normalization_factor=1),
@@ -551,25 +197,10 @@ def test_out_of_range_fast_forward_row_reaches_high_fidelity() -> None:
     )
 
     def high(samples: FloatArray) -> DesignEvaluation:
-        """Return the detailed-model deficit -1 for every selected row.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance shape (n, 1) filled with -1 and physical shape (n, 0).
-
-        Notes
-        -----
-        Trusted-range rejection forces high fidelity independently of the ordinary decision
-        mask.
-        """
+        """Return the detailed-model performance deficit -1 for each row."""
         return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
+    # The query 2 is outside the trusted range [0, 1], so its fast-forward deficit is +inf.
     result = MultiFidelityEvaluator(
         low, high, lambda samples, evaluation: np.zeros(len(samples), dtype=bool)
     ).evaluate(np.array([[0.5], [2.0]]))
@@ -578,40 +209,10 @@ def test_out_of_range_fast_forward_row_reaches_high_fidelity() -> None:
 
 
 def test_multifidelity_rejects_different_requirement_widths() -> None:
-    """High-fidelity rows must replace low-fidelity rows column by column.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Replacement requires matching performance and physical widths for each selected row.
-
-    Regression: Reject high-fidelity replacements with incompatible requirement widths.
-    """
+    """A high-fidelity evaluation with a different requirement width raises."""
 
     def high(samples: FloatArray) -> DesignEvaluation:
-        """Return two actual requirements, unlike the one-requirement low model.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with two performance columns filled with -1 and physical shape (n, 0);
-            this deliberately mismatches the low model's width.
-
-        Notes
-        -----
-        Replacement requires matching performance and physical widths for each selected row.
-        """
+        """Return two performance columns, unlike the one-column low model."""
         return DesignEvaluation(-np.ones((len(samples), 2)), np.empty((len(samples), 0)))
 
     with pytest.raises(ValueError, match="widths"):
@@ -621,21 +222,7 @@ def test_multifidelity_rejects_different_requirement_widths() -> None:
 
 
 def test_empty_batch_calls_low_fidelity_but_no_decision() -> None:
-    """An empty batch keeps the low-fidelity widths and needs no decision or high work.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Zero rows retain the low model's result schema while consuming no model rows.
-
-    Regression: Keep empty low-model schemas without decision or high-model work.
-    """
+    """An empty batch keeps the low-fidelity widths and calls no decision or high model."""
     result = MultiFidelityEvaluator(_constant, _forbidden, _forbidden).evaluate(np.empty((0, 1)))
     assert result.performance_deficit.shape == (0, 1)
     assert result.physical_feasibility_deficit.shape == (0, 0)
@@ -643,40 +230,10 @@ def test_empty_batch_calls_low_fidelity_but_no_decision() -> None:
 
 
 def test_explicit_rejected_design_signal_survives_selected_replacement() -> None:
-    """A selected row that high fidelity rejects keeps positive infinity in both groups.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Positive infinity remains the explicit rejection signal in both requirement groups.
-
-    Regression: Prevent high-fidelity rejection from being erased during selected-row replacement.
-    """
+    """A selected row that high fidelity rejects keeps ``+inf`` in both requirement groups."""
 
     def high(samples: FloatArray) -> DesignEvaluation:
-        """Return the explicit rejection signal for every selected design.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        DesignEvaluation
-            Evaluation with performance and physical shapes (n, 1), both filled with positive
-            infinity to reject every selected row.
-
-        Notes
-        -----
-        Positive infinity remains the explicit rejection signal in both requirement groups.
-        """
+        """Return ``+inf`` performance and physical deficits for each row."""
         return DesignEvaluation(
             np.full((len(samples), 1), np.inf), np.full((len(samples), 1), np.inf)
         )
@@ -690,22 +247,7 @@ def test_explicit_rejected_design_signal_survives_selected_replacement() -> None
 
 
 def test_multifidelity_threshold_weights_and_independent_bounds() -> None:
-    """Threshold decisions honor weights and one-sided bound overrides.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Threshold bands compare channel scores, so weights can move a row outside the performance
-    band.
-
-    Regression: Preserve weighted threshold selection and independent physical bound overrides.
-    """
+    """Threshold decisions apply deficit weights and one-sided physical bound overrides."""
 
     evaluation = DesignEvaluation(
         np.array([[0.1, 0.1], [-0.3, -0.3], [0.8, 0.8]]),
@@ -713,6 +255,7 @@ def test_multifidelity_threshold_weights_and_independent_bounds() -> None:
     )
     samples = np.zeros((3, 1))
     unweighted = score_threshold_decision(samples, evaluation, performance_threshold=0.2)
+    # The weight 10 raises the first row's score above the band.
     weighted = score_threshold_decision(
         samples,
         evaluation,
@@ -731,22 +274,7 @@ def test_multifidelity_threshold_weights_and_independent_bounds() -> None:
 
 
 def test_multifidelity_threshold_rejects_invalid_contracts() -> None:
-    """Negative, reversed, missing-column, and mis-sized options fail early.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A decision band needs ordered bounds and scores from correctly sized existing deficit
-    columns.
-
-    Regression: Reject negative or reversed bands, absent channels, and mis-sized weights.
-    """
+    """Negative or reversed bands, absent channels, and mis-sized weights raise."""
 
     samples = np.zeros((2, 1))
     evaluation = DesignEvaluation(np.zeros((2, 1)), np.empty((2, 0)))
@@ -767,24 +295,8 @@ def test_multifidelity_threshold_rejects_invalid_contracts() -> None:
 
 @pytest.mark.parametrize("channel", ["performance", "physical"])
 def test_threshold_decision_uses_the_configured_channel_scoring(channel: str) -> None:
-    """The literal worst-case score three belongs to the band while Euclidean does not.
-
-    Parameters
-    ----------
-    channel : str
-        Requirement channel selected by the case: performance, physical, score, or constraint.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Deficits [3, 3] score 3 under maximum aggregation but sqrt(18) under Euclidean aggregation.
-
-    Regression: Prevent threshold selection from ignoring the chosen channel scoring rule.
-    """
+    """Threshold selection uses the scoring policy configured for each channel."""
+    # Deficits [3, 3] score 3 under worst-case scoring but sqrt(18) under Euclidean scoring.
     deficits = np.array([[3.0, 3.0]])
     empty = np.empty((1, 0))
     evaluation = DesignEvaluation(
@@ -803,21 +315,7 @@ def test_threshold_decision_uses_the_configured_channel_scoring(channel: str) ->
 
 
 def test_explicit_infinite_threshold_selects_all_while_omission_disables() -> None:
-    """The supplied threshold enables a band even when it is unbounded.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Supplying a threshold enables its channel even when its interval is infinite.
-
-    Regression: Prevent an explicit unbounded band from being treated as an omitted decision rule.
-    """
+    """An explicit infinite threshold selects every row; an omitted threshold selects none."""
     samples = np.zeros((2, 1))
     evaluation = DesignEvaluation([[-1], [1]], np.empty((2, 0)))
     np.testing.assert_array_equal(score_threshold_decision(samples, evaluation), [False, False])
@@ -828,24 +326,7 @@ def test_explicit_infinite_threshold_selects_all_while_omission_disables() -> No
 
 @pytest.mark.parametrize("status", ["NoErrorsObserved", "InsufficientEvidence"])
 def test_unavailable_calibration_with_explicit_status_selects_all(status: str) -> None:
-    """Lack of observed calibration errors never silently certifies untested predictions.
-
-    Parameters
-    ----------
-    status : str
-        Calibration status supplied by the parameterized no-error or insufficient-evidence case.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    No observed errors or insufficient evidence requires conservative refinement of all rows.
-
-    Regression: Prevent absent calibration evidence from certifying unchecked surrogate predictions.
-    """
+    """Absent calibration evidence selects every row for refinement."""
     samples = np.zeros((3, 1))
     evaluation = DesignEvaluation([[-4.0], [-0.1], [2.0]], np.empty((3, 0)))
     selected = score_threshold_decision(samples, evaluation, performance_calibration_status=status)
@@ -856,22 +337,7 @@ def test_unavailable_calibration_with_explicit_status_selects_all(status: str) -
 
 
 def test_empirical_no_error_policy_requires_and_uses_an_explicit_interval() -> None:
-    """An explicit empirical band selects only its scored rows and rejects an unavailable band.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    An empirical no-error policy requires the caller's interval and applies its ordinary score
-    test.
-
-    Regression: Empirical calibration policy inventing a band or selecting outside an explicit band.
-    """
+    """The empirical no-error policy requires an explicit band and selects only rows inside it."""
     samples = np.zeros((3, 1))
     evaluation = DesignEvaluation([[-4.0], [-0.1], [2.0]], np.empty((3, 0)))
     with pytest.raises(ValueError, match="explicit interval"):
@@ -892,21 +358,7 @@ def test_empirical_no_error_policy_requires_and_uses_an_explicit_interval() -> N
 
 
 def test_physical_calibration_status_and_interval_are_independent() -> None:
-    """Physical calibration can force refinement independently of disabled performance rules.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each requirement channel owns its calibration status and threshold interval.
-
-    Regression: Prevent physical refinement rules from depending on disabled performance rules.
-    """
+    """Physical calibration status and band select rows independently of performance rules."""
     samples = np.zeros((2, 1))
     evaluation = DesignEvaluation([[-4.0], [-2.0]], [[-3.0], [0.1]])
     selected = score_threshold_decision(
@@ -923,22 +375,7 @@ def test_physical_calibration_status_and_interval_are_independent() -> None:
 
 
 def test_conservative_calibration_still_validates_supplied_intervals() -> None:
-    """A conservative selection does not hide invalid configuration values.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Configuration validation remains necessary even when calibration status forces every row to
-    refine.
-
-    Regression: Prevent conservative all-row selection from hiding reversed threshold configuration.
-    """
+    """A reversed band raises even when the calibration status selects every row."""
     samples = np.zeros((1, 1))
     evaluation = DesignEvaluation([[-1.0]], np.empty((1, 0)))
     with pytest.raises(ValueError, match="lower bound"):

@@ -1,15 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Test classification-error calibration evidence and unavailable error thresholds.
-
-Controlled coordinate predictions define exact classification labels and error margins.
-Observe evaluated designs, returned coverage, and score thresholds under independent budgets.
-
-Score stratification samples across ordered predicted-score ranks. It does not assume
-classification errors change monotonically with rank. A missing threshold means no error
-boundary was observed; it does not establish reliability for unchecked predictions.
-"""
+"""Test classification-error calibration evidence and unavailable error thresholds."""
 
 from __future__ import annotations
 
@@ -31,109 +23,33 @@ from designoptpy.surrogate import (
 
 
 class CoordinatePrediction:
-    """Predict the first coordinate with retained observations on [-1, 1].
-
-    The formula provides an analytic zero classification boundary for an upper limit of zero.
-    Retained endpoints establish the sampling box without any statistical fitting.
-    """
+    """Predict y = x from endpoints on [-1, 1]; the upper limit 0 sets the boundary x = 0."""
 
     design_samples = np.array([[-1.0], [1.0]])
     measures = np.array([[-1.0], [1.0]])
 
     def predict(self, designs: np.ndarray) -> Prediction:
-        """Return one finite response equal to the first coordinate for each query row.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        Prediction
-            One finite response equal to the first coordinate for each query row.
-        """
+        """Return the first coordinate as the only response."""
         return Prediction(designs[:, :1])
 
 
 def calibration_points(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
-    """Return equally spaced designs across the supplied one-dimensional box, endpoints included.
-
-    Parameters
-    ----------
-    box : Box
-        Finite closed design bounds with matching lower and upper coordinate widths.
-    count : int
-        Requested number of rows; positive unless the case explicitly checks an empty or invalid
-        count.
-    rng : np.random.Generator
-        Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-
-    Returns
-    -------
-    np.ndarray
-        ``np.linspace(box.lower[0], box.upper[0], count)[:, None]``, using the controlled values
-        described above.
-    """
+    """Return evenly spaced designs across the one-dimensional box, endpoints included."""
     del rng
     return np.linspace(box.lower[0], box.upper[0], count)[:, None]
 
 
 def forbidden(*args: object, **kwargs: object) -> Never:
-    """Fail if physical evaluation runs after a required boundary rejection.
-
-    Parameters
-    ----------
-    *args : object
-        Positional collaborator arguments accepted by the deliberate rejection sentinel.
-    **kwargs : object
-        Keyword collaborator arguments accepted by the deliberate rejection sentinel.
-
-    Returns
-    -------
-    Never
-        Does not return. Raises AssertionError when invoked.
-
-    Raises
-    ------
-    AssertionError
-        The deliberate failure occurs whenever this callback is invoked.
-    """
+    """Fail if physical evaluation runs after a required rejection."""
     raise AssertionError("unexpected physical evaluation")
 
 
 def test_physical_budget_and_batch_limit_are_independent() -> None:
-    """Physical observations stay within both caps while prediction covers the candidate pool.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The evaluator records the physical inputs. Cheap predictions do not consume that budget.
-
-    Regression: Prevent cheap candidate predictions from consuming physical budgets or violating
-    physical batch caps.
-    """
+    """Cheap predictions cover the pool while physical rows respect the budget and batch cap."""
     evaluated: list[np.ndarray] = []
 
     def physical_response(designs: np.ndarray) -> np.ndarray:
-        """Return the exact coordinate response and record the physical input designs.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        np.ndarray
-            ``designs[:, :1]``.
-        """
+        """Record the physical designs and return y = x."""
         evaluated.append(designs.copy())
         return designs[:, :1]
 
@@ -159,39 +75,11 @@ def test_physical_budget_and_batch_limit_are_independent() -> None:
 
 
 def test_score_stratified_checks_round_the_evenly_spaced_ranks() -> None:
-    """Six candidates and three checks evaluate the sorted ranks 0, 3, and 5 (zero-based).
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The one-based positions ``linspace(1, 6, 3)`` are 1, 3.5, and 6. Rounding half away from zero
-    gives the ranks 1, 4, and 6. Zero-based, these are 0, 3, and 5. Truncation of the zero-based
-    positions 0, 2.5, and 5 would check rank 2 instead of rank 3.
-
-    Regression: Prevent truncation or ties-to-even rounding from shifting score-stratified
-    physical checks.
-    """
+    """Three checks of six candidates evaluate the sorted ranks 0, 3, and 5."""
     evaluated: list[np.ndarray] = []
 
     def physical_response(designs: np.ndarray) -> np.ndarray:
-        """Return the exact coordinate response and record the physical input designs.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        np.ndarray
-            ``designs[:, :1]``.
-        """
+        """Record the physical designs and return y = x."""
         evaluated.append(designs.copy())
         return designs[:, :1]
 
@@ -204,39 +92,18 @@ def test_score_stratified_checks_round_the_evenly_spaced_ranks() -> None:
         maximum_evaluations=3,
         sampling_function=calibration_points,
     )
+    # linspace(1, 6, 3) gives 1, 3.5, 6. Rounding half away from zero gives 1, 4, 6, one-based.
+    # Truncating the zero-based positions 0, 2.5, 5 would check rank 2 instead of rank 3.
     np.testing.assert_array_equal(np.flatnonzero(np.isfinite(result.evaluated_label)), [0, 3, 5])
     np.testing.assert_array_equal(np.vstack(evaluated), result.candidate_designs[[0, 3, 5]])
 
 
 def test_default_calibration_caps_physical_rows() -> None:
-    """The default physical-row cap prevents evaluating a larger cheap candidate pool.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent default calibration from evaluating the entire large prediction pool.
-    """
+    """Default calibration does not evaluate every row of a large prediction pool."""
     physical_rows: list[int] = []
 
     def physical_response(designs: np.ndarray) -> np.ndarray:
-        """Report the physical batch size and return the exact coordinate response.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        np.ndarray
-            ``designs[:, :1]``.
-        """
+        """Record the physical batch size and return y = x."""
         physical_rows.append(designs.shape[0])
         return designs[:, :1]
 
@@ -256,44 +123,17 @@ def test_default_calibration_caps_physical_rows() -> None:
 
 
 def test_error_envelope_is_independent_of_physical_batch_size() -> None:
-    """Separated error regions retain the largest observed margin for small and large batches.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Errors at absolute scores 0.5 and 0.75 are separated by correctly classified designs. Their
-    manually known envelope is 0.75 regardless of evaluator batching.
-
-    Regression: Prevent batching or separated error regions from shrinking the observed error
-    envelope.
-    """
+    """Separated error regions give the envelope 0.75 for any physical batch size."""
 
     def error_islands(designs: np.ndarray) -> np.ndarray:
-        """Reverse labels only around -0.75 and +0.5, retaining other exact responses.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        np.ndarray
-            ``np.where(errors, -coordinate, coordinate)[:, None]``, using the controlled values
-            described above.
-        """
+        """Return y = x with reversed sign near -0.75 and +0.5."""
         coordinate = designs[:, 0]
         errors = ((coordinate > -0.8) & (coordinate < -0.7)) | (
             (coordinate > 0.4) & (coordinate < 0.6)
         )
         return np.where(errors, -coordinate, coordinate)[:, None]
 
+    # Errors at absolute scores 0.5 and 0.75 lie between correctly classified designs.
     results = [
         find_uncertainty_score(
             error_islands,
@@ -316,21 +156,7 @@ def test_error_envelope_is_independent_of_physical_batch_size() -> None:
 
 
 def test_score_search_encloses_unequal_errors_across_separate_batches() -> None:
-    """Search uses the training reference and the furthest error across batches.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The training range 2 normalizes the deficits, so the far errors score 0.375.
-
-    Regression: Prevent later physical batches from losing the largest normalized error margin.
-    """
+    """Later physical batches keep the largest normalized error margin."""
     model = LinearSurrogate().fit([[0.0], [1.0]], [-1.0, 1.0])
     result = find_uncertainty_score(
         lambda x: 1.0 - 2.0 * x,
@@ -342,6 +168,7 @@ def test_score_search_encloses_unequal_errors_across_separate_batches() -> None:
         sampling_function=lambda box, count, rng: np.array([[0.125], [0.375], [0.625], [0.875]]),
         conversion_policy=DeficitConversionPolicy(upper_limit=0.0, normalize_with_measure=True),
     )
+    # The training range 2 normalizes the deficits, so the far errors score 0.375.
     assert result.threshold == pytest.approx(0.375)
     assert_allclose(np.abs(result.predicted_score), [0.125, 0.125, 0.375, 0.375], atol=1e-12)
     assert_allclose(result.evaluated_score, -result.predicted_score, atol=1e-12)
@@ -350,27 +177,7 @@ def test_score_search_encloses_unequal_errors_across_separate_batches() -> None:
 
 
 def test_score_search_records_checked_multioutput_classifications() -> None:
-    """Checked classifications agree although the two predicted outputs are swapped.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each output uses the interval [0, 0.6], whose width supplies the normalization divisor. A
-    positive deficit means a violated limit; each deficit uses the nearer active limit. At x=0.25,
-    the swapped predictions have deficits 0.25 and -5/12. Shared limits and symmetric scoring
-    preserve combined labels and scores after the swap. The five-row pool fits the evaluation
-    budget, so every candidate is checked. NoErrorsObserved applies to those rows; it does not
-    certify the continuous domain.
-
-    Regression: Prevent swapped outputs from corrupting checked labels, normalized deficits, or
-    candidate evidence.
-    """
+    """Swapped multi-output predictions keep correct checked labels, deficits, and scores."""
 
     class SwappedOutputs:
         """Predict (1 - x, x) for physical responses (x, 1 - x) observed on [0, 1]."""
@@ -379,34 +186,12 @@ def test_score_search_records_checked_multioutput_classifications() -> None:
         measures = np.array([[0.0, 1.0], [1.0, 0.0]])
 
         def predict(self, designs: np.ndarray) -> Prediction:
-            """Return the swapped analytic outputs with unit uncertainty.
-
-            Parameters
-            ----------
-            designs : np.ndarray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                The swapped analytic outputs with unit uncertainty.
-            """
+            """Return the swapped outputs (1 - x, x) with unit deviation."""
             mean = np.column_stack((1.0 - designs[:, 0], designs[:, 0]))
             return Prediction(mean, np.ones_like(mean))
 
     def mapping(designs: np.ndarray) -> MappingResult:
-        """Return the two physical performance outputs and one feasibility output.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        MappingResult
-            The two physical performance outputs and one feasibility output.
-        """
+        """Return the performance outputs (x, 1 - x) and the feasibility 1 - x."""
         return MappingResult(
             np.column_stack((designs[:, 0], 1.0 - designs[:, 0])), 1.0 - designs[:, :1], {}
         )
@@ -414,26 +199,12 @@ def test_score_search_records_checked_multioutput_classifications() -> None:
     seen_boxes: list[Box] = []
 
     def sampler(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
-        """Record the requested box and return equally spaced one-dimensional calibration designs.
-
-        Parameters
-        ----------
-        box : Box
-            Finite closed design bounds with matching lower and upper coordinate widths.
-        count : int
-            Requested number of rows; positive unless the case explicitly checks an empty or invalid
-            count.
-        rng : np.random.Generator
-            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
-
-        Returns
-        -------
-        np.ndarray
-            ``calibration_points(box, count, rng)``.
-        """
+        """Record the requested box and return evenly spaced calibration designs."""
         seen_boxes.append(box)
         return calibration_points(box, count, rng)
 
+    # Each output uses [0, 0.6], whose width normalizes the deficits. A positive deficit
+    # violates a limit. All five candidates fit the budget, so every one is checked.
     model = SwappedOutputs()
     result = find_uncertainty_score(
         mapping,
@@ -474,45 +245,10 @@ def test_score_search_records_checked_multioutput_classifications() -> None:
 def test_score_search_retains_infinite_selected_truth_and_metadata(
     measure_choice: str, lower: float, upper: float
 ) -> None:
-    """Calibration labels selected infinite truth and retains mapping measures and evidence.
-
-    Parameters
-    ----------
-    measure_choice : str
-        Case value: ``'solution'``, ``'physical-feasibility'``.
-    lower : float
-        Case value: ``-np.inf``, ``-2.0``.
-    upper : float
-        Case value: ``0.0``, ``np.inf``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Truth is negative infinity for nonpositive designs and positive infinity otherwise. A finite
-    lower limit rejects negative infinity. Disabled limits still reject positive infinity. The
-    unselected two-column measures does not determine these labels.
-
-    Regression: Prevent selected infinite truth from losing engineering labels or unselected
-    mapping evidence.
-    """
+    """Infinite selected truth gets correct labels, and the mapping evidence stays."""
 
     def physical_response(designs: np.ndarray) -> MappingResult:
-        """Return selected signed truth, an unselected two-column group, and batch evidence.
-
-        Parameters
-        ----------
-        designs : np.ndarray
-            Design coordinates with one row per sample and one column per coordinate.
-
-        Returns
-        -------
-        MappingResult
-            Selected signed truth, an unselected two-column group, and batch evidence.
-        """
+        """Return signed infinite truth, an unselected two-column group, and metadata."""
         selected = np.where(designs[:, :1] <= 0.0, -np.inf, np.inf)
         other = np.tile([2.0, 3.0], (designs.shape[0], 1))
         metadata = {"evaluated_rows": designs.shape[0]}
@@ -520,6 +256,8 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
             return MappingResult(selected, other, metadata)
         return MappingResult(other, selected, metadata)
 
+    # Truth is -inf for x <= 0 and +inf otherwise. A finite lower limit rejects -inf,
+    # and +inf is rejected even without limits.
     result = find_uncertainty_score(
         physical_response,
         CoordinatePrediction(),
@@ -560,19 +298,7 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
 
 
 def test_uncertainty_search_checks_box_before_expensive_work() -> None:
-    """Sampler rows outside the training box are rejected before physical evaluation.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent out-of-box sampler output from reaching expensive calibration evaluation.
-    """
+    """Sampler rows outside the training box fail before physical evaluation."""
     with pytest.raises(ValueError, match="out-of-bounds"):
         find_uncertainty_score(
             forbidden,
@@ -585,22 +311,8 @@ def test_uncertainty_search_checks_box_before_expensive_work() -> None:
 
 
 def test_validation_region_replaces_the_training_box() -> None:
-    """An explicit region beyond the training box is sampled; a wrong width fails first.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The training designs cover [-1, 1]. The region [2, 3] lies outside them, as an extrapolation
-    check needs.
-
-    Regression: Prevent explicit extrapolation regions from being replaced by training bounds.
-    """
+    """An explicit validation region replaces the training box; a wrong width fails."""
+    # The training designs cover [-1, 1], so [2, 3] is an extrapolation region.
     region = Box([2.0], [3.0])
     result = find_uncertainty_score(
         lambda designs: designs[:, :1],
@@ -626,36 +338,13 @@ def test_validation_region_replaces_the_training_box() -> None:
 
 
 def test_uncertainty_search_query_boundary_precedes_expensive_evaluation() -> None:
-    """A malformed prediction batch fails before score ranking or evaluation.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent malformed prediction rows from reaching expensive calibration evaluation.
-    """
+    """A malformed prediction batch fails before score ranking or evaluation."""
 
     class MalformedPredictor(CoordinatePrediction):
-        """Return one fixed scalar prediction to test calibration batch-row validation."""
+        """Return one fixed prediction row for any batch."""
 
         def predict(self, designs: np.ndarray) -> Prediction:
-            """Return a deliberately undersized finite prediction matrix.
-
-            Parameters
-            ----------
-            designs : np.ndarray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                A deliberately undersized finite prediction matrix.
-            """
+            """Return a one-row prediction for any batch."""
             return Prediction([[0.25]])
 
     with pytest.raises(ValueError, match="prediction_batch"):
@@ -670,19 +359,7 @@ def test_uncertainty_search_query_boundary_precedes_expensive_evaluation() -> No
 
 
 def _two_error_response(designs: np.ndarray) -> np.ndarray:
-    """Return ``y = x`` except ``y = 3`` at the designs 0.25 and 0.75.
-
-    Parameters
-    ----------
-    designs : np.ndarray
-        One-column design coordinates, one row per sample.
-
-    Returns
-    -------
-    np.ndarray
-        One response column. With the upper limit 2, the designs 0.25 and 0.75 violate it,
-        and every other design in ``[0, 1]`` satisfies it.
-    """
+    """Return y = x, except y = 3 at the designs 0.25 and 0.75."""
     response = designs[:, :1].copy()
     response[np.isclose(designs[:, 0], 0.25) | np.isclose(designs[:, 0], 0.75)] = 3.0
     return response
@@ -712,38 +389,10 @@ def test_score_search_reports_strata_nearest_error_and_rng_state(
     strata: list[list[float]],
     batches: list[list[int]],
 ) -> None:
-    """The search reports its checked ranks, error band ends, strata, and random state.
-
-    Parameters
-    ----------
-    budget : int or None
-        ``maximum_evaluations`` of the run. None checks every candidate.
-    checked : list of int
-        Expected zero-based checked ranks.
-    strata : list of list of float
-        Expected ``score_strata`` rows.
-    batches : list of list of int
-        Expected checked ranks of each evaluation batch of at most 2 rows.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A line through ``(0, 0)`` and ``(1, 1)`` predicts ``y = x``. The upper limit 2 is the
-    normalization factor, so a good row scores ``-(2 - x) / 2``. The nine candidates
-    ``0, 0.125, ..., 1`` sort to ``x = 1, 0.875, ..., 0`` with absolute scores
-    ``0.5, 0.5625, ..., 1``. The response violates the limit at 0.25 and 0.75 (sorted ranks 6
-    and 2), so both are errors when checked: ``threshold`` is 0.875 and
-    ``nearest_error_score`` is 0.625. With checks at ranks ``0, 2, 4, 6, 8``, the stratum
-    boundaries are ``0, 2, 4, 6, 8, 9``. Without a budget, each stratum is one rank. A run
-    with the uniform sampler and the seed 3 then repeats its pool from the recorded state.
-
-    Regression: the search must report the error band ends, the coverage strata, and the
-    random state needed for replay.
-    """
+    """The search reports its checked ranks, error band ends, strata, and random state."""
+    # The line y = x and the upper limit 2 give a good row the score -(2 - x) / 2. The nine
+    # candidates sort to x = 1, 0.875, ..., 0 with absolute scores 0.5, 0.5625, ..., 1. The
+    # errors at 0.25 and 0.75 (ranks 6 and 2) give the threshold 0.875 and the nearest 0.625.
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
     result = find_uncertainty_score(
         _two_error_response,
@@ -768,6 +417,7 @@ def test_score_search_reports_strata_nearest_error_and_rng_state(
     assert_allclose(result.score_strata, strata, rtol=1e-12)
     assert [record.checked_indices.tolist() for record in result.iterations] == batches
 
+    # A run with the uniform sampler and the seed 3 repeats its pool from the recorded state.
     default_sampler = find_uncertainty_score(
         lambda designs: designs[:, :1],
         model,
@@ -796,26 +446,8 @@ def test_score_search_reports_strata_nearest_error_and_rng_state(
 def test_maximum_evaluations_accepts_only_positive_integers_or_none(
     budget: bool | int | float,
 ) -> None:
-    """The physical-row budget is a positive integer, or None for no budget.
-
-    Parameters
-    ----------
-    budget : bool | int | float
-        Invalid budget: ``True``, ``0``, ``2.5``, or ``math.inf``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A Boolean and a float are not counts, and zero checks nothing, so each raises before the
-    sampler or the model runs. The unlimited budget is None, not infinity, so one spelling
-    exists. With None, every one of the 7 candidates is checked.
-
-    Regression: an invalid budget must fail before work, and None must check every candidate.
-    """
+    """An invalid budget fails before work, and None checks every candidate."""
+    # A Boolean or a float is not a count, and zero checks nothing. No budget is None.
     with pytest.raises(ValueError, match="maximum_evaluations must be a positive integer or None"):
         find_uncertainty_score(
             forbidden,
@@ -842,22 +474,7 @@ def test_maximum_evaluations_accepts_only_positive_integers_or_none(
 
 @pytest.mark.parametrize("batch_size", [0, -1, True, 1.5])
 def test_invalid_batch_size_fails_before_prediction(batch_size: int | bool | float) -> None:
-    """Only a positive integer can define physical batch storage.
-
-    Parameters
-    ----------
-    batch_size : int | bool | float
-        Case value: ``0``, ``-1``, ``True``, ``1.5``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent invalid physical batch sizes from reaching prediction or storage allocation.
-    """
+    """An invalid physical batch size fails before prediction or storage allocation."""
     with pytest.raises(ValueError, match="evaluation_batch_size"):
         find_uncertainty_score(
             lambda designs: designs[:, :1],
@@ -871,22 +488,8 @@ def test_invalid_batch_size_fails_before_prediction(batch_size: int | bool | flo
 
 
 def test_uncertainty_threshold_matches_single_observed_error_score() -> None:
-    """One observed classification error sets the threshold to its absolute predicted score.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Calibration uses the maximum absolute predicted score among all observed errors. This fixture
-    has one error, so its score defines the complete observed error envelope.
-
-    Regression: Prevent a single observed classification error from losing its score threshold.
-    """
+    """One observed error sets the threshold to its absolute predicted score."""
+    # The threshold is the largest absolute score of all errors, here the only one.
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.zeros((2, 1), dtype=float))
     result = validate_uncertainty_threshold(
         model,
@@ -902,30 +505,9 @@ def test_uncertainty_threshold_matches_single_observed_error_score() -> None:
 def test_uncertainty_threshold_encloses_every_observed_error(
     scoring_weight: float, expected: float
 ) -> None:
-    """Unequal error margins use the conservative maximum on one shared score scale.
-
-    Parameters
-    ----------
-    scoring_weight : float
-        Case value: ``1.0``, ``2.0``.
-    expected : float
-        Case value: ``0.75``, ``0.5``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The model predicts the violation 0.25 at x = 0 and the margin -0.75 at x = 1, and both labels
-    are wrong. The weight w multiplies a violation and divides a satisfying margin, the sign rule of
-    ``measure_to_deficit``, so the scores are 0.25 * w and -0.75 / w. The threshold is the larger
-    absolute score: 0.75 for w = 1 and 0.5 for w = 2.
-
-    Regression: Prevent the uncertainty threshold from excluding a larger observed weighted error
-    margin.
-    """
+    """The threshold encloses the largest weighted error margin."""
+    # Both labels are wrong: the violation 0.25 at x = 0 and the margin -0.75 at x = 1.
+    # The weight w gives the scores 0.25 * w and -0.75 / w: threshold 0.75 (w = 1), 0.5 (w = 2).
     model = LinearSurrogate().fit([[0.0], [1.0]], [0.25, -0.75])
     result = validate_uncertainty_threshold(
         model,
@@ -939,20 +521,7 @@ def test_uncertainty_threshold_encloses_every_observed_error(
 
 
 def test_observed_normalization_is_frozen_across_predictions_and_evaluations() -> None:
-    """The observed range of two provides one common divisor for both sources.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent separate normalization scales from making predicted and observed scores
-    incomparable.
-    """
+    """One observed range normalizes both predicted and evaluated scores."""
     model = LinearSurrogate().fit([[0.0], [1.0]], [0.25, -0.75])
     result = validate_uncertainty_threshold(
         model,
@@ -960,26 +529,14 @@ def test_observed_normalization_is_frozen_across_predictions_and_evaluations() -
         [-1.0, 1.0],
         conversion_policy=DeficitConversionPolicy(upper_limit=0.0, normalize_with_measure=True),
     )
+    # The observed range 2 divides both the predicted and the evaluated measures.
     assert_allclose(result.predicted_score, [0.125, -0.375], atol=1e-12)
     assert_allclose(result.evaluated_score, [-0.5, 0.5], atol=1e-12)
     assert result.threshold == pytest.approx(0.375)
 
 
 def test_standalone_no_errors_report_observed_coverage() -> None:
-    """Correct checked labels leave the threshold unavailable and retain their observed range.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent absent observed errors from becoming an invented trust threshold or losing
-    coverage evidence.
-    """
+    """Without observed errors, the threshold is unavailable and the tested range stays."""
     result = validate_uncertainty_threshold(
         CoordinatePrediction(),
         np.array([[-0.75], [0.5]]),
@@ -1000,30 +557,9 @@ def test_standalone_no_errors_report_observed_coverage() -> None:
 def test_standalone_infinite_truth_preserves_engineering_labels(
     lower: float, upper: float, expected_labels: list[bool]
 ) -> None:
-    """Infinite truth retains neutral and rejected-design meanings under the active limits.
-
-    Parameters
-    ----------
-    lower : float
-        Case value: ``-np.inf``, ``-1.0``.
-    upper : float
-        Case value: ``0.0``, ``np.inf``.
-    expected_labels : list[bool]
-        Case value: ``[True, False]``, ``[False, False]``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Positive infinity rejects a design even without limits. Negative infinity satisfies an
-    upper-only limit, but violates a finite lower limit. Predictions remain finite.
-
-    Regression: Prevent signed infinite physical truth from losing its limit-dependent
-    engineering meaning.
-    """
+    """Signed infinite truth keeps its limit-dependent label."""
+    # +inf rejects a design even without limits. -inf satisfies an upper-only limit
+    # but violates a finite lower limit.
     result = validate_uncertainty_threshold(
         CoordinatePrediction(),
         np.array([[-0.75], [-0.5]]),
@@ -1044,23 +580,7 @@ def test_standalone_infinite_truth_preserves_engineering_labels(
 
 @pytest.mark.parametrize("api", ["standalone", "search"])
 def test_calibration_rejects_nan_truth(api: str) -> None:
-    """not a number (NaN) truth cannot produce a reliable classification label in either calibration
-    API.
-
-    Parameters
-    ----------
-    api : str
-        Case value: ``'standalone'``, ``'search'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent missing physical truth from being converted to a classification label.
-    """
+    """Not-a-number (NaN) truth fails instead of becoming a label in either API."""
     with pytest.raises(ValueError, match="NaN"):
         if api == "standalone":
             validate_uncertainty_threshold(
@@ -1079,39 +599,13 @@ def test_calibration_rejects_nan_truth(api: str) -> None:
 
 @pytest.mark.parametrize("api", ["standalone", "search"])
 def test_infinite_truth_mode_still_requires_finite_predictions(api: str) -> None:
-    """Physical truth signals do not permit nonfinite model prediction means.
-
-    Parameters
-    ----------
-    api : str
-        Case value: ``'standalone'``, ``'search'``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Regression: Prevent physical-infinity support from accepting nonfinite model predictions.
-    """
+    """Infinite physical truth does not permit nonfinite prediction means."""
 
     class InfinitePrediction(CoordinatePrediction):
-        """Return an invalid infinite prediction mean with otherwise valid retained training."""
+        """Return an infinite prediction mean with valid retained training."""
 
         def predict(self, designs: np.ndarray) -> Prediction:
-            """Return positive infinity for every query row.
-
-            Parameters
-            ----------
-            designs : np.ndarray
-                Design coordinates with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            Prediction
-                Positive infinity for every query row.
-            """
+            """Return +inf for every query row."""
             return Prediction(np.full((designs.shape[0], 1), np.inf))
 
     with pytest.raises(ValueError, match="finite"):
